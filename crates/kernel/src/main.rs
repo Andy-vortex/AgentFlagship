@@ -1,5 +1,12 @@
+//! AgentFlagship kernel in Rust (stage 2 skeleton). Process contract: docs/kernel-contract/process.md.
+//!
+//! Starts the HTTP and WebSocket server on 127.0.0.1, publishes the ready message, and stops on
+//! SIGINT/SIGTERM (Ctrl-C/Ctrl-Break on Windows) or, with `--exit-when-stdin-closes`, when its
+//! standard input reaches end of file. A panic anywhere is fatal: it is logged with secrets
+//! masked, the close steps get at most 5 s, and the process exits with code 1.
+
 #![forbid(unsafe_code)]
-#![allow(dead_code)]
+
 mod access;
 mod cli;
 mod db;
@@ -7,6 +14,362 @@ mod error;
 mod fsutil;
 mod logging;
 mod repo;
+mod routes;
 mod secret;
+mod server;
+mod sources;
+mod ui;
 mod util;
-fn main() {}
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::sync::mpsc;
+
+const DEFAULT_PORT: u16 = 3001;
+const FATAL_CLOSE_DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Signal,
+    StdinClosed,
+    Fatal,
+}
+
+static STOP: OnceLock<mpsc::UnboundedSender<Stop>> = OnceLock::new();
+static FATAL: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+    ready_file: Option<PathBuf>,
+    dev_ui: bool,
+    mcp_stdio: bool,
+    exit_when_stdin_closes: bool,
+}
+
+/// Reads the arguments the way index.ts and ready-file.ts do; unknown ones are ignored.
+fn parse_args(argv: &[String]) -> Args {
+    let mut args = Args::default();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if let Some(value) = arg.strip_prefix("--ready-file=") {
+            if args.ready_file.is_none() && !value.is_empty() {
+                args.ready_file = Some(PathBuf::from(value));
+            }
+        } else if arg == "--ready-file" {
+            if args.ready_file.is_none()
+                && let Some(next) = argv.get(i + 1).filter(|n| !n.starts_with("--"))
+            {
+                args.ready_file = Some(PathBuf::from(next));
+                i += 1;
+            }
+        } else if arg == "--dev-ui" {
+            args.dev_ui = true;
+        } else if arg == "--mcp-stdio" {
+            args.mcp_stdio = true;
+        } else if arg == "--exit-when-stdin-closes" {
+            args.exit_when_stdin_closes = true;
+        }
+        i += 1;
+    }
+    args
+}
+
+fn fail_start(message: &str) -> ! {
+    logging::error("KERNEL", "内核启动失败", json!({ "error": message }));
+    eprintln!("[AgentFlagship Kernel] 启动失败: {message}");
+    std::process::exit(1);
+}
+
+/// `PORT`: unset or empty is 3001, `0` picks a free port.
+fn port_from_env() -> Result<u16, String> {
+    match std::env::var("PORT") {
+        Err(_) => Ok(DEFAULT_PORT),
+        Ok(value) if value.trim().is_empty() => Ok(DEFAULT_PORT),
+        Ok(value) => value.trim().parse::<u16>().map_err(|_| format!("PORT 不是有效的端口号: {value}")),
+    }
+}
+
+/// `HOST` and `AGENT_OFFICE_HOST` may only name the loopback address.
+fn check_host_env() -> Result<(), String> {
+    for name in ["HOST", "AGENT_OFFICE_HOST"] {
+        if let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+            && value != "127.0.0.1"
+            && value != "localhost"
+        {
+            return Err("内核只允许本机回环监听".into());
+        }
+    }
+    Ok(())
+}
+
+fn workspace_from_env() -> String {
+    for name in ["AGENT_OFFICE_WORKSPACE", "INIT_CWD"] {
+        if let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+        {
+            return value;
+        }
+    }
+    std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into())
+}
+
+/// Writes the ready message next to `file` (owner-only) and renames it into place.
+fn write_ready_file(file: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    let message = json!({ "type": "kernel-ready", "port": port, "token": token }).to_string();
+    let mut temp = file.as_os_str().to_owned();
+    temp.push(format!(".{}.tmp", util::hex(&util::random_bytes::<6>())));
+    let temp = PathBuf::from(temp);
+    let result = fsutil::write_new_private_file(&temp, message.as_bytes()).and_then(|_| std::fs::rename(&temp, file));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn request_stop(reason: Stop) {
+    if let Some(stop) = STOP.get() {
+        let _ = stop.send(reason);
+    }
+}
+
+/// Panics are fatal everywhere, including inside tasks the runtime would otherwise survive.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".into());
+        logging::error("KERNEL", "内核内部错误，正在退出", json!({ "panic": payload, "at": location }));
+        eprintln!("[AgentFlagship Kernel] 内核内部错误，正在退出（详情见 kernel.log）");
+        if FATAL.swap(true, Ordering::SeqCst) {
+            // A second fatal error while closing ends the process at once.
+            std::process::exit(1);
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(FATAL_CLOSE_DEADLINE);
+            std::process::exit(1);
+        });
+        request_stop(Stop::Fatal);
+    }));
+}
+
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut interrupt), Ok(mut terminate)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) else {
+            logging::warn("KERNEL", "无法监听退出信号", json!({}));
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let (Ok(mut c), Ok(mut b), Ok(mut close)) = (windows::ctrl_c(), windows::ctrl_break(), windows::ctrl_close()) else {
+            logging::warn("KERNEL", "无法监听退出信号", json!({}));
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = c.recv() => {}
+            _ = b.recv() => {}
+            _ = close.recv() => {}
+        }
+    }
+}
+
+fn watch_stdin() {
+    let started = std::thread::Builder::new().name("af-stdin".into()).spawn(|| {
+        use std::io::Read;
+        let mut buffer = [0u8; 4096];
+        let mut stdin = std::io::stdin();
+        while let Ok(n) = stdin.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+        }
+        request_stop(Stop::StdinClosed);
+    });
+    if started.is_err() {
+        logging::warn("KERNEL", "无法监听标准输入", json!({}));
+    }
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = parse_args(&argv);
+    if args.mcp_stdio {
+        eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --mcp-stdio（MCP 服务），请使用 TypeScript 内核");
+        std::process::exit(1);
+    }
+    if args.dev_ui {
+        eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --dev-ui（网页开发模式），请使用 TypeScript 内核");
+        std::process::exit(1);
+    }
+    install_panic_hook();
+
+    let home = fsutil::home_dir();
+    let data_dir = fsutil::data_dir(&home);
+    if let Err(error) = fsutil::ensure_private_dir(&data_dir) {
+        eprintln!("[AgentFlagship Kernel] 无法创建数据目录: {error}");
+        std::process::exit(1);
+    }
+    logging::init(&data_dir);
+    fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => fail_start(&format!("无法启动异步运行时: {error}")),
+    };
+    let code = runtime.block_on(run(args, home, data_dir));
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::process::exit(code);
+}
+
+async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
+    let (stop_sender, mut stop) = mpsc::unbounded_channel();
+    let _ = STOP.set(stop_sender);
+
+    if let Err(error) = check_host_env() {
+        fail_start(&error);
+    }
+    let port = port_from_env().unwrap_or_else(|e| fail_start(&e));
+    let workspace = workspace_from_env();
+
+    let dir = data_dir.clone();
+    let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(error)) => fail_start(&error.to_string()),
+        Err(error) => fail_start(&format!("数据库线程异常: {error}")),
+    };
+    if !opened.applied.is_empty() {
+        logging::info(
+            "DB",
+            "数据库已升级",
+            json!({ "from": opened.previous_version, "applied": opened.applied, "backup": opened.backup.as_ref().map(|p| p.to_string_lossy().into_owned()) }),
+        );
+    }
+    let database = db::Db::start(opened.conn);
+    let secrets = Arc::new(secret::SecretBox::new(data_dir.join("secret.key")));
+    {
+        let secrets = secrets.clone();
+        match database.call(move |conn| repo::seal_legacy_keys(conn, &secrets)).await {
+            Ok(0) => {}
+            Ok(n) => logging::info("DB", "已加密旧版明文 API Key", json!({ "count": n })),
+            Err(_) => logging::warn("DB", "旧版明文 API Key 加密失败，下次启动重试", json!({})),
+        }
+    }
+
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(listener) => listener,
+        Err(error) => fail_start(&format!("无法监听 127.0.0.1:{port}: {error}")),
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let access = access::Access::new(port, false);
+    logging::add_secret(access.token());
+
+    let cli_store = cli::scan(&home).await;
+    let first_installed_cli =
+        cli_store.iter().find(|c| c["installed"] == true).and_then(|c| c["id"].as_str()).unwrap_or("claude").to_string();
+    {
+        let (workspace, first) = (workspace.clone(), first_installed_cli.clone());
+        if let Err(error) = database.call(move |conn| repo::ensure_default_session(conn, &workspace, &first)).await {
+            fail_start(&format!("无法创建默认会话: {}", error.message));
+        }
+    }
+    let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
+
+    let state = Arc::new(server::AppState {
+        access,
+        db: database,
+        secrets,
+        hub: server::Hub::default(),
+        home,
+        data_dir,
+        workspace,
+        ui,
+        cli_store: RwLock::new(cli_store),
+        first_installed_cli,
+    });
+    let app = server::router(state.clone());
+
+    let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();
+    let serve = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown.await;
+            })
+            .await
+    });
+
+    if let Some(file) = &args.ready_file
+        && let Err(error) = write_ready_file(file, port, state.access.token())
+    {
+        fail_start(&format!("无法写入就绪文件: {error}"));
+    }
+    logging::info("KERNEL", "内核已启动", json!({ "port": port }));
+    if args.exit_when_stdin_closes {
+        watch_stdin();
+    }
+
+    let reason = tokio::select! {
+        _ = wait_for_signal() => Stop::Signal,
+        reason = stop.recv() => reason.unwrap_or(Stop::Signal),
+    };
+    logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
+
+    state.hub.close_all();
+    let _ = shutdown_sender.send(());
+    // Idle keep-alive connections end with the graceful shutdown; a stuck one cannot hold the exit.
+    if tokio::time::timeout(Duration::from_secs(3), serve).await.is_err() {
+        logging::warn("KERNEL", "部分连接未及时关闭", json!({}));
+    }
+    let closing = state.clone();
+    let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
+    if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn arguments_are_read_like_the_typescript_kernel() {
+        assert_eq!(parse_args(&argv(&["--ready-file", "/r.json"])).ready_file, Some(PathBuf::from("/r.json")));
+        assert_eq!(parse_args(&argv(&["--ready-file=/r.json"])).ready_file, Some(PathBuf::from("/r.json")));
+        assert_eq!(parse_args(&argv(&["--ready-file", "--dev-ui"])), Args { ready_file: None, dev_ui: true, ..Default::default() });
+        assert!(parse_args(&argv(&["--exit-when-stdin-closes", "--unknown"])).exit_when_stdin_closes);
+        assert!(parse_args(&argv(&["--mcp-stdio"])).mcp_stdio);
+    }
+
+    #[test]
+    fn ready_file_is_private_and_complete() {
+        let dir = util::test_dir("ready");
+        let file = dir.join("ready.json");
+        write_ready_file(&file, 4321, "t".repeat(43).as_str()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, format!("{{\"type\":\"kernel-ready\",\"port\":4321,\"token\":\"{}\"}}", "t".repeat(43)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+}

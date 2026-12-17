@@ -1,0 +1,490 @@
+//! HTTP and WebSocket server: shared state, the access pipeline that runs before every route,
+//! the router, the fallback for contract routes this stage does not serve yet, and the event hub.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use futures_util::{SinkExt, StreamExt};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::access::{ALLOW_HEADERS, ALLOW_METHODS, Access, SOCKET_PROTOCOL, Upgrade};
+use crate::db::Db;
+use crate::error::{ApiError, ApiResult};
+use crate::repo;
+use crate::secret::SecretBox;
+use crate::ui::{self, Ui};
+use crate::{logging, routes};
+
+/// Protocol version of the contract this kernel implements (`info.version` of openapi.yaml).
+pub const PROTOCOL_VERSION: i64 = 1;
+/// Largest JSON request body.
+pub const JSON_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+pub struct AppState {
+    pub access: Access,
+    pub db: Db,
+    pub secrets: Arc<SecretBox>,
+    pub hub: Hub,
+    pub home: PathBuf,
+    pub data_dir: PathBuf,
+    pub workspace: String,
+    pub ui: Option<Ui>,
+    pub cli_store: RwLock<Vec<Value>>,
+    /// First installed CLI at start, else `claude` (`firstInstalledCli`).
+    pub first_installed_cli: String,
+}
+
+pub type Shared = Arc<AppState>;
+
+impl AppState {
+    pub fn cli_store(&self) -> Vec<Value> {
+        self.cli_store.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// `orchestrator.getAgents(supervisor)` without quota figures.
+    pub async fn agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        let secrets = self.secrets.clone();
+        let fallback = self.first_installed_cli.clone();
+        let (custom, ready, supervisor) = self
+            .db
+            .call(move |conn| {
+                let supervisor = match supervisor {
+                    Some(s) => s,
+                    None => repo::list_sessions(conn)?
+                        .first()
+                        .and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string))
+                        .unwrap_or(fallback),
+                };
+                Ok((repo::list_custom_agents(conn)?, repo::provider_readiness(conn, &secrets)?, supervisor))
+            })
+            .await?;
+        let lookup = |id: &str| ready.iter().find(|(pid, _, _)| pid == id).map(|(_, r, m)| (*r, m.clone())).unwrap_or((false, None));
+        Ok(crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor))
+    }
+
+    pub async fn broadcast_agents(&self) -> ApiResult<()> {
+        let agents = self.agents(None).await?;
+        self.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": self.cli_store() }));
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Event hub
+
+enum Outgoing {
+    Text(Arc<str>),
+    /// A snapshot that must reach this socket before anything queued after it.
+    Snapshot(oneshot::Receiver<String>),
+    Close,
+}
+
+#[derive(Default)]
+pub struct Hub {
+    clients: Mutex<HashMap<u64, mpsc::UnboundedSender<Outgoing>>>,
+    next: AtomicU64,
+}
+
+impl Hub {
+    /// Sends one server event to every connected socket.
+    pub fn broadcast(&self, event: &Value) {
+        let text: Arc<str> = Arc::from(event.to_string());
+        for client in self.clients.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            let _ = client.send(Outgoing::Text(text.clone()));
+        }
+    }
+
+    fn join(&self, sender: mpsc::UnboundedSender<Outgoing>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.clients.lock().unwrap_or_else(|p| p.into_inner()).insert(id, sender);
+        id
+    }
+
+    fn leave(&self, id: u64) {
+        self.clients.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    }
+
+    /// Asks every socket to close; used on shutdown.
+    pub fn close_all(&self) {
+        for (_, client) in self.clients.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            let _ = client.send(Outgoing::Close);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Request helpers
+
+/// Reads a request body up to `limit` bytes; larger bodies are `413`.
+pub async fn read_body(headers: &HeaderMap, body: Body, limit: usize) -> ApiResult<Bytes> {
+    let too_large = || ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "请求内容过大", Some("PAYLOAD_TOO_LARGE"));
+    let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return Err(too_large());
+    }
+    axum::body::to_bytes(body, limit).await.map_err(|_| too_large())
+}
+
+/// Parses a JSON body into a typed request. An empty body counts as `{}`; malformed JSON or a
+/// field of the wrong type is `400` with the route's code.
+pub fn parse_json<T: DeserializeOwned>(bytes: &[u8], message: &'static str, code: &'static str) -> ApiResult<T> {
+    let source: &[u8] = if bytes.iter().all(u8::is_ascii_whitespace) { b"{}" } else { bytes };
+    serde_json::from_slice(source).map_err(|_| ApiError::bad_request(message, code))
+}
+
+pub fn json_response(status: StatusCode, value: Value) -> Response {
+    (status, axum::Json(value)).into_response()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Access pipeline (process.md "HTTP surface rules shared by all routes", ws.md "Connecting")
+
+fn is_upgrade(headers: &HeaderMap) -> bool {
+    headers.get(header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+/// A refused upgrade is a bare HTTP answer, like the TypeScript kernel's raw socket reply.
+fn rejected(status: u16) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    response.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Rejected"));
+    response
+}
+
+fn is_api(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+async fn pipeline(State(state): State<Shared>, request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    if is_upgrade(request.headers()) {
+        let target = request.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        return match state.access.check_upgrade(target, request.headers()) {
+            Upgrade::Accept => next.run(request).await,
+            Upgrade::Refuse(status) => rejected(status),
+        };
+    }
+    if !state.access.guard_allows(request.headers()) {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "不允许的本机请求来源" }));
+    }
+    let cors = state.access.cors_origin(request.headers());
+    let mut response = if request.method() == Method::OPTIONS {
+        let mut preflight = StatusCode::NO_CONTENT.into_response();
+        let headers = preflight.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static(ALLOW_METHODS));
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static(ALLOW_HEADERS));
+        preflight
+    } else if is_api(&path) {
+        if !state.access.authorized(request.headers()) {
+            let mut refused = json_response(StatusCode::UNAUTHORIZED, json!({ "error": "本机会话无效，请重新连接" }));
+            refused.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            refused
+        } else {
+            let mut answer = next.run(request).await;
+            let headers = answer.headers_mut();
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            answer
+        }
+    } else if path == "/ws" || path.starts_with("/ws/") {
+        ui::not_found()
+    } else {
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if let Some(origin) = cors {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------------------------
+// Routes the contract has and this kernel does not serve yet
+
+/// Every operation of docs/kernel-contract/openapi.yaml under /api (checked by a test).
+pub const CONTRACT_OPERATIONS: &[&str] = &[
+    "GET /api/agents",
+    "POST /api/agents/quota/refresh",
+    "POST /api/agents/scan",
+    "GET /api/bootstrap",
+    "GET /api/cli-store",
+    "POST /api/cli-store/{id}/install",
+    "POST /api/custom-agents",
+    "DELETE /api/custom-agents/{id}",
+    "GET /api/deliveries/pending",
+    "GET /api/external-sources",
+    "PUT /api/external-sources/{id}",
+    "GET /api/health",
+    "GET /api/local-relays",
+    "PUT /api/local-relays/cli-override",
+    "POST /api/local-relays/import",
+    "POST /api/local-relays/scan",
+    "GET /api/logs/recent",
+    "GET /api/memories",
+    "POST /api/memories",
+    "PATCH /api/memories/{id}",
+    "DELETE /api/memories/{id}",
+    "GET /api/messages/{id}/detail",
+    "GET /api/office3d/diy-config",
+    "PUT /api/office3d/diy-config",
+    "GET /api/providers",
+    "POST /api/providers",
+    "DELETE /api/providers/{id}",
+    "POST /api/providers/test",
+    "GET /api/repo/blueprint",
+    "POST /api/repo/context-pack",
+    "POST /api/repo/index",
+    "GET /api/repo/map",
+    "GET /api/repo/references",
+    "GET /api/repo/status",
+    "GET /api/repo/symbol/body",
+    "GET /api/repo/symbols/search",
+    "GET /api/routing-policy",
+    "PUT /api/routing-policy",
+    "GET /api/routing-policy/dispatch-logs",
+    "DELETE /api/routing-policy/dispatch-logs",
+    "POST /api/routing-policy/simulate",
+    "GET /api/sessions",
+    "POST /api/sessions",
+    "GET /api/sessions/{id}",
+    "PATCH /api/sessions/{id}",
+    "DELETE /api/sessions/{id}",
+    "POST /api/sessions/{id}/compact",
+    "GET /api/sessions/{id}/context-packs",
+    "POST /api/sessions/{id}/deliveries/{runId}/check",
+    "GET /api/sessions/{id}/draft",
+    "PUT /api/sessions/{id}/draft",
+    "GET /api/sessions/{id}/enabled-skills",
+    "GET /api/sessions/{id}/history/search",
+    "POST /api/sessions/{id}/messages",
+    "GET /api/sessions/{id}/original-instruction",
+    "GET /api/sessions/{id}/plan/{planId}/dispatch-preview",
+    "GET /api/sessions/{id}/plan/{planId}/teams",
+    "POST /api/sessions/{id}/plan/{planId}/teams",
+    "POST /api/sessions/{id}/plan/approve",
+    "POST /api/sessions/{id}/plan/cancel",
+    "POST /api/sessions/{id}/plan/revise",
+    "GET /api/sessions/{id}/plugins",
+    "PATCH /api/sessions/{id}/plugins",
+    "GET /api/sessions/{id}/project-insights",
+    "GET /api/sessions/{id}/recoveries",
+    "POST /api/sessions/{id}/recoveries/{runId}",
+    "POST /api/sessions/{id}/stop-all",
+    "GET /api/sessions/{id}/timeline",
+    "POST /api/sessions/{id}/uploads",
+    "GET /api/skills",
+    "POST /api/skills",
+    "DELETE /api/skills/{id}",
+    "POST /api/skills/import",
+    "GET /api/telemetry/token-efficiency",
+    "POST /api/threads/{id}/intervene",
+    "GET /api/uploads/{sessionId}/{filename}",
+    "GET /api/workbench",
+    "PATCH /api/workbench",
+    "GET /api/workspace-commands",
+    "DELETE /api/workspace-commands/{id}",
+    "POST /api/workspace-commands/{id}/decision",
+    "GET /api/workspace/asset",
+    "GET /api/workspace/file",
+    "GET /api/workspace/tree",
+];
+
+fn template_matches(template: &str, path: &str) -> bool {
+    let parts: Vec<&str> = template.split('/').collect();
+    let given: Vec<&str> = path.split('/').collect();
+    parts.len() == given.len() && parts.iter().zip(&given).all(|(t, g)| (t.starts_with('{') && !g.is_empty()) || t == g)
+}
+
+/// A contract operation without a handler here is `501 NOT_IMPLEMENTED`; anything else is `404`.
+pub fn unserved(method: &Method, path: &str) -> Response {
+    let method = if method == Method::HEAD { "GET" } else { method.as_str() };
+    let known = CONTRACT_OPERATIONS.iter().any(|op| op.split_once(' ').is_some_and(|(m, t)| m == method && template_matches(t, path)));
+    if known {
+        ApiError::not_implemented().into_response()
+    } else {
+        json_response(StatusCode::NOT_FOUND, json!({ "error": "接口不存在", "code": "NOT_FOUND" }))
+    }
+}
+
+async fn fallback(State(state): State<Shared>, request: Request) -> Response {
+    let path = request.uri().path().to_string();
+    if is_api(&path) {
+        return unserved(request.method(), &path);
+    }
+    match (&state.ui, request.method()) {
+        (Some(ui), &Method::GET | &Method::HEAD) => ui.serve(&path).await,
+        _ => ui::not_found(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// WebSocket
+
+async fn ws_upgrade(State(state): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade
+        .protocols([SOCKET_PROTOCOL])
+        .on_failed_upgrade(|error: axum::Error| logging::warn("WS", "WebSocket 握手连接中断", json!({ "error": error.to_string() })))
+        .on_upgrade(move |socket| client(state, socket))
+}
+
+/// One socket: a writer that keeps queue order and a reader for client frames.
+async fn client(state: Shared, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let (sender, mut queue) = mpsc::unbounded_channel::<Outgoing>();
+    let id = state.hub.join(sender.clone());
+    let writer = tokio::spawn(async move {
+        while let Some(item) = queue.recv().await {
+            let text = match item {
+                Outgoing::Text(text) => text.to_string(),
+                Outgoing::Snapshot(pending) => match pending.await {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
+                Outgoing::Close => {
+                    let _ = sink.send(Message::Close(Some(CloseFrame { code: 1001, reason: "".into() }))).await;
+                    break;
+                }
+            };
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut resumed = false;
+    while let Some(Ok(message)) = stream.next().await {
+        let text = match message {
+            Message::Text(text) => text.to_string(),
+            Message::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        // Frames the kernel cannot use are ignored without an answer (ws.md).
+        let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+        if frame["type"] == "SUBSCRIBE_SESSION" {
+            let Some(session_id) = frame["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) else { continue };
+            if frame["resume"] == true && !resumed {
+                resumed = true;
+                let (reply, pending) = oneshot::channel();
+                let _ = sender.send(Outgoing::Snapshot(pending));
+                let state = state.clone();
+                let timeline = frame.get("timeline").filter(|t| t.is_object()).cloned();
+                tokio::spawn(async move {
+                    match resume_event(&state, session_id, timeline).await {
+                        Ok(event) => {
+                            let _ = reply.send(event.to_string());
+                        }
+                        Err(error) => drop(error.into_response()),
+                    }
+                });
+            }
+        }
+        // PTY_INPUT and PTY_RESIZE name threads; this stage runs none, so they find nothing.
+    }
+    state.hub.leave(id);
+    drop(sender);
+    let _ = writer.await;
+}
+
+/// `SESSION_RESUMED` for one socket, windowed and filtered by the versions the client knows.
+async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value>) -> ApiResult<Value> {
+    let id = session_id.clone();
+    let detail = state
+        .db
+        .call(move |conn| {
+            let cursor = timeline.as_ref().map(|t| repo::Cursor {
+                end: t["end"].as_str().filter(|e| e.chars().count() <= 256).map(str::to_string),
+                ..Default::default()
+            });
+            let mut detail = repo::session_detail(conn, &id, cursor.as_ref())?;
+            let mut order = None;
+            if let Some(detail) = detail.as_mut()
+                && let Some(history) = detail.get("history").cloned()
+            {
+                order =
+                    Some(detail["messages"].as_array().map(|m| m.iter().map(|m| m["id"].clone()).collect::<Vec<_>>()).unwrap_or_default());
+                if let Some(known) = timeline.as_ref().and_then(|t| t["known"].as_object()) {
+                    let versions = &history["versions"];
+                    if let Some(messages) = detail["messages"].as_array_mut() {
+                        messages.retain(|m| {
+                            let mid = m["id"].as_str().unwrap_or_default();
+                            known.get(mid) != Some(&versions[mid])
+                        });
+                    }
+                }
+            }
+            Ok((detail, order))
+        })
+        .await?;
+    let mut event = json!({ "type": "SESSION_RESUMED", "sessionId": session_id, "detail": detail.0 });
+    if let Some(order) = detail.1 {
+        event["order"] = Value::Array(order);
+    }
+    Ok(event)
+}
+
+// ---------------------------------------------------------------------------------------------
+
+pub fn router(state: Shared) -> Router {
+    routes::api(Router::new())
+        .route("/ws", get(ws_upgrade))
+        .route("/ws/{*rest}", any(|| async { ui::not_found() }))
+        .fallback(fallback)
+        .method_not_allowed_fallback(|request: Request| async move { unserved(request.method(), request.uri().path()) })
+        .layer(middleware::from_fn_with_state(state.clone(), pipeline))
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list above must stay equal to the /api operations of openapi.yaml.
+    #[test]
+    fn contract_operation_list_matches_openapi() {
+        let yaml = include_str!("../../../docs/kernel-contract/openapi.yaml");
+        let mut found = Vec::new();
+        let mut current: Option<String> = None;
+        for line in yaml.lines() {
+            if let Some(rest) = line.strip_prefix("  \"/") {
+                current = rest.split_once('"').map(|(p, _)| format!("/{p}"));
+            } else if line.starts_with("components:") {
+                break;
+            } else if let Some(path) = &current {
+                for method in ["get", "post", "put", "patch", "delete", "head"] {
+                    if line == format!("    {method}:") && path.starts_with("/api/") {
+                        found.push(format!("{} {path}", method.to_uppercase()));
+                    }
+                }
+            }
+        }
+        let mut listed: Vec<String> = CONTRACT_OPERATIONS.iter().map(|s| s.to_string()).collect();
+        listed.sort();
+        found.sort();
+        assert_eq!(listed, found);
+    }
+
+    #[test]
+    fn templates_match_single_segments() {
+        assert!(template_matches("/api/sessions/{id}/plan/{planId}/teams", "/api/sessions/a/plan/b/teams"));
+        assert!(!template_matches("/api/sessions/{id}", "/api/sessions/a/b"));
+        assert!(!template_matches("/api/sessions/{id}", "/api/sessions/"));
+        assert_eq!(unserved(&Method::GET, "/api/repo/map").status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(unserved(&Method::GET, "/api/not-a-route").status(), StatusCode::NOT_FOUND);
+    }
+}
