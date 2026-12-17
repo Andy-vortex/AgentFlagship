@@ -10,7 +10,8 @@ import {
   shell,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { KernelProcessManager } from './kernel-manager';
+import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
+import { KernelRestarter, type KernelRestartStatus } from './kernel-restart';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import type { DesktopMenuAction } from './preload';
 
@@ -30,6 +31,77 @@ const kernelManager = new KernelProcessManager();
 let mainWindow: BrowserWindow | null = null;
 let targetUrl = '';
 let isQuitting = false;
+// 重启成功后窗口会重新加载；这条提示留给新页面启动时读取一次。
+let pendingKernelNotice: KernelUserNotice | null = null;
+
+interface KernelUserNotice {
+  state: KernelRestartStatus['state'];
+  message: string;
+}
+
+function kernelNoticeText(status: KernelRestartStatus): string {
+  if (status.state === 'restarting') {
+    return `后台服务意外停止，正在自动重新启动（第 ${status.attempt} 次，最多 ${status.maxAttempts} 次）。请稍候，暂时无法操作。`;
+  }
+  if (status.state === 'restarted') {
+    return '后台服务已重新启动，界面已重新连接。停止时正在执行的任务已中断、不会自动重跑，可在会话里的“上次执行中断”卡片中核对；停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
+  }
+  return '后台服务多次意外停止，已暂停自动重启。你可以点“重试”再启动一次；也可以打开日志目录，把 kernel.log 和 desktop-kernel.log 发给维护者；或退出后重新打开 AgentFlagship。';
+}
+
+const kernelRestarter = new KernelRestarter<KernelStartResult>({
+  start: () => kernelManager.start({ preferredPort: kernelManager.getPort() }),
+  stopStarted: () => kernelManager.stop(),
+  onStatus: (status, result) => handleKernelStatus(status, result),
+});
+kernelManager.onUnexpectedExit = (reason) => {
+  logMain('ERROR', 'KERNEL', `内核意外退出（${reason}），准备自动重启`);
+  kernelRestarter.handleUnexpectedExit(reason);
+};
+
+function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartResult): void {
+  logMain(status.state === 'restarted' ? 'INFO' : 'WARN', 'KERNEL', `内核重启状态: ${status.state}`, status);
+  const notice: KernelUserNotice = { state: status.state, message: kernelNoticeText(status) };
+  if (status.state === 'restarted' && result) {
+    // 新内核有新的会话凭据（端口尽量沿用原来的），重新加载页面让界面从 preload 取到新凭据。
+    targetUrl = result.baseUrl;
+    pendingKernelNotice = notice;
+    if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL(targetUrl);
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:kernel-status', notice);
+  if (status.state === 'gave-up') void askAfterGivingUp(notice.message);
+}
+
+async function askAfterGivingUp(message: string): Promise<void> {
+  for (;;) {
+    const options = {
+      type: 'error' as const,
+      title: 'AgentFlagship 后台服务已停止',
+      message: '后台服务多次意外停止',
+      detail: message,
+      buttons: ['重试', '打开日志目录', '退出 AgentFlagship', '稍后'],
+      defaultId: 0,
+      cancelId: 3,
+      noLink: true,
+    };
+    const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const { response } = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+    if (isQuitting) return;
+    if (response === 0) {
+      kernelRestarter.retry();
+      return;
+    }
+    if (response === 2) {
+      app.quit();
+      return;
+    }
+    if (response !== 1) return;
+    const logDir = getDesktopLogDir();
+    fs.mkdirSync(logDir, { recursive: true });
+    await shell.openPath(logDir);
+  }
+}
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -184,7 +256,7 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
   // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
   // Keep preload privileges confined to the bundled top-level document.
   win.webContents.on('will-navigate', (event, url) => {
-    if (url !== urlToLoad + '/') event.preventDefault();
+    if (url !== targetUrl + '/') event.preventDefault();
   });
   win.webContents.on('will-redirect', event => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -254,6 +326,13 @@ function registerIpcHandlers(): void {
       throw new Error('仅允许主窗口连接内核');
     }
     return kernelManager.getSessionToken();
+  });
+  ipcMain.handle('desktop:kernel-notice', event => {
+    const sender = mainWindow?.webContents;
+    if (!sender || sender.isDestroyed() || event.sender !== sender) return null;
+    const notice = pendingKernelNotice;
+    pendingKernelNotice = null;
+    return notice;
   });
   ipcMain.handle('desktop:get-app-version', () => app.getVersion());
 
@@ -336,6 +415,7 @@ if (!gotLock) {
     if (isQuitting) return;
     isQuitting = true;
     e.preventDefault();
+    kernelRestarter.stop();
     void kernelManager.stop().finally(() => {
       app.exit(0);
     });

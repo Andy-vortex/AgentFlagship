@@ -11,6 +11,11 @@ export type DesktopMenuAction =
   | 'toggle-inspector'
   | 'command-palette';
 
+export interface KernelNotice {
+  state: 'restarting' | 'restarted' | 'gave-up';
+  message: string;
+}
+
 export interface AgentOfficeDesktopBridge {
   platform: 'macos' | 'windows' | 'linux';
   arch?: string;
@@ -20,6 +25,8 @@ export interface AgentOfficeDesktopBridge {
   openExternal?: (url: string) => Promise<void>;
   onMenuAction?: (cb: (action: DesktopMenuAction) => void) => () => void;
   getAppVersion?: () => Promise<string | null>;
+  takeKernelNotice?: () => Promise<KernelNotice | null>;
+  onKernelStatus?: (cb: (notice: KernelNotice) => void) => () => void;
 }
 
 declare global {

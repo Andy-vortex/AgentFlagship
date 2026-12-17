@@ -17,18 +17,11 @@ import { Orchestrator } from './supervisor/orchestrator.js';
 import { SkillManager } from './supervisor/skill-manager.js';
 import { UploadManager } from './uploads/upload-manager.js';
 import { appendKernelLog } from './utils/logger.js';
+import { installFatalExitHandlers } from './fatal-exit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
-process.on('uncaughtException', (err) => {
-  appendKernelLog('ERROR', 'PROCESS', '捕获未处理异常 uncaughtException', err);
-  console.error('[AgentFlagship Kernel] uncaughtException:', err);
-});
-
-process.on('unhandledRejection', (reason) => {
-  appendKernelLog('ERROR', 'PROCESS', '捕获未处理 Promise 拒绝 unhandledRejection', reason);
-  console.error('[AgentFlagship Kernel] unhandledRejection:', reason);
-});
+const fatalExit = installFatalExitHandlers();
 
 async function runStdioMcpMode(): Promise<void> {
   const db = openKernelDatabase();
@@ -108,9 +101,10 @@ async function main(): Promise<void> {
     writeFileSync(file, kernel.sessionToken, { mode: 0o600, flag: 'wx' });
     console.log('[AgentFlagship] 本机开发凭据文件（请勿分享）:', file);
   }
+  fatalExit.setCloser(() => kernel.close(), () => [kernel.sessionToken]);
   const shutdown = async () => {
     appendKernelLog('INFO', 'BOOT', '收到退出信号，正在优雅关闭内核');
-    await kernel.close();
+    await fatalExit.close();
     process.exit(0);
   };
 
