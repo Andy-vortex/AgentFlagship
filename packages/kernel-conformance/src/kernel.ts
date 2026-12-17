@@ -1,0 +1,277 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, type TestContext } from 'node:test';
+import { checkClientMessage, checkResponse, checkServerEvent, operation, packageDir, repoRoot } from './contract.js';
+import { upgrade, type WsConnection } from './ws-client.js';
+
+/**
+ * Every binary name the TypeScript kernel's CLI scanner looks for. Each gets a stub that sits first
+ * on PATH, so a scan finds the stub even where a real CLI is installed in a folder the scanner adds
+ * on its own (/usr/local/bin, /opt/homebrew/bin).
+ */
+export const STUB_CLI_NAMES = ['claude', 'codex', 'opencode', 'aider', 'agy', 'grok', 'cursor-agent', 'agent', 'codebuddy', 'cbc',
+  'gemini', 'qwen', 'kimi', 'copilot', 'goose', 'amp', 'droid', 'kiro-cli', 'kiro', 'q', 'cline', 'kilo', 'kilocode', 'vibe',
+  'auggie', 'cn', 'continue', 'crush', 'openhands', 'acli', 'rovodev'];
+
+const stubScript = path.join(packageDir, 'stubs', 'stub-cli.mjs');
+const defaultCommand = [process.execPath, '--import', 'tsx', path.join(repoRoot, 'packages', 'kernel', 'src', 'index.ts')];
+
+/** The command that starts a kernel: AO_KERNEL_CMD as a JSON array of argv, else this repo's TypeScript kernel. */
+export function kernelCommand(): { argv: string[]; cwd?: string } {
+  const raw = process.env.AO_KERNEL_CMD;
+  if (!raw) return { argv: defaultCommand, cwd: path.join(repoRoot, 'packages', 'kernel') };
+  const argv = JSON.parse(raw) as unknown;
+  if (!Array.isArray(argv) || !argv.length || argv.some(a => typeof a !== 'string')) {
+    throw new Error('AO_KERNEL_CMD must be a JSON array of strings, for example ["/path/to/kernel"]');
+  }
+  return { argv: argv as string[], cwd: process.env.AO_KERNEL_CWD || undefined };
+}
+
+function findOnPath(name: string): string | undefined {
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      if (dir && existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** A bin folder with stub CLIs plus node and git, so the kernel never sees the machine's own CLIs. */
+function makeBin(bin: string): string[] {
+  mkdirSync(bin, { recursive: true });
+  const extra: string[] = [];
+  for (const name of STUB_CLI_NAMES) {
+    if (process.platform === 'win32') {
+      writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${stubScript}" %*\r\n`);
+    } else {
+      const file = path.join(bin, name);
+      writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(stubScript)});\n`);
+      chmodSync(file, 0o755);
+    }
+  }
+  const git = findOnPath('git');
+  if (process.platform === 'win32') {
+    extra.push(path.dirname(process.execPath));
+    if (git) extra.push(path.dirname(git));
+  } else {
+    symlinkSync(process.execPath, path.join(bin, 'node'));
+    if (git) symlinkSync(git, path.join(bin, 'git'));
+    // Basic tools (sh, which) the kernel may run. No AI CLI lives in these on supported systems.
+    extra.push('/usr/bin', '/bin');
+  }
+  return [bin, ...extra];
+}
+
+function baseEnv(): NodeJS.ProcessEnv {
+  const keep = ['SYSTEMROOT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'PATHEXT', 'COMSPEC', 'LANG', 'LC_ALL'];
+  return Object.fromEntries(keep.filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]]));
+}
+
+export interface ApiOptions {
+  params?: Record<string, string>;
+  query?: Record<string, string>;
+  body?: unknown;
+  rawBody?: BodyInit;
+  headers?: Record<string, string>;
+  token?: string | null;
+  /** Skip schema validation; only for responses the contract leaves undeclared on purpose. */
+  unchecked?: boolean;
+}
+export interface ApiResult<T = any> {
+  status: number;
+  body: T;
+  headers: Headers;
+}
+
+export interface Kernel {
+  root: string;
+  home: string;
+  workspace: string;
+  port: number;
+  token: string;
+  base: string;
+  output(): string;
+  api<T = any>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
+  ws(): Promise<EventSocket>;
+  stop(): Promise<number | null>;
+}
+
+export interface StartOptions {
+  uiDist?: string;
+  env?: Record<string, string>;
+  /** Reuse a previous kernel's folders (restart on an existing database). */
+  reuse?: { root: string; home: string; workspace: string };
+}
+
+let readyCounter = 0;
+
+export async function startKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions = {}): Promise<Kernel> {
+  const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
+  const home = options.reuse?.home ?? path.join(root, 'home');
+  const workspace = options.reuse?.workspace ?? path.join(root, 'project');
+  if (!options.reuse) {
+    mkdirSync(home);
+    mkdirSync(workspace);
+    writeFileSync(path.join(workspace, 'README.md'), '# fixture\n');
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  }
+  const bin = path.join(root, 'bin');
+  const pathDirs = existsSync(bin) ? [bin, ...(process.platform === 'win32' ? [path.dirname(process.execPath)] : ['/usr/bin', '/bin'])] : makeBin(bin);
+  const readyDir = path.join(root, 'ready');
+  mkdirSync(readyDir, { recursive: true, mode: 0o700 });
+  const readyFile = path.join(readyDir, 'ready-' + ++readyCounter + '.json');
+  const { argv, cwd } = kernelCommand();
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv(),
+    PATH: pathDirs.join(path.delimiter),
+    HOME: home,
+    USERPROFILE: home,
+    PORT: '0',
+    AGENT_OFFICE_WORKSPACE: workspace,
+    AF_STUB_LOG: path.join(root, 'stub-calls.log'),
+    ...(options.uiDist ? { AGENT_OFFICE_UI_DIST: options.uiDist } : {}),
+    ...options.env,
+  };
+  const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile], {
+    cwd: cwd ?? root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let output = '';
+  child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
+  child.stderr!.on('data', b => { output = (output + b).slice(-20000); });
+  const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+  let alive = true;
+  void exited.then(() => { alive = false; });
+
+  const deadline = Date.now() + 60_000;
+  let ready: { type: string; port: number; token: string } | undefined;
+  while (!ready) {
+    if (!alive) throw new Error('kernel exited before it was ready\n' + output);
+    if (Date.now() > deadline) { child.kill('SIGKILL'); throw new Error('kernel not ready within 60 s\n' + output); }
+    if (existsSync(readyFile)) ready = JSON.parse(readFileSync(readyFile, 'utf8'));
+    else await new Promise(r => setTimeout(r, 50));
+  }
+  if (ready.type !== 'kernel-ready' || !Number.isInteger(ready.port) || !/^[A-Za-z0-9_-]{43}$/.test(ready.token)) {
+    throw new Error('ready file does not match the contract: ' + JSON.stringify(ready));
+  }
+  const base = 'http://127.0.0.1:' + ready.port;
+  const sockets = new Set<EventSocket>();
+
+  const stop = async () => {
+    for (const s of sockets) await s.close();
+    if (alive) {
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      const code = await exited;
+      clearTimeout(timer);
+      return code;
+    }
+    return exited;
+  };
+  t.after(() => stop());
+
+  const kernel: Kernel = {
+    root, home, workspace, port: ready.port, token: ready.token, base,
+    output: () => output,
+    stop,
+    async api(key, opts = {}) {
+      const op = operation(key);
+      let url = op.path.replace(/\{(\w+)\}/g, (_, name: string) => {
+        const value = opts.params?.[name];
+        if (value === undefined) throw new Error(key + ': missing path parameter ' + name);
+        return encodeURIComponent(value);
+      });
+      if (opts.query) url += '?' + new URLSearchParams(opts.query).toString();
+      const headers: Record<string, string> = { ...opts.headers };
+      const token = opts.token === undefined ? ready!.token : opts.token;
+      if (token !== null) headers.Authorization = 'Bearer ' + token;
+      let body: BodyInit | undefined = opts.rawBody;
+      if (opts.body !== undefined) {
+        headers['Content-Type'] ??= 'application/json';
+        body = JSON.stringify(opts.body);
+      }
+      const response = await fetch(base + url, { method: op.method, headers, body });
+      const type = response.headers.get('content-type');
+      const parsed = type?.includes('application/json') ? await response.json() : await response.arrayBuffer();
+      if (!opts.unchecked) checkResponse(key, response.status, type, parsed);
+      return { status: response.status, body: parsed, headers: response.headers };
+    },
+    async ws() {
+      const result = await upgrade(ready!.port, { origin: base, protocols: ['agentflagship.v1', 'auth.' + ready!.token] });
+      if (result.status !== 101 || !result.socket) throw new Error('WebSocket upgrade refused: ' + result.status);
+      if (result.protocol !== 'agentflagship.v1') throw new Error('kernel must echo only the public sub-protocol, got ' + result.protocol);
+      const socket = new EventSocket(result.socket);
+      sockets.add(socket);
+      return socket;
+    },
+  };
+  return kernel;
+}
+
+export interface ServerEvent { type: string; [key: string]: any }
+
+/** Collects every server event, validating each against the schema as it arrives. */
+export class EventSocket {
+  readonly events: ServerEvent[] = [];
+  readonly invalid: Error[] = [];
+  private waiters: Array<{ match: (e: ServerEvent) => boolean; resolve: (e: ServerEvent) => void }> = [];
+
+  constructor(private readonly connection: WsConnection) {
+    connection.onText(text => {
+      let event: ServerEvent;
+      try {
+        event = JSON.parse(text);
+        checkServerEvent(event);
+      } catch (error) {
+        this.invalid.push(error as Error);
+        return;
+      }
+      this.events.push(event);
+      this.waiters = this.waiters.filter(w => {
+        if (!w.match(event)) return true;
+        w.resolve(event);
+        return false;
+      });
+    });
+  }
+
+  send(message: Record<string, unknown>): void {
+    checkClientMessage(message);
+    this.connection.sendText(JSON.stringify(message));
+  }
+
+  sendRawText(text: string): void {
+    this.connection.sendText(text);
+  }
+
+  /** Resolves with the first event of this type (already received or still to come) that matches. */
+  waitFor(type: string, match: (e: ServerEvent) => boolean = () => true, timeoutMs = 15_000): Promise<ServerEvent> {
+    const seen = this.events.find(e => e.type === type && match(e));
+    if (seen) return Promise.resolve(seen);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no ${type} event within ${timeoutMs} ms; got ${this.events.map(e => e.type).join(', ')}` +
+        (this.invalid.length ? '\ninvalid: ' + this.invalid.map(e => e.message).join('\n') : ''))), timeoutMs);
+      this.waiters.push({ match: e => e.type === type && match(e), resolve: e => { clearTimeout(timer); resolve(e); } });
+    });
+  }
+
+  clear(): void {
+    this.events.length = 0;
+  }
+
+  close(): Promise<void> {
+    return this.connection.close();
+  }
+}
+
+/** One kernel for a whole test file (or describe block): started in before(), stopped and removed in after(). */
+export function suiteKernel(options: StartOptions = {}): { readonly kernel: Kernel } {
+  const cleanups: Array<() => unknown> = [];
+  const ref = {} as { kernel: Kernel };
+  before(async () => { ref.kernel = await startKernel({ after: fn => cleanups.push(fn) }, options); });
+  after(async () => { for (const fn of cleanups.reverse()) await fn(); });
+  return ref;
+}

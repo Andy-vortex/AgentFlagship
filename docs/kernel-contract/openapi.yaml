@@ -1,0 +1,7069 @@
+# Generated file. Refresh: pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write
+openapi: "3.1.0"
+info:
+  title: "AgentFlagship kernel HTTP interface"
+  version: "1"
+  description: "Generated from packages/kernel/src/server.ts by packages/kernel/test/support/contract/generate.ts. Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
+servers:
+  - url: "http://127.0.0.1:{port}"
+    variables:
+      port:
+        default: "3001"
+security:
+  - sessionToken: []
+paths:
+  "/{uiPath}":
+    get:
+      operationId: "getUiFile"
+      x-hono-path: "*"
+      x-only-when: "AGENT_OFFICE_UI_DIST names a folder with index.html"
+      security: []
+      description: "Static UI. Paths without an extension fall back to index.html. /api and /ws paths are never served here. Every response carries Content-Security-Policy (see process.md)."
+      parameters:
+        - name: "uiPath"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "File bytes"
+          content:
+            "*/*":
+              schema:
+                type: "string"
+                contentEncoding: "binary"
+        "400":
+          description: "Path is not valid percent-encoding (text body)."
+        "403":
+          description: "Path resolves outside the UI folder (text body), or the Host/Origin guard refused it (JSON)."
+        "404":
+          description: "A path with an extension that does not exist."
+  "/api/agents":
+    get:
+      operationId: "getApiAgents"
+      x-hono-path: "/api/agents"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  agents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/AgentInfo"
+                  cliStore:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CliStoreItem"
+                required:
+                  - "agents"
+                  - "cliStore"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/agents/quota/refresh":
+    post:
+      operationId: "postApiAgentsQuotaRefresh"
+      x-hono-path: "/api/agents/quota/refresh"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  agents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/AgentInfo"
+                required:
+                  - "ok"
+                  - "agents"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/agents/scan":
+    post:
+      operationId: "postApiAgentsScan"
+      x-hono-path: "/api/agents/scan"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  agents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/AgentInfo"
+                  cliStore:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CliStoreItem"
+                required:
+                  - "agents"
+                  - "cliStore"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/bootstrap":
+    get:
+      operationId: "getApiBootstrap"
+      x-hono-path: "/api/bootstrap"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "timeline"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/BootstrapPayload"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/cli-store":
+    get:
+      operationId: "getApiCliStore"
+      x-hono-path: "/api/cli-store"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  cliStore:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CliStoreItem"
+                required:
+                  - "cliStore"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/cli-store/{id}/install":
+    post:
+      operationId: "postApiCliStoreIdInstall"
+      x-hono-path: "/api/cli-store/:id/install"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  cliId:
+                    type: "string"
+                required:
+                  - "ok"
+                  - "cliId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/custom-agents":
+    post:
+      operationId: "postApiCustomAgents"
+      x-hono-path: "/api/custom-agents"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/CreateCustomAgentRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  customAgent:
+                    $ref: "#/components/schemas/CustomAgentConfig"
+                  customAgents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CustomAgentConfig"
+                required:
+                  - "customAgent"
+                  - "customAgents"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_CUSTOM_AGENT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "PROVIDER_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/custom-agents/{id}":
+    delete:
+      operationId: "deleteApiCustomAgentsId"
+      x-hono-path: "/api/custom-agents/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  customAgents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CustomAgentConfig"
+                required:
+                  - "ok"
+                  - "customAgents"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "CUSTOM_AGENT_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/deliveries/pending":
+    get:
+      operationId: "getApiDeliveriesPending"
+      x-hono-path: "/api/deliveries/pending"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/DeliveryReceipt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/health":
+    get:
+      operationId: "getApiHealth"
+      x-hono-path: "/api/health"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  timestamp:
+                    type: "number"
+                  protocolVersion:
+                    type: "number"
+                required:
+                  - "ok"
+                  - "timestamp"
+                  - "protocolVersion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-relays":
+    get:
+      operationId: "getApiLocalRelays"
+      x-hono-path: "/api/local-relays"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalRelaySnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-relays/cli-override":
+    put:
+      operationId: "putApiLocalRelaysCliOverride"
+      x-hono-path: "/api/local-relays/cli-override"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SetCliModelOverrideRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  cliModelOverrides:
+                    type: "object"
+                    additionalProperties:
+                      type: "string"
+                  agents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/AgentInfo"
+                  pool:
+                    $ref: "#/components/schemas/RoutingPoolSummary"
+                  snapshot:
+                    $ref: "#/components/schemas/LocalRelaySnapshot"
+                required:
+                  - "cliModelOverrides"
+                  - "agents"
+                  - "pool"
+                  - "snapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_CLI_OVERRIDE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-relays/import":
+    post:
+      operationId: "postApiLocalRelaysImport"
+      x-hono-path: "/api/local-relays/import"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ImportLocalRelayRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  provider:
+                    $ref: "#/components/schemas/ProviderConfig"
+                  providers:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProviderConfig"
+                  routingPolicy:
+                    $ref: "#/components/schemas/ModelRoutingPolicy"
+                  routingPool:
+                    $ref: "#/components/schemas/RoutingPoolSummary"
+                  snapshot:
+                    $ref: "#/components/schemas/LocalRelaySnapshot"
+                required:
+                  - "provider"
+                  - "providers"
+                  - "routingPolicy"
+                  - "routingPool"
+                  - "snapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LOCAL_RELAY_IMPORT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_RELAY_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-relays/scan":
+    post:
+      operationId: "postApiLocalRelaysScan"
+      x-hono-path: "/api/local-relays/scan"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalRelaySnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/logs/recent":
+    get:
+      operationId: "getApiLogsRecent"
+      x-hono-path: "/api/logs/recent"
+      parameters:
+        - name: "lines"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  logFile:
+                    type: "string"
+                  lines:
+                    type: "array"
+                    items:
+                      type: "string"
+                required:
+                  - "logFile"
+                  - "lines"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/memories":
+    get:
+      operationId: "getApiMemories"
+      x-hono-path: "/api/memories"
+      parameters:
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  memories:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProjectMemory"
+                required:
+                  - "memories"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiMemories"
+      x-hono-path: "/api/memories"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UpsertMemoryRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  memory:
+                    $ref: "#/components/schemas/ProjectMemory"
+                  memories:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProjectMemory"
+                required:
+                  - "memory"
+                  - "memories"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MEMORY"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/memories/{id}":
+    patch:
+      operationId: "patchApiMemoriesId"
+      x-hono-path: "/api/memories/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                id:
+                  type: "string"
+                workspacePath:
+                  type: "string"
+                ruleSummary:
+                  type: "string"
+                category:
+                  enum:
+                    - "preference"
+                    - "architecture"
+                    - "pitfall"
+                    - "experience"
+                pinned:
+                  type: "boolean"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  memory:
+                    $ref: "#/components/schemas/ProjectMemory"
+                  memories:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProjectMemory"
+                required:
+                  - "memory"
+                  - "memories"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MEMORY_PATCH"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MEMORY_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiMemoriesId"
+      x-hono-path: "/api/memories/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MEMORY_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/messages/{id}/detail":
+    get:
+      operationId: "getApiMessagesIdDetail"
+      x-hono-path: "/api/messages/:id/detail"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "radius"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  found:
+                    type: "boolean"
+                  sessionTitle:
+                    type: "string"
+                  targetMessageId:
+                    type: "string"
+                  messages:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        messageId:
+                          type: "string"
+                        type:
+                          type: "string"
+                        senderName:
+                          type: "string"
+                        timestamp:
+                          type: "number"
+                        timeText:
+                          type: "string"
+                        content:
+                          type: "string"
+                        isTarget:
+                          type: "boolean"
+                      required:
+                        - "messageId"
+                        - "type"
+                        - "timestamp"
+                        - "timeText"
+                        - "content"
+                        - "isTarget"
+                required:
+                  - "found"
+                  - "messages"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MESSAGE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/office3d/diy-config":
+    get:
+      operationId: "getApiOffice3dDiyConfig"
+      x-hono-path: "/api/office3d/diy-config"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  config:
+                    $ref: "#/components/schemas/Office3DDiyConfig"
+                required:
+                  - "config"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiOffice3dDiyConfig"
+      x-hono-path: "/api/office3d/diy-config"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                lightingMode:
+                  enum:
+                    - "auto"
+                    - "on"
+                    - "off"
+                items:
+                  type: "array"
+                  items:
+                    $ref: "#/components/schemas/Office3DDiyItem"
+                avatarGlbUrl:
+                  type: "string"
+                updatedAt:
+                  type: "number"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  config:
+                    $ref: "#/components/schemas/Office3DDiyConfig"
+                required:
+                  - "config"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_OFFICE3D_DIY_CONFIG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/providers":
+    get:
+      operationId: "getApiProviders"
+      x-hono-path: "/api/providers"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  providers:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProviderConfig"
+                  customAgents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CustomAgentConfig"
+                required:
+                  - "providers"
+                  - "customAgents"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiProviders"
+      x-hono-path: "/api/providers"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                id:
+                  type: "string"
+                name:
+                  type: "string"
+                type:
+                  enum:
+                    - "openai-compatible"
+                    - "anthropic"
+                baseUrl:
+                  type: "string"
+                apiKey:
+                  type: "string"
+                models:
+                  type: "array"
+                  items:
+                    type: "string"
+                selectedModel:
+                  type: "string"
+                isVerified:
+                  type: "boolean"
+              required:
+                - "name"
+                - "type"
+                - "baseUrl"
+                - "apiKey"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  provider:
+                    $ref: "#/components/schemas/ProviderConfig"
+                  providers:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProviderConfig"
+                required:
+                  - "provider"
+                  - "providers"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "API_KEY_REQUIRED"
+                  - "INVALID_PROVIDER"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/providers/{id}":
+    delete:
+      operationId: "deleteApiProvidersId"
+      x-hono-path: "/api/providers/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  providers:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProviderConfig"
+                  customAgents:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/CustomAgentConfig"
+                required:
+                  - "ok"
+                  - "providers"
+                  - "customAgents"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "PROVIDER_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/providers/test":
+    post:
+      operationId: "postApiProvidersTest"
+      x-hono-path: "/api/providers/test"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/TestProviderRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TestProviderResult"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_TEST_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/blueprint":
+    get:
+      operationId: "getApiRepoBlueprint"
+      x-hono-path: "/api/repo/blueprint"
+      parameters:
+        - name: "force"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  workspacePath:
+                    type: "string"
+                  techStack:
+                    type: "array"
+                    items:
+                      type: "string"
+                  packageManager:
+                    type: "string"
+                  scripts:
+                    type: "object"
+                    additionalProperties:
+                      type: "string"
+                  moduleMap:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ProjectBlueprintModuleInfo"
+                  conventions:
+                    type: "array"
+                    items:
+                      type: "string"
+                  blueprintMarkdown:
+                    type: "string"
+                  updatedAt:
+                    type: "number"
+                required:
+                  - "workspacePath"
+                  - "techStack"
+                  - "packageManager"
+                  - "scripts"
+                  - "moduleMap"
+                  - "conventions"
+                  - "blueprintMarkdown"
+                  - "updatedAt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/context-pack":
+    post:
+      operationId: "postApiRepoContextPack"
+      x-hono-path: "/api/repo/context-pack"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                sessionId:
+                  type: "string"
+                threadId:
+                  type: "string"
+                workspacePath:
+                  type: "string"
+                taskTitle:
+                  type: "string"
+                executionSpec:
+                  type: "string"
+                targetFiles:
+                  type: "array"
+                  items:
+                    type: "string"
+                siblingTargetFiles:
+                  type: "array"
+                  items:
+                    type: "string"
+                maxChars:
+                  type: "number"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  record:
+                    $ref: "#/components/schemas/ContextPackRecord"
+                  text:
+                    type: "string"
+                required:
+                  - "record"
+                  - "text"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_TASK_TITLE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/index":
+    post:
+      operationId: "postApiRepoIndex"
+      x-hono-path: "/api/repo/index"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                sessionId:
+                  type: "string"
+                workspacePath:
+                  type: "string"
+                force:
+                  type: "boolean"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  workspacePath:
+                    type: "string"
+                  indexedFiles:
+                    type: "number"
+                  touchedFiles:
+                    type: "number"
+                  skippedFiles:
+                    type: "number"
+                  removedFiles:
+                    type: "number"
+                  totalFiles:
+                    type: "number"
+                  totalSymbols:
+                    type: "number"
+                  totalEdges:
+                    type: "number"
+                  durationMs:
+                    type: "number"
+                  cached:
+                    type: "boolean"
+                  schemaVersion:
+                    type: "number"
+                required:
+                  - "workspacePath"
+                  - "indexedFiles"
+                  - "touchedFiles"
+                  - "skippedFiles"
+                  - "removedFiles"
+                  - "totalFiles"
+                  - "totalSymbols"
+                  - "totalEdges"
+                  - "durationMs"
+                  - "schemaVersion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/map":
+    get:
+      operationId: "getApiRepoMap"
+      x-hono-path: "/api/repo/map"
+      parameters:
+        - name: "focusDir"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "maxChars"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "query"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  workspacePath:
+                    type: "string"
+                  map:
+                    type: "string"
+                  shownFiles:
+                    type: "number"
+                  stats:
+                    type: "object"
+                    properties:
+                      fileCount:
+                        type: "number"
+                      symbolCount:
+                        type: "number"
+                      edgeCount:
+                        type: "number"
+                      lastIndexedAt:
+                        anyOf:
+                          - type: "null"
+                          - type: "number"
+                    required:
+                      - "fileCount"
+                      - "symbolCount"
+                      - "edgeCount"
+                      - "lastIndexedAt"
+                required:
+                  - "workspacePath"
+                  - "map"
+                  - "shownFiles"
+                  - "stats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/references":
+    get:
+      operationId: "getApiRepoReferences"
+      x-hono-path: "/api/repo/references"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "symbol"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  workspacePath:
+                    type: "string"
+                  symbolName:
+                    type: "string"
+                  definitions:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        name:
+                          type: "string"
+                        qualifiedName:
+                          type: "string"
+                        kind:
+                          type: "string"
+                        relPath:
+                          type: "string"
+                        startLine:
+                          type: "number"
+                        endLine:
+                          type: "number"
+                        signature:
+                          type: "string"
+                      required:
+                        - "name"
+                        - "qualifiedName"
+                        - "kind"
+                        - "relPath"
+                        - "startLine"
+                        - "endLine"
+                        - "signature"
+                  importEdges:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        sourceRelPath:
+                          type: "string"
+                        targetSpecifier:
+                          type: "string"
+                        resolvedRelPath:
+                          anyOf:
+                            - type: "null"
+                            - type: "string"
+                        importedNames:
+                          type: "array"
+                          items:
+                            type: "string"
+                      required:
+                        - "sourceRelPath"
+                        - "targetSpecifier"
+                        - "resolvedRelPath"
+                        - "importedNames"
+                  references:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SymbolReferenceItem"
+                required:
+                  - "workspacePath"
+                  - "symbolName"
+                  - "definitions"
+                  - "importEdges"
+                  - "references"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_SYMBOL"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/status":
+    get:
+      operationId: "getApiRepoStatus"
+      x-hono-path: "/api/repo/status"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  schemaVersion:
+                    type: "number"
+                  stats:
+                    $ref: "#/components/schemas/RepoIndexStats"
+                required:
+                  - "schemaVersion"
+                  - "stats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/symbol/body":
+    get:
+      operationId: "getApiRepoSymbolBody"
+      x-hono-path: "/api/repo/symbol/body"
+      parameters:
+        - name: "contextLines"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "endLine"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "file"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "startLine"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "symbol"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  error:
+                    type: "string"
+                  found:
+                    type: "boolean"
+                  workspacePath:
+                    type: "string"
+                  relPath:
+                    type: "string"
+                  symbolName:
+                    type: "string"
+                  startLine:
+                    type: "number"
+                  endLine:
+                    type: "number"
+                  totalLines:
+                    type: "number"
+                  truncated:
+                    type: "boolean"
+                  content:
+                    type: "string"
+                required:
+                  - "found"
+                  - "workspacePath"
+                  - "relPath"
+                  - "startLine"
+                  - "endLine"
+                  - "totalLines"
+                  - "truncated"
+                  - "content"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_FILE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/repo/symbols/search":
+    get:
+      operationId: "getApiRepoSymbolsSearch"
+      x-hono-path: "/api/repo/symbols/search"
+      parameters:
+        - name: "filePrefix"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "kind"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  workspacePath:
+                    type: "string"
+                  total:
+                    type: "number"
+                  symbols:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        name:
+                          type: "string"
+                        qualifiedName:
+                          type: "string"
+                        kind:
+                          type: "string"
+                        relPath:
+                          type: "string"
+                        startLine:
+                          type: "number"
+                        endLine:
+                          type: "number"
+                        exported:
+                          type: "boolean"
+                        signature:
+                          type: "string"
+                        docSummary:
+                          type: "string"
+                      required:
+                        - "name"
+                        - "qualifiedName"
+                        - "kind"
+                        - "relPath"
+                        - "startLine"
+                        - "endLine"
+                        - "exported"
+                        - "signature"
+                        - "docSummary"
+                required:
+                  - "workspacePath"
+                  - "total"
+                  - "symbols"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_QUERY"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_FORBIDDEN"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/routing-policy":
+    get:
+      operationId: "getApiRoutingPolicy"
+      x-hono-path: "/api/routing-policy"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  policy:
+                    $ref: "#/components/schemas/ModelRoutingPolicy"
+                  pool:
+                    $ref: "#/components/schemas/RoutingPoolSummary"
+                required:
+                  - "policy"
+                  - "pool"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiRoutingPolicy"
+      x-hono-path: "/api/routing-policy"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UpdateModelRoutingPolicyRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  policy:
+                    $ref: "#/components/schemas/ModelRoutingPolicy"
+                  pool:
+                    $ref: "#/components/schemas/RoutingPoolSummary"
+                required:
+                  - "policy"
+                  - "pool"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MANUAL_FALLBACK"
+                  - "INVALID_ROUTING_POLICY"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "PROVIDER_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/routing-policy/dispatch-logs":
+    get:
+      operationId: "getApiRoutingPolicyDispatchLogs"
+      x-hono-path: "/api/routing-policy/dispatch-logs"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  logs:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/DispatchTranscriptItem"
+                required:
+                  - "logs"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiRoutingPolicyDispatchLogs"
+      x-hono-path: "/api/routing-policy/dispatch-logs"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  deleted:
+                    type: "number"
+                required:
+                  - "ok"
+                  - "deleted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/routing-policy/simulate":
+    post:
+      operationId: "postApiRoutingPolicySimulate"
+      x-hono-path: "/api/routing-policy/simulate"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SimulateRoutingRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  report:
+                    $ref: "#/components/schemas/RoutingSimulationReport"
+                  policy:
+                    $ref: "#/components/schemas/ModelRoutingPolicy"
+                  pool:
+                    $ref: "#/components/schemas/RoutingPoolSummary"
+                required:
+                  - "report"
+                  - "policy"
+                  - "pool"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions":
+    get:
+      operationId: "getApiSessions"
+      x-hono-path: "/api/sessions"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  sessions:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SessionSummary"
+                required:
+                  - "sessions"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiSessions"
+      x-hono-path: "/api/sessions"
+      parameters:
+        - name: "timeline"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "201":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  session:
+                    $ref: "#/components/schemas/SessionDetail"
+                required:
+                  - "session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}":
+    get:
+      operationId: "getApiSessionsId"
+      x-hono-path: "/api/sessions/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "timeline"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  session:
+                    $ref: "#/components/schemas/SessionDetail"
+                required:
+                  - "session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiSessionsId"
+      x-hono-path: "/api/sessions/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UpdateSessionRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  session:
+                    $ref: "#/components/schemas/SessionSummary"
+                required:
+                  - "session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiSessionsId"
+      x-hono-path: "/api/sessions/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/compact":
+    post:
+      operationId: "postApiSessionsIdCompact"
+      x-hono-path: "/api/sessions/:id/compact"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  compacted:
+                    type: "boolean"
+                  totalRelevant:
+                    type: "number"
+                  summarizedCount:
+                    type: "number"
+                  keepRecent:
+                    type: "number"
+                  summaryLength:
+                    type: "number"
+                  rollingSummary:
+                    type: "string"
+                required:
+                  - "compacted"
+                  - "totalRelevant"
+                  - "summarizedCount"
+                  - "keepRecent"
+                  - "summaryLength"
+                  - "rollingSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/context-packs":
+    get:
+      operationId: "getApiSessionsIdContextPacks"
+      x-hono-path: "/api/sessions/:id/context-packs"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  total:
+                    type: "number"
+                  packs:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ContextPackRecord"
+                required:
+                  - "total"
+                  - "packs"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/deliveries/{runId}/check":
+    post:
+      operationId: "postApiSessionsIdDeliveriesRunIdCheck"
+      x-hono-path: "/api/sessions/:id/deliveries/:runId/check"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              additionalProperties: false
+              required:
+                - "revision"
+                - "candidate"
+              properties:
+                revision:
+                  type: "number"
+                candidate:
+                  type: "string"
+        x-source: "packages/kernel/src/supervisor/orchestrator.ts (checkDelivery)"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    type: "boolean"
+                  duplicate:
+                    type: "boolean"
+                required:
+                  - "ok"
+                  - "duplicate"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "DELIVERY_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/draft":
+    get:
+      operationId: "getApiSessionsIdDraft"
+      x-hono-path: "/api/sessions/:id/draft"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ComposerDraft"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiSessionsIdDraft"
+      x-hono-path: "/api/sessions/:id/draft"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              additionalProperties: false
+              required:
+                - "revision"
+                - "text"
+                - "attachmentIds"
+              properties:
+                revision:
+                  type: "integer"
+                  minimum: 0
+                text:
+                  type: "string"
+                  maxLength: 250000
+                attachmentIds:
+                  type: "array"
+                  maxItems: 100
+                  items:
+                    type: "string"
+                    minLength: 1
+        x-source: "packages/kernel/src/db/workbench.ts (draft)"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  revision:
+                    type: "number"
+                required:
+                  - "revision"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/enabled-skills":
+    get:
+      operationId: "getApiSessionsIdEnabledSkills"
+      x-hono-path: "/api/sessions/:id/enabled-skills"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  skills:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        content:
+                          type: "string"
+                        id:
+                          type: "string"
+                        filename:
+                          type: "string"
+                        name:
+                          type: "string"
+                        description:
+                          type: "string"
+                        triggers:
+                          type: "array"
+                          items:
+                            type: "string"
+                        enabled:
+                          type: "boolean"
+                        isPrerequisite:
+                          type: "boolean"
+                        prerequisiteScope:
+                          enum:
+                            - "worker"
+                            - "both"
+                            - "supervisor"
+                        source:
+                          enum:
+                            - "global"
+                            - "workspace"
+                        updatedAt:
+                          type: "number"
+                      required:
+                        - "content"
+                        - "id"
+                        - "filename"
+                        - "name"
+                        - "description"
+                        - "triggers"
+                        - "enabled"
+                        - "updatedAt"
+                required:
+                  - "skills"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/history/search":
+    get:
+      operationId: "getApiSessionsIdHistorySearch"
+      x-hono-path: "/api/sessions/:id/history/search"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "crossSession"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "dateHint"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  total:
+                    type: "number"
+                  results:
+                    type: "array"
+                    items:
+                      type: "object"
+                      properties:
+                        messageId:
+                          type: "string"
+                        sessionId:
+                          type: "string"
+                        sessionTitle:
+                          type: "string"
+                        type:
+                          type: "string"
+                        senderName:
+                          type: "string"
+                        timestamp:
+                          type: "number"
+                        timeText:
+                          type: "string"
+                        excerpt:
+                          type: "string"
+                        fullLength:
+                          type: "number"
+                      required:
+                        - "messageId"
+                        - "sessionId"
+                        - "type"
+                        - "timestamp"
+                        - "timeText"
+                        - "excerpt"
+                        - "fullLength"
+                required:
+                  - "total"
+                  - "results"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/messages":
+    post:
+      operationId: "postApiSessionsIdMessages"
+      x-hono-path: "/api/sessions/:id/messages"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+      responses:
+        "201":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  message:
+                    $ref: "#/components/schemas/ChatMessage"
+                required:
+                  - "message"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MESSAGE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/original-instruction":
+    get:
+      operationId: "getApiSessionsIdOriginalInstruction"
+      x-hono-path: "/api/sessions/:id/original-instruction"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  text:
+                    anyOf:
+                      - type: "null"
+                      - type: "string"
+                required:
+                  - "text"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/{planId}/dispatch-preview":
+    get:
+      operationId: "getApiSessionsIdPlanPlanIdDispatchPreview"
+      x-hono-path: "/api/sessions/:id/plan/:planId/dispatch-preview"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/DispatchPreview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/{planId}/teams":
+    get:
+      operationId: "getApiSessionsIdPlanPlanIdTeams"
+      x-hono-path: "/api/sessions/:id/plan/:planId/teams"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TeamCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiSessionsIdPlanPlanIdTeams"
+      x-hono-path: "/api/sessions/:id/plan/:planId/teams"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/TeamTemplate"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TeamPreview"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/approve":
+    post:
+      operationId: "postApiSessionsIdPlanApprove"
+      x-hono-path: "/api/sessions/:id/plan/approve"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PlanApproveRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_PLAN_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/cancel":
+    post:
+      operationId: "postApiSessionsIdPlanCancel"
+      x-hono-path: "/api/sessions/:id/plan/cancel"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PlanCancelRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_CANCEL_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/revise":
+    post:
+      operationId: "postApiSessionsIdPlanRevise"
+      x-hono-path: "/api/sessions/:id/plan/revise"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PlanReviseRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_REVISE_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plugins":
+    get:
+      operationId: "getApiSessionsIdPlugins"
+      x-hono-path: "/api/sessions/:id/plugins"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PluginCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiSessionsIdPlugins"
+      x-hono-path: "/api/sessions/:id/plugins"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              additionalProperties: false
+              required:
+                - "id"
+                - "enabled"
+                - "revision"
+              properties:
+                id:
+                  type: "string"
+                  minLength: 1
+                  maxLength: 256
+                enabled:
+                  type: "boolean"
+                revision:
+                  type: "string"
+                  minLength: 64
+                  maxLength: 64
+                confirmed:
+                  type: "boolean"
+        x-source: "packages/kernel/src/mcp/plugin-registry.ts (change)"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PluginCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/project-insights":
+    get:
+      operationId: "getApiSessionsIdProjectInsights"
+      x-hono-path: "/api/sessions/:id/project-insights"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ProjectInsights"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/recoveries":
+    get:
+      operationId: "getApiSessionsIdRecoveries"
+      x-hono-path: "/api/sessions/:id/recoveries"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "X-Delivery-View"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                anyOf:
+                  - type: "array"
+                    items:
+                      $ref: "#/components/schemas/RecoveryPreview"
+                  - type: "object"
+                    properties:
+                      recoveries:
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/RecoveryPreview"
+                      deliveries:
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/DeliveryReceipt"
+                    required:
+                      - "recoveries"
+                      - "deliveries"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/recoveries/{runId}":
+    post:
+      operationId: "postApiSessionsIdRecoveriesRunId"
+      x-hono-path: "/api/sessions/:id/recoveries/:runId"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RecoveryRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  duplicate:
+                    type: "boolean"
+                required:
+                  - "ok"
+                  - "duplicate"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "RECOVERY_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/stop-all":
+    post:
+      operationId: "postApiSessionsIdStopAll"
+      x-hono-path: "/api/sessions/:id/stop-all"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/timeline":
+    get:
+      operationId: "getApiSessionsIdTimeline"
+      x-hono-path: "/api/sessions/:id/timeline"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "after"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "before"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TimelineSnapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/uploads":
+    post:
+      operationId: "postApiSessionsIdUploads"
+      x-hono-path: "/api/sessions/:id/uploads"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "multipart/form-data":
+            schema:
+              type: "object"
+              description: "One or more file parts; limits in packages/kernel/src/uploads/multipart-stream.ts."
+      responses:
+        "201":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  attachment:
+                    $ref: "#/components/schemas/Attachment"
+                  attachments:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/Attachment"
+                required:
+                  - "attachment"
+                  - "attachments"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_FORM_DATA"
+                  - "NO_FILE_UPLOADED"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "413":
+          description: "413 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "UPLOAD_FILE_TOO_LARGE"
+                  - "UPLOAD_TOO_LARGE"
+                  - "UPLOAD_TOO_MANY_FILES"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/skills":
+    get:
+      operationId: "getApiSkills"
+      x-hono-path: "/api/skills"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  skills:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SkillItem"
+                required:
+                  - "skills"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiSkills"
+      x-hono-path: "/api/skills"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UpsertSkillRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  skill:
+                    $ref: "#/components/schemas/SkillItem"
+                  skills:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SkillItem"
+                required:
+                  - "skill"
+                  - "skills"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_SKILL"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/skills/{id}":
+    delete:
+      operationId: "deleteApiSkillsId"
+      x-hono-path: "/api/skills/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  skills:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SkillItem"
+                required:
+                  - "ok"
+                  - "skills"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SKILL_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/skills/import":
+    post:
+      operationId: "postApiSkillsImport"
+      x-hono-path: "/api/skills/import"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ImportSkillRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  skill:
+                    $ref: "#/components/schemas/SkillItem"
+                  skills:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/SkillItem"
+                required:
+                  - "skill"
+                  - "skills"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_IMPORT_SKILL"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/telemetry/token-efficiency":
+    get:
+      operationId: "getApiTelemetryTokenEfficiency"
+      x-hono-path: "/api/telemetry/token-efficiency"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TokenEfficiencySummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/threads/{id}/intervene":
+    post:
+      operationId: "postApiThreadsIdIntervene"
+      x-hono-path: "/api/threads/:id/intervene"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/InterveneThreadRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  thread:
+                    $ref: "#/components/schemas/ThreadNode"
+                required:
+                  - "ok"
+                  - "thread"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_INTERVENE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/uploads/{sessionId}/{filename}":
+    get:
+      operationId: "getApiUploadsSessionIdFilename"
+      x-hono-path: "/api/uploads/:sessionId/:filename"
+      parameters:
+        - name: "sessionId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "filename"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "The stored attachment; Content-Type is the type recorded at upload."
+          content:
+            "*/*":
+              schema:
+                type: "string"
+                contentEncoding: "binary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "FILE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workbench":
+    get:
+      operationId: "getApiWorkbench"
+      x-hono-path: "/api/workbench"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Workbench"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiWorkbench"
+      x-hono-path: "/api/workbench"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              anyOf:
+                - type: "object"
+                  properties:
+                    type:
+                      const: "focus"
+                    sessionId:
+                      type: "string"
+                  required:
+                    - "type"
+                    - "sessionId"
+                - type: "object"
+                  properties:
+                    type:
+                      const: "close"
+                    path:
+                      type: "string"
+                  required:
+                    - "type"
+                    - "path"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Workbench"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workspace/asset":
+    get:
+      operationId: "getApiWorkspaceAsset"
+      x-hono-path: "/api/workspace/asset"
+      parameters:
+        - name: "path"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "threadId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "The file; Content-Type from its extension (images, SVG, HTML, PDF), X-Content-Type-Options: nosniff."
+          content:
+            "*/*":
+              schema:
+                type: "string"
+                contentEncoding: "binary"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_PATH"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "FILE_TOO_LARGE"
+                  - "PATH_FORBIDDEN"
+                  - "SENSITIVE_FILE_BLOCKED"
+                  - "UNSUPPORTED_ASSET_TYPE"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "FILE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workspace/file":
+    get:
+      operationId: "getApiWorkspaceFile"
+      x-hono-path: "/api/workspace/file"
+      parameters:
+        - name: "path"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "threadId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  path:
+                    type: "string"
+                  content:
+                    type: "string"
+                  truncated:
+                    type: "boolean"
+                required:
+                  - "path"
+                  - "content"
+                  - "truncated"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "MISSING_PATH"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "403 Error Also returned by the Host/Origin guard, without code."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "PATH_FORBIDDEN"
+                  - "SENSITIVE_FILE_BLOCKED"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "FILE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workspace/tree":
+    get:
+      operationId: "getApiWorkspaceTree"
+      x-hono-path: "/api/workspace/tree"
+      parameters:
+        - name: "sessionId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "threadId"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  rootPath:
+                    type: "string"
+                  nodes:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/WorkspaceTreeNodeDto"
+                  changedFiles:
+                    type: "array"
+                    items: {}
+                required:
+                  - "rootPath"
+                  - "nodes"
+                  - "changedFiles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+components:
+  securitySchemes:
+    sessionToken:
+      type: "http"
+      scheme: "bearer"
+      description: "The token from the ready signal (IPC message or --ready-file). Required on every /api/* route."
+  responses:
+    Unauthorized:
+      description: "401 Missing or wrong session token. Sets WWW-Authenticate: Bearer. Body has no code."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    Forbidden:
+      description: "403 Host is not 127.0.0.1:<port> or localhost:<port>, or Origin is present and not the same origin. Body has no code."
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    InternalError:
+      description: "500 Unhandled error in a handler."
+      content:
+        "application/json":
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ApiErrorResponse"
+            x-codes:
+              - "INTERNAL_ERROR"
+  schemas:
+    ApiErrorResponse:
+      type: "object"
+      required:
+        - "error"
+      properties:
+        error:
+          type: "string"
+        code:
+          type: "string"
+    AgentInfo:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        displayName:
+          type: "string"
+        kind:
+          enum:
+            - "api"
+            - "cli"
+        installed:
+          type: "boolean"
+        executablePath:
+          type: "string"
+        version:
+          type: "string"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+        quota:
+          $ref: "#/components/schemas/AgentModelQuota"
+        status:
+          enum:
+            - "IDLE"
+            - "PLANNING"
+            - "AWAITING_PLAN_APPROVAL"
+            - "RUNNING"
+            - "REWORKING"
+            - "OFFLINE"
+        isSupervisor:
+          type: "boolean"
+        progress:
+          type: "number"
+        currentTaskTitle:
+          type: "string"
+        roleTag:
+          type: "string"
+        cliPackage:
+          type: "string"
+      required:
+        - "id"
+        - "name"
+        - "displayName"
+        - "kind"
+        - "installed"
+        - "status"
+        - "isSupervisor"
+        - "progress"
+    AgentModelQuota:
+      type: "object"
+      properties:
+        modelId:
+          type: "string"
+        unlimited:
+          type: "boolean"
+        remainingPercent:
+          type: "number"
+        remainingTokens:
+          type: "number"
+        limitTokens:
+          type: "number"
+        usedTokens:
+          type: "number"
+        promptTokens:
+          type: "number"
+        completionTokens:
+          type: "number"
+        remainingLabel:
+          type: "string"
+        resetAt:
+          type: "number"
+        thinkingLevel:
+          enum:
+            - "low"
+            - "medium"
+            - "high"
+        source:
+          enum:
+            - "live-api"
+            - "rate-limit-header"
+            - "cli-config"
+            - "pty-parsed"
+            - "session-budget"
+        updatedAt:
+          type: "number"
+      required:
+        - "modelId"
+        - "source"
+        - "updatedAt"
+    Attachment:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        filename:
+          type: "string"
+        originalName:
+          type: "string"
+        mimeType:
+          type: "string"
+        size:
+          type: "number"
+        kind:
+          enum:
+            - "document"
+            - "image"
+            - "code"
+        localPath:
+          type: "string"
+        url:
+          type: "string"
+        previewText:
+          type: "string"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "filename"
+        - "originalName"
+        - "mimeType"
+        - "size"
+        - "kind"
+        - "localPath"
+        - "url"
+        - "createdAt"
+    BootstrapPayload:
+      type: "object"
+      properties:
+        activeSession:
+          $ref: "#/components/schemas/SessionDetail"
+        sessions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SessionSummary"
+        agents:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/AgentInfo"
+        cliStore:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CliStoreItem"
+        skills:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SkillItem"
+        providers:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProviderConfig"
+        customAgents:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CustomAgentConfig"
+        memories:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProjectMemory"
+        workspacePath:
+          type: "string"
+        routingPolicy:
+          $ref: "#/components/schemas/ModelRoutingPolicy"
+        routingPool:
+          $ref: "#/components/schemas/RoutingPoolSummary"
+      required:
+        - "activeSession"
+        - "sessions"
+        - "agents"
+        - "cliStore"
+        - "skills"
+        - "providers"
+        - "customAgents"
+        - "memories"
+        - "workspacePath"
+    CallEntry:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        role:
+          enum:
+            - "planning"
+            - "worker"
+            - "review"
+        attempt:
+          type: "number"
+        task:
+          type: "string"
+        model:
+          type: "string"
+        channel:
+          enum:
+            - "api"
+            - "cli"
+        source:
+          enum:
+            - "api"
+            - "cli"
+            - "mixed"
+            - "estimated"
+            - "unknown"
+        status:
+          enum:
+            - "pending"
+            - "completed"
+            - "failed"
+            - "interrupted"
+        input:
+          type: "number"
+        output:
+          type: "number"
+        rate:
+          $ref: "#/components/schemas/UnitRate"
+        elapsedMs:
+          type: "number"
+      required:
+        - "id"
+        - "role"
+        - "attempt"
+        - "model"
+        - "channel"
+        - "source"
+        - "status"
+    ChatMessage:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        senderId:
+          type: "string"
+        senderName:
+          type: "string"
+        type:
+          enum:
+            - "USER_TEXT"
+            - "SUPERVISOR_PLAN"
+            - "PLAN_APPROVAL_CARD"
+            - "THREAD_CARD"
+            - "EXECUTION_FEEDBACK"
+            - "SYSTEM_EVENT"
+        content:
+          type: "string"
+        attachments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Attachment"
+        skillUsed:
+          type: "string"
+        planPayload:
+          $ref: "#/components/schemas/PlanPayload"
+        linkedThreadId:
+          type: "string"
+        streaming:
+          type: "boolean"
+        timestamp:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "senderId"
+        - "type"
+        - "content"
+        - "attachments"
+        - "timestamp"
+    CliStoreItem:
+      type: "object"
+      properties:
+        scannedAt:
+          type: "number"
+        id:
+          type: "string"
+        name:
+          type: "string"
+        displayName:
+          type: "string"
+        packageName:
+          type: "string"
+        installCommand:
+          type: "string"
+        installMode:
+          enum:
+            - "in-app"
+            - "manual"
+        installNote:
+          type: "string"
+        binaryName:
+          type: "string"
+        description:
+          type: "string"
+        installed:
+          type: "boolean"
+        executablePath:
+          type: "string"
+        version:
+          type: "string"
+        installing:
+          type: "boolean"
+        installProgress:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "displayName"
+        - "packageName"
+        - "installCommand"
+        - "binaryName"
+        - "description"
+        - "installed"
+    Cohort:
+      type: "object"
+      properties:
+        runs:
+          type: "number"
+        passed:
+          type: "number"
+        merged:
+          type: "number"
+        retried:
+          type: "number"
+        medianMs:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        timed:
+          type: "number"
+      required:
+        - "runs"
+        - "passed"
+        - "merged"
+        - "retried"
+        - "medianMs"
+        - "timed"
+    ComposerDraft:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        text:
+          type: "string"
+        attachments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Attachment"
+      required:
+        - "revision"
+        - "text"
+        - "attachments"
+    ContextPackRecord:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        threadId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        workspacePath:
+          type: "string"
+        taskTitle:
+          type: "string"
+        targetFiles:
+          type: "array"
+          items:
+            type: "string"
+        forbiddenFiles:
+          type: "array"
+          items:
+            type: "string"
+        dependencyFiles:
+          type: "array"
+          items:
+            type: "string"
+        packText:
+          type: "string"
+        estimatedTokens:
+          type: "number"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "threadId"
+        - "workspacePath"
+        - "taskTitle"
+        - "targetFiles"
+        - "forbiddenFiles"
+        - "dependencyFiles"
+        - "packText"
+        - "estimatedTokens"
+        - "createdAt"
+    CreateCustomAgentRequest:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        displayName:
+          type: "string"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+        systemPrompt:
+          type: "string"
+        roleTag:
+          type: "string"
+      required:
+        - "name"
+        - "displayName"
+        - "providerId"
+        - "modelId"
+    CreateSessionRequest:
+      type: "object"
+      properties:
+        title:
+          type: "string"
+        workspacePath:
+          type: "string"
+        supervisorAgentId:
+          type: "string"
+        requirePlanApproval:
+          type: "boolean"
+    CustomAgentConfig:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        displayName:
+          type: "string"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+        systemPrompt:
+          type: "string"
+        roleTag:
+          type: "string"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "displayName"
+        - "providerId"
+        - "modelId"
+        - "createdAt"
+    DeliveryCheckItem:
+      type: "object"
+      properties:
+        kind:
+          enum:
+            - "text"
+            - "image"
+            - "link"
+            - "html_svg"
+            - "file"
+        label:
+          type: "string"
+        required:
+          type: "boolean"
+        ok:
+          type: "boolean"
+        count:
+          type: "number"
+        detail:
+          type: "string"
+      required:
+        - "kind"
+        - "label"
+        - "required"
+        - "ok"
+        - "detail"
+    DeliveryReceipt:
+      type: "object"
+      properties:
+        usage:
+          type: "object"
+          properties:
+            rows:
+              type: "array"
+              items:
+                type: "object"
+                properties:
+                  amount:
+                    anyOf:
+                      - type: "null"
+                      - type: "number"
+                  id:
+                    type: "string"
+                  role:
+                    enum:
+                      - "planning"
+                      - "worker"
+                      - "review"
+                  attempt:
+                    type: "number"
+                  task:
+                    type: "string"
+                  model:
+                    type: "string"
+                  channel:
+                    enum:
+                      - "api"
+                      - "cli"
+                  source:
+                    enum:
+                      - "api"
+                      - "cli"
+                      - "mixed"
+                      - "estimated"
+                      - "unknown"
+                  status:
+                    enum:
+                      - "pending"
+                      - "completed"
+                      - "failed"
+                      - "interrupted"
+                  input:
+                    type: "number"
+                  output:
+                    type: "number"
+                  rate:
+                    $ref: "#/components/schemas/UnitRate"
+                  elapsedMs:
+                    type: "number"
+                required:
+                  - "amount"
+                  - "id"
+                  - "role"
+                  - "attempt"
+                  - "model"
+                  - "channel"
+                  - "source"
+                  - "status"
+            input:
+              type: "number"
+            output:
+              type: "number"
+            amounts:
+              type: "object"
+              properties:
+                USD:
+                  type: "number"
+                CNY:
+                  type: "number"
+            unpriced:
+              type: "number"
+            missing:
+              type: "number"
+            estimated:
+              type: "number"
+          required:
+            - "rows"
+            - "input"
+            - "output"
+            - "amounts"
+            - "unpriced"
+            - "missing"
+            - "estimated"
+        preflight:
+          $ref: "#/components/schemas/VerificationPlan"
+        coverage:
+          $ref: "#/components/schemas/DiffCoverage"
+        impact:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ReviewImpact"
+        quality:
+          $ref: "#/components/schemas/QualityReport"
+        sessionId:
+          type: "string"
+        runId:
+          type: "string"
+        revision:
+          type: "number"
+        reason:
+          enum:
+            - "CANCELLED"
+            - "ACTIVE"
+            - "RETURNED"
+            - "WORK_INCOMPLETE"
+            - "CHECK_PERMISSION"
+            - "REVIEW_UNAVAILABLE"
+            - "MISSING_DEPENDENCY"
+            - "INCOMPLETE_DIFF"
+            - "INSUFFICIENT_EVIDENCE"
+            - "REWORK"
+            - "TARGET_CHANGED"
+            - "AWAITING_MERGE"
+            - "MERGED"
+            - "NO_CODE"
+            - "INTERRUPTED"
+        execution:
+          enum:
+            - "unknown"
+            - "incomplete"
+            - "working"
+            - "returned"
+        review:
+          enum:
+            - "blocked"
+            - "waiting"
+            - "passed"
+            - "rework"
+            - "none"
+        integration:
+          enum:
+            - "pending"
+            - "none"
+            - "merged"
+        completed:
+          type: "number"
+        total:
+          type: "number"
+        baseline:
+          type: "string"
+        candidate:
+          type: "string"
+        branch:
+          type: "string"
+        target:
+          type: "string"
+        authorized:
+          type: "array"
+          items:
+            type: "string"
+        verified:
+          type: "array"
+          items:
+            type: "string"
+        canCheck:
+          type: "boolean"
+        attention:
+          type: "boolean"
+      required:
+        - "sessionId"
+        - "runId"
+        - "revision"
+        - "reason"
+        - "execution"
+        - "review"
+        - "integration"
+        - "completed"
+        - "total"
+        - "authorized"
+        - "verified"
+        - "canCheck"
+        - "attention"
+    DeliveryVerificationResult:
+      type: "object"
+      properties:
+        passed:
+          type: "boolean"
+        expectedKinds:
+          type: "array"
+          items:
+            enum:
+              - "text"
+              - "image"
+              - "link"
+              - "html_svg"
+              - "file"
+        checks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DeliveryCheckItem"
+        missingLabels:
+          type: "array"
+          items:
+            type: "string"
+        links:
+          type: "array"
+          items:
+            type: "string"
+        landedAssets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LandedAssetRef"
+        summary:
+          type: "string"
+        reworkReason:
+          type: "string"
+      required:
+        - "passed"
+        - "expectedKinds"
+        - "checks"
+        - "missingLabels"
+        - "links"
+        - "landedAssets"
+        - "summary"
+    DiffBlock:
+      type: "object"
+      properties:
+        sha:
+          type: "string"
+        index:
+          type: "number"
+        bytes:
+          type: "number"
+        digest:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            type: "number"
+      required:
+        - "sha"
+        - "index"
+        - "bytes"
+        - "digest"
+    DiffCoverage:
+      type: "object"
+      properties:
+        sha:
+          type: "string"
+        bytes:
+          type: "number"
+        files:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              name:
+                type: "string"
+              from:
+                type: "string"
+              bytes:
+                type: "number"
+              binary:
+                type: "boolean"
+              removed:
+                type: "boolean"
+            required:
+              - "name"
+              - "binary"
+              - "removed"
+        inventoryComplete:
+          type: "boolean"
+        readable:
+          type: "boolean"
+        blocks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DiffBlock"
+        expected:
+          type: "number"
+        constraints:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "sha"
+        - "files"
+        - "inventoryComplete"
+        - "readable"
+        - "blocks"
+        - "expected"
+        - "constraints"
+    DispatchChoice:
+      type: "object"
+      properties:
+        taskId:
+          type: "string"
+        action:
+          enum:
+            - "accept"
+            - "decline"
+            - "change"
+        member:
+          type: "string"
+      required:
+        - "taskId"
+        - "action"
+    DispatchDecision:
+      type: "object"
+      properties:
+        suggested:
+          type: "string"
+        first:
+          type: "number"
+        tasks:
+          type: "number"
+        taskId:
+          type: "string"
+        action:
+          enum:
+            - "accept"
+            - "decline"
+            - "change"
+        member:
+          type: "string"
+      required:
+        - "suggested"
+        - "first"
+        - "tasks"
+        - "taskId"
+        - "action"
+    DispatchHint:
+      type: "object"
+      properties:
+        taskId:
+          type: "string"
+        candidates:
+          type: "array"
+          items:
+            type: "string"
+        samples:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemberProfile"
+        suggested:
+          type: "string"
+        reason:
+          type: "string"
+      required:
+        - "taskId"
+        - "candidates"
+        - "samples"
+        - "reason"
+    DispatchPreview:
+      type: "object"
+      properties:
+        stamp:
+          type: "string"
+        hints:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DispatchHint"
+      required:
+        - "stamp"
+        - "hints"
+    DispatchSelection:
+      type: "object"
+      properties:
+        stamp:
+          type: "string"
+        choices:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DispatchChoice"
+      required:
+        - "stamp"
+        - "choices"
+    DispatchTranscriptItem:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        threadId:
+          type: "string"
+        timestamp:
+          type: "number"
+        supervisorId:
+          type: "string"
+        supervisorName:
+          type: "string"
+        workerAgentId:
+          type: "string"
+        workerAgentName:
+          type: "string"
+        modelId:
+          type: "string"
+        routeStage:
+          enum:
+            - "supervisor-flagship"
+            - "worker-free"
+            - "worker-cheap"
+            - "worker-fallback"
+            - "worker-default"
+        taskTitle:
+          type: "string"
+        dispatchedPrompt:
+          type: "string"
+        systemPrompt:
+          type: "string"
+        prerequisiteSkills:
+          type: "array"
+          items:
+            type: "string"
+        isDirectMention:
+          type: "boolean"
+      required:
+        - "id"
+        - "sessionId"
+        - "threadId"
+        - "timestamp"
+        - "supervisorId"
+        - "supervisorName"
+        - "workerAgentId"
+        - "workerAgentName"
+        - "modelId"
+        - "taskTitle"
+        - "dispatchedPrompt"
+        - "prerequisiteSkills"
+    ExecutionReceipt:
+      type: "object"
+      properties:
+        status:
+          enum:
+            - "FAILED"
+            - "PASSED"
+            - "NEEDS_REWORK"
+        durationMs:
+          type: "number"
+        filesChanged:
+          type: "number"
+        additions:
+          type: "number"
+        deletions:
+          type: "number"
+        summary:
+          type: "string"
+        outputExcerpt:
+          type: "string"
+        testOutput:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/FileDiffEntry"
+        deliveryCheck:
+          $ref: "#/components/schemas/DeliveryVerificationResult"
+        verifiedAt:
+          type: "number"
+      required:
+        - "status"
+        - "durationMs"
+        - "filesChanged"
+        - "additions"
+        - "deletions"
+        - "summary"
+        - "files"
+        - "verifiedAt"
+    FileDiffEntry:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        additions:
+          type: "number"
+        deletions:
+          type: "number"
+        status:
+          enum:
+            - "added"
+            - "modified"
+            - "deleted"
+        diff:
+          type: "string"
+      required:
+        - "path"
+        - "additions"
+        - "deletions"
+        - "status"
+        - "diff"
+    ImportLocalRelayRequest:
+      type: "object"
+      properties:
+        relayId:
+          type: "string"
+        channelId:
+          type: "string"
+        providerName:
+          type: "string"
+        selectedModel:
+          type: "string"
+        setAsManualFallback:
+          type: "boolean"
+      required:
+        - "relayId"
+    ImportSkillRequest:
+      type: "object"
+      properties:
+        filename:
+          type: "string"
+        content:
+          type: "string"
+        enabled:
+          type: "boolean"
+        isPrerequisite:
+          type: "boolean"
+        prerequisiteScope:
+          enum:
+            - "worker"
+            - "both"
+            - "supervisor"
+      required:
+        - "filename"
+        - "content"
+    InterveneThreadRequest:
+      type: "object"
+      properties:
+        action:
+          enum:
+            - "input"
+            - "retry"
+            - "resume"
+            - "pause"
+            - "abort"
+        input:
+          type: "string"
+      required:
+        - "action"
+    LandedAssetRef:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        kind:
+          enum:
+            - "image"
+            - "html_svg"
+            - "file"
+        sizeBytes:
+          type: "number"
+      required:
+        - "path"
+        - "kind"
+    LocalRelayChannelInfo:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        appType:
+          type: "string"
+        name:
+          type: "string"
+        baseUrl:
+          type: "string"
+        modelId:
+          type: "string"
+        isCurrent:
+          type: "boolean"
+        hasCredential:
+          type: "boolean"
+        protocol:
+          enum:
+            - "openai-compatible"
+            - "anthropic"
+      required:
+        - "id"
+        - "appType"
+        - "name"
+        - "isCurrent"
+        - "hasCredential"
+        - "protocol"
+    LocalRelayCliBinding:
+      type: "object"
+      properties:
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        baseUrl:
+          type: "string"
+        currentModel:
+          type: "string"
+        viaRelayId:
+          type: "string"
+        overrideModel:
+          type: "string"
+      required:
+        - "agentId"
+        - "agentName"
+    LocalRelayInfo:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        kind:
+          enum:
+            - "magpie"
+            - "cc-switch"
+            - "generic-local"
+        name:
+          type: "string"
+        installed:
+          type: "boolean"
+        online:
+          type: "boolean"
+        baseUrl:
+          type: "string"
+        configPath:
+          type: "string"
+        models:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalRelayModelInfo"
+        channels:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalRelayChannelInfo"
+        boundClis:
+          type: "array"
+          items:
+            type: "string"
+        importedProviderId:
+          type: "string"
+        summary:
+          type: "string"
+        scannedAt:
+          type: "number"
+      required:
+        - "id"
+        - "kind"
+        - "name"
+        - "installed"
+        - "online"
+        - "models"
+        - "channels"
+        - "boundClis"
+        - "summary"
+        - "scannedAt"
+    LocalRelayModelInfo:
+      type: "object"
+      properties:
+        modelId:
+          type: "string"
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        label:
+          type: "string"
+        sourceGroup:
+          type: "string"
+      required:
+        - "modelId"
+        - "tier"
+        - "label"
+    LocalRelaySnapshot:
+      type: "object"
+      properties:
+        relays:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalRelayInfo"
+        cliBindings:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalRelayCliBinding"
+        cliModelOverrides:
+          type: "object"
+          additionalProperties:
+            type: "string"
+        scannedAt:
+          type: "number"
+      required:
+        - "relays"
+        - "cliBindings"
+        - "cliModelOverrides"
+        - "scannedAt"
+    ManualFallbackModel:
+      type: "object"
+      properties:
+        targetKind:
+          enum:
+            - "api"
+            - "cli"
+        providerId:
+          type: "string"
+        agentId:
+          type: "string"
+        modelId:
+          type: "string"
+        label:
+          type: "string"
+      required:
+        - "targetKind"
+        - "modelId"
+    MemberProfile:
+      type: "object"
+      properties:
+        member:
+          type: "string"
+        quality:
+          type: "object"
+          properties:
+            accepted:
+              type: "number"
+            reworked:
+              type: "number"
+            downstream:
+              type: "number"
+            priced:
+              type: "number"
+            amounts:
+              type: "object"
+              properties:
+                USD:
+                  type: "number"
+                CNY:
+                  type: "number"
+          required:
+            - "accepted"
+            - "reworked"
+            - "downstream"
+            - "priced"
+            - "amounts"
+        role:
+          enum:
+            - "design"
+            - "implement"
+            - "verify"
+            - "docs"
+            - "other"
+        tasks:
+          type: "number"
+        first:
+          type: "number"
+        returned:
+          type: "number"
+        retried:
+          type: "number"
+        medianMs:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        timed:
+          type: "number"
+      required:
+        - "member"
+        - "role"
+        - "tasks"
+        - "first"
+        - "returned"
+        - "retried"
+        - "medianMs"
+        - "timed"
+    ModelRouteDecision:
+      type: "object"
+      properties:
+        stage:
+          enum:
+            - "supervisor-flagship"
+            - "worker-free"
+            - "worker-cheap"
+            - "worker-fallback"
+            - "worker-default"
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        targetKind:
+          enum:
+            - "api"
+            - "cli"
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+        fallbackTrail:
+          type: "array"
+          items:
+            type: "string"
+        reason:
+          type: "string"
+      required:
+        - "stage"
+        - "tier"
+        - "targetKind"
+        - "agentId"
+        - "agentName"
+        - "modelId"
+        - "fallbackTrail"
+        - "reason"
+    ModelRoutingPolicy:
+      type: "object"
+      properties:
+        planningTimeoutSeconds:
+          type: "object"
+          properties:
+            low:
+              type: "number"
+            medium:
+              type: "number"
+            high:
+              type: "number"
+            total:
+              type: "number"
+          required:
+            - "low"
+            - "medium"
+            - "high"
+            - "total"
+        enabled:
+          type: "boolean"
+        supervisorUseBestThinking:
+          type: "boolean"
+        preferFreeForWorkers:
+          type: "boolean"
+        fallbackToCheapForWorkers:
+          type: "boolean"
+        exhaustedThresholdPercent:
+          type: "number"
+        maxTokensPerModel:
+          type: "number"
+        workerCliOnly:
+          type: "boolean"
+        workerTimeoutSeconds:
+          type: "number"
+        workerConcurrency:
+          type: "number"
+        cliReviewByWorkspace:
+          type: "object"
+          additionalProperties:
+            type: "boolean"
+        approvedVerificationChecksByWorkspace:
+          type: "object"
+          additionalProperties:
+            type: "array"
+            items:
+              enum:
+                - "test"
+                - "typecheck"
+                - "build"
+        supervisorPreferredModel:
+          type: "string"
+        supervisorSystemPrompt:
+          type: "string"
+        workerDispatchPreface:
+          type: "string"
+        manualFallback:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/ManualFallbackModel"
+        updatedAt:
+          type: "number"
+      required:
+        - "enabled"
+        - "supervisorUseBestThinking"
+        - "preferFreeForWorkers"
+        - "fallbackToCheapForWorkers"
+        - "exhaustedThresholdPercent"
+        - "maxTokensPerModel"
+        - "workerCliOnly"
+        - "workerTimeoutSeconds"
+        - "updatedAt"
+    Office3DDiyConfig:
+      type: "object"
+      properties:
+        lightingMode:
+          enum:
+            - "auto"
+            - "on"
+            - "off"
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Office3DDiyItem"
+        avatarGlbUrl:
+          type: "string"
+        updatedAt:
+          type: "number"
+      required:
+        - "lightingMode"
+        - "items"
+    Office3DDiyItem:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        shape:
+          enum:
+            - "box"
+            - "cylinder"
+            - "sphere"
+            - "cone"
+            - "torus"
+            - "pyramid"
+            - "server_rack"
+            - "big_screen"
+            - "cat_bed"
+            - "trophy"
+            - "floor_lamp"
+            - "glb"
+        x:
+          type: "number"
+        y:
+          type: "number"
+        z:
+          type: "number"
+        sx:
+          type: "number"
+        sy:
+          type: "number"
+        sz:
+          type: "number"
+        rotationY:
+          type: "number"
+        color:
+          type: "string"
+        material:
+          enum:
+            - "matte"
+            - "metal"
+            - "glass"
+            - "neon"
+        animation:
+          enum:
+            - "none"
+            - "spin"
+            - "float"
+        glbUrl:
+          type: "string"
+        visible:
+          type: "boolean"
+      required:
+        - "id"
+        - "name"
+        - "shape"
+        - "x"
+        - "y"
+        - "z"
+        - "sx"
+        - "sy"
+        - "sz"
+        - "rotationY"
+        - "color"
+        - "material"
+        - "animation"
+    PlanApproveRequest:
+      type: "object"
+      properties:
+        teamChoice:
+          $ref: "#/components/schemas/TeamChoice"
+        dispatchSelection:
+          $ref: "#/components/schemas/DispatchSelection"
+        revisionCount:
+          type: "number"
+        planId:
+          type: "string"
+        messageId:
+          type: "string"
+        editedTasks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProposedTask"
+      required:
+        - "planId"
+    PlanCancelRequest:
+      type: "object"
+      properties:
+        planId:
+          type: "string"
+        messageId:
+          type: "string"
+        reason:
+          type: "string"
+      required:
+        - "planId"
+    PlanPayload:
+      type: "object"
+      properties:
+        team:
+          $ref: "#/components/schemas/TeamPreview"
+        dispatchDecisions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DispatchDecision"
+        runId:
+          type: "string"
+        planId:
+          type: "string"
+        status:
+          enum:
+            - "PENDING"
+            - "APPROVED"
+            - "REVISION_REQUESTED"
+            - "CANCELLED"
+        originMessageId:
+          type: "string"
+        originalGoal:
+          type: "string"
+        attachmentIds:
+          type: "array"
+          items:
+            type: "string"
+        disablePrerequisites:
+          type: "boolean"
+        graphVersion:
+          const: 1
+        planningDiagnostics:
+          type: "array"
+          items:
+            type: "string"
+        planningInfo:
+          type: "object"
+          properties:
+            source:
+              enum:
+                - "api"
+                - "cli"
+                - "template"
+                - "blocked"
+            model:
+              type: "string"
+            elapsedMs:
+              type: "number"
+            repaired:
+              type: "boolean"
+            stage:
+              type: "number"
+            stageCount:
+              type: "number"
+            attempts:
+              type: "array"
+              items:
+                type: "object"
+                properties:
+                  usage:
+                    $ref: "#/components/schemas/CallEntry"
+                  source:
+                    enum:
+                      - "api"
+                      - "cli"
+                  model:
+                    type: "string"
+                  elapsedMs:
+                    type: "number"
+                  repair:
+                    type: "boolean"
+                  result:
+                    enum:
+                      - "ok"
+                      - "failed"
+                      - "invalid"
+                      - "timeout"
+                required:
+                  - "source"
+                  - "model"
+                  - "elapsedMs"
+                  - "repair"
+                  - "result"
+          required:
+            - "source"
+            - "elapsedMs"
+            - "repaired"
+            - "stage"
+            - "stageCount"
+            - "attempts"
+        remainingStages:
+          type: "array"
+          items:
+            type: "array"
+            items:
+              $ref: "#/components/schemas/ProposedTask"
+        previousStageSha:
+          type: "string"
+        previousPlanId:
+          type: "string"
+        skillName:
+          type: "string"
+        prerequisiteSkills:
+          type: "array"
+          items:
+            type: "string"
+        planMarkdown:
+          type: "string"
+        proposedTasks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProposedTask"
+        revisionCount:
+          type: "number"
+        feedbackHistory:
+          type: "array"
+          items:
+            type: "string"
+        thinkingLevel:
+          enum:
+            - "low"
+            - "medium"
+            - "high"
+        thinkingMode:
+          enum:
+            - "low"
+            - "medium"
+            - "high"
+            - "auto"
+        complexityScore:
+          type: "number"
+        thinkingReason:
+          type: "string"
+        routingDecision:
+          $ref: "#/components/schemas/ModelRouteDecision"
+        workerRoutePreview:
+          $ref: "#/components/schemas/ModelRouteDecision"
+      required:
+        - "planId"
+        - "status"
+        - "planMarkdown"
+        - "proposedTasks"
+        - "revisionCount"
+    PlanReviseRequest:
+      type: "object"
+      properties:
+        planId:
+          type: "string"
+        messageId:
+          type: "string"
+        feedback:
+          type: "string"
+      required:
+        - "planId"
+        - "feedback"
+    PluginCatalog:
+      type: "object"
+      properties:
+        workspace:
+          type: "string"
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/PluginInfo"
+        receipts:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/PluginReceipt"
+      required:
+        - "workspace"
+        - "items"
+        - "receipts"
+    PluginInfo:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        label:
+          type: "string"
+        kind:
+          enum:
+            - "mcp"
+            - "skill"
+        permission:
+          type: "string"
+        revision:
+          type: "string"
+        enabled:
+          type: "boolean"
+        blocked:
+          type: "string"
+        source:
+          enum:
+            - "global"
+            - "workspace"
+            - "builtin"
+        calls:
+          type: "number"
+        denied:
+          type: "number"
+        failures:
+          type: "number"
+        elapsedMs:
+          type: "number"
+        outputBytes:
+          type: "number"
+      required:
+        - "id"
+        - "label"
+        - "kind"
+        - "permission"
+        - "revision"
+        - "enabled"
+        - "source"
+        - "calls"
+        - "denied"
+        - "failures"
+        - "elapsedMs"
+        - "outputBytes"
+    PluginReceipt:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        pluginId:
+          type: "string"
+        sessionId:
+          type: "string"
+        at:
+          type: "number"
+        status:
+          enum:
+            - "ok"
+            - "failed"
+            - "denied"
+        elapsedMs:
+          type: "number"
+        outputBytes:
+          type: "number"
+      required:
+        - "id"
+        - "pluginId"
+        - "sessionId"
+        - "at"
+        - "status"
+        - "elapsedMs"
+        - "outputBytes"
+    ProjectBlueprintModuleInfo:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        fileCount:
+          type: "number"
+        entries:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "name"
+        - "fileCount"
+        - "entries"
+    ProjectCard:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        lastSessionId:
+          type: "string"
+        sessions:
+          type: "number"
+        activeRuns:
+          type: "number"
+        tasks:
+          type: "number"
+        returned:
+          type: "number"
+        approvals:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              sessionId:
+                type: "string"
+              planId:
+                type: "string"
+              messageId:
+                type: "string"
+            required:
+              - "sessionId"
+              - "planId"
+              - "messageId"
+        merges:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              sessionId:
+                type: "string"
+              runId:
+                type: "string"
+              candidate:
+                type: "string"
+            required:
+              - "sessionId"
+              - "runId"
+        pluginUsage:
+          type: "object"
+          properties:
+            calls:
+              type: "number"
+            denied:
+              type: "number"
+            failures:
+              type: "number"
+            elapsedMs:
+              type: "number"
+            outputBytes:
+              type: "number"
+          required:
+            - "calls"
+            - "denied"
+            - "failures"
+            - "elapsedMs"
+            - "outputBytes"
+        usage:
+          type: "object"
+          properties:
+            estimated:
+              type: "number"
+            input:
+              type: "number"
+            output:
+              type: "number"
+            amounts:
+              type: "object"
+              properties:
+                USD:
+                  type: "number"
+                CNY:
+                  type: "number"
+            unpriced:
+              type: "number"
+            missing:
+              type: "number"
+            calls:
+              type: "number"
+            runsWithoutUsage:
+              type: "number"
+          required:
+            - "estimated"
+            - "input"
+            - "output"
+            - "amounts"
+            - "unpriced"
+            - "missing"
+            - "calls"
+            - "runsWithoutUsage"
+      required:
+        - "path"
+        - "lastSessionId"
+        - "sessions"
+        - "activeRuns"
+        - "tasks"
+        - "returned"
+        - "approvals"
+        - "merges"
+        - "usage"
+    ProjectInsights:
+      type: "object"
+      properties:
+        schema:
+          const: "project-observations-v1"
+        excluded:
+          type: "object"
+          properties:
+            unfinished:
+              type: "number"
+            incomplete:
+              type: "number"
+            handoff:
+              type: "number"
+          required:
+            - "unfinished"
+            - "incomplete"
+            - "handoff"
+        decisions:
+          type: "object"
+          properties:
+            accepted:
+              type: "number"
+            declined:
+              type: "number"
+            changed:
+              type: "number"
+            followed:
+              type: "number"
+            diverged:
+              type: "number"
+            pending:
+              type: "number"
+          required:
+            - "accepted"
+            - "declined"
+            - "changed"
+            - "followed"
+            - "diverged"
+            - "pending"
+        profiles:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemberProfile"
+        single:
+          $ref: "#/components/schemas/Cohort"
+        team:
+          $ref: "#/components/schemas/Cohort"
+        matched:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              roles:
+                type: "array"
+                items:
+                  enum:
+                    - "design"
+                    - "implement"
+                    - "verify"
+                    - "docs"
+                    - "other"
+              single:
+                $ref: "#/components/schemas/Cohort"
+              team:
+                $ref: "#/components/schemas/Cohort"
+            required:
+              - "roles"
+              - "single"
+              - "team"
+        recent:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              mode:
+                enum:
+                  - "single"
+                  - "team"
+              tasks:
+                type: "number"
+              retried:
+                type: "boolean"
+              outcome:
+                enum:
+                  - "blocked"
+                  - "passed"
+                  - "rework"
+                  - "merged"
+            required:
+              - "mode"
+              - "tasks"
+              - "retried"
+              - "outcome"
+      required:
+        - "schema"
+        - "excluded"
+        - "decisions"
+        - "profiles"
+        - "single"
+        - "team"
+        - "matched"
+        - "recent"
+    ProjectMemory:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        workspacePath:
+          type: "string"
+        ruleSummary:
+          type: "string"
+        category:
+          enum:
+            - "preference"
+            - "architecture"
+            - "pitfall"
+            - "experience"
+        pinned:
+          type: "boolean"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "workspacePath"
+        - "ruleSummary"
+        - "updatedAt"
+    ProposedTask:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        title:
+          type: "string"
+        executionSpec:
+          type: "string"
+        targetFiles:
+          type: "array"
+          items:
+            type: "string"
+        estimatedOrder:
+          type: "number"
+        dependsOn:
+          type: "array"
+          items:
+            type: "string"
+        role:
+          enum:
+            - "design"
+            - "implement"
+            - "verify"
+            - "docs"
+        writeScope:
+          type: "array"
+          items:
+            type: "string"
+        acceptanceCriteria:
+          type: "array"
+          items:
+            type: "string"
+        expectedArtifacts:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "id"
+        - "agentId"
+        - "title"
+        - "executionSpec"
+        - "targetFiles"
+    ProviderConfig:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        type:
+          enum:
+            - "openai-compatible"
+            - "anthropic"
+        baseUrl:
+          type: "string"
+        apiKey:
+          type: "string"
+        maskedApiKey:
+          type: "string"
+        models:
+          type: "array"
+          items:
+            type: "string"
+        selectedModel:
+          type: "string"
+        isVerified:
+          type: "boolean"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "type"
+        - "baseUrl"
+        - "apiKey"
+        - "models"
+        - "isVerified"
+        - "updatedAt"
+    QualityReport:
+      type: "object"
+      properties:
+        sha:
+          type: "string"
+        reviewer:
+          type: "string"
+        round:
+          type: "number"
+        state:
+          enum:
+            - "passed"
+            - "conflict"
+            - "incomplete"
+            - "rework"
+            - "unchecked"
+        rows:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                type: "string"
+              owner:
+                type: "string"
+              label:
+                type: "string"
+              diff:
+                type: "boolean"
+              checks:
+                type: "array"
+                items:
+                  type: "string"
+              status:
+                enum:
+                  - "missing"
+                  - "passed"
+                  - "rework"
+                  - "cited"
+            required:
+              - "id"
+              - "owner"
+              - "label"
+              - "diff"
+              - "checks"
+              - "status"
+        tasks:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                type: "string"
+              member:
+                type: "string"
+              commit:
+                type: "string"
+              files:
+                type: "array"
+                items:
+                  type: "string"
+              fileCount:
+                anyOf:
+                  - type: "null"
+                  - type: "number"
+              downstream:
+                type: "array"
+                items:
+                  type: "string"
+              threads:
+                type: "array"
+                items:
+                  type: "string"
+              attempts:
+                type: "number"
+              directRework:
+                type: "boolean"
+              repeatedForDependency:
+                type: "boolean"
+            required:
+              - "id"
+              - "member"
+              - "commit"
+              - "files"
+              - "fileCount"
+              - "downstream"
+              - "threads"
+              - "attempts"
+              - "directRework"
+              - "repeatedForDependency"
+      required:
+        - "sha"
+        - "reviewer"
+        - "round"
+        - "state"
+        - "rows"
+        - "tasks"
+    RecoveryPreview:
+      type: "object"
+      properties:
+        sessionId:
+          type: "string"
+        workspace:
+          type: "string"
+        runId:
+          type: "string"
+        goal:
+          type: "string"
+        phase:
+          type: "string"
+        revision:
+          type: "number"
+        expectedSha:
+          type: "string"
+        candidateBranch:
+          type: "string"
+        reason:
+          type: "string"
+        tasks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RecoveryTask"
+        actions:
+          type: "array"
+          items:
+            enum:
+              - "prepare"
+              - "resume"
+              - "publish"
+              - "end"
+              - "reassign"
+              - "dismiss"
+        suggestion:
+          $ref: "#/components/schemas/RecoverySuggestion"
+      required:
+        - "sessionId"
+        - "workspace"
+        - "runId"
+        - "goal"
+        - "phase"
+        - "revision"
+        - "expectedSha"
+        - "reason"
+        - "tasks"
+        - "actions"
+    RecoveryRequest:
+      type: "object"
+      properties:
+        action:
+          enum:
+            - "prepare"
+            - "resume"
+            - "publish"
+            - "end"
+            - "reassign"
+            - "dismiss"
+        revision:
+          type: "number"
+        expectedSha:
+          type: "string"
+        idempotencyKey:
+          type: "string"
+        taskId:
+          type: "string"
+        agentId:
+          type: "string"
+      required:
+        - "action"
+        - "revision"
+        - "expectedSha"
+        - "idempotencyKey"
+    RecoverySuggestion:
+      type: "object"
+      properties:
+        kind:
+          enum:
+            - "exit"
+            - "offline"
+            - "dependency"
+            - "evidence"
+        reason:
+          type: "string"
+        taskId:
+          type: "string"
+        affected:
+          type: "array"
+          items:
+            type: "string"
+        preserved:
+          type: "array"
+          items:
+            type: "string"
+        alternatives:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                type: "string"
+              name:
+                type: "string"
+            required:
+              - "id"
+              - "name"
+      required:
+        - "kind"
+        - "reason"
+        - "affected"
+        - "preserved"
+        - "alternatives"
+    RecoveryTask:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        status:
+          enum:
+            - "blocked"
+            - "pending"
+            - "reuse"
+            - "retry"
+            - "waiting"
+            - "running"
+        reason:
+          type: "string"
+        agentId:
+          type: "string"
+        attempts:
+          type: "number"
+        remaining:
+          type: "number"
+        sha:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            type: "string"
+        worktree:
+          type: "string"
+        diff:
+          type: "string"
+        checkpoint:
+          type: "object"
+          properties:
+            agentId:
+              type: "string"
+            exitCode:
+              type: "number"
+          required:
+            - "agentId"
+            - "exitCode"
+      required:
+        - "id"
+        - "title"
+        - "status"
+        - "reason"
+        - "agentId"
+        - "attempts"
+        - "remaining"
+        - "files"
+    RepoIndexStats:
+      type: "object"
+      properties:
+        workspacePath:
+          type: "string"
+        fileCount:
+          type: "number"
+        symbolCount:
+          type: "number"
+        edgeCount:
+          type: "number"
+        lastIndexedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "workspacePath"
+        - "fileCount"
+        - "symbolCount"
+        - "edgeCount"
+        - "lastIndexedAt"
+    ReviewImpact:
+      type: "object"
+      properties:
+        sha:
+          type: "string"
+        criterion:
+          type: "string"
+        label:
+          type: "string"
+        direct:
+          type: "array"
+          items:
+            type: "string"
+        downstream:
+          type: "array"
+          items:
+            type: "string"
+        threads:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "sha"
+        - "criterion"
+        - "direct"
+        - "downstream"
+        - "threads"
+    RoutingCandidate:
+      type: "object"
+      properties:
+        key:
+          type: "string"
+        targetKind:
+          enum:
+            - "api"
+            - "cli"
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        providerId:
+          type: "string"
+        providerName:
+          type: "string"
+        modelId:
+          type: "string"
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        thinkingRank:
+          type: "number"
+        available:
+          type: "boolean"
+        exhausted:
+          type: "boolean"
+        usedTokens:
+          type: "number"
+        remainingPercent:
+          type: "number"
+        reason:
+          type: "string"
+      required:
+        - "key"
+        - "targetKind"
+        - "agentId"
+        - "agentName"
+        - "modelId"
+        - "tier"
+        - "thinkingRank"
+        - "available"
+        - "exhausted"
+    RoutingPoolSummary:
+      type: "object"
+      properties:
+        supervisorBest:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/ModelRouteDecision"
+        freeCandidates:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RoutingCandidate"
+        cheapCandidates:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RoutingCandidate"
+        flagshipCandidates:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RoutingCandidate"
+        manualFallbackConfigured:
+          type: "boolean"
+        manualFallbackReady:
+          type: "boolean"
+        manualFallbackSummary:
+          type: "string"
+      required:
+        - "supervisorBest"
+        - "freeCandidates"
+        - "cheapCandidates"
+        - "flagshipCandidates"
+        - "manualFallbackConfigured"
+        - "manualFallbackReady"
+        - "manualFallbackSummary"
+    RoutingSimulationReport:
+      type: "object"
+      properties:
+        supervisor:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/ModelRouteDecision"
+        scenarios:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                enum:
+                  - "normal"
+                  - "no-free"
+                  - "no-free-no-cheap"
+              title:
+                type: "string"
+              description:
+                type: "string"
+              decision:
+                $ref: "#/components/schemas/ModelRouteDecision"
+              passed:
+                type: "boolean"
+            required:
+              - "id"
+              - "title"
+              - "description"
+              - "decision"
+              - "passed"
+      required:
+        - "supervisor"
+        - "scenarios"
+    SendMessageRequest:
+      type: "object"
+      properties:
+        content:
+          type: "string"
+        attachmentIds:
+          type: "array"
+          items:
+            type: "string"
+        targetAgentId:
+          type: "string"
+        skillName:
+          type: "string"
+        disablePrerequisites:
+          type: "boolean"
+        thinkingMode:
+          enum:
+            - "low"
+            - "medium"
+            - "high"
+            - "auto"
+      required:
+        - "content"
+    SessionDetail:
+      type: "object"
+      properties:
+        history:
+          $ref: "#/components/schemas/TimelinePage"
+        session:
+          $ref: "#/components/schemas/SessionSummary"
+        messages:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        threads:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ThreadNode"
+        memories:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProjectMemory"
+      required:
+        - "session"
+        - "messages"
+        - "threads"
+        - "memories"
+    SessionSummary:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        workspacePath:
+          type: "string"
+        supervisorAgentId:
+          type: "string"
+        requirePlanApproval:
+          type: "boolean"
+        planStatus:
+          enum:
+            - "IDLE"
+            - "PLANNING"
+            - "AWAITING_PLAN_APPROVAL"
+            - "EXECUTING"
+            - "COMPLETED"
+        progress:
+          type: "number"
+        rollingSummary:
+          type: "string"
+        summarizedCount:
+          type: "number"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "title"
+        - "workspacePath"
+        - "supervisorAgentId"
+        - "requirePlanApproval"
+        - "planStatus"
+        - "progress"
+        - "createdAt"
+        - "updatedAt"
+    SetCliModelOverrideRequest:
+      type: "object"
+      properties:
+        agentId:
+          type: "string"
+        modelId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "agentId"
+        - "modelId"
+    SimulateRoutingRequest:
+      type: "object"
+      properties:
+        policy:
+          $ref: "#/components/schemas/UpdateModelRoutingPolicyRequest"
+    SkillItem:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        filename:
+          type: "string"
+        name:
+          type: "string"
+        description:
+          type: "string"
+        triggers:
+          type: "array"
+          items:
+            type: "string"
+        content:
+          type: "string"
+        enabled:
+          type: "boolean"
+        isPrerequisite:
+          type: "boolean"
+        prerequisiteScope:
+          enum:
+            - "worker"
+            - "both"
+            - "supervisor"
+        source:
+          enum:
+            - "global"
+            - "workspace"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "filename"
+        - "name"
+        - "description"
+        - "triggers"
+        - "content"
+        - "enabled"
+        - "updatedAt"
+    SymbolReferenceItem:
+      type: "object"
+      properties:
+        relPath:
+          type: "string"
+        line:
+          type: "number"
+        snippet:
+          type: "string"
+        matchType:
+          enum:
+            - "usage"
+            - "import"
+      required:
+        - "relPath"
+        - "line"
+        - "snippet"
+        - "matchType"
+    TaskTokenTelemetryRecord:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        threadId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        modelId:
+          type: "string"
+        phase:
+          enum:
+            - "planning"
+            - "worker"
+            - "rework"
+        attempt:
+          type: "number"
+        promptTokens:
+          type: "number"
+        completionTokens:
+          type: "number"
+        cachedPromptTokens:
+          type: "number"
+        staticPrefixTokens:
+          type: "number"
+        contextPackTokens:
+          type: "number"
+        reworkWasteTokens:
+          type: "number"
+        savedDiagChars:
+          type: "number"
+        prefixHash:
+          type: "string"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "threadId"
+        - "agentId"
+        - "agentName"
+        - "modelId"
+        - "phase"
+        - "attempt"
+        - "promptTokens"
+        - "completionTokens"
+        - "cachedPromptTokens"
+        - "staticPrefixTokens"
+        - "contextPackTokens"
+        - "reworkWasteTokens"
+        - "savedDiagChars"
+        - "prefixHash"
+        - "createdAt"
+    TeamCatalog:
+      type: "object"
+      properties:
+        candidates:
+          type: "array"
+          items:
+            type: "string"
+        checks:
+          type: "array"
+          items:
+            enum:
+              - "test"
+              - "typecheck"
+              - "build"
+        reviewer:
+          type: "string"
+        builtins:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              name:
+                type: "string"
+              template:
+                $ref: "#/components/schemas/TeamTemplate"
+              reason:
+                type: "string"
+            required:
+              - "name"
+      required:
+        - "candidates"
+        - "checks"
+        - "reviewer"
+        - "builtins"
+    TeamChoice:
+      type: "object"
+      properties:
+        template:
+          $ref: "#/components/schemas/TeamTemplate"
+        stamp:
+          type: "string"
+      required:
+        - "template"
+        - "stamp"
+    TeamPreview:
+      type: "object"
+      properties:
+        assignments:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              taskId:
+                type: "string"
+              member:
+                type: "string"
+              role:
+                enum:
+                  - "design"
+                  - "implement"
+                  - "verify"
+                  - "docs"
+                  - "other"
+              first:
+                type: "number"
+              tasks:
+                type: "number"
+              recommended:
+                type: "boolean"
+            required:
+              - "taskId"
+              - "member"
+              - "role"
+              - "first"
+              - "tasks"
+              - "recommended"
+        reviewer:
+          type: "string"
+        required:
+          type: "array"
+          items:
+            enum:
+              - "test"
+              - "typecheck"
+              - "build"
+        warnings:
+          type: "array"
+          items:
+            type: "string"
+        template:
+          $ref: "#/components/schemas/TeamTemplate"
+        stamp:
+          type: "string"
+      required:
+        - "assignments"
+        - "reviewer"
+        - "required"
+        - "warnings"
+        - "template"
+        - "stamp"
+    TeamTemplate:
+      type: "object"
+      properties:
+        schema:
+          const: "agentflagship-team-v1"
+        name:
+          type: "string"
+        mode:
+          enum:
+            - "solo"
+            - "pair"
+            - "parallel"
+        members:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                type: "string"
+              roles:
+                type: "array"
+                items:
+                  enum:
+                    - "design"
+                    - "implement"
+                    - "verify"
+                    - "docs"
+                    - "other"
+            required:
+              - "id"
+              - "roles"
+        routing:
+          enum:
+            - "by-role"
+            - "balanced"
+        acceptance:
+          type: "object"
+          properties:
+            independent:
+              const: true
+            checks:
+              type: "array"
+              items:
+                enum:
+                  - "test"
+                  - "typecheck"
+                  - "build"
+          required:
+            - "independent"
+            - "checks"
+      required:
+        - "schema"
+        - "name"
+        - "mode"
+        - "members"
+        - "routing"
+        - "acceptance"
+    TestProviderRequest:
+      type: "object"
+      properties:
+        providerId:
+          type: "string"
+        type:
+          enum:
+            - "openai-compatible"
+            - "anthropic"
+        baseUrl:
+          type: "string"
+        apiKey:
+          type: "string"
+        modelId:
+          type: "string"
+      required:
+        - "type"
+        - "baseUrl"
+        - "apiKey"
+    TestProviderResult:
+      type: "object"
+      properties:
+        ok:
+          type: "boolean"
+        latencyMs:
+          type: "number"
+        models:
+          type: "array"
+          items:
+            type: "string"
+        message:
+          type: "string"
+        error:
+          type: "string"
+      required:
+        - "ok"
+        - "message"
+    ThreadNode:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        runId:
+          type: "string"
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        modelId:
+          type: "string"
+        quota:
+          $ref: "#/components/schemas/AgentModelQuota"
+        thinkingLevel:
+          enum:
+            - "low"
+            - "medium"
+            - "high"
+        complexityScore:
+          type: "number"
+        thinkingReason:
+          type: "string"
+        routeStage:
+          enum:
+            - "supervisor-flagship"
+            - "worker-free"
+            - "worker-cheap"
+            - "worker-fallback"
+            - "worker-default"
+        routeTier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        routeReason:
+          type: "string"
+        fallbackTrail:
+          type: "array"
+          items:
+            type: "string"
+        tokenSource:
+          enum:
+            - "api"
+            - "cli"
+            - "mixed"
+            - "estimated"
+        usedTokens:
+          type: "number"
+        promptTokens:
+          type: "number"
+        completionTokens:
+          type: "number"
+        title:
+          type: "string"
+        status:
+          enum:
+            - "PENDING"
+            - "DISPATCHING"
+            - "RUNNING"
+            - "REVIEWING"
+            - "REWORKING"
+            - "DONE"
+            - "FAILED"
+        progress:
+          type: "number"
+        executionSpec:
+          type: "string"
+        targetFiles:
+          type: "array"
+          items:
+            type: "string"
+        attachments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Attachment"
+        latestLine:
+          type: "string"
+        logSnapshot:
+          type: "string"
+        receipt:
+          $ref: "#/components/schemas/ExecutionReceipt"
+        attempt:
+          type: "number"
+        maxAttempts:
+          type: "number"
+        reworkReason:
+          type: "string"
+        worktreePath:
+          type: "string"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "agentId"
+        - "agentName"
+        - "title"
+        - "status"
+        - "progress"
+        - "executionSpec"
+        - "targetFiles"
+        - "attachments"
+        - "latestLine"
+        - "logSnapshot"
+        - "attempt"
+        - "maxAttempts"
+        - "createdAt"
+        - "updatedAt"
+    TimelinePage:
+      type: "object"
+      properties:
+        ids:
+          type: "array"
+          items:
+            type: "string"
+        start:
+          type: "number"
+        total:
+          type: "number"
+        versions:
+          type: "object"
+          additionalProperties:
+            type: "string"
+      required:
+        - "ids"
+        - "start"
+        - "total"
+        - "versions"
+    TimelineSnapshot:
+      type: "object"
+      properties:
+        sessionId:
+          type: "string"
+        messages:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        history:
+          $ref: "#/components/schemas/TimelinePage"
+      required:
+        - "sessionId"
+        - "messages"
+        - "history"
+    TokenEfficiencyPhaseBreakdown:
+      type: "object"
+      properties:
+        phase:
+          enum:
+            - "planning"
+            - "worker"
+            - "rework"
+        calls:
+          type: "number"
+        promptTokens:
+          type: "number"
+        completionTokens:
+          type: "number"
+        totalTokens:
+          type: "number"
+      required:
+        - "phase"
+        - "calls"
+        - "promptTokens"
+        - "completionTokens"
+        - "totalTokens"
+    TokenEfficiencySummary:
+      type: "object"
+      properties:
+        sessionId:
+          type: "string"
+        totalCalls:
+          type: "number"
+        totalTokens:
+          type: "number"
+        promptTokens:
+          type: "number"
+        completionTokens:
+          type: "number"
+        cachedPromptTokens:
+          type: "number"
+        staticPrefixTokens:
+          type: "number"
+        cacheablePrefixRatio:
+          type: "number"
+        prefixRepeatHits:
+          type: "number"
+        planningTokens:
+          type: "number"
+        workerTokens:
+          type: "number"
+        reworkWasteTokens:
+          type: "number"
+        reworkWasteRatio:
+          type: "number"
+        avgContextPackTokens:
+          type: "number"
+        totalSavedDiagChars:
+          type: "number"
+        byPhase:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TokenEfficiencyPhaseBreakdown"
+        recent:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TaskTokenTelemetryRecord"
+      required:
+        - "totalCalls"
+        - "totalTokens"
+        - "promptTokens"
+        - "completionTokens"
+        - "cachedPromptTokens"
+        - "staticPrefixTokens"
+        - "cacheablePrefixRatio"
+        - "prefixRepeatHits"
+        - "planningTokens"
+        - "workerTokens"
+        - "reworkWasteTokens"
+        - "reworkWasteRatio"
+        - "avgContextPackTokens"
+        - "totalSavedDiagChars"
+        - "byPhase"
+        - "recent"
+    UnitRate:
+      type: "object"
+      properties:
+        asOf:
+          type: "string"
+        currency:
+          enum:
+            - "USD"
+            - "CNY"
+        inputPerMillion:
+          type: "number"
+        outputPerMillion:
+          type: "number"
+      required:
+        - "asOf"
+        - "currency"
+        - "inputPerMillion"
+        - "outputPerMillion"
+    UpdateModelRoutingPolicyRequest:
+      type: "object"
+      properties:
+        enabled:
+          type: "boolean"
+        supervisorUseBestThinking:
+          type: "boolean"
+        preferFreeForWorkers:
+          type: "boolean"
+        fallbackToCheapForWorkers:
+          type: "boolean"
+        exhaustedThresholdPercent:
+          type: "number"
+        maxTokensPerModel:
+          type: "number"
+        workerCliOnly:
+          type: "boolean"
+        planningTimeoutSeconds:
+          type: "object"
+          properties:
+            low:
+              type: "number"
+            medium:
+              type: "number"
+            high:
+              type: "number"
+            total:
+              type: "number"
+          required:
+            - "low"
+            - "medium"
+            - "high"
+            - "total"
+        workerTimeoutSeconds:
+          type: "number"
+        workerConcurrency:
+          type: "number"
+        cliReviewByWorkspace:
+          type: "object"
+          additionalProperties:
+            type: "boolean"
+        approvedVerificationChecksByWorkspace:
+          type: "object"
+          additionalProperties:
+            type: "array"
+            items:
+              enum:
+                - "test"
+                - "typecheck"
+                - "build"
+        supervisorPreferredModel:
+          type: "string"
+        supervisorSystemPrompt:
+          type: "string"
+        workerDispatchPreface:
+          type: "string"
+        manualFallback:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/ManualFallbackModel"
+    UpdateSessionRequest:
+      type: "object"
+      properties:
+        title:
+          type: "string"
+        workspacePath:
+          type: "string"
+        supervisorAgentId:
+          type: "string"
+        requirePlanApproval:
+          type: "boolean"
+    UpsertMemoryRequest:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        workspacePath:
+          type: "string"
+        ruleSummary:
+          type: "string"
+        category:
+          enum:
+            - "preference"
+            - "architecture"
+            - "pitfall"
+            - "experience"
+        pinned:
+          type: "boolean"
+      required:
+        - "workspacePath"
+        - "ruleSummary"
+    UpsertSkillRequest:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        filename:
+          type: "string"
+        name:
+          type: "string"
+        description:
+          type: "string"
+        triggers:
+          type: "array"
+          items:
+            type: "string"
+        content:
+          type: "string"
+        enabled:
+          type: "boolean"
+        isPrerequisite:
+          type: "boolean"
+        prerequisiteScope:
+          enum:
+            - "worker"
+            - "both"
+            - "supervisor"
+      required:
+        - "name"
+        - "content"
+    VerificationPlan:
+      type: "object"
+      properties:
+        sha:
+          type: "string"
+        manager:
+          type: "string"
+        locks:
+          type: "array"
+          items:
+            type: "string"
+        scripts:
+          type: "array"
+          items:
+            type: "string"
+        lockHash:
+          type: "string"
+        eligible:
+          type: "boolean"
+        note:
+          type: "string"
+        results:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              name:
+                type: "string"
+              status:
+                enum:
+                  - "unknown"
+                  - "failed"
+                  - "missing"
+                  - "passed"
+              exitCode:
+                anyOf:
+                  - type: "null"
+                  - type: "number"
+            required:
+              - "name"
+              - "status"
+              - "exitCode"
+      required:
+        - "sha"
+        - "manager"
+        - "locks"
+        - "scripts"
+        - "eligible"
+        - "note"
+    Workbench:
+      type: "object"
+      properties:
+        activeSessionId:
+          type: "string"
+        tabs:
+          type: "array"
+          items:
+            type: "string"
+        projects:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ProjectCard"
+      required:
+        - "activeSessionId"
+        - "tabs"
+        - "projects"
+    WorkspaceTreeNodeDto:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        path:
+          type: "string"
+        type:
+          enum:
+            - "file"
+            - "dir"
+        children:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorkspaceTreeNodeDto"
+      required:
+        - "name"
+        - "path"
+        - "type"

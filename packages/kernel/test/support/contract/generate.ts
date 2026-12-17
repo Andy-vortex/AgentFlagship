@@ -1,0 +1,372 @@
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { TypeSchemas, type JsonSchema } from './type-schema.js';
+import { toYaml } from './yaml.js';
+
+/**
+ * Derives the machine-readable kernel contract from the kernel's own source: every route
+ * registered in server.ts (method, path, query, headers, request body type, each c.json/errorJson
+ * status and type) and the WebSocket message unions in the shared protocol. The prose parts of the
+ * contract live in docs/kernel-contract/*.md. Run with --write to refresh the committed files;
+ * test/kernel-contract-drift.test.ts fails while they are stale.
+ */
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const kernelDir = path.resolve(here, '../../..');
+export const repoRoot = path.resolve(kernelDir, '../..');
+export const contractDir = path.join(repoRoot, 'docs', 'kernel-contract');
+const serverFile = path.join(kernelDir, 'src', 'server.ts');
+const protocolFile = path.join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts');
+const virtualFile = path.join(here, '__contract_types__.ts');
+
+const METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
+
+/** Request bodies the handler passes on as `unknown`; each names the type or validator that reads it. */
+const BODY_TYPES: Record<string, string> = {
+  'PATCH /api/workbench': "import('@agent-office/shared').WorkbenchAction",
+  'POST /api/sessions/{id}/recoveries/{runId}': "import('@agent-office/shared').RecoveryRequest",
+  'POST /api/sessions/{id}/plan/{planId}/teams': "import('@agent-office/shared').TeamTemplate",
+};
+const BODY_SCHEMAS: Record<string, { schema: JsonSchema; source: string }> = {
+  'PUT /api/sessions/{id}/draft': {
+    source: 'packages/kernel/src/db/workbench.ts (draft)',
+    schema: { type: 'object', additionalProperties: false, required: ['revision', 'text', 'attachmentIds'], properties: {
+      revision: { type: 'integer', minimum: 0 }, text: { type: 'string', maxLength: 250000 },
+      attachmentIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1 } } } },
+  },
+  'PATCH /api/sessions/{id}/plugins': {
+    source: 'packages/kernel/src/mcp/plugin-registry.ts (change)',
+    schema: { type: 'object', additionalProperties: false, required: ['id', 'enabled', 'revision'], properties: {
+      id: { type: 'string', minLength: 1, maxLength: 256 }, enabled: { type: 'boolean' },
+      revision: { type: 'string', minLength: 64, maxLength: 64 }, confirmed: { type: 'boolean' } } },
+  },
+  'POST /api/sessions/{id}/deliveries/{runId}/check': {
+    source: 'packages/kernel/src/supervisor/orchestrator.ts (checkDelivery)',
+    schema: { type: 'object', additionalProperties: false, required: ['revision', 'candidate'], properties: {
+      revision: { type: 'number' }, candidate: { type: 'string' } } },
+  },
+};
+/** Statuses that come from a thrown error object rather than a literal. */
+const DYNAMIC_ERRORS: Record<string, Array<[number, string]>> = {
+  'POST /api/sessions/{id}/uploads': [[400, 'INVALID_FORM_DATA'], [413, 'UPLOAD_TOO_LARGE'], [413, 'UPLOAD_FILE_TOO_LARGE'], [413, 'UPLOAD_TOO_MANY_FILES']],
+};
+/** Routes that answer with file bytes instead of JSON. */
+const BINARY: Record<string, string> = {
+  'GET /api/uploads/{sessionId}/{filename}': 'The stored attachment; Content-Type is the type recorded at upload.',
+  'GET /api/workspace/asset': 'The file; Content-Type from its extension (images, SVG, HTML, PDF), X-Content-Type-Options: nosniff.',
+};
+
+export interface Generated {
+  files: Record<string, string>;
+  operations: string[];
+  serverEvents: string[];
+  clientMessages: string[];
+  opaque: string[];
+}
+
+function program(): { program: ts.Program; virtual: ts.SourceFile } {
+  const parsed = ts.getParsedCommandLineOfConfigFile(path.join(kernelDir, 'tsconfig.json'), {}, {
+    ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new Error(String(d.messageText)); },
+  });
+  if (!parsed) throw new Error('cannot read kernel tsconfig');
+  const lines = Object.entries(BODY_TYPES).map(([, expr], i) => `export type Body${i} = ${expr};`);
+  const virtualText = lines.join('\n') + '\n';
+  const host = ts.createCompilerHost(parsed.options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, lang, ...rest) =>
+    path.resolve(name) === virtualFile ? ts.createSourceFile(name, virtualText, lang) : getSourceFile(name, lang, ...rest);
+  const fileExists = host.fileExists.bind(host);
+  host.fileExists = name => path.resolve(name) === virtualFile || fileExists(name);
+  const p = ts.createProgram([serverFile, protocolFile, virtualFile], { ...parsed.options, noEmit: true }, host);
+  return { program: p, virtual: p.getSourceFile(virtualFile)! };
+}
+
+function strip(node: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
+  return node;
+}
+
+function isCall(node: ts.Node, object: string, member: string): node is ts.CallExpression {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  return node.expression.name.text === member && node.expression.expression.getText() === object;
+}
+
+function literalStatus(node: ts.Expression | undefined): number | undefined {
+  if (!node) return 200;
+  return ts.isNumericLiteral(node) ? Number(node.text) : undefined;
+}
+
+const toOpenApiPath = (honoPath: string) => honoPath === '*' ? '/{uiPath}' : honoPath.replace(/:([A-Za-z]+)/g, '{$1}');
+
+function withoutNull(type: ts.Type): ts.Type[] {
+  return type.isUnion() ? type.types.filter(t => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) : [type];
+}
+
+export function generate(): Generated {
+  const { program: p, virtual } = program();
+  const checker = p.getTypeChecker();
+  const server = p.getSourceFile(serverFile)!;
+  const http = new TypeSchemas(checker, '#/components/schemas/');
+  const bodyAliases = new Map<string, ts.Type>();
+  Object.keys(BODY_TYPES).forEach((key, i) => {
+    const alias = virtual.statements[i] as ts.TypeAliasDeclaration;
+    bodyAliases.set(key, checker.getTypeAtLocation(alias.name));
+  });
+
+  const paths: Record<string, Record<string, unknown>> = {};
+  const operations: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.expression.getText() === 'app' && METHODS.has(node.expression.name.text) &&
+        node.arguments.length >= 2 && ts.isStringLiteral(node.arguments[0])) {
+      const method = node.expression.name.text;
+      const honoPath = (node.arguments[0] as ts.StringLiteral).text;
+      const oasPath = toOpenApiPath(honoPath);
+      const key = method.toUpperCase() + ' ' + oasPath;
+      operations.push(key);
+      (paths[oasPath] ??= {})[method] = honoPath === '*'
+        ? staticUiOperation()
+        : describe(key, honoPath, node.arguments[node.arguments.length - 1]);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  const describe = (key: string, honoPath: string, handler: ts.Node) => {
+    const query = new Set<string>();
+    const headers = new Set<string>();
+    const successes = new Map<number, JsonSchema[]>();
+    const errors = new Map<number, Set<string>>();
+    let body: { schema: JsonSchema; required: boolean; text?: boolean } | undefined;
+    const addError = (status: number, code?: string) => {
+      const set = errors.get(status) ?? new Set<string>();
+      if (code) set.add(code);
+      errors.set(status, set);
+    };
+    const walk = (node: ts.Node) => {
+      if (isCall(node, 'c.req', 'query') && ts.isStringLiteral(node.arguments[0])) query.add(node.arguments[0].text);
+      if (isCall(node, 'c.req', 'header') && ts.isStringLiteral(node.arguments[0])) headers.add(node.arguments[0].text);
+      if (isCall(node, 'c', 'json')) {
+        const status = literalStatus(node.arguments[1]);
+        if (status === undefined) {
+          for (const [s, code] of DYNAMIC_ERRORS[key] ?? []) addError(s, code);
+          if (!DYNAMIC_ERRORS[key]) throw new Error('non-literal status without a DYNAMIC_ERRORS entry: ' + key);
+        } else {
+          const list = successes.get(status) ?? [];
+          list.push(http.schema(checker.getTypeAtLocation(node.arguments[0]), key + ' ' + status));
+          successes.set(status, list);
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'errorJson') {
+        const status = literalStatus(node.arguments[1]);
+        const code = node.arguments[3] && ts.isStringLiteral(node.arguments[3]) ? node.arguments[3].text : undefined;
+        if (status !== undefined) addError(status, code);
+      }
+      if (ts.isAsExpression(node) && /c\.req\.json\(/.test(node.expression.getText())) {
+        const types = withoutNull(checker.getTypeFromTypeNode(node.type));
+        const type = types.length === 1 ? types[0] : checker.getTypeFromTypeNode(node.type);
+        body = { schema: http.schema(type, key + ' body'), required: !/\(\)\s*=>\s*\(\{\}\)/.test(node.expression.getText()) };
+      }
+      if (isCall(node, 'c.req', 'text')) body ??= { schema: {}, required: true, text: true };
+      ts.forEachChild(node, walk);
+    };
+    walk(handler);
+    if (bodyAliases.has(key)) body = { schema: http.schema(bodyAliases.get(key)!, key + ' body'), required: true };
+    if (BODY_SCHEMAS[key]) body = { schema: BODY_SCHEMAS[key].schema, required: true };
+    if (!body && /c\.req\.json\(/.test(handler.getText()) && !key.startsWith('POST /api/repo/')) {
+      throw new Error('request body without a type: ' + key);
+    }
+    if (honoPath.startsWith('/api/repo/')) addError(403, 'WORKSPACE_FORBIDDEN');
+    if (key === 'GET /api/sessions/{id}/recoveries') headers.add('X-Delivery-View');
+
+    const parameters: unknown[] = [];
+    for (const name of honoPath.match(/:([A-Za-z]+)/g) ?? []) {
+      parameters.push({ name: name.slice(1), in: 'path', required: true, schema: { type: 'string' } });
+    }
+    for (const name of [...query].sort()) parameters.push({ name, in: 'query', required: false, schema: { type: 'string' } });
+    for (const name of [...headers].sort()) parameters.push({ name, in: 'header', required: false, schema: { type: 'string' } });
+
+    const responses: Record<string, unknown> = {};
+    for (const [status, list] of [...successes].sort((a, b) => a[0] - b[0])) {
+      const unique = dedupe(list);
+      responses[String(status)] = {
+        description: 'Success',
+        content: { 'application/json': { schema: unique.length === 1 ? unique[0] : { anyOf: unique } } },
+      };
+    }
+    if (BINARY[key]) {
+      responses['200'] = { description: BINARY[key], content: { '*/*': { schema: { type: 'string', contentEncoding: 'binary' } } } };
+    }
+    if (!Object.keys(responses).length) throw new Error('no success response found: ' + key);
+    for (const [status, codes] of [...errors].sort((a, b) => a[0] - b[0])) {
+      responses[String(status)] = errorResponse(status, codes);
+    }
+    responses['401'] = { $ref: '#/components/responses/Unauthorized' };
+    responses['403'] ??= { $ref: '#/components/responses/Forbidden' };
+    if (responses['403'] && !('$ref' in (responses['403'] as object))) {
+      (responses['403'] as { description: string }).description += ' Also returned by the Host/Origin guard, without code.';
+    }
+    responses['500'] = { $ref: '#/components/responses/InternalError' };
+
+    const op: Record<string, unknown> = { operationId: operationId(key), 'x-hono-path': honoPath };
+    if (parameters.length) op.parameters = parameters;
+    if (body) {
+      op.requestBody = {
+        required: body.required,
+        content: body.text
+          ? { 'application/json': { schema: body.schema } }
+          : key === 'POST /api/sessions/{id}/uploads'
+            ? { 'multipart/form-data': { schema: { type: 'object' } } }
+            : { 'application/json': { schema: body.schema } },
+      };
+      if (BODY_SCHEMAS[key]) (op.requestBody as Record<string, unknown>)['x-source'] = BODY_SCHEMAS[key].source;
+    }
+    if (key === 'POST /api/sessions/{id}/uploads') {
+      op.requestBody = { required: true, content: { 'multipart/form-data': { schema: { type: 'object', description: 'One or more file parts; limits in packages/kernel/src/uploads/multipart-stream.ts.' } } } };
+    }
+    op.responses = responses;
+    return op;
+  };
+
+  visit(server);
+
+  const ws = wsSchemas(p, checker);
+  const doc = {
+    openapi: '3.1.0',
+    info: {
+      title: 'AgentFlagship kernel HTTP interface',
+      version: String(readProtocolVersion()),
+      description: 'Generated from packages/kernel/src/server.ts by packages/kernel/test/support/contract/generate.ts. ' +
+        'Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md.',
+    },
+    servers: [{ url: 'http://127.0.0.1:{port}', variables: { port: { default: '3001' } } }],
+    security: [{ sessionToken: [] }],
+    paths: Object.fromEntries(Object.entries(paths).sort((a, b) => a[0].localeCompare(b[0]))),
+    components: {
+      securitySchemes: {
+        sessionToken: { type: 'http', scheme: 'bearer', description: 'The token from the ready signal (IPC message or --ready-file). Required on every /api/* route.' },
+      },
+      responses: {
+        Unauthorized: errorResponse(401, new Set(), 'Missing or wrong session token. Sets WWW-Authenticate: Bearer. Body has no code.'),
+        Forbidden: errorResponse(403, new Set(), 'Host is not 127.0.0.1:<port> or localhost:<port>, or Origin is present and not the same origin. Body has no code.'),
+        InternalError: errorResponse(500, new Set(['INTERNAL_ERROR']), 'Unhandled error in a handler.'),
+      },
+      schemas: { ApiErrorResponse: apiErrorSchema(), ...sortKeys(http.defs) },
+    },
+  };
+  const files: Record<string, string> = {
+    'openapi.yaml': '# Generated file. Refresh: pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write\n' + toYaml(doc),
+    'ws/server-events.schema.json': JSON.stringify(ws.server, null, 2) + '\n',
+    'ws/client-messages.schema.json': JSON.stringify(ws.client, null, 2) + '\n',
+  };
+  return {
+    files,
+    operations,
+    serverEvents: ws.serverTypes,
+    clientMessages: ws.clientTypes,
+    opaque: [...http.opaque, ...ws.opaque].sort(),
+  };
+}
+
+function wsSchemas(p: ts.Program, checker: ts.TypeChecker) {
+  const source = p.getSourceFile(protocolFile)!;
+  const alias = (name: string) => {
+    const decl = source.statements.find((s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === name);
+    if (!decl) throw new Error('missing ' + name + ' in protocol.ts');
+    return checker.getTypeAtLocation(decl.name);
+  };
+  const build = (name: string, title: string) => {
+    const schemas = new TypeSchemas(checker, '#/$defs/');
+    const union = alias(name);
+    const members = union.isUnion() ? union.types : [union];
+    const types: string[] = [];
+    const variants: Record<string, JsonSchema> = {};
+    for (const member of members) {
+      const typeProp = member.getProperty('type');
+      const literal = typeProp && checker.getTypeOfSymbol(typeProp);
+      if (!literal || !literal.isStringLiteral()) throw new Error(name + ' member without a literal type');
+      types.push(literal.value);
+      variants[literal.value] = schemas.schema(member, name + '.' + literal.value);
+    }
+    const doc = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      title,
+      description: 'Generated from ' + name + ' in packages/shared/src/protocol.ts. Do not edit by hand. Prose: docs/kernel-contract/ws.md.',
+      oneOf: types.map(t => ({ $ref: '#/$defs/message.' + t })),
+      $defs: {
+        ...Object.fromEntries(types.map(t => ['message.' + t, variants[t]])),
+        ...sortKeys(schemas.defs),
+      },
+    };
+    return { doc, types, opaque: [...schemas.opaque] };
+  };
+  const server = build('WsServerEvent', 'Kernel to client WebSocket events');
+  const client = build('WsClientEvent', 'Client to kernel WebSocket messages');
+  return { server: server.doc, client: client.doc, serverTypes: server.types, clientTypes: client.types, opaque: [...server.opaque, ...client.opaque] };
+}
+
+function staticUiOperation() {
+  return {
+    operationId: 'getUiFile',
+    'x-hono-path': '*',
+    'x-only-when': 'AGENT_OFFICE_UI_DIST names a folder with index.html',
+    security: [],
+    description: 'Static UI. Paths without an extension fall back to index.html. /api and /ws paths are never served here. ' +
+      'Every response carries Content-Security-Policy (see process.md).',
+    parameters: [{ name: 'uiPath', in: 'path', required: true, schema: { type: 'string' } }],
+    responses: {
+      '200': { description: 'File bytes', content: { '*/*': { schema: { type: 'string', contentEncoding: 'binary' } } } },
+      '400': { description: 'Path is not valid percent-encoding (text body).' },
+      '403': { description: 'Path resolves outside the UI folder (text body), or the Host/Origin guard refused it (JSON).' },
+      '404': { description: 'A path with an extension that does not exist.' },
+    },
+  };
+}
+
+function apiErrorSchema(): JsonSchema {
+  return { type: 'object', required: ['error'], properties: { error: { type: 'string' }, code: { type: 'string' } } };
+}
+
+function errorResponse(status: number, codes: Set<string>, description = 'Error') {
+  const schema: JsonSchema = codes.size
+    ? { allOf: [{ $ref: '#/components/schemas/ApiErrorResponse' }], 'x-codes': [...codes].sort() }
+    : { $ref: '#/components/schemas/ApiErrorResponse' };
+  return { description: status + ' ' + description, content: { 'application/json': { schema } } };
+}
+
+function operationId(key: string): string {
+  const [method, p] = key.split(' ');
+  const words = p.split(/[/{}-]+/).filter(Boolean).map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1)));
+  return method.toLowerCase() + words.map(w => w[0].toUpperCase() + w.slice(1)).join('');
+}
+
+function dedupe(list: JsonSchema[]): JsonSchema[] {
+  const seen = new Map<string, JsonSchema>();
+  for (const s of list) seen.set(JSON.stringify(s), s);
+  return [...seen.values()];
+}
+
+function sortKeys<T>(record: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).sort((a, b) => a[0].localeCompare(b[0])));
+}
+
+function readProtocolVersion(): number {
+  const match = readFileSync(protocolFile, 'utf8').match(/export const PROTOCOL_VERSION: number = (\d+);/);
+  if (!match) throw new Error('PROTOCOL_VERSION not found in protocol.ts');
+  return Number(match[1]);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const result = generate();
+  if (process.argv.includes('--write')) {
+    for (const [name, text] of Object.entries(result.files)) {
+      const target = path.join(contractDir, name);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, text);
+    }
+  }
+  console.log(JSON.stringify({ operations: result.operations.length, serverEvents: result.serverEvents.length,
+    clientMessages: result.clientMessages.length, opaque: result.opaque }, null, 2));
+}

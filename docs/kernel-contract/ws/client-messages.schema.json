@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Client to kernel WebSocket messages",
+  "description": "Generated from WsClientEvent in packages/shared/src/protocol.ts. Do not edit by hand. Prose: docs/kernel-contract/ws.md.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/message.SUBSCRIBE_SESSION"
+    },
+    {
+      "$ref": "#/$defs/message.PTY_INPUT"
+    },
+    {
+      "$ref": "#/$defs/message.PTY_RESIZE"
+    }
+  ],
+  "$defs": {
+    "message.SUBSCRIBE_SESSION": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SUBSCRIBE_SESSION"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "timeline": {
+          "$ref": "#/$defs/TimelineResume"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId"
+      ]
+    },
+    "message.PTY_INPUT": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PTY_INPUT"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "threadId",
+        "data"
+      ]
+    },
+    "message.PTY_RESIZE": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PTY_RESIZE"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "threadId",
+        "cols",
+        "rows"
+      ]
+    },
+    "TimelineResume": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "type": "string"
+        },
+        "known": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "known"
+      ]
+    }
+  }
+}

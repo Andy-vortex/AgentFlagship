@@ -1,0 +1,2284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kernel to client WebSocket events",
+  "description": "Generated from WsServerEvent in packages/shared/src/protocol.ts. Do not edit by hand. Prose: docs/kernel-contract/ws.md.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/message.SESSION_RESUMED"
+    },
+    {
+      "$ref": "#/$defs/message.THREAD_HANDOFF"
+    },
+    {
+      "$ref": "#/$defs/message.BATCH_REVIEW_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.SESSION_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.MESSAGE_ADDED"
+    },
+    {
+      "$ref": "#/$defs/message.MESSAGE_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.MESSAGE_STREAM_DELTA"
+    },
+    {
+      "$ref": "#/$defs/message.THREAD_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.PTY_DATA"
+    },
+    {
+      "$ref": "#/$defs/message.CLI_INSTALL_PROGRESS"
+    },
+    {
+      "$ref": "#/$defs/message.AGENTS_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.MEMORY_ADDED"
+    },
+    {
+      "$ref": "#/$defs/message.SKILLS_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.PROVIDERS_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.ROUTING_POLICY_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.ERROR"
+    }
+  ],
+  "$defs": {
+    "message.SESSION_RESUMED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SESSION_RESUMED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/SessionDetail"
+            }
+          ]
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "detail"
+      ]
+    },
+    "message.THREAD_HANDOFF": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "THREAD_HANDOFF"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "fromThreadId": {
+          "type": "string"
+        },
+        "toThreadId": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "runId",
+        "fromThreadId",
+        "toThreadId",
+        "timestamp"
+      ]
+    },
+    "message.BATCH_REVIEW_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "BATCH_REVIEW_UPDATED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "REVIEWING",
+            "FAILED",
+            "PASSED",
+            "NEEDS_REWORK"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "runId",
+        "status",
+        "timestamp"
+      ]
+    },
+    "message.SESSION_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SESSION_UPDATED"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        }
+      },
+      "required": [
+        "type",
+        "session"
+      ]
+    },
+    "message.MESSAGE_ADDED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MESSAGE_ADDED"
+        },
+        "message": {
+          "$ref": "#/$defs/ChatMessage"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    "message.MESSAGE_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MESSAGE_UPDATED"
+        },
+        "message": {
+          "$ref": "#/$defs/ChatMessage"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    "message.MESSAGE_STREAM_DELTA": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MESSAGE_STREAM_DELTA"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "delta": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "messageId",
+        "delta",
+        "timestamp"
+      ]
+    },
+    "message.THREAD_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "THREAD_UPDATED"
+        },
+        "thread": {
+          "$ref": "#/$defs/ThreadNode"
+        }
+      },
+      "required": [
+        "type",
+        "thread"
+      ]
+    },
+    "message.PTY_DATA": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PTY_DATA"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "timestamp": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "threadId",
+        "sessionId",
+        "data",
+        "timestamp"
+      ]
+    },
+    "message.CLI_INSTALL_PROGRESS": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "CLI_INSTALL_PROGRESS"
+        },
+        "payload": {
+          "$ref": "#/$defs/CliInstallProgress"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ]
+    },
+    "message.AGENTS_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AGENTS_UPDATED"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentInfo"
+          }
+        },
+        "cliStore": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CliStoreItem"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "agents",
+        "cliStore"
+      ]
+    },
+    "message.MEMORY_ADDED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MEMORY_ADDED"
+        },
+        "memory": {
+          "$ref": "#/$defs/ProjectMemory"
+        }
+      },
+      "required": [
+        "type",
+        "memory"
+      ]
+    },
+    "message.SKILLS_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SKILLS_UPDATED"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillItem"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "skills"
+      ]
+    },
+    "message.PROVIDERS_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PROVIDERS_UPDATED"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderConfig"
+          }
+        },
+        "customAgents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomAgentConfig"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "providers",
+        "customAgents"
+      ]
+    },
+    "message.ROUTING_POLICY_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ROUTING_POLICY_UPDATED"
+        },
+        "policy": {
+          "$ref": "#/$defs/ModelRoutingPolicy"
+        },
+        "pool": {
+          "$ref": "#/$defs/RoutingPoolSummary"
+        }
+      },
+      "required": [
+        "type",
+        "policy",
+        "pool"
+      ]
+    },
+    "message.ERROR": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ERROR"
+        },
+        "message": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    "AgentInfo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "api",
+            "cli"
+          ]
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "executablePath": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "quota": {
+          "$ref": "#/$defs/AgentModelQuota"
+        },
+        "status": {
+          "enum": [
+            "IDLE",
+            "PLANNING",
+            "AWAITING_PLAN_APPROVAL",
+            "RUNNING",
+            "REWORKING",
+            "OFFLINE"
+          ]
+        },
+        "isSupervisor": {
+          "type": "boolean"
+        },
+        "progress": {
+          "type": "number"
+        },
+        "currentTaskTitle": {
+          "type": "string"
+        },
+        "roleTag": {
+          "type": "string"
+        },
+        "cliPackage": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "displayName",
+        "kind",
+        "installed",
+        "status",
+        "isSupervisor",
+        "progress"
+      ]
+    },
+    "AgentModelQuota": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "unlimited": {
+          "type": "boolean"
+        },
+        "remainingPercent": {
+          "type": "number"
+        },
+        "remainingTokens": {
+          "type": "number"
+        },
+        "limitTokens": {
+          "type": "number"
+        },
+        "usedTokens": {
+          "type": "number"
+        },
+        "promptTokens": {
+          "type": "number"
+        },
+        "completionTokens": {
+          "type": "number"
+        },
+        "remainingLabel": {
+          "type": "string"
+        },
+        "resetAt": {
+          "type": "number"
+        },
+        "thinkingLevel": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "source": {
+          "enum": [
+            "live-api",
+            "rate-limit-header",
+            "cli-config",
+            "pty-parsed",
+            "session-budget"
+          ]
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "modelId",
+        "source",
+        "updatedAt"
+      ]
+    },
+    "Attachment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "originalName": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "kind": {
+          "enum": [
+            "document",
+            "image",
+            "code"
+          ]
+        },
+        "localPath": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "previewText": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "filename",
+        "originalName",
+        "mimeType",
+        "size",
+        "kind",
+        "localPath",
+        "url",
+        "createdAt"
+      ]
+    },
+    "CallEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "planning",
+            "worker",
+            "review"
+          ]
+        },
+        "attempt": {
+          "type": "number"
+        },
+        "task": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "channel": {
+          "enum": [
+            "api",
+            "cli"
+          ]
+        },
+        "source": {
+          "enum": [
+            "api",
+            "cli",
+            "mixed",
+            "estimated",
+            "unknown"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "completed",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "input": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "rate": {
+          "$ref": "#/$defs/UnitRate"
+        },
+        "elapsedMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "attempt",
+        "model",
+        "channel",
+        "source",
+        "status"
+      ]
+    },
+    "ChatMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "senderId": {
+          "type": "string"
+        },
+        "senderName": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "USER_TEXT",
+            "SUPERVISOR_PLAN",
+            "PLAN_APPROVAL_CARD",
+            "THREAD_CARD",
+            "EXECUTION_FEEDBACK",
+            "SYSTEM_EVENT"
+          ]
+        },
+        "content": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
+        },
+        "skillUsed": {
+          "type": "string"
+        },
+        "planPayload": {
+          "$ref": "#/$defs/PlanPayload"
+        },
+        "linkedThreadId": {
+          "type": "string"
+        },
+        "streaming": {
+          "type": "boolean"
+        },
+        "timestamp": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "senderId",
+        "type",
+        "content",
+        "attachments",
+        "timestamp"
+      ]
+    },
+    "CliInstallProgress": {
+      "type": "object",
+      "properties": {
+        "cliId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "COMPLETED",
+            "FAILED",
+            "STARTING",
+            "INSTALLING"
+          ]
+        },
+        "progress": {
+          "type": "number"
+        },
+        "logLine": {
+          "type": "string"
+        },
+        "executablePath": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cliId",
+        "status",
+        "progress",
+        "logLine"
+      ]
+    },
+    "CliStoreItem": {
+      "type": "object",
+      "properties": {
+        "scannedAt": {
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "packageName": {
+          "type": "string"
+        },
+        "installCommand": {
+          "type": "string"
+        },
+        "installMode": {
+          "enum": [
+            "in-app",
+            "manual"
+          ]
+        },
+        "installNote": {
+          "type": "string"
+        },
+        "binaryName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "executablePath": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "installing": {
+          "type": "boolean"
+        },
+        "installProgress": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "displayName",
+        "packageName",
+        "installCommand",
+        "binaryName",
+        "description",
+        "installed"
+      ]
+    },
+    "CustomAgentConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "systemPrompt": {
+          "type": "string"
+        },
+        "roleTag": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "displayName",
+        "providerId",
+        "modelId",
+        "createdAt"
+      ]
+    },
+    "DeliveryCheckItem": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "text",
+            "image",
+            "link",
+            "html_svg",
+            "file"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "number"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "required",
+        "ok",
+        "detail"
+      ]
+    },
+    "DeliveryVerificationResult": {
+      "type": "object",
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "expectedKinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "text",
+              "image",
+              "link",
+              "html_svg",
+              "file"
+            ]
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeliveryCheckItem"
+          }
+        },
+        "missingLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "landedAssets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LandedAssetRef"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "reworkReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "passed",
+        "expectedKinds",
+        "checks",
+        "missingLabels",
+        "links",
+        "landedAssets",
+        "summary"
+      ]
+    },
+    "DispatchDecision": {
+      "type": "object",
+      "properties": {
+        "suggested": {
+          "type": "string"
+        },
+        "first": {
+          "type": "number"
+        },
+        "tasks": {
+          "type": "number"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "accept",
+            "decline",
+            "change"
+          ]
+        },
+        "member": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "suggested",
+        "first",
+        "tasks",
+        "taskId",
+        "action"
+      ]
+    },
+    "ExecutionReceipt": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "FAILED",
+            "PASSED",
+            "NEEDS_REWORK"
+          ]
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "filesChanged": {
+          "type": "number"
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "outputExcerpt": {
+          "type": "string"
+        },
+        "testOutput": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileDiffEntry"
+          }
+        },
+        "deliveryCheck": {
+          "$ref": "#/$defs/DeliveryVerificationResult"
+        },
+        "verifiedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "status",
+        "durationMs",
+        "filesChanged",
+        "additions",
+        "deletions",
+        "summary",
+        "files",
+        "verifiedAt"
+      ]
+    },
+    "FileDiffEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "status": {
+          "enum": [
+            "added",
+            "modified",
+            "deleted"
+          ]
+        },
+        "diff": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions",
+        "status",
+        "diff"
+      ]
+    },
+    "LandedAssetRef": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "image",
+            "html_svg",
+            "file"
+          ]
+        },
+        "sizeBytes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ]
+    },
+    "ManualFallbackModel": {
+      "type": "object",
+      "properties": {
+        "targetKind": {
+          "enum": [
+            "api",
+            "cli"
+          ]
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetKind",
+        "modelId"
+      ]
+    },
+    "ModelRouteDecision": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "enum": [
+            "supervisor-flagship",
+            "worker-free",
+            "worker-cheap",
+            "worker-fallback",
+            "worker-default"
+          ]
+        },
+        "tier": {
+          "enum": [
+            "free",
+            "cheap",
+            "standard",
+            "flagship"
+          ]
+        },
+        "targetKind": {
+          "enum": [
+            "api",
+            "cli"
+          ]
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "fallbackTrail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "tier",
+        "targetKind",
+        "agentId",
+        "agentName",
+        "modelId",
+        "fallbackTrail",
+        "reason"
+      ]
+    },
+    "ModelRoutingPolicy": {
+      "type": "object",
+      "properties": {
+        "planningTimeoutSeconds": {
+          "type": "object",
+          "properties": {
+            "low": {
+              "type": "number"
+            },
+            "medium": {
+              "type": "number"
+            },
+            "high": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "low",
+            "medium",
+            "high",
+            "total"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "supervisorUseBestThinking": {
+          "type": "boolean"
+        },
+        "preferFreeForWorkers": {
+          "type": "boolean"
+        },
+        "fallbackToCheapForWorkers": {
+          "type": "boolean"
+        },
+        "exhaustedThresholdPercent": {
+          "type": "number"
+        },
+        "maxTokensPerModel": {
+          "type": "number"
+        },
+        "workerCliOnly": {
+          "type": "boolean"
+        },
+        "workerTimeoutSeconds": {
+          "type": "number"
+        },
+        "workerConcurrency": {
+          "type": "number"
+        },
+        "cliReviewByWorkspace": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "approvedVerificationChecksByWorkspace": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "test",
+                "typecheck",
+                "build"
+              ]
+            }
+          }
+        },
+        "supervisorPreferredModel": {
+          "type": "string"
+        },
+        "supervisorSystemPrompt": {
+          "type": "string"
+        },
+        "workerDispatchPreface": {
+          "type": "string"
+        },
+        "manualFallback": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ManualFallbackModel"
+            }
+          ]
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "enabled",
+        "supervisorUseBestThinking",
+        "preferFreeForWorkers",
+        "fallbackToCheapForWorkers",
+        "exhaustedThresholdPercent",
+        "maxTokensPerModel",
+        "workerCliOnly",
+        "workerTimeoutSeconds",
+        "updatedAt"
+      ]
+    },
+    "PlanPayload": {
+      "type": "object",
+      "properties": {
+        "team": {
+          "$ref": "#/$defs/TeamPreview"
+        },
+        "dispatchDecisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DispatchDecision"
+          }
+        },
+        "runId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PENDING",
+            "APPROVED",
+            "REVISION_REQUESTED",
+            "CANCELLED"
+          ]
+        },
+        "originMessageId": {
+          "type": "string"
+        },
+        "originalGoal": {
+          "type": "string"
+        },
+        "attachmentIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disablePrerequisites": {
+          "type": "boolean"
+        },
+        "graphVersion": {
+          "const": 1
+        },
+        "planningDiagnostics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "planningInfo": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "enum": [
+                "api",
+                "cli",
+                "template",
+                "blocked"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "elapsedMs": {
+              "type": "number"
+            },
+            "repaired": {
+              "type": "boolean"
+            },
+            "stage": {
+              "type": "number"
+            },
+            "stageCount": {
+              "type": "number"
+            },
+            "attempts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "usage": {
+                    "$ref": "#/$defs/CallEntry"
+                  },
+                  "source": {
+                    "enum": [
+                      "api",
+                      "cli"
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "elapsedMs": {
+                    "type": "number"
+                  },
+                  "repair": {
+                    "type": "boolean"
+                  },
+                  "result": {
+                    "enum": [
+                      "ok",
+                      "failed",
+                      "invalid",
+                      "timeout"
+                    ]
+                  }
+                },
+                "required": [
+                  "source",
+                  "model",
+                  "elapsedMs",
+                  "repair",
+                  "result"
+                ]
+              }
+            }
+          },
+          "required": [
+            "source",
+            "elapsedMs",
+            "repaired",
+            "stage",
+            "stageCount",
+            "attempts"
+          ]
+        },
+        "remainingStages": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ProposedTask"
+            }
+          }
+        },
+        "previousStageSha": {
+          "type": "string"
+        },
+        "previousPlanId": {
+          "type": "string"
+        },
+        "skillName": {
+          "type": "string"
+        },
+        "prerequisiteSkills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "planMarkdown": {
+          "type": "string"
+        },
+        "proposedTasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProposedTask"
+          }
+        },
+        "revisionCount": {
+          "type": "number"
+        },
+        "feedbackHistory": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "thinkingLevel": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "thinkingMode": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "auto"
+          ]
+        },
+        "complexityScore": {
+          "type": "number"
+        },
+        "thinkingReason": {
+          "type": "string"
+        },
+        "routingDecision": {
+          "$ref": "#/$defs/ModelRouteDecision"
+        },
+        "workerRoutePreview": {
+          "$ref": "#/$defs/ModelRouteDecision"
+        }
+      },
+      "required": [
+        "planId",
+        "status",
+        "planMarkdown",
+        "proposedTasks",
+        "revisionCount"
+      ]
+    },
+    "ProjectMemory": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "workspacePath": {
+          "type": "string"
+        },
+        "ruleSummary": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "preference",
+            "architecture",
+            "pitfall",
+            "experience"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "workspacePath",
+        "ruleSummary",
+        "updatedAt"
+      ]
+    },
+    "ProposedTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "executionSpec": {
+          "type": "string"
+        },
+        "targetFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimatedOrder": {
+          "type": "number"
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
+          "enum": [
+            "design",
+            "implement",
+            "verify",
+            "docs"
+          ]
+        },
+        "writeScope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "acceptanceCriteria": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expectedArtifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "title",
+        "executionSpec",
+        "targetFiles"
+      ]
+    },
+    "ProviderConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "openai-compatible",
+            "anthropic"
+          ]
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "apiKey": {
+          "type": "string"
+        },
+        "maskedApiKey": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selectedModel": {
+          "type": "string"
+        },
+        "isVerified": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "type",
+        "baseUrl",
+        "apiKey",
+        "models",
+        "isVerified",
+        "updatedAt"
+      ]
+    },
+    "RoutingCandidate": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "targetKind": {
+          "enum": [
+            "api",
+            "cli"
+          ]
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "free",
+            "cheap",
+            "standard",
+            "flagship"
+          ]
+        },
+        "thinkingRank": {
+          "type": "number"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "exhausted": {
+          "type": "boolean"
+        },
+        "usedTokens": {
+          "type": "number"
+        },
+        "remainingPercent": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "targetKind",
+        "agentId",
+        "agentName",
+        "modelId",
+        "tier",
+        "thinkingRank",
+        "available",
+        "exhausted"
+      ]
+    },
+    "RoutingPoolSummary": {
+      "type": "object",
+      "properties": {
+        "supervisorBest": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ModelRouteDecision"
+            }
+          ]
+        },
+        "freeCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutingCandidate"
+          }
+        },
+        "cheapCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutingCandidate"
+          }
+        },
+        "flagshipCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutingCandidate"
+          }
+        },
+        "manualFallbackConfigured": {
+          "type": "boolean"
+        },
+        "manualFallbackReady": {
+          "type": "boolean"
+        },
+        "manualFallbackSummary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "supervisorBest",
+        "freeCandidates",
+        "cheapCandidates",
+        "flagshipCandidates",
+        "manualFallbackConfigured",
+        "manualFallbackReady",
+        "manualFallbackSummary"
+      ]
+    },
+    "SessionDetail": {
+      "type": "object",
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/TimelinePage"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChatMessage"
+          }
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadNode"
+          }
+        },
+        "memories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectMemory"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "messages",
+        "threads",
+        "memories"
+      ]
+    },
+    "SessionSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspacePath": {
+          "type": "string"
+        },
+        "supervisorAgentId": {
+          "type": "string"
+        },
+        "requirePlanApproval": {
+          "type": "boolean"
+        },
+        "planStatus": {
+          "enum": [
+            "IDLE",
+            "PLANNING",
+            "AWAITING_PLAN_APPROVAL",
+            "EXECUTING",
+            "COMPLETED"
+          ]
+        },
+        "progress": {
+          "type": "number"
+        },
+        "rollingSummary": {
+          "type": "string"
+        },
+        "summarizedCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspacePath",
+        "supervisorAgentId",
+        "requirePlanApproval",
+        "planStatus",
+        "progress",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SkillItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "content": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "isPrerequisite": {
+          "type": "boolean"
+        },
+        "prerequisiteScope": {
+          "enum": [
+            "worker",
+            "both",
+            "supervisor"
+          ]
+        },
+        "source": {
+          "enum": [
+            "global",
+            "workspace"
+          ]
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "filename",
+        "name",
+        "description",
+        "triggers",
+        "content",
+        "enabled",
+        "updatedAt"
+      ]
+    },
+    "TeamPreview": {
+      "type": "object",
+      "properties": {
+        "assignments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "member": {
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "design",
+                  "implement",
+                  "verify",
+                  "docs",
+                  "other"
+                ]
+              },
+              "first": {
+                "type": "number"
+              },
+              "tasks": {
+                "type": "number"
+              },
+              "recommended": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "taskId",
+              "member",
+              "role",
+              "first",
+              "tasks",
+              "recommended"
+            ]
+          }
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "test",
+              "typecheck",
+              "build"
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "template": {
+          "$ref": "#/$defs/TeamTemplate"
+        },
+        "stamp": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignments",
+        "reviewer",
+        "required",
+        "warnings",
+        "template",
+        "stamp"
+      ]
+    },
+    "TeamTemplate": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "agentflagship-team-v1"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "solo",
+            "pair",
+            "parallel"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "roles": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "design",
+                    "implement",
+                    "verify",
+                    "docs",
+                    "other"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "roles"
+            ]
+          }
+        },
+        "routing": {
+          "enum": [
+            "by-role",
+            "balanced"
+          ]
+        },
+        "acceptance": {
+          "type": "object",
+          "properties": {
+            "independent": {
+              "const": true
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "test",
+                  "typecheck",
+                  "build"
+                ]
+              }
+            }
+          },
+          "required": [
+            "independent",
+            "checks"
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "name",
+        "mode",
+        "members",
+        "routing",
+        "acceptance"
+      ]
+    },
+    "ThreadNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "quota": {
+          "$ref": "#/$defs/AgentModelQuota"
+        },
+        "thinkingLevel": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "complexityScore": {
+          "type": "number"
+        },
+        "thinkingReason": {
+          "type": "string"
+        },
+        "routeStage": {
+          "enum": [
+            "supervisor-flagship",
+            "worker-free",
+            "worker-cheap",
+            "worker-fallback",
+            "worker-default"
+          ]
+        },
+        "routeTier": {
+          "enum": [
+            "free",
+            "cheap",
+            "standard",
+            "flagship"
+          ]
+        },
+        "routeReason": {
+          "type": "string"
+        },
+        "fallbackTrail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tokenSource": {
+          "enum": [
+            "api",
+            "cli",
+            "mixed",
+            "estimated"
+          ]
+        },
+        "usedTokens": {
+          "type": "number"
+        },
+        "promptTokens": {
+          "type": "number"
+        },
+        "completionTokens": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PENDING",
+            "DISPATCHING",
+            "RUNNING",
+            "REVIEWING",
+            "REWORKING",
+            "DONE",
+            "FAILED"
+          ]
+        },
+        "progress": {
+          "type": "number"
+        },
+        "executionSpec": {
+          "type": "string"
+        },
+        "targetFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
+        },
+        "latestLine": {
+          "type": "string"
+        },
+        "logSnapshot": {
+          "type": "string"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ExecutionReceipt"
+        },
+        "attempt": {
+          "type": "number"
+        },
+        "maxAttempts": {
+          "type": "number"
+        },
+        "reworkReason": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "agentId",
+        "agentName",
+        "title",
+        "status",
+        "progress",
+        "executionSpec",
+        "targetFiles",
+        "attachments",
+        "latestLine",
+        "logSnapshot",
+        "attempt",
+        "maxAttempts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimelinePage": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "start": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "versions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ids",
+        "start",
+        "total",
+        "versions"
+      ]
+    },
+    "UnitRate": {
+      "type": "object",
+      "properties": {
+        "asOf": {
+          "type": "string"
+        },
+        "currency": {
+          "enum": [
+            "USD",
+            "CNY"
+          ]
+        },
+        "inputPerMillion": {
+          "type": "number"
+        },
+        "outputPerMillion": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "asOf",
+        "currency",
+        "inputPerMillion",
+        "outputPerMillion"
+      ]
+    }
+  }
+}
