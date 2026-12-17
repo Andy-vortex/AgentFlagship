@@ -9,6 +9,15 @@
 | v1.7.0–v1.9.0 | 多项目驻留、团队模板、Skill 与 MCP 项目授权 |
 | v2.0.0 | 工位联动真实待办，最后一次开源发布；此后仅在本地自用 |
 
+## 未发布（fork）
+
+维护 fork `Andy-vortex/AgentFlagship` 在上游 v2.0.0（提交 `eb275b6`）之后合入 `main` 的改动，尚未打包发布。仓库里没有 v2.0.0 标签，这里按 `eb275b6` 之后的提交整理。
+
+### 文档
+
+- 新增 [运行手册](./docs/OPERATIONS.md)、[第三方内容说明](./THIRD-PARTY-NOTICES.md)、[维护说明](./MAINTAINERS.md)。
+- 按代码更新 SPEC、架构说明、安全报告和贡献指南；README 顶部说明本 fork 与上游的关系；发布清单注明它是上游的流程。
+
 ## [2.0.0] - 2026-12-17
 
 [最终开源版](./docs/releases/v2.0.0.md) · [自测范围与逐次数据](./docs/selftest/v2.0.0.md)
