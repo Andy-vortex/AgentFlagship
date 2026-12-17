@@ -927,6 +927,8 @@ export class Orchestrator implements SupervisorToolHandlers {
   private readonly ports = this.createPorts();
 
   private createPorts() {
+    // The getters below need the class instance, not the returned object.
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
     const owner = this;
     return {
       get activeThreads() { return owner.activeThreads; },
