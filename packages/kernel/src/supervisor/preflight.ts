@@ -33,10 +33,10 @@ export async function preflight(cwd: string, base: string, sha: string, signal?:
     if (await git('diff','--name-only',base,sha,'--','package.json',...Object.keys(managers),'.npmrc','node_modules')) return plan;
     const parsed = JSON.parse(lock);
     if (parsed.lockfileVersion !== 3 || !parsed.packages?.[''] || parsed.dependencies) return plan;
-    for (const [name, entry] of Object.entries<any>(parsed.packages)) {
+    for (const [name, entry] of Object.entries<Record<string, unknown>>(parsed.packages)) {
       if (!name) continue;
       if (!/^node_modules\/(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name) || entry.link ||
-          !/^https:\/\/registry\.npmjs\.org\//.test(entry.resolved) || !/^sha512-[a-zA-Z0-9+/]{86}==$/.test(entry.integrity)) return plan;
+          !/^https:\/\/registry\.npmjs\.org\//.test(String(entry.resolved)) || !/^sha512-[a-zA-Z0-9+/]{86}==$/.test(String(entry.integrity))) return plan;
     }
     plan.eligible = true;
     plan.note = '可批准离线准备，需本机 npm 已缓存锁定包';

@@ -292,8 +292,8 @@ export function compactBuildOrTestDiagnostics(input: {
     }
   }
 
-  let compactBody = '';
-  let summary = '';
+  let compactBody: string;
+  let summary: string;
 
   if (chosen.length > 0) {
     const first = chosen[0];

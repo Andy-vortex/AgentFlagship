@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -11,7 +11,6 @@ import { RunIntegration } from '../src/pty/run-integration.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import type { RunAttempt } from '../src/supervisor/run-evidence.js';
-import { RunRecovery } from '../src/supervisor/run-recovery.js';
 
 const points = ['审批后未派发', '旧执行器退出未知', '候选已集成首项', '验收中', '快进后未记账'] as const;
 type Point = typeof points[number];

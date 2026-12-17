@@ -528,7 +528,7 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
         result += `\n\n${reviewedBySupervisor ? '主控逐项验收' : '本轮复核记录'} · \`${sha.slice(0, 12)}\``;
         for (const reason of verdict.reasons) {
           // 单行展示，避免模型输出伪造系统标题或重复历史。
-          const text = reason.message.replace(/[\r\n]+/g, ' ').replace(/[<>`\[\]]/g, '').slice(0, 500);
+          const text = reason.message.replace(/[\r\n]+/g, ' ').replace(/[<>`[\]]/g, '').slice(0, 500);
           result += `\n- ${text}${reason.taskIds.length ? `（任务：${reason.taskIds.join('、')}）` : ''}${reason.evidenceIds.length ? ` [${reason.evidenceIds.join(' · ')}]` : ''}`;
         }
       }

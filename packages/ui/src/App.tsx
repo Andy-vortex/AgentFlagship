@@ -154,7 +154,7 @@ export const App: React.FC = () => {
 
     if (prev === true && autoCollapsedLeftRailRef.current) {
       autoCollapsedLeftRailRef.current = false;
-      let savedPref: string | null = null;
+      let savedPref: string | null;
       try {
         savedPref = window.localStorage.getItem('ao.leftRail.expanded');
       } catch {
