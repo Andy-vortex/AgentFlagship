@@ -73,6 +73,10 @@ pub enum Output {
     Capture(usize),
     /// Hand every decoded piece to the sink; nothing is kept.
     Stream(OutputSink),
+    /// Send stdout and stderr, decoded, into two bounded channels. A full channel holds the
+    /// reader (and so the child) back; a dropped receiver makes the rest of that pipe be read and
+    /// discarded, so the child never blocks on a pipe nobody reads.
+    Channels { stdout: tokio::sync::mpsc::Sender<String>, stderr: tokio::sync::mpsc::Sender<String> },
 }
 
 /// What to run and how.
@@ -354,9 +358,30 @@ enum Reader {
     Stream(tokio::task::JoinHandle<()>),
 }
 
-fn read_pipe<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, output: &Output) -> Option<Reader> {
+fn read_pipe<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, output: &Output, is_stderr: bool) -> Option<Reader> {
     let mut pipe = pipe?;
     Some(match output {
+        Output::Channels { stdout, stderr } => {
+            let sender = if is_stderr { stderr.clone() } else { stdout.clone() };
+            Reader::Stream(tokio::spawn(async move {
+                let mut decoder = Utf8Stream::default();
+                let mut buffer = vec![0u8; 16 * 1024];
+                let mut open = true;
+                while let Ok(n) = pipe.read(&mut buffer).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = decoder.push(&buffer[..n]);
+                    if open && !text.is_empty() && sender.send(text).await.is_err() {
+                        open = false;
+                    }
+                }
+                let rest = decoder.finish();
+                if open && !rest.is_empty() {
+                    let _ = sender.send(rest).await;
+                }
+            }))
+        }
         Output::Capture(limit) => {
             let limit = *limit;
             Reader::Capture(tokio::spawn(async move {
@@ -499,8 +524,8 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
     let mut child = command.spawn().map_err(SpawnError::Start)?;
 
     let pid = child.id();
-    let stdout = read_pipe(child.stdout.take(), &spec.output);
-    let stderr = read_pipe(child.stderr.take(), &spec.output);
+    let stdout = read_pipe(child.stdout.take(), &spec.output, false);
+    let stderr = read_pipe(child.stderr.take(), &spec.output, true);
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();
     let (done_sender, done) = watch::channel(None);
     let running = Running {
