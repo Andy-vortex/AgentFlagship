@@ -43,6 +43,7 @@ import {
 import { ProjectWorkbench, actionSchema } from './db/workbench.js';
 import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
 import { ProviderKeyRequiredError } from './db/queries-settings.js';
+import { planProviderTest } from './providers/provider-test-request.js';
 import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
@@ -949,15 +950,9 @@ export async function startKernelServer(options?: {
       return errorJson(c, 400, 'Base URL 不能为空', 'INVALID_TEST_REQUEST');
     }
 
-    let resolvedApiKey = body.apiKey;
-    if (body.providerId && (!resolvedApiKey || resolvedApiKey.includes('****'))) {
-      const stored = repo.getProviderRawById(body.providerId);
-      if (stored) {
-        resolvedApiKey = stored.apiKey;
-      }
-    }
-
-    const result = await providerRouter.testAndFetchModels(body, resolvedApiKey);
+    const plan = planProviderTest(body, (id) => repo.getProviderRawById(id));
+    if (!plan.ok) return c.json(plan.result);
+    const result = await providerRouter.testAndFetchModels(body, plan.apiKey);
     return c.json(result);
   });
 
