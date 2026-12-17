@@ -9,6 +9,7 @@ import type {
   RepoIndexStats,
   RepoSymbolRecord,
 } from '../db/repository.js';
+import { resolvesOutsideSync } from '../utils/workspace-boundary.js';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -1114,7 +1115,7 @@ export class RepoIndexer {
     const cleanInputPath = opts.filePath.replace(/\\/g, '/').replace(/^\.\//, '').trim();
     const absPath = path.resolve(normalizedRoot, cleanInputPath);
 
-    if (absPath !== normalizedRoot && !absPath.startsWith(`${normalizedRoot}${path.sep}`)) {
+    if ((absPath !== normalizedRoot && !absPath.startsWith(`${normalizedRoot}${path.sep}`)) || resolvesOutsideSync(normalizedRoot, absPath)) {
       return {
         found: false,
         workspacePath: normalizedRoot,

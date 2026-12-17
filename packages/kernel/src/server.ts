@@ -44,6 +44,7 @@ import { ProjectWorkbench, actionSchema } from './db/workbench.js';
 import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
 import { ProviderKeyRequiredError } from './db/queries-settings.js';
 import { planProviderTest } from './providers/provider-test-request.js';
+import { isKnownWorkspace, resolvesOutside } from './utils/workspace-boundary.js';
 import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
@@ -1264,6 +1265,22 @@ export async function startKernelServer(options?: {
   // AST 代码骨架索引与精准查档 (Repo Map / Symbol / References)
   // ==========================================================================
 
+  // Index routes read source code: an explicit workspacePath must be a project the kernel already knows.
+  app.use('/api/repo/*', async (c, next) => {
+    const requested = [c.req.query('workspacePath')];
+    if (c.req.method === 'POST') {
+      const body = (await c.req.json().catch(() => null)) as { workspacePath?: unknown } | null;
+      requested.push(typeof body?.workspacePath === 'string' ? body.workspacePath : undefined);
+    }
+    const known = [defaultWorkspacePath, ...repo.listSessions().map((s) => s.workspacePath)];
+    for (const value of requested) {
+      if (value?.trim() && !isKnownWorkspace(value.trim(), known)) {
+        return errorJson(c, 403, '只能访问已打开的项目目录', 'WORKSPACE_FORBIDDEN');
+      }
+    }
+    await next();
+  });
+
   const resolveRepoTargetWorkspace = (sessionId?: string, explicitWorkspace?: string): string => {
     if (explicitWorkspace?.trim()) {
       return path.resolve(explicitWorkspace.trim());
@@ -1451,6 +1468,9 @@ export async function startKernelServer(options?: {
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
       return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
     }
+    if (await resolvesOutside(resolvedRoot, targetPath)) {
+      return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
+    }
 
     try {
       const lstat = await fs.promises.lstat(targetPath);
@@ -1510,6 +1530,9 @@ export async function startKernelServer(options?: {
     const targetPath = path.resolve(resolvedRoot, relPath);
     const relCheck = path.relative(resolvedRoot, targetPath);
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+      return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
+    }
+    if (await resolvesOutside(resolvedRoot, targetPath)) {
       return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
     }
 
