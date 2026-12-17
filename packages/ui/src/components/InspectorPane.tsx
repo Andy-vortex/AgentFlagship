@@ -289,6 +289,10 @@ const WorktreeTreeBranch: React.FC<{
   );
 };
 
+// Stable fallbacks: a fresh [] per render would change the memo below on every render.
+const NO_DIFF_FILES: FileDiffEntry[] = [];
+const NO_TARGET_FILES: string[] = [];
+
 function collectAllDirPaths(nodes: WorktreeFileNode[]): string[] {
   const dirs: string[] = [];
   for (const n of nodes) {
@@ -312,8 +316,8 @@ const CodeWorktreeView: React.FC<{
   sessionId?: string;
   workspacePath?: string;
 }> = ({ thread, receipt, sessionId, workspacePath }) => {
-  const diffFiles = receipt?.files ?? [];
-  const targetFiles = thread?.targetFiles ?? [];
+  const diffFiles = receipt?.files ?? NO_DIFF_FILES;
+  const targetFiles = thread?.targetFiles ?? NO_TARGET_FILES;
   const hasChangedOrTarget = diffFiles.length > 0 || targetFiles.length > 0;
 
   const [treeScope, setTreeScope] = useState<'changed' | 'full'>(
@@ -358,9 +362,8 @@ const CodeWorktreeView: React.FC<{
   useEffect(() => {
     if (changedTreeNodes.length > 0) {
       setExpandedDirs((prev) => {
-        const next = new Set(prev);
-        collectAllDirPaths(changedTreeNodes).forEach((d) => next.add(d));
-        return next;
+        const missing = collectAllDirPaths(changedTreeNodes).filter((d) => !prev.has(d));
+        return missing.length > 0 ? new Set([...prev, ...missing]) : prev;
       });
     }
   }, [changedTreeNodes]);

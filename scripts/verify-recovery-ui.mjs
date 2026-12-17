@@ -325,3 +325,39 @@ test('CLI 断点接力：退出码、接手人、剩余次数与二次确认；�
   assert.match(end,/已用尽 3 次尝试/);
   assert.doesNotMatch(end,/继续剩余任务|改派成员|确认继续/);
 });
+
+test('调度策略保存失败时抛出错误，界面与本地缓存保持上次已保存的值', async () => {
+  const saved = { ...state().routingPolicy, workerConcurrency: 2, updatedAt: 1 };
+  store.setState({ routingPolicy: saved });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/routing-policy');
+    assert.equal(init.method, 'PUT');
+    return Response.json({ error: '数据库写入失败' }, { status: 500 });
+  };
+  await assert.rejects(state().updateRoutingPolicy({ workerConcurrency: 5 }), /数据库写入失败/);
+  assert.equal(state().routingPolicy, saved);
+  const next = { ...saved, workerConcurrency: 5, updatedAt: 2 };
+  globalThis.fetch = async () => Response.json({ policy: next, pool: state().routingPool });
+  assert.deepEqual(await state().updateRoutingPolicy({ workerConcurrency: 5 }), next);
+  assert.deepEqual(state().routingPolicy, next);
+});
+
+test('HTML 预览默认只显示源码，点击运行后才在受限沙箱中执行，且预览文档禁止联网', async () => {
+  const { createFeedbackMarkdownComponents, buildPreviewSrcDoc } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const { PREVIEW_CSP } = await vite.ssrLoadModule('/src/utils/previewCsp.ts');
+  const { pre } = createFeedbackMarkdownComponents({});
+  const code = '<!doctype html><html><body><script>fetch("https://example.com")</script></body></html>';
+  const html = renderToStaticMarkup(pre({ children: createElement('code', { className: 'language-html' }, code) }));
+  assert.doesNotMatch(html, /<iframe/);
+  assert.ok(html.includes('运行预览'));
+  assert.ok(html.includes('fetch(&quot;https://example.com&quot;)'));
+  for (const [source, lang] of [[code, 'html'], ['<svg><circle r="1"/></svg>', 'svg'], ['<div>片段</div>', 'html'],
+    ['<HTML><head><meta charset="utf-8"></head><body></body></HTML>', 'html'], ['<!DOCTYPE html><p>无 head</p>', 'html']]) {
+    const doc = buildPreviewSrcDoc(source, lang);
+    const meta = doc.indexOf('http-equiv="Content-Security-Policy"');
+    assert.ok(meta >= 0, source);
+    assert.ok(meta < doc.toLowerCase().search(/<script|<body|<p>|<svg/), 'CSP 必须先于内容: ' + source);
+  }
+  for (const directive of ["default-src 'none'", "connect-src 'none'", "form-action 'none'"]) assert.ok(PREVIEW_CSP.includes(directive), directive);
+  assert.doesNotMatch(PREVIEW_CSP, /https?:|\*/);
+});
