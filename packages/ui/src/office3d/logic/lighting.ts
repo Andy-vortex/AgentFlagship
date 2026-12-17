@@ -1,0 +1,112 @@
+// Light from the local time of this machine: soft daylight by day, warm light in the evening,
+// warm lamp light at night. The room is never dark: a floor of soft ambient light always remains.
+import type { Office3DLightingMode } from '@agent-office/shared';
+
+export type DayPhase = 'day' | 'dusk' | 'evening' | 'night';
+
+export interface LightState {
+  phase: DayPhase;
+  /** Sun (key light): intensity, colour, and height above the horizon in radians. */
+  sun: { intensity: number; color: string; elevation: number };
+  /** Sky / ground fill light. */
+  fill: { intensity: number; sky: string; ground: string };
+  /** 0 = lamps off, 1 = fully on. */
+  lamps: number;
+  /** Brightness of the daylight seen through the windows, 0..1. */
+  windows: number;
+}
+
+interface Key { at: number; sun: number; sunColor: string; elevation: number; fill: number; sky: string; ground: string; windows: number }
+
+const h = (hours: number, minutes = 0) => hours * 60 + minutes;
+
+/** Keyframes over a day in minutes; values between two keys are interpolated. */
+const KEYS: readonly Key[] = [
+  { at: h(0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+  { at: h(6, 0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+  { at: h(7, 30), sun: 1.6, sunColor: '#fff1dc', elevation: 0.8, fill: 1.25, sky: '#f4f7ff', ground: '#e7dccd', windows: 1 },
+  { at: h(12), sun: 1.9, sunColor: '#fffaf0', elevation: 1.0, fill: 1.35, sky: '#f7f9ff', ground: '#ebe2d4', windows: 1 },
+  { at: h(16, 30), sun: 1.7, sunColor: '#fff0da', elevation: 0.85, fill: 1.3, sky: '#f6f5fb', ground: '#ebdfcd', windows: 1 },
+  { at: h(18, 0), sun: 0.9, sunColor: '#ffc690', elevation: 0.55, fill: 1.1, sky: '#f1e2d6', ground: '#e2cbb0', windows: 0.55 },
+  { at: h(19, 30), sun: 0.1, sunColor: '#ffb27a', elevation: 0.4, fill: 1.0, sky: '#d9d6e6', ground: '#cdb497', windows: 0.08 },
+  { at: h(22, 30), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+  { at: h(24), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+];
+
+/** Minutes since local midnight, in [0, 1440). */
+export function localMinutes(date: Date): number {
+  return date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
+}
+
+export function phaseAt(minutes: number): DayPhase {
+  const m = wrap(minutes);
+  if (m >= h(7, 30) && m < h(17)) return 'day';
+  if (m >= h(17) && m < h(19)) return 'dusk';
+  if (m >= h(19) && m < h(22, 30)) return 'evening';
+  return 'night';
+}
+
+/**
+ * Automatic lamps follow the comment on Office3DLightingMode: on from 17:30 to 18:30 (fading in),
+ * off from 06:30 to 07:30 (fading out). `on` and `off` override the clock.
+ */
+export function lampLevel(minutes: number, mode: Office3DLightingMode): number {
+  if (mode === 'on') return 1;
+  if (mode === 'off') return 0;
+  const m = wrap(minutes);
+  if (m >= h(7, 30) && m < h(17, 30)) return 0;
+  if (m >= h(17, 30) && m < h(18, 30)) return round((m - h(17, 30)) / 60);
+  if (m >= h(6, 30) && m < h(7, 30)) return round(1 - (m - h(6, 30)) / 60);
+  return 1;
+}
+
+export function lightAt(minutes: number, mode: Office3DLightingMode = 'auto'): LightState {
+  const m = wrap(minutes);
+  let i = 1;
+  while (i < KEYS.length - 1 && KEYS[i].at <= m) i++;
+  const a = KEYS[i - 1];
+  const b = KEYS[i];
+  const t = b.at === a.at ? 0 : (m - a.at) / (b.at - a.at);
+  const lamps = lampLevel(m, mode);
+  // With the lamps switched off at night the fill light is raised a little, so the room never goes dark.
+  const dark = 1 - lerp(a.windows, b.windows, t);
+  const fillBoost = (1 - lamps) * dark * 0.25;
+  return {
+    phase: phaseAt(m),
+    sun: { intensity: round(lerp(a.sun, b.sun, t)), color: mixHex(a.sunColor, b.sunColor, t), elevation: round(lerp(a.elevation, b.elevation, t)) },
+    fill: { intensity: round(lerp(a.fill, b.fill, t) + fillBoost), sky: mixHex(a.sky, b.sky, t), ground: mixHex(a.ground, b.ground, t) },
+    lamps,
+    windows: round(lerp(a.windows, b.windows, t)),
+  };
+}
+
+function wrap(minutes: number): number {
+  const day = 24 * 60;
+  return ((minutes % day) + day) % day;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function round(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+export function mixHex(a: string, b: string, t: number): string {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const ch = (p: number, s: number) => (p >> s) & 255;
+  const c = (s: number) => Math.round(lerp(ch(pa, s), ch(pb, s), t));
+  return '#' + [c(16), c(8), c(0)].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Test-only clock override for screenshots: a number of minutes since midnight set on the top
+ * window by the test driver (never read from the URL, storage or the kernel), so nothing a page or
+ * a model writes can change it. Only the light uses it.
+ */
+export function clockOverride(globalObject: unknown): number | null {
+  const v = (globalObject as { __AO_OFFICE3D_CLOCK__?: unknown } | undefined)?.__AO_OFFICE3D_CLOCK__;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v < 1440 ? v : null;
+}
