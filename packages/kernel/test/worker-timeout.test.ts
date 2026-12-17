@@ -122,3 +122,19 @@ test('用户终止同样等进程组真实退出后才释放工位', {timeout:30
   assert.match(th.receipt?.summary ?? '', /用户手动终止/);
 });
 
+test('收不到执行状态时不把未知退出当作成功', async t => {
+  const db = initDatabase(':memory:');
+  t.after(() => db.close());
+  const repo = new KernelRepository(db);
+  const session = repo.createSession({}, os.tmpdir(), 'supervisor');
+  const orchestrator = new Orchestrator({repo, worktreeManager:new WorktreeManager(), scanner:{setAgentRuntimeOverlay() {}},
+    broadcast() {}, getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
+  Object.assign(orchestrator, {listPrerequisiteSkills:()=>[]});
+  const thread = repo.createThread({sessionId:session.id, agentId:'worker1', agentName:'worker1', title:'说明', status:'RUNNING',
+    progress:50, executionSpec:'回答问题', targetFiles:[], attachments:[], attempt:1, maxAttempts:3,
+    logSnapshot:'已完成说明，结论如下：这是一段足够长的可核对输出文本，用于交付核验。'});
+  const receipt = await (orchestrator as unknown as {collectExecutionReceipt(i:{threadId:string}, c:boolean): Promise<{status:string; summary:string}>})
+    .collectExecutionReceipt({threadId:thread.id}, false);
+  assert.equal(receipt.status, 'FAILED');
+  assert.match(receipt.summary, /未取得执行器退出状态/);
+});

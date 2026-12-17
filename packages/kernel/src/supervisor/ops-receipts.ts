@@ -171,7 +171,7 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
   const deletions = files.reduce((acc, f) => acc + f.deletions, 0);
 
   const isAborted = runtime?.abortedByUser ?? false;
-  const exitCode = runtime?.exitCode ?? 0;
+  const exitCode = runtime?.exitCode ?? null;
   const logs = runtime?.logBuffer ?? thread.logSnapshot;
   // 超时由下方专门的超时回执处理，不按普通非零退出返工。
   const timedOut = !!runtime?.timedOut || logs.includes('[超时保护]');
@@ -181,6 +181,11 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
     assistantOutput: runtime?.assistantOutput,
     maxChars: 28000,
   });
+  // 运行态已被清理（例如会话被删除）时退出状态未知，不能按成功处理。
+  if (exitCode === null) {
+    return {status:'FAILED', durationMs, filesChanged:files.length, additions, deletions, files,
+      summary:'未取得执行器退出状态，结果未验收。', outputExcerpt, verifiedAt:Date.now()};
+  }
   const session = this.deps.repo.getSessionById(thread.sessionId);
   const hasFatalError =
     isAborted ||
