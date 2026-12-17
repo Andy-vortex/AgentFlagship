@@ -9,13 +9,13 @@
     "cross-kernel-db.test.ts": { "status": "pass", "pair": "typescript", "note": "runs with the TypeScript kernel as AO_KERNEL_CMD (A) and the Rust kernel as AO_KERNEL_CMD_B (B)" },
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },
-    "settings.test.ts": { "status": "not-yet", "reason": "needs quota refresh, the skill library, provider connectivity tests, custom agents, routing policy, local relay import and CLI model override, and telemetry routes" },
-    "workspace.test.ts": { "status": "not-yet", "reason": "needs the workbench, workspace tree/file/asset, code index, plan teams and plugin routes" },
+    "settings.test.ts": { "status": "not-yet", "reason": "needs quota refresh, the skill library, provider connectivity tests, custom agents, routing policy simulation and dispatch logs, local relay import and CLI model override, and telemetry routes" },
+    "workspace.test.ts": { "status": "not-yet", "reason": "needs the workbench, workspace tree/file/asset, code index and plan teams routes" },
     "consent.test.ts": { "status": "pass" },
     "mcp-stdio.test.ts": { "status": "not-yet", "reason": "--mcp-stdio is not implemented; the Rust kernel exits 1 with a message" },
-    "flow-plan.test.ts": { "status": "not-yet", "reason": "needs the orchestrator (supervisor CLI, plans, routing policy, plugins)" },
-    "flow-run.test.ts": { "status": "not-yet", "reason": "needs the orchestrator and managed runs" },
-    "flow-workers.test.ts": { "status": "not-yet", "reason": "needs the orchestrator and worker threads" },
+    "flow-plan.test.ts": { "status": "pass" },
+    "flow-run.test.ts": { "status": "not-yet", "reason": "needs plan approval, worker dispatch and managed runs (planning is served)" },
+    "flow-workers.test.ts": { "status": "not-yet", "reason": "needs plan approval and worker threads (planning is served)" },
     "flow-recovery.test.ts": { "status": "not-yet", "reason": "needs managed runs and recovery" }
   }
 }

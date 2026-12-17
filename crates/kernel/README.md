@@ -1,9 +1,10 @@
 # agentflagship-kernel (Rust)
 
-Stage 3 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
+Stage 4 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
 access rules, opens and migrates the same SQLite database as the TypeScript kernel, serves the
-session, message, consent and CLI store part of the HTTP + WebSocket API, and runs child
-processes, terminals and git work trees through one process layer. The TypeScript kernel (`packages/kernel`)
+session, message, consent and CLI store part of the HTTP + WebSocket API, runs child
+processes, terminals and git work trees through one process layer, and plans chat messages with
+the supervisor CLI up to the plan approval gate (see "Orchestrator" below). The TypeScript kernel (`packages/kernel`)
 is still the one the desktop app starts. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
 `packages/kernel-conformance` checks it from the outside.
@@ -47,6 +48,47 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
 | `fsutil.rs` | owner-only folders and files, private atomic writes |
 | `util.rs` | ids, time, small text helpers |
+| `plan_routes.rs` | routing policy, plugin catalog, plan revise/cancel routes |
+| `orchestrator/` | planning chat messages and the plan approval gate (table below) |
+
+### Orchestrator
+
+| module | ported from | what it does |
+|---|---|---|
+| `mod.rs` | `orchestrator.ts` | agent overlays (status, progress, task title laid over the agent list); the running planner of each session and its cancellation (stop-all, a newer planner, shutdown) |
+| `text.rs` | `cli-output-cleaner.ts`, shared text helpers | JavaScript string semantics (UTF-16 lengths and slices, `trim`), ANSI and control stripping, thinking-tag filter, token estimate |
+| `intent.rs` | `ops-directives.ts` `parseUserDirective`, `planning-intent.ts` | @mentions, `/skill:`, thinking mode, plan-only and approval phrases, file paths in text |
+| `complexity.rs` | `shared/complexity.ts` | low/medium/high assessment with score and reasons |
+| `routing.rs` | `shared/model-routing.ts`, policy queries | the stored routing policy and its patch rules, model tiers, supervisor and worker route choice, the routing pool summary |
+| `graph.rs` | `task-graph.ts` | task graph validation (ids, roles, dependencies, cycles, write-scope overlap) |
+| `plan_json.rs` | `planning-json.ts` | reading the planner's JSON answer into a draft and stages |
+| `claude_stream.rs` | `claude-planning.ts` | Claude CLI stream-json parser, planning result and partial plan preview |
+| `budget.rs` | `planning-budget.ts` | per-level and total planning time limits, one repair request, diagnostics and `planningInfo` |
+| `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt, local template plan, the tool-free Claude CLI run through `process::spawn` |
+| `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
+| `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools (`plugins:v1:<hash>` in `app_settings`) |
+| `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message, proposing, revising and cancelling a plan, and their events |
+
+Plan card states (`planPayload.status`, stored in `messages.plan_payload_json`):
+
+```
+            propose                     revise                 cancel
+ (message) ────────▶ PENDING ──────────────▶ REVISION_REQUESTED   PENDING ──────▶ CANCELLED
+                       │  └─ a new card (PENDING, revisionCount + 1) is planned
+                       └─ approve ─▶ APPROVED  (not served yet: 501, needs worker dispatch)
+```
+
+Session `planStatus` while planning: `IDLE`/… ─message─▶ `PLANNING` (progress 10) ─plan─▶
+`AWAITING_PLAN_APPROVAL`; revise: `AWAITING_PLAN_APPROVAL` ─▶ `PLANNING` ─▶
+`AWAITING_PLAN_APPROVAL`; cancel of the last pending plan with no active thread ─▶ `IDLE`
+(progress 0); stop-all ─▶ `IDLE`. The supervisor's overlay follows: `PLANNING` 15 (20 when
+revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none.
+
+Each transition's database steps (card, messages, session status) run in one transaction on the
+database thread; events go out after the commit. A planner run is cancelled by a newer message in
+the same session, stop-all or shutdown; its child process is stopped when the run is dropped.
+Thread states (`PENDING → DISPATCHING → RUNNING → REVIEWING ⇄ REWORKING → COMPLETED/FAILED`)
+belong to worker dispatch and runs, the next stage.
 
 All SQLite work runs on one dedicated thread (`Db::call` sends a closure and awaits its answer), so
 no query blocks the async runtime.
@@ -109,4 +151,5 @@ at 501.
 the wezterm project), `nix` (POSIX only: process-group signals; the version `portable-pty` already
 uses), `shell-words` (splitting approved setup commands into argv without a shell), `rusqlite` (bundled SQLite with
 FTS5), `serde`/`serde_json`, `aes-gcm`, `sha2`, `subtle`, `base64`, `getrandom` (secrets and the
-token), `chrono` (local time for history time text and date hints). License: MIT.
+token), `chrono` (local time for history time text and date hints), `regex` (the orchestrator's
+text rules, ported from JavaScript regular expressions; lookaheads are written out by hand). License: MIT.
