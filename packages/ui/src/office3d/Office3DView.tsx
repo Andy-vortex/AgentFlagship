@@ -9,6 +9,7 @@ import { layoutOffice } from './logic/layout.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
 import { describeRoom, type OfficeMember } from './logic/members.ts';
+import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
@@ -59,10 +60,17 @@ export interface Office3DViewProps {
 }
 
 export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
-  const { members, signals, connected, impacted } = useOfficeData();
+  const data = useOfficeData();
+  const { signals, connected, impacted } = data;
+  // Test-only: a stand-in team of another size, set by the screenshot driver before the view opens.
+  const [demoSize] = useState(() => teamOverride(typeof window === 'undefined' ? undefined : window));
+  const demo = useMemo(() => (demoSize === null ? null : demoTeam(demoSize)), [demoSize]);
+  const members = demo ?? data.members;
+  const demoNames = useMemo(() => (demo ? new Map(demo.map(m => [m.id, m.toolName])) : undefined), [demo]);
   const setViewMode = useOfficeStore(s => s.setViewMode);
+  const dark = useOfficeStore(s => s.resolvedTheme) === 'dark';
   const ids = useMemo(() => members.map(m => m.id), [members]);
-  const profiles = useMemberProfiles(ids);
+  const profiles = useMemberProfiles(ids, demoNames);
   const arrangement = useArrangement();
   const minutes = useLocalMinutes();
   const reducedMotion = useReducedMotion();
@@ -89,7 +97,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot }] : [];
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
   }), [shown, profiles, layout]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
@@ -102,10 +110,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     };
   }), [layout, members, profiles]);
 
-  const pieces = useMemo(() => activePieces(arrangement.pieces).map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at })),
-    [arrangement.pieces]);
+  const pieces = useMemo(() => activePieces(arrangement.pieces, layout.plan)
+    .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), [arrangement.pieces, layout.plan]);
   const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode), [minutes, arrangement.config.lightingMode]);
-  const boardActive = members.some(m => m.activity === 'waitingUser');
+  const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
   const activityToken = [
@@ -185,10 +193,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <Suspense fallback={null}>
             <OfficeCanvas
               people={people}
+              plan={layout.plan}
               desks={desks}
               pieces={pieces}
               light={light}
-              boardActive={boardActive}
+              waitingCount={waitingCount}
+              dark={dark}
               quality={quality}
               visible={visible}
               reducedMotion={reducedMotion}

@@ -139,3 +139,21 @@ test('the room description names who is where', () => {
   assert.equal(describeRoom(members), '办公室里有 2 位成员：CODEX CLI歇着，GEMINI CLI在做。');
   assert.equal(describeRoom([]), '办公室里现在没有人。');
 });
+
+test('the stand-in team for screenshots is read only from a whole number on the page global', async () => {
+  const { demoTeam, teamOverride } = await import('../../src/office3d/logic/demoTeam.ts');
+  assert.equal(teamOverride(undefined), null);
+  assert.equal(teamOverride({}), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: '8' }), null, 'a string is not taken');
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 2.5 }), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: -1 }), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 13 }), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 8 }), 8);
+  for (const n of [0, 2, 8, 12]) {
+    const team = demoTeam(n);
+    assert.equal(team.length, n);
+    assert.equal(new Set(team.map(m => m.id)).size, n);
+  }
+  const kinds = new Set(demoTeam(8).map(m => m.activity));
+  for (const a of ['working', 'resting', 'waitingUser'] as const) assert.ok(kinds.has(a), `a team of eight shows ${a}`);
+});

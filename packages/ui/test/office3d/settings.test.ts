@@ -5,6 +5,7 @@ import {
   FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STORAGE_OFFSET, activePieces, isAllowedModelPath, isAllowedResourceUrl,
   normalizeConfig, readArrangement, withLighting, withPiece,
 } from '../../src/office3d/logic/furniture.ts';
+import { planRoom } from '../../src/office3d/logic/layout.ts';
 import { LEGACY_SCENE_KEYS, cleanLegacySceneKeys } from '../../src/office3d/logic/legacy.ts';
 import { CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash } from '../../src/office3d/logic/profile.ts';
 import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
@@ -72,9 +73,9 @@ test('switching a piece off keeps its place; switching again updates the same it
   cfg = withPiece(cfg, 'bear', { on: false, spot: 1 });
   assert.equal(cfg.items.length, 1);
   assert.deepEqual(readArrangement(cfg).get('bear'), { on: false, spot: 1 });
-  assert.deepEqual(activePieces(readArrangement(cfg)), []);
+  assert.deepEqual(activePieces(readArrangement(cfg), planRoom(4)), []);
   cfg = withPiece(cfg, 'bear', { on: true, spot: 0 });
-  assert.equal(activePieces(readArrangement(cfg))[0].piece.id, 'bear');
+  assert.equal(activePieces(readArrangement(cfg), planRoom(4))[0].piece.id, 'bear');
 });
 
 test('an item with our prefix but a model that is not the piece\'s model is ignored', () => {
@@ -188,4 +189,28 @@ test('the model folder holds exactly the allow-listed files and nothing else', a
   const expected = [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS,
     '/models/characters/Textures/colormap.png', '/models/LICENSE-CC0.txt'].sort();
   assert.deepEqual(found.sort(), expected);
+});
+
+test('pieces stored by the first version of the view land on a sensible place in the resized room', () => {
+  // The first version stored these spots (x, z inside the kernel's range); the room now follows the team.
+  for (const piece of OPTIONAL_PIECES) {
+    assert.equal(piece.spots.length, piece.anchors.length, `${piece.id}: one place in the room for each stored spot`);
+    piece.spots.forEach((_s, spot) => {
+      // A stored item a little off its spot (hand-edited or rounded) still reads as that spot.
+      const item = { ...withPiece({ lightingMode: 'auto', items: [] }, piece.id, { on: true, spot }).items[0] };
+      item.x += 0.07;
+      item.z -= 0.05;
+      const state = readArrangement({ items: [item] }).get(piece.id);
+      assert.deepEqual(state, { on: true, spot });
+      for (const n of [2, 4, 8, 12]) {
+        const plan = planRoom(n);
+        const [drawn] = activePieces(new Map([[piece.id, state!]]), plan);
+        assert.deepEqual(drawn.at, plan.anchors[piece.anchors[spot]]);
+        assert.ok(Math.abs(drawn.at.x) < plan.halfW && Math.abs(drawn.at.z) < plan.halfD, `${piece.id} ${spot} inside the room of ${n}`);
+      }
+    });
+  }
+  // An out-of-range spot number is clamped to a real place.
+  const [far] = activePieces(new Map([['plant', { on: true, spot: 99 }]]), planRoom(2));
+  assert.ok(far.at);
 });

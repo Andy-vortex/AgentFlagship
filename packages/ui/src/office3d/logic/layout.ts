@@ -1,73 +1,241 @@
-// Room layout: desks for 1..N members, where each person stands or sits, and the walking path between
-// two spots. World units are the native units of the Kenney models (a person is about 0.75 tall).
+// Room plan: a small studio sized for the team. Desks stand in rows that face the windows on the back
+// wall, so every screen is seen from the default view; the strip along the left wall holds the door
+// with the "waiting for you" board, the coffee bar and the lounge. Pure (no three, no React); covered
+// by test/office3d/layout.test.ts. World units are the native units of the Kenney models (a person is
+// about 0.75 tall, a desk 0.73 wide).
 import type { Activity } from './members.ts';
 
 export interface Vec2 { x: number; z: number }
 
-/** Floor of the room: x in [-HALF_W, HALF_W], z in [-HALF_D, HALF_D]. The back wall is at -HALF_D, the left wall at -HALF_W. */
-export const ROOM = { halfW: 3.4, halfD: 2.6 } as const;
-
-/** At most this many people are drawn; three rows of four desks. Everyone beyond is listed but not drawn. */
+/** At most this many people are drawn: three rows of four desks. Everyone beyond is listed but not drawn. */
 export const MAX_ON_SCREEN = 12;
-const COLS = 4;
-const DESK_DX = 1.15;
-const ROW_DZ = 1.45;
-const DESK_CENTER = { x: 0.9, z: -0.1 };
-/** The person sits this far behind the desk centre, facing +z (towards the camera). */
-const SEAT_BEHIND = 0.5;
-/** Walking lane between the lounge on the left and the desks. */
-export const CORRIDOR_X = -1.55;
+
+/** Fixed measures of the plan, in room units from the centre lines of the back and the left wall. */
+export const PLAN = {
+  /** Width of the left strip (door, board, coffee bar, lounge). */
+  leftW: 2.2,
+  /** Free floor between the left strip and the first desk. */
+  corridor: 0.12,
+  /** Free floor to the right of the last desk (plants, optional pieces). */
+  rightW: 0.55,
+  /** Distance between two desk centres in a row (a desk is 0.734 wide). */
+  deskPitch: 0.8,
+  /** Distance between two desk rows: desk, chair and an aisle to walk along. */
+  rowPitch: 1.3,
+  /** Half the depth of a desk (0.556) plus the gap of its back edge to the wall. */
+  deskBack: 0.33,
+  /** The person sits this far in front of the desk centre, facing the screen and the windows. */
+  seat: 0.5,
+  /** The aisle behind a row of chairs is this far in front of the seat. */
+  aisle: 0.42,
+  /** Smallest depth of the room: the left strip needs it for the board, the bar and the lounge. */
+  minDepth: 3.6,
+  /** Free floor in front of the last desk row. */
+  frontAir: 0.9,
+  /** Spacing of seats on the sofa and of the stools (a seated person is about 0.45 wide). */
+  seatPitch: 0.52,
+  /** Where the lounge starts, measured from the back wall. */
+  loungeZ: 2.15,
+} as const;
+
+/** Rotation around y: 0 faces +z (towards the default camera). */
+const FACE_WINDOWS = Math.PI;
+const FACE_RIGHT = Math.PI / 2;
+/** People standing by the board or the bar turn a little towards the default camera. */
+const FACE_VIEWER = 0.45;
+
+/** Height a sitting person's hips are at, on a desk chair, the sofa and the stools alike. */
+export const SEAT_Y = 0.12;
 
 export type SpotKind = 'desk' | 'waiting' | 'lounge' | 'coffee';
 export type Pose = 'sit' | 'stand';
 
 export interface Spot extends Vec2 {
   kind: SpotKind;
-  /** Rotation around y; 0 faces +z (towards the default camera). */
   rotationY: number;
   pose: Pose;
-  /** Where a walk into or out of this spot starts, so people do not cut through furniture. */
-  access: Vec2;
+  /**
+   * Way out of this place: points from just outside it to the corridor between the left strip and the
+   * desks. A walk leaves along the start's way, follows the corridor and comes in along the target's.
+   */
+  way: Vec2[];
 }
 
-/** In front of the board next to the door: people who wait for the user face the camera. */
-export const WAITING_SPOTS: readonly Spot[] = [
-  { x: -1.95, z: -1.95 }, { x: -1.4, z: -1.95 }, { x: -1.95, z: -1.45 }, { x: -1.4, z: -1.45 },
-].map(p => ({ ...p, kind: 'waiting' as const, rotationY: 0, pose: 'stand' as const, access: { x: p.x, z: p.z } }));
+export interface DeskSlot extends Vec2 { row: number; col: number }
 
-/** Lounge in the front-left corner: two seats on the bench along the left wall, two places at the coffee bar. */
-export const LOUNGE_SPOTS: readonly Spot[] = [
-  { x: -2.98, z: 0.95, kind: 'lounge', rotationY: Math.PI / 2, pose: 'sit', access: { x: -2.55, z: 0.95 } },
-  { x: -2.98, z: 1.6, kind: 'lounge', rotationY: Math.PI / 2, pose: 'sit', access: { x: -2.55, z: 1.6 } },
-  { x: -2.75, z: -0.95, kind: 'coffee', rotationY: 0, pose: 'stand', access: { x: -2.75, z: -0.95 } },
-  { x: -2.75, z: -0.3, kind: 'coffee', rotationY: Math.PI, pose: 'stand', access: { x: -2.75, z: -0.3 } },
-];
+export interface Placement { x: number; y: number; z: number; rotationY: number }
 
-export interface DeskPlace extends Vec2 { memberId: string; row: number; col: number }
+/** Named free places for the optional pieces of 「布置办公室」, resolved for the current room. */
+export const ANCHOR_NAMES = [
+  'doorSide', 'frontRight', 'rightMid', 'frontMid', 'frontMid2', 'sofaEnd', 'tableTop', 'barTop',
+  'corridorFront', 'rightAisle', 'rightFront2', 'aisleEnd', 'loungeFront',
+] as const;
+export type AnchorName = (typeof ANCHOR_NAMES)[number];
 
-/** Desk positions for `count` desks: rows of four, each row centred, rows centred on the desk area. */
-export function deskGrid(count: number): Array<Vec2 & { row: number; col: number }> {
+export interface RoomPlan {
+  halfW: number;
+  halfD: number;
+  cols: number;
+  rows: number;
+  desks: DeskSlot[];
+  /** x of each window on the back wall (one above each desk column). */
+  windows: number[];
+  /** Door and board sit on the back wall. */
+  door: Vec2;
+  board: Vec2 & { width: number };
+  /** The coffee bar stands against the left wall. */
+  bar: Vec2;
+  sofa: Vec2 & { length: number };
+  rug: Vec2;
+  table: Vec2;
+  stools: Vec2[];
+  plants: Vec2[];
+  floorLamp: Vec2;
+  /** Pendant lamps that light up in the evening. */
+  lamps: Array<Vec2 & { y: number }>;
+  waiting: Spot[];
+  /** Resting places in the order they are taken: sofa, coffee bar, stools. */
+  lounge: Spot[];
+  anchors: Record<AnchorName, Placement>;
+  /** x of the corridor every walk passes through. */
+  corridorX: number;
+}
+
+function round(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+/** Desk columns and rows for `count` desks: one row of two, then two rows, then three rows of four. */
+export function deskShape(count: number): { cols: number; rows: number } {
   const n = Math.max(0, Math.min(MAX_ON_SCREEN, Math.floor(count)));
-  const rows = Math.ceil(n / COLS);
-  const out: Array<Vec2 & { row: number; col: number }> = [];
-  for (let r = 0; r < rows; r++) {
-    const inRow = Math.min(COLS, n - r * COLS);
-    const z = DESK_CENTER.z + (r - (rows - 1) / 2) * ROW_DZ;
-    for (let c = 0; c < inRow; c++) {
-      out.push({ x: round(DESK_CENTER.x + (c - (inRow - 1) / 2) * DESK_DX), z: round(z), row: r, col: c });
-    }
-  }
-  return out;
+  if (n <= 2) return { cols: 2, rows: 1 };
+  if (n <= 8) return { cols: Math.ceil(n / 2), rows: 2 };
+  return { cols: 4, rows: 3 };
 }
 
-export function deskSeat(desk: Vec2): Spot {
-  const z = round(desk.z - SEAT_BEHIND);
-  return { x: desk.x, z, kind: 'desk', rotationY: 0, pose: 'sit', access: { x: desk.x, z: round(z - 0.42) } };
+/**
+ * Plan of the room for `count` desks. The room is as small as the team allows: its width comes from
+ * the desk columns, its depth from the desk rows, but never less than the left strip needs.
+ */
+export function planRoom(count: number): RoomPlan {
+  const n = Math.max(0, Math.min(MAX_ON_SCREEN, Math.floor(count)));
+  const { cols, rows } = deskShape(n);
+  const P = PLAN;
+  const width = P.leftW + P.corridor + cols * P.deskPitch + P.rightW;
+  const depth = Math.max(P.minDepth, rows * P.rowPitch + P.frontAir);
+  // Local coordinates: origin where the centre lines of the back and the left wall meet.
+  const ox = -width / 2;
+  const oz = -depth / 2;
+  const at = (x: number, z: number): Vec2 => ({ x: round(ox + x), z: round(oz + z) });
+  const place = (x: number, z: number, y = 0, rotationY = 0): Placement => ({ ...at(x, z), y, rotationY });
+  const corridor = P.leftW - 0.02;
+  const way = (...points: Array<[number, number]>): Vec2[] => points.map(([x, z]) => at(x, z));
+
+  const deskX = (c: number) => P.leftW + P.corridor + P.deskPitch * (c + 0.5);
+  const deskZ = (r: number) => P.deskBack + r * P.rowPitch;
+  const desks: DeskSlot[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    desks.push({ ...at(deskX(c), deskZ(r)), row: r, col: c });
+  }
+
+  // Board on the back wall next to the door; up to four people wait in front of it, two by two.
+  const waiting: Spot[] = ([[1.28, 0.62], [1.76, 0.62], [1.28, 1.1], [1.76, 1.1]] as const).map(([x, z]) => ({
+    ...at(x, z), kind: 'waiting' as const, rotationY: FACE_VIEWER, pose: 'stand' as const, way: way([corridor, z]),
+  }));
+
+  // Lounge: a sofa facing the viewer with a low table in front of it, then two places standing at the
+  // coffee bar, then stools at the end of the table (and, in a deep room, along its front).
+  const sofaZ = P.loungeZ + 0.34;
+  const sofaSeats = 3;
+  const sofaX0 = 0.45;
+  const sofaLen = sofaSeats * P.seatPitch + 0.12;
+  const tableZ = sofaZ + 0.64;
+  const frontPath = sofaZ + 0.33;
+  const barZ = 1.62;
+  const lounge: Spot[] = [];
+  for (let i = 0; i < sofaSeats; i++) {
+    const x = sofaX0 + P.seatPitch * i;
+    lounge.push({ ...at(x, sofaZ), kind: 'lounge', rotationY: 0, pose: 'sit', way: way([x, frontPath], [corridor, frontPath]) });
+  }
+  for (const [z, r] of [[barZ - 0.24, FACE_VIEWER + 0.5], [barZ + 0.28, FACE_VIEWER + 0.9]] as const) {
+    lounge.push({ ...at(0.64, z), kind: 'coffee', rotationY: r, pose: 'stand', way: way([corridor, z]) });
+  }
+  const stools: Vec2[] = [];
+  const stoolSpots: Array<[number, number, number]> = [[1.66, tableZ, -FACE_RIGHT]];
+  if (depth >= 4.2) stoolSpots.push([0.72, tableZ + 0.44, FACE_WINDOWS], [1.24, tableZ + 0.44, FACE_WINDOWS]);
+  for (const [x, z, r] of stoolSpots) {
+    stools.push(at(x, z));
+    lounge.push({ ...at(x, z), kind: 'lounge', rotationY: r, pose: 'sit', way: way([corridor - 0.1, z], [corridor, z]) });
+  }
+
+  const lastAisle = deskZ(rows - 1) + P.seat + P.aisle;
+  const right = width - 0.24;
+  const anchors: Record<AnchorName, Placement> = {
+    doorSide: place(0.2, 0.26),
+    frontRight: place(width - 0.3, depth - 0.3),
+    rightMid: place(right, Math.max(1.8, depth / 2), 0, -90),
+    frontMid: place(P.leftW + P.corridor + 0.5, depth - 0.25),
+    frontMid2: place(P.leftW + P.corridor + 1.3, depth - 0.25),
+    sofaEnd: place(0.24, depth - 0.24, 0, 30),
+    tableTop: place(sofaX0 + 0.2, tableZ, 0.17, 20),
+    barTop: place(0.16, barZ + 0.1, 0.42, 90),
+    corridorFront: place(P.leftW + P.corridor + 0.15, Math.min(depth - 0.3, lastAisle + 0.35)),
+    rightAisle: place(right, deskZ(0) + P.seat + P.aisle + 0.05),
+    rightFront2: place(right, depth - 0.75),
+    aisleEnd: place(right, 0.85),
+    loungeFront: place(1.95, depth - 0.2),
+  };
+
+  return {
+    halfW: round(width / 2),
+    halfD: round(depth / 2),
+    cols,
+    rows,
+    desks,
+    windows: Array.from({ length: cols }, (_, c) => round(ox + deskX(c))),
+    door: at(0.5, 0),
+    board: { ...at(1.52, 0), width: 0.86 },
+    bar: at(0.16, barZ),
+    sofa: { ...at(sofaX0 + (P.seatPitch * (sofaSeats - 1)) / 2, sofaZ), length: round(sofaLen) },
+    rug: at(sofaX0 + P.seatPitch, sofaZ + 0.5),
+    table: at(sofaX0 + P.seatPitch, tableZ),
+    stools,
+    plants: [at(right, 0.32), at(0.2, 0.86)],
+    floorLamp: at(0.2, sofaZ - 0.3),
+    lamps: [
+      { ...at(P.leftW + P.corridor + (cols * P.deskPitch) / 2, deskZ(0) + ((rows - 1) * P.rowPitch) / 2 + 0.3), y: 1.5 },
+      { ...at(sofaX0 + P.seatPitch, tableZ - 0.2), y: 1.2 },
+      { ...at(1.5, 0.95), y: 1.3 },
+    ],
+    waiting,
+    lounge,
+    anchors,
+    corridorX: round(ox + corridor),
+  };
+}
+
+/** The seat at a desk: in front of it, facing the screen and the windows. */
+export function deskSeat(desk: Vec2, plan: Pick<RoomPlan, 'corridorX'>): Spot {
+  const z = round(desk.z + PLAN.seat);
+  const aisle = round(z + PLAN.aisle);
+  return {
+    x: desk.x, z, kind: 'desk', rotationY: FACE_WINDOWS, pose: 'sit',
+    way: [{ x: desk.x, z: aisle }, { x: plan.corridorX, z: aisle }],
+  };
 }
 
 export interface LayoutMember { id: string; activity: Activity }
 
+export interface DeskPlace extends DeskSlot {
+  memberId: string;
+  /** True while the member sits at this desk; otherwise the chair is pushed in. */
+  occupied: boolean;
+}
+
 export interface OfficeLayout {
+  plan: RoomPlan;
   desks: DeskPlace[];
   /** Where each drawn person should be. */
   spots: Map<string, Spot>;
@@ -80,9 +248,10 @@ const SCREEN_PRIORITY: Record<Activity, number> = {
 };
 
 /**
- * Places members: everyone drawn gets a desk; working, waiting-for-a-colleague and offline people sit at
- * it; people waiting for the user stand by the board; resting people go to the lounge. When a special
- * place is full the person stays at their own desk. Absent members get nothing.
+ * Places members: everyone drawn gets a desk; working, waiting-for-a-colleague and offline people sit
+ * at it; people waiting for the user stand by the board; resting people go to the lounge (sofa first,
+ * then the coffee bar, then the stools). When a special place is full the person stays at their desk.
+ * Absent members get nothing.
  */
 export function layoutOffice(members: readonly LayoutMember[]): OfficeLayout {
   const present = members.filter(m => m.activity !== 'absent');
@@ -93,38 +262,37 @@ export function layoutOffice(members: readonly LayoutMember[]): OfficeLayout {
   const shown = present.filter(m => shownIds.has(m.id));
   const offscreen = present.filter(m => !shownIds.has(m.id)).map(m => m.id);
 
-  const grid = deskGrid(shown.length);
-  const desks: DeskPlace[] = shown.map((m, i) => ({ memberId: m.id, ...grid[i] }));
+  const plan = planRoom(shown.length);
   const spots = new Map<string, Spot>();
+  const desks: DeskPlace[] = [];
   let waiting = 0;
   let lounge = 0;
   shown.forEach((m, i) => {
-    let spot = deskSeat(grid[i]);
-    if (m.activity === 'waitingUser' && waiting < WAITING_SPOTS.length) spot = WAITING_SPOTS[waiting++];
-    else if (m.activity === 'resting' && lounge < LOUNGE_SPOTS.length) spot = LOUNGE_SPOTS[lounge++];
+    const slot = plan.desks[i];
+    let spot = deskSeat(slot, plan);
+    if (m.activity === 'waitingUser' && waiting < plan.waiting.length) spot = plan.waiting[waiting++];
+    else if (m.activity === 'resting' && lounge < plan.lounge.length) spot = plan.lounge[lounge++];
     spots.set(m.id, spot);
+    desks.push({ ...slot, memberId: m.id, occupied: spot.kind === 'desk' });
   });
-  return { desks, spots, offscreen };
+  return { plan, desks, spots, offscreen };
 }
 
 /**
- * Walking route from one spot to another: out through the start's access point, along the corridor
- * when the two are on different sides, and in through the target's access point.
+ * Walking route: out along the start's way to the corridor, along the corridor, and in along the
+ * target's way. A walk that starts between two places (a new target while walking) steps straight to
+ * the corridor first.
  */
-export function walkPath(from: Vec2 & { access?: Vec2 }, to: Spot): Vec2[] {
-  const a = from.access ?? from;
-  const b = to.access;
-  const points: Vec2[] = [{ x: from.x, z: from.z }, a];
-  const sameDesk = Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
-  if (!sameDesk) {
-    const aLeft = a.x < CORRIDOR_X;
-    const bLeft = b.x < CORRIDOR_X;
-    // Desks on the right are entered from the lane behind their row; the left side is open floor.
-    if (!aLeft || !bLeft) {
-      points.push({ x: CORRIDOR_X, z: a.z }, { x: CORRIDOR_X, z: b.z });
-    }
+export function walkPath(from: Vec2 & { way?: readonly Vec2[] }, to: Spot): Vec2[] {
+  const points: Vec2[] = [{ x: from.x, z: from.z }];
+  const atPlace = from.way !== undefined;
+  const same = atPlace && Math.hypot(from.x - to.x, from.z - to.z) < 1e-6;
+  if (!same) {
+    if (atPlace) points.push(...(from.way ?? []));
+    else if (to.way.length > 0) points.push({ x: to.way[to.way.length - 1].x, z: from.z });
+    points.push(...[...to.way].reverse());
   }
-  points.push(b, { x: to.x, z: to.z });
+  points.push({ x: to.x, z: to.z });
   const out: Vec2[] = [];
   for (const p of points) {
     const q = { x: round(p.x), z: round(p.z) };
@@ -158,6 +326,17 @@ export function pointAlong(path: readonly Vec2[], d: number): Vec2 & { heading: 
   return { ...last, heading: 0 };
 }
 
-function round(v: number): number {
-  return Math.round(v * 1000) / 1000;
+/** Small things on a desk besides keyboard, mouse and screen. */
+export type DeskProp = 'books' | 'tableLamp' | 'plant' | 'mug' | 'laptop';
+
+const PROP_SETS: readonly DeskProp[][] = [['books', 'mug'], ['tableLamp'], ['plant', 'mug'], ['laptop'], ['books', 'plant'], ['mug', 'tableLamp']];
+
+/** Desk things chosen from the member id (FNV-1a), so desks differ and each stays the same across sessions. */
+export function deskProps(memberId: string): DeskProp[] {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < memberId.length; i++) {
+    h ^= memberId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return PROP_SETS[(h >>> 0) % PROP_SETS.length];
 }

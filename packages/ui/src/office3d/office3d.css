@@ -41,7 +41,9 @@
   --o3d-clear: rgba(22, 26, 35, 0.5);
   --o3d-edge: rgba(255, 255, 255, 0.14);
   --o3d-wait: #fbbf24;
-  --o3d-backdrop: radial-gradient(120% 90% at 50% 38%, #232a36 0%, #191e28 60%, #141820 100%);
+  /* A soft warm pool of light behind the room, so the lit room sits in light rather than on black. */
+  --o3d-backdrop: radial-gradient(58% 46% at 55% 56%, rgba(255, 226, 186, 0.13) 0%, rgba(255, 226, 186, 0.05) 55%, rgba(255, 226, 186, 0) 100%),
+    radial-gradient(120% 90% at 50% 45%, #262c38 0%, #1a1f29 60%, #141820 100%);
 }
 
 .o3d-canvas { position: absolute !important; inset: 0; }
@@ -133,7 +135,7 @@
 .o3d-tag::after {
   content: '';
   position: absolute;
-  left: 50%;
+  left: calc(50% + var(--o3d-stem-x, 0px));
   top: 100%;
   width: 1px;
   height: var(--o3d-stem, 0px);

@@ -4,7 +4,6 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { easeInOutCubic } from '../logic/motion.ts';
-import { ROOM } from '../logic/layout.ts';
 import { useSceneRuntime } from './sceneContext';
 
 const DEFAULT_TARGET = new THREE.Vector3(0, 0.2, 0.1);
@@ -13,25 +12,29 @@ const DEFAULT_DIR = new THREE.Vector3(0.5, 0.56, 0.66).normalize();
 const AZIMUTH = Math.atan2(DEFAULT_DIR.x, DEFAULT_DIR.z);
 const POLAR = Math.acos(DEFAULT_DIR.y);
 const MOVE_SECONDS = 0.8;
+export interface RoomSize { halfW: number; halfD: number }
+
 /** Corners of the room including its walls and the floating slab; the default view keeps all of them in frame. */
-const ROOM_CORNERS: readonly THREE.Vector3[] = (() => {
+function roomCorners(room: RoomSize): THREE.Vector3[] {
   const out: THREE.Vector3[] = [];
-  for (const x of [-ROOM.halfW - 0.1, ROOM.halfW + 0.1]) {
-    for (const z of [-ROOM.halfD - 0.1, ROOM.halfD + 0.1]) {
+  for (const x of [-room.halfW - 0.1, room.halfW + 0.1]) {
+    for (const z of [-room.halfD - 0.1, room.halfD + 0.1]) {
       for (const y of [-0.2, 1.3]) out.push(new THREE.Vector3(x, y, z));
     }
   }
   return out;
-})();
+}
 /** Share of the view the room may use in the default pose (the rest is breathing room). */
-const FILL = 0.9;
+const FILL = 0.88;
+/** With a card or panel open the room may get at most this much smaller than in the full view. */
+const MAX_SHRINK = 1.1;
 
-function fitsAt(cam: THREE.PerspectiveCamera, target: THREE.Vector3, d: number, p: THREE.Vector3): { ok: boolean; cx: number; cy: number } {
+function fitsAt(cam: THREE.PerspectiveCamera, target: THREE.Vector3, d: number, p: THREE.Vector3, corners: readonly THREE.Vector3[]): { ok: boolean; cx: number; cy: number } {
   cam.position.copy(target).addScaledVector(DEFAULT_DIR, d);
   cam.lookAt(target);
   cam.updateMatrixWorld();
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const c of ROOM_CORNERS) {
+  for (const c of corners) {
     p.copy(c).project(cam);
     minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
     minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
@@ -43,7 +46,8 @@ function fitsAt(cam: THREE.PerspectiveCamera, target: THREE.Vector3, d: number, 
  * Default pose for a view of this aspect ratio: the room centred in the view and as large as fits
  * with a margin. A few rounds of "fit, then re-centre" settle within a pixel.
  */
-export function defaultView(aspect: number, fovDeg: number): { target: THREE.Vector3; distance: number } {
+export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { target: THREE.Vector3; distance: number } {
+  const corners = roomCorners(room);
   const cam = new THREE.PerspectiveCamera(fovDeg, Math.max(0.3, aspect), 0.1, 100);
   const p = new THREE.Vector3();
   const target = DEFAULT_TARGET.clone();
@@ -55,17 +59,32 @@ export function defaultView(aspect: number, fovDeg: number): { target: THREE.Vec
     let hi = 60;
     for (let i = 0; i < 24; i++) {
       const mid = (lo + hi) / 2;
-      if (fitsAt(cam, target, mid, p).ok) hi = mid;
+      if (fitsAt(cam, target, mid, p, corners).ok) hi = mid;
       else lo = mid;
     }
     distance = hi;
-    const { cx, cy } = fitsAt(cam, target, distance, p);
+    const { cx, cy } = fitsAt(cam, target, distance, p, corners);
     const halfH = distance * Math.tan(THREE.MathUtils.degToRad(fovDeg) / 2);
     right.setFromMatrixColumn(cam.matrixWorld, 0);
     up.setFromMatrixColumn(cam.matrixWorld, 1);
     target.addScaledVector(right, cx * halfH * cam.aspect).addScaledVector(up, cy * halfH);
   }
   return { target, distance };
+}
+
+/** Smallest gap in CSS pixels kept between the room and the left edge of the view when a panel is open. */
+const EDGE_PX = 16;
+
+/** Distance in CSS pixels from the left edge of the view to the leftmost corner of the room in this pose. */
+export function leftEdgePx(aspect: number, fovDeg: number, room: RoomSize, target: THREE.Vector3, distance: number, widthPx: number): number {
+  const cam = new THREE.PerspectiveCamera(fovDeg, Math.max(0.3, aspect), 0.1, 100);
+  const p = new THREE.Vector3();
+  cam.position.copy(target).addScaledVector(DEFAULT_DIR, distance);
+  cam.lookAt(target);
+  cam.updateMatrixWorld();
+  let minX = Infinity;
+  for (const c of roomCorners(room)) minX = Math.min(minX, p.copy(c).project(cam).x);
+  return ((minX + 1) / 2) * widthPx;
 }
 
 interface Tween {
@@ -77,13 +96,17 @@ interface CameraRigProps {
   focusId: string | null;
   /** Incremented to go back to the default view. */
   resetToken: number;
-  /** Width in CSS pixels covered by a card or panel on the right; the room is framed in what is left. */
+  /**
+   * Width in CSS pixels covered by a card or panel on the right. The room keeps (nearly) its scale and
+   * moves into what is left.
+   */
   insetRight: number;
+  room: RoomSize;
 }
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, resetToken, insetRight }: CameraRigProps) {
+export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -96,18 +119,29 @@ export function CameraRig({ focusId, resetToken, insetRight }: CameraRigProps) {
   const inset = Math.max(0, Math.min(insetRight, size.width * 0.5));
 
   /** World offset that moves the picture left by half the covered width. */
-  const sideShift = (distance: number) => {
+  const sideShift = (distance: number, px: number) => {
     const right = new THREE.Vector3().crossVectors(Y_AXIS, DEFAULT_DIR).normalize();
     const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, size.height);
-    return right.multiplyScalar((inset / 2) * worldPerPx);
+    return right.multiplyScalar(px * worldPerPx);
   };
 
   const defaultPose = (controls: OrbitControls) => {
-    const { target, distance } = defaultView((size.width - inset) / Math.max(1, size.height), camera.fov);
-    controls.minDistance = Math.min(4.5, distance * 0.5);
-    controls.maxDistance = distance * 1.35;
-    target.add(sideShift(distance));
-    return { target, pos: target.clone().addScaledVector(DEFAULT_DIR, distance), distance };
+    const h = Math.max(1, size.height);
+    const full = defaultView(size.width / h, camera.fov, room);
+    let { target, distance } = full;
+    if (inset > 0) {
+      // Keep the scale of the full view (at most a little smaller) and slide the room into the free part.
+      const narrow = defaultView((size.width - inset) / h, camera.fov, room);
+      distance = Math.min(narrow.distance, full.distance * MAX_SHRINK);
+      // Slide left by half the covered width, but never past the left edge of the view: a room that
+      // still does not fit runs under the (translucent) panel instead of being cut off on the left.
+      const room0 = leftEdgePx(size.width / h, camera.fov, room, full.target, distance, size.width);
+      const shiftPx = Math.max(0, Math.min(inset / 2, room0 - EDGE_PX));
+      target = full.target.clone().add(sideShift(distance, shiftPx));
+    }
+    controls.minDistance = Math.min(3.5, full.distance * 0.45);
+    controls.maxDistance = full.distance * 1.35;
+    return { target, pos: target.clone().addScaledVector(DEFAULT_DIR, distance), distance, fullDistance: full.distance };
   };
 
   const moveTo = (controls: OrbitControls, target: THREE.Vector3, pos: THREE.Vector3) => {
@@ -176,9 +210,9 @@ export function CameraRig({ focusId, resetToken, insetRight }: CameraRigProps) {
     if (!controls || userMoved.current || focusId) return;
     const pose = defaultPose(controls);
     moveTo(controls, pose.target, pose.pos);
-    // defaultPose and moveTo read size and inset, which are the dependencies.
+    // defaultPose and moveTo read size, inset and the room, which are the dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.width, size.height, inset]);
+  }, [size.width, size.height, inset, room.halfW, room.halfD]);
 
   // Look at a person: closer, with the person in the part of the view the card leaves free.
   useEffect(() => {
@@ -188,7 +222,7 @@ export function CameraRig({ focusId, resetToken, insetRight }: CameraRigProps) {
     if (!person) return;
     const p = person.group.position;
     const dir = camera.position.clone().sub(controls.target).normalize();
-    const distance = defaultPose(controls).distance * 0.55;
+    const distance = Math.max(controls.minDistance, defaultPose(controls).fullDistance * 0.6);
     const right = new THREE.Vector3().crossVectors(Y_AXIS, dir).normalize();
     const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, size.height);
     const target = new THREE.Vector3(p.x, 0.45, p.z).addScaledVector(right, (inset / 2) * worldPerPx);

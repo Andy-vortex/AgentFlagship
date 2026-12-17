@@ -1,7 +1,10 @@
 // Built-in furniture, the model allow-list, and how the stored 3D settings (Office3DDiyConfig, kept by
 // the kernel at /api/office3d/diy-config) are read and written without changing their shape.
 import type { Office3DDiyConfig, Office3DDiyItem, Office3DLightingMode } from '@agent-office/shared';
+import type { AnchorName, Placement, RoomPlan } from './layout.ts';
 import { CHARACTER_MODELS } from './profile.ts';
+
+export type { Placement } from './layout.ts';
 
 /** The 16 small furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2. */
 export const FURNITURE_MODELS = {
@@ -50,34 +53,43 @@ export function isAllowedResourceUrl(url: string, origin: string): boolean {
   return ALLOWED_MODELS.has(parsed.pathname) || ALLOWED_TEXTURES.has(parsed.pathname);
 }
 
-export interface Placement { x: number; y: number; z: number; rotationY: number }
-
 export interface FurniturePiece {
   id: string;
   label: string;
   model: FurnitureModel;
-  /** Predefined spots in room coordinates; the user picks one of them. */
+  /** Size relative to the model (the Kenney plant is a desk plant; on the floor it is shown larger). */
+  scale: number;
+  /**
+   * Places the user can choose, as named places of the current room (see `planRoom`). The room's size
+   * follows the team, so a choice is stored as the matching entry of `spots` below and drawn at the
+   * anchor with the same index.
+   */
+  anchors: readonly AnchorName[];
+  /**
+   * Fixed stand-in coordinates of each choice, used only for storage. They are the coordinates the
+   * first version of this view wrote, so items stored by it are read back as the same choice.
+   */
   spots: readonly Placement[];
 }
 
 /** The optional pieces of 「布置办公室」, in list order. */
 export const OPTIONAL_PIECES: readonly FurniturePiece[] = [
-  { id: 'plant', label: '绿植', model: FURNITURE_MODELS.plantSmall2, spots: [
+  { id: 'plant', label: '绿植', model: FURNITURE_MODELS.plantSmall2, scale: 2.6, anchors: ['frontRight', 'rightMid', 'frontMid'], spots: [
     { x: 3.1, y: 0, z: -2.3, rotationY: 0 }, { x: 3.1, y: 0, z: 2.3, rotationY: 0 }, { x: -0.95, y: 0, z: -2.3, rotationY: 0 },
   ] },
-  { id: 'bear', label: '小熊', model: FURNITURE_MODELS.bear, spots: [
+  { id: 'bear', label: '小熊', model: FURNITURE_MODELS.bear, scale: 0.8, anchors: ['sofaEnd', 'loungeFront'], spots: [
     { x: -2.45, y: 0, z: 2.2, rotationY: 30 }, { x: -2.3, y: 0, z: -2.25, rotationY: 0 },
   ] },
-  { id: 'books', label: '一摞书', model: FURNITURE_MODELS.books, spots: [
+  { id: 'books', label: '一摞书', model: FURNITURE_MODELS.books, scale: 1, anchors: ['tableTop', 'barTop'], spots: [
     { x: -3.0, y: 0, z: 2.25, rotationY: 0 }, { x: -1.05, y: 0, z: 2.25, rotationY: 20 },
   ] },
-  { id: 'coatRack', label: '衣帽架', model: FURNITURE_MODELS.coatRackStanding, spots: [
+  { id: 'coatRack', label: '衣帽架', model: FURNITURE_MODELS.coatRackStanding, scale: 1, anchors: ['doorSide', 'rightFront2'], spots: [
     { x: -3.1, y: 0, z: -2.25, rotationY: 0 }, { x: 3.1, y: 0, z: -1.2, rotationY: 0 },
   ] },
-  { id: 'speaker', label: '音箱', model: FURNITURE_MODELS.speaker, spots: [
+  { id: 'speaker', label: '音箱', model: FURNITURE_MODELS.speaker, scale: 1, anchors: ['corridorFront', 'frontMid2'], spots: [
     { x: 3.15, y: 0, z: 0.5, rotationY: -90 }, { x: -1.05, y: 0, z: 1.85, rotationY: 0 },
   ] },
-  { id: 'trashcan', label: '垃圾桶', model: FURNITURE_MODELS.trashcan, spots: [
+  { id: 'trashcan', label: '垃圾桶', model: FURNITURE_MODELS.trashcan, scale: 1, anchors: ['aisleEnd', 'rightAisle'], spots: [
     { x: -1.05, y: 0, z: 0.55, rotationY: 0 }, { x: 3.15, y: 0, z: 1.5, rotationY: 0 },
   ] },
 ];
@@ -154,12 +166,17 @@ export function normalizeConfig(raw: unknown): Office3DDiyConfig {
   return { ...obj, lightingMode, items: Array.isArray(obj.items) ? obj.items : [] };
 }
 
-/** Placements of the pieces that are switched on. */
-export function activePieces(arrangement: ReadonlyMap<string, PieceState>): Array<{ piece: FurniturePiece; at: Placement }> {
+/**
+ * Placements of the pieces that are switched on, in the room `plan` describes. A stored choice is
+ * drawn at the anchor with the same index, whatever the size of the room.
+ */
+export function activePieces(arrangement: ReadonlyMap<string, PieceState>, plan: Pick<RoomPlan, 'anchors'>): Array<{ piece: FurniturePiece; at: Placement }> {
   const out: Array<{ piece: FurniturePiece; at: Placement }> = [];
   for (const piece of OPTIONAL_PIECES) {
     const s = arrangement.get(piece.id);
-    if (s?.on) out.push({ piece, at: piece.spots[Math.max(0, Math.min(piece.spots.length - 1, s.spot))] });
+    if (!s?.on) continue;
+    const anchor = plan.anchors[piece.anchors[Math.max(0, Math.min(piece.anchors.length - 1, s.spot))]];
+    out.push({ piece, at: anchor });
   }
   return out;
 }

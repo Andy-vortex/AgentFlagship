@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { pathLength, pointAlong, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
+import { pathLength, pointAlong, SEAT_Y, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
 import { useLoadedModel } from './Model';
 import { useSceneRuntime } from './sceneContext';
@@ -12,8 +12,6 @@ import { useSceneRuntime } from './sceneContext';
 export const CLIPS = { idle: 'idle', walk: 'walk', sit: 'sit' } as const;
 type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 
-/** Seat height for the `sit` clip, so the person sits on the chair and the bench, not in them. */
-export const SEAT_Y = 0.12;
 const STANDING_ANCHOR = 0.9;
 const SITTING_ANCHOR = 0.78;
 const FADE = 0.35;
@@ -22,9 +20,15 @@ interface PersonProps {
   id: string;
   model: string;
   spot: Spot;
+  /** Working at the desk: a small, slow lean towards the screen while animations run. */
+  working: boolean;
   selected: boolean;
   onPick: (id: string) => void;
 }
+
+/** The working motion: lean towards the screen by up to this angle, one slow cycle every few seconds. */
+const WORK_LEAN = 0.06;
+const WORK_PERIOD = 2.6;
 
 interface Walk {
   path: Vec2[];
@@ -33,7 +37,7 @@ interface Walk {
   elapsed: number;
 }
 
-export function Person({ id, model, spot, selected, onPick }: PersonProps) {
+export function Person({ id, model, spot, working, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
@@ -57,6 +61,12 @@ export function Person({ id, model, spot, selected, onPick }: PersonProps) {
     return { holder, mixer, actions };
   }, [loaded]);
 
+  const workingRef = useRef(working);
+  useEffect(() => {
+    workingRef.current = working;
+    invalidate();
+  }, [working, invalidate]);
+
   const currentClip = useRef<ClipName | null>(null);
   const play = (name: ClipName) => {
     if (!rig || currentClip.current === name) return;
@@ -78,7 +88,7 @@ export function Person({ id, model, spot, selected, onPick }: PersonProps) {
       s.walk = null;
       s.y = spot.pose === 'sit' ? SEAT_Y : 0;
     } else if (Math.hypot(s.at.x - spot.x, s.at.z - spot.z) > 1e-3) {
-      const from = s.walk ? { x: s.pos.x, z: s.pos.z } : { x: s.pos.x, z: s.pos.z, access: s.at.access };
+      const from = s.walk ? { x: s.pos.x, z: s.pos.z } : { x: s.pos.x, z: s.pos.z, way: s.at.way };
       const path = walkPath(from, spot);
       const length = pathLength(path);
       s.walk = { path, length, duration: walkDuration(length), elapsed: 0 };
@@ -98,6 +108,12 @@ export function Person({ id, model, spot, selected, onPick }: PersonProps) {
       currentClip.current = null;
       rig.mixer.stopAllAction();
       rig.mixer.uncacheRoot(rig.holder.children[0]);
+      // The clone shares geometry and materials with the cached model (the cache frees those), but its
+      // skeleton is its own: free the bone texture it uploaded.
+      rig.holder.traverse(o => {
+        const skinned = o as THREE.SkinnedMesh;
+        if (skinned.isSkinnedMesh) skinned.skeleton.dispose();
+      });
     };
     // play reads rig; re-run only when the rig changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,6 +164,14 @@ export function Person({ id, model, spot, selected, onPick }: PersonProps) {
     }
     g.position.set(s.pos.x, s.y, s.pos.z);
     g.rotation.y = s.heading;
+    // Working: lean gently towards the screen and back. Only while looping animations run and never
+    // with reduced motion; otherwise the person sits upright and still.
+    if (rig) {
+      const lean = workingRef.current && !s.walk && runtime.animate && !runtime.reducedMotion
+        ? WORK_LEAN * (0.5 - 0.5 * Math.cos((performance.now() / 1000) * ((2 * Math.PI) / WORK_PERIOD)))
+        : 0;
+      rig.holder.rotation.set(lean, 0, 0);
+    }
     // With reduced motion the pose is applied but looping clips do not advance.
     if (rig) rig.mixer.update(runtime.animate || s.walk ? dt : 0);
   });

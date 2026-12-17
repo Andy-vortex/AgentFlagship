@@ -10,7 +10,7 @@ import { assignCharacterModels, buildProfile, type MemberProfile } from '../logi
  * Profiles for the given members. Models are assigned across every known agent plus these ids, so a
  * member gets the same person here, in the card and in any other caller.
  */
-export function useMemberProfiles(ids: readonly string[]): Map<string, MemberProfile> {
+export function useMemberProfiles(ids: readonly string[], toolNames?: ReadonlyMap<string, string>): Map<string, MemberProfile> {
   const agents = useOfficeStore(s => s.agents);
   const key = ids.join('\n');
   return useMemo(() => {
@@ -20,12 +20,12 @@ export function useMemberProfiles(ids: readonly string[]): Map<string, MemberPro
     const out = new Map<string, MemberProfile>();
     for (const id of list) {
       const agent = byId.get(id);
-      const toolName = agent?.displayName || agent?.name || id;
+      const toolName = agent?.displayName || agent?.name || toolNames?.get(id) || id;
       const theme = getCliTheme(`${id} ${toolName}`, agent?.kind);
       out.set(id, buildProfile({ id, toolName, kind: agent?.kind }, models.get(id)!, theme));
     }
     return out;
-  }, [agents, key]);
+  }, [agents, key, toolNames]);
 }
 
 /** Profile of one member (`cliId` is the agent id). */

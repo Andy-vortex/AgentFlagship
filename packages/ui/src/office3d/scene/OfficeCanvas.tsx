@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { Spot } from '../logic/layout.ts';
+import type { RoomPlan, Spot } from '../logic/layout.ts';
 import type { LightState } from '../logic/lighting.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
@@ -18,14 +18,18 @@ export interface ScenePerson {
   id: string;
   model: string;
   spot: Spot;
+  working: boolean;
 }
 
 export interface OfficeCanvasProps {
   people: readonly ScenePerson[];
+  plan: RoomPlan;
   desks: readonly DeskView[];
-  pieces: ReadonlyArray<{ id: string; model: string; at: Placement }>;
+  pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
-  boardActive: boolean;
+  waitingCount: number;
+  /** Dark app theme: the same daylight, shown a little softer so the room does not glare on a dark page. */
+  dark: boolean;
   quality: Quality;
   visible: boolean;
   reducedMotion: boolean;
@@ -44,14 +48,25 @@ export interface OfficeCanvasProps {
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
 const ANIMATE_MS = 15000;
+/** Exposure in the dark theme: daylight still follows the clock, toned down to sit on a dark page. */
+const DARK_EXPOSURE = 0.86;
+
+function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
+  gl.toneMappingExposure = exposure;
+}
 const IDLE_FPS = 20;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
-function recordStats(key: string, gl: THREE.WebGLRenderer) {
+function recordStats(key: string, gl: THREE.WebGLRenderer, extra: Record<string, unknown> = {}) {
   const w = window as unknown as StatsWindow;
   const m = gl.info.memory;
-  w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), [key]: { geometries: m.geometries, textures: m.textures, programs: gl.info.programs?.length ?? 0, at: Date.now() } };
+  const programs = gl.info.programs ?? [];
+  w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), [key]: {
+    geometries: m.geometries, textures: m.textures, programs: programs.length,
+    // Which materials the remaining programs belong to (for example the shadow pass's own depth material).
+    programNames: programs.map(p => p.name), ...extra, at: Date.now(),
+  } };
 }
 
 /** Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all. */
@@ -126,13 +141,19 @@ function SceneRoot(props: OfficeCanvasProps) {
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
   const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const invalidate = useThree(s => s.invalidate);
+  useEffect(() => {
+    setExposure(gl, props.dark ? DARK_EXPOSURE : 1);
+    invalidate();
+  }, [gl, invalidate, props.dark]);
   const peak = useRef({ geometries: 0, textures: 0 });
 
   useEffect(() => {
     return () => {
+      // By the time this runs React has already taken the scene's objects out of the scene and React
+      // Three Fiber has disposed what was declared in JSX; people dispose their own clones and skeletons.
       recordStats('beforeDispose', gl);
       runtime.models.dispose();
-      // Whatever is still in the scene (clones, shadow maps) is freed here, before the renderer goes.
       scene.traverse(o => {
         const light = o as THREE.DirectionalLight;
         if (light.isLight && light.shadow?.map) {
@@ -142,8 +163,10 @@ function SceneRoot(props: OfficeCanvasProps) {
       });
       disposeObject(scene);
       recordStats('afterModelDispose', gl);
-      // Geometries and materials declared in JSX are disposed by the renderer root right after this.
+      // Read again while the context is still alive (React Three Fiber drops it 500 ms after unmount),
+      // and once more after it is gone.
       window.setTimeout(() => recordStats('afterUnmount', gl), 50);
+      window.setTimeout(() => recordStats('afterContextLoss', gl), 900);
     };
   }, [runtime, gl, scene]);
 
@@ -157,12 +180,12 @@ function SceneRoot(props: OfficeCanvasProps) {
 
   return (
     <SceneContext.Provider value={runtime}>
-      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} />
-      <Room desks={props.desks} light={props.light} boardActive={props.boardActive} pieces={props.pieces} />
+      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} />
+      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} />
+      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} />
       <TagProjector onAnchors={props.onAnchors} />
     </SceneContext.Provider>
