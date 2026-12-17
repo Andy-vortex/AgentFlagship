@@ -33,6 +33,19 @@ pub(super) fn msg(error: ApiError) -> String {
     error.message
 }
 
+/// The API planner for this plan, when the route or the supervisor is an API agent.
+pub(super) async fn api_planner(
+    state: &Shared,
+    route: Option<&Value>,
+    agents: &[Value],
+    supervisor: &str,
+) -> Result<Option<super::api_model::ApiTarget>, String> {
+    let route = route.cloned();
+    let supervisor = find_agent(agents, supervisor).cloned();
+    let secrets = state.secrets.clone();
+    state.db.call(move |conn| super::api_model::planner_target(conn, &secrets, route.as_ref(), supervisor.as_ref())).await.map_err(msg)
+}
+
 /// The fields of `SendMessageRequest` the orchestrator reads.
 #[derive(Default)]
 pub struct UserRequest {
@@ -308,7 +321,9 @@ async fn plan_directive(
         placeholder = Some(str_of(&m, "id"));
         terminal(state, &session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在规划技术执行方案...\r\n\r\n"), true);
     }
+    let api = api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await?;
     let input = PlanInput {
+        api,
         workspace,
         supervisor_id: supervisor.to_string(),
         goal: directive.clean_content.clone(),

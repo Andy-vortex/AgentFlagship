@@ -40,6 +40,9 @@ pub struct PlanInput {
     pub supervisor_route: Option<Value>,
     pub worker_preview: Option<Value>,
     pub policy: Value,
+    /// The API planner's provider and model, when the route or the supervisor is an API agent
+    /// with a configured provider (`api_model::planner_target`).
+    pub api: Option<super::api_model::ApiTarget>,
 }
 
 /// `findAgentByIdOrName`.
@@ -458,9 +461,14 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
     let route = input.supervisor_route.as_ref();
     let api_planner = route.is_some_and(|r| r["targetKind"] == "api") || supervisor.is_some_and(|s| s["kind"] == "api");
     if api_planner {
-        // API planning needs the provider router of stage 5; the TypeScript kernel words a
-        // missing provider the same way.
-        budget.diagnostics.push("API 规划已跳过：服务商尚未配置。".into());
+        match &input.api {
+            Some(target) => {
+                if let Some(planned) = super::api_model::plan(input, target, &prompt, &workers, budget, out).await? {
+                    return Ok(planned);
+                }
+            }
+            None => budget.diagnostics.push("API 规划已跳过：服务商尚未配置。".into()),
+        }
     } else {
         budget.diagnostics.push("API 规划已跳过：未选择 API 规划模型。".into());
     }
@@ -543,6 +551,7 @@ mod tests {
 
     fn input(goal: &str, feedback: Vec<String>) -> PlanInput {
         PlanInput {
+            api: None,
             workspace: "/w".into(),
             supervisor_id: "claude".into(),
             goal: goal.into(),

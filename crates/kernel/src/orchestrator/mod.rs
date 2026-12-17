@@ -3,6 +3,7 @@
 //! `crates/kernel/README.md`.
 
 pub mod adjustment;
+pub mod api_model;
 pub mod approve;
 pub mod batch_review;
 pub mod budget;

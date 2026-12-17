@@ -19,6 +19,12 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+/// Who gives the supervisor's verdict.
+enum Reviewer {
+    Cli(String),
+    Api(super::api_model::ApiTarget),
+}
+
 pub(super) fn review_event(state: &Shared, run: &Run, status: &str, reason: Option<String>) {
     let mut event = json!({"type": "BATCH_REVIEW_UPDATED", "runId": run.run_id, "sessionId": run.session_id, "status": status});
     if let Some(reason) = reason {
@@ -135,10 +141,24 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         .and_then(|a| a["executablePath"].as_str())
         .filter(|p| !p.is_empty())
         .map(str::to_string);
-    let reviewer = match executable {
-        Some(e) if cli_review_allowed(state, run).await => Some(e),
+    // `getBatchReviewModel`: an API supervisor reviews through its provider; the Claude CLI
+    // reviews only where the workspace allows it.
+    let api = match supervisor.clone() {
+        Some(sup) => {
+            let secrets = state.secrets.clone();
+            state.db.call(move |conn| super::api_model::reviewer_target(conn, &secrets, &sup)).await.unwrap_or(None)
+        }
+        None => None,
+    };
+    let reviewer = match (api, executable) {
+        (Some(target), _) => Some(Reviewer::Api(target)),
+        (None, Some(e)) if cli_review_allowed(state, run).await => Some(Reviewer::Cli(e)),
         _ => None,
     };
+    if let Some(Reviewer::Api(target)) = &reviewer {
+        meter["channel"] = json!("api");
+        meter["model"] = json!(target.model);
+    }
     let current = current_checks(state, &key).await;
     if !eligible {
         run.evidence.insert("blockReason".into(), json!("REVIEW_UNAVAILABLE"));
@@ -227,7 +247,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     };
     let started = util::now_ms();
     let mut abort = run.abort.clone();
-    let executable = reviewer.unwrap_or_default();
+    let reviewer = reviewer.expect("checked above");
     let model = supervisor.as_ref().and_then(|a| a["modelId"].as_str()).map(str::to_string);
     // The meter is recorded before the call, like the TypeScript kernel's `calls.push`.
     meter["input"] = json!(super::text::estimate_tokens(&format!("{}\n{}", review::REVIEW_SYSTEM, "")));
@@ -236,7 +256,11 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     run.evidence.insert("calls".into(), json!(list));
     persist_logged(state, run, "REVIEWING").await;
     let call = |system: &'static str, prompt: String| async move {
-        super::planner::review_call(&executable, model.as_deref(), system, &prompt, Duration::from_secs(120)).await
+        let limit = Duration::from_secs(120);
+        match &reviewer {
+            Reviewer::Cli(executable) => super::planner::review_call(executable, model.as_deref(), system, &prompt, limit).await,
+            Reviewer::Api(target) => super::api_model::generate(target, &target.model, system, &prompt, limit).await,
+        }
     };
     let mut verdict: Verdict = tokio::select! {
         v = review::review_run(&input, Some(call), Duration::from_secs(120)) => v,

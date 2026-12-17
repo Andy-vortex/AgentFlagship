@@ -354,7 +354,8 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
         .db
         .call(move |conn| {
             repo::require_session(conn, &id)?;
-            // No skill library in this stage, so no skill is enabled for any project.
+            // Planning with a named skill is not ported, so such a message is refused like a
+            // skill the project has not enabled (open-questions.md).
             if explicit_skill {
                 return Err(ApiError::conflict("本项目未启用该技能，请在 Skill / MCP 核对授权。", None));
             }
@@ -474,12 +475,25 @@ async fn download(State(state): State<Shared>, Path((session_id, filename)): Pat
     Ok(response)
 }
 
-/// Skills a project enabled. A skill is enabled for a project only through a plugin grant
-/// (plugin-registry.ts `allowedSkill`); grants of skills are not read yet, so the list is empty
-/// (open-questions.md).
+/// Skills a project enabled through a plugin grant (plugin-registry.ts `allowedSkill`), with
+/// their content left out.
 async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    session_or_404(&state, &id, None).await?;
-    ok(json!({ "skills": [] }))
+    let session = session_or_404(&state, &id, None).await?;
+    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    let skills = state.skills.list(Some(std::path::Path::new(&workspace)));
+    let granted = state.db.call(move |conn| crate::orchestrator::plugins::granted_skills(conn, &workspace, skills)).await?;
+    let list: Vec<Value> = granted
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| {
+            let mut v = s.to_json();
+            v["content"] = json!("");
+            v
+        })
+        .collect();
+    let mut response = json_response(StatusCode::OK, json!({ "skills": list }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// A forced compaction. When there is nothing to fold into the checkpoint the answer is the
