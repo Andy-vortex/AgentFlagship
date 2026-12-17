@@ -182,7 +182,6 @@ export const RoutingPolicyTab: React.FC = () => {
   );
   const [fbLabel, setFbLabel] = useState(routingPolicy.manualFallback?.label ?? '');
 
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -519,29 +518,6 @@ export const RoutingPolicyTab: React.FC = () => {
             onChange={setWorkerCliOnly}
           />
 
-          {/* 单任务超时保护：直观分段按钮 */}
-          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-ao-body font-medium text-ao-primary">子 Agent 并行数</div>
-              <div className="text-ao-caption text-ao-muted mt-0.5">同时执行的子任务数量，范围 1–6</div>
-            </div>
-            <input
-              aria-label="子 Agent 并行数"
-              type="number"
-              min={1}
-              max={6}
-              step={1}
-              value={workerConcurrency}
-              onChange={(event) => {
-                const value = Number(event.target.value);
-                if (Number.isFinite(value)) {
-                  setWorkerConcurrency(Math.max(1, Math.min(6, Math.round(value))));
-                }
-              }}
-              className="w-16 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary"
-            />
-          </div>
-
           <div className="px-4 py-3 border-t border-ao-hairline">
             <div className="text-ao-body font-medium text-ao-primary">自动验证批准 · 当前工作区</div>
             <div className="mt-1 text-ao-caption text-ao-muted break-all">
@@ -577,34 +553,6 @@ export const RoutingPolicyTab: React.FC = () => {
             </label>
           </div>
 
-          {/* 单任务超时保护：直观分段按钮 */}
-          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-ao-body font-medium text-ao-primary">单任务超时保护</div>
-              <div className="text-ao-caption text-ao-muted mt-0.5">
-                防止子 Agent 长时间无响应卡死整体编排进度
-              </div>
-            </div>
-            <div className="inline-flex p-0.5 rounded-lg bg-ao-surface border border-ao-hairline shrink-0">
-              {TIMEOUT_PRESETS.map((preset) => {
-                const active = workerTimeoutSeconds === preset.value;
-                return (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    onClick={() => setWorkerTimeoutSeconds(preset.value)}
-                    className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-ao-elevated text-ao-primary font-medium shadow-sm'
-                        : 'text-ao-muted hover:text-ao-primary'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
 
         {/* 手工兜底模型简洁卡片 */}
@@ -738,26 +686,69 @@ export const RoutingPolicyTab: React.FC = () => {
           />
         </div>
 
-        {/* 默认折叠的「高级定制」面板 */}
-        <div className="rounded-xl bg-ao-canvas border border-ao-hairline overflow-hidden">
-          <button
-            type="button"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
-          >
+        {/* 不常用的设置统一收进默认折叠的「高级」，内容与默认值不变 */}
+        <details data-ao-advanced className="group rounded-xl bg-ao-canvas border border-ao-hairline overflow-hidden">
+          <summary className="list-none [&::-webkit-details-marker]:hidden w-full h-9 px-4 flex items-center justify-between gap-2 text-left hover:bg-ao-hover cursor-pointer">
             <span className="flex items-center gap-2 text-ao-body font-medium text-ao-secondary">
               <SlidersHorizontal className="w-3 h-3 text-ao-muted shrink-0" />
-              <span>高级定制（主控指定模型、单模型切流上限、人设与派单话术）</span>
+              <span>高级</span>
+              <span className="text-ao-caption font-normal text-ao-muted">并行数、超时、指定主控模型、切换上限、人设与派单话术</span>
             </span>
-            <ChevronDown
-              className={`w-3 h-3 text-ao-muted shrink-0 transition-transform ${
-                advancedOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+            <ChevronDown className="w-3 h-3 text-ao-muted shrink-0 transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="border-t border-ao-hairline divide-y divide-ao-hairline">
+            {/* 子 Agent 并行数 */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-ao-body font-medium text-ao-primary">子 Agent 并行数</div>
+                <div className="text-ao-caption text-ao-muted mt-0.5">同时执行的子任务数量，范围 1–6</div>
+              </div>
+              <input
+                aria-label="子 Agent 并行数"
+                type="number"
+                min={1}
+                max={6}
+                step={1}
+                value={workerConcurrency}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  if (Number.isFinite(value)) {
+                    setWorkerConcurrency(Math.max(1, Math.min(6, Math.round(value))));
+                  }
+                }}
+                className="w-16 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary"
+              />
+            </div>
 
-          {advancedOpen && (
+            {/* 单任务超时保护：直观分段按钮 */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-ao-body font-medium text-ao-primary">单任务超时保护</div>
+                <div className="text-ao-caption text-ao-muted mt-0.5">
+                  防止子 Agent 长时间无响应卡死整体编排进度
+                </div>
+              </div>
+              <div className="inline-flex p-0.5 rounded-lg bg-ao-surface border border-ao-hairline shrink-0">
+                {TIMEOUT_PRESETS.map((preset) => {
+                  const active = workerTimeoutSeconds === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setWorkerTimeoutSeconds(preset.value)}
+                      className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-ao-elevated text-ao-primary font-medium shadow-sm'
+                          : 'text-ao-muted hover:text-ao-primary'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
             <div className="px-4 pb-4 pt-3 border-t border-ao-hairline space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
@@ -905,8 +896,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 )}
               </div>
             </div>
-          )}
-        </div>
+        </details>
 
         {/* 清晰底部操作条 */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
