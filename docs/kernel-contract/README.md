@@ -110,7 +110,7 @@ The generator reports properties whose TypeScript type is `any`/`unknown`. There
 - code index: a synthetic TypeScript project generated from a fixed seed (1200 files, 5.86 MiB, 170 389 lines, sha256 starting `a4aacf94b6df6e96`), indexed with `POST /api/repo/index {"force": true}` three times on the same kernel: the first build, then two forced rebuilds of the already indexed project;
 - latency: 20 warm-up and 200 measured requests, one at a time, for `GET /api/health` (no database), `GET /api/sessions` (database) and `GET /api/repo/symbols/search` (full-text search over the code index).
 
-`--render <file.json>` rewrites the Markdown from a stored JSON result. Options: `--runs`, `--starts`, `--requests`, `--warmup`, `--index-repeats`, `--note`.
+`--render <file.json>` rewrites the Markdown from a stored JSON result. Options: `--runs`, `--starts`, `--requests`, `--warmup`, `--index-repeats`, `--note`, and `--no-index` for a kernel without `POST /api/repo/index` (no index builds, no code-index latency; the rows are left out).
 
 Rust kernel, stage 2: [`baseline/rust-kernel-stage2-linux-sandbox.md`](./baseline/rust-kernel-stage2-linux-sandbox.md).
 

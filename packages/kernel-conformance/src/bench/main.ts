@@ -25,6 +25,8 @@ const { values: args } = parseArgs({
     requests: { type: 'string', default: '200' },
     warmup: { type: 'string', default: '20' },
     'index-repeats': { type: 'string', default: '3' },
+    // For a kernel without POST /api/repo/index: no index builds and no code-index latency.
+    'no-index': { type: 'boolean', default: false },
     out: { type: 'string' },
     note: { type: 'string', default: '' },
     render: { type: 'string' },
@@ -40,7 +42,8 @@ const runs = count('runs');
 const starts = count('starts');
 const requests = count('requests');
 const warmup = count('warmup');
-const indexRepeats = count('index-repeats');
+const noIndex = args['no-index'] === true;
+const indexRepeats = noIndex ? 0 : count('index-repeats');
 const out = path.resolve(args.out ?? path.join(process.cwd(), 'kernel-bench-' + new Date().toISOString().slice(0, 10)));
 
 /** Collects clean-up steps the way node:test's `after` would. */
@@ -67,15 +70,15 @@ interface RunResult {
   coldStartMs: number[];
   rssAfterReadyBytes: number[];
   index: IndexSample[];
-  rssAfterIndexBytes: number;
+  rssAfterIndexBytes: number | null;
   latencyMs: Record<string, number[]>;
 }
 
-const LATENCY_ROUTES = (kernel: Kernel) => ({
+const LATENCY_ROUTES = (kernel: Kernel): Record<string, string> => ({
   'GET /api/health (no database)': '/api/health',
   'GET /api/sessions (database)': '/api/sessions',
-  'GET /api/repo/symbols/search (code index)': '/api/repo/symbols/search?' + new URLSearchParams({
-    q: 'compute0600', workspacePath: kernel.workspace, limit: '15' }),
+  ...(noIndex ? {} : { 'GET /api/repo/symbols/search (code index)': '/api/repo/symbols/search?' + new URLSearchParams({
+    q: 'compute0600', workspacePath: kernel.workspace, limit: '15' }) }),
 });
 
 async function oneRun(run: number): Promise<{ result: RunResult; repo: SyntheticRepoSummary }> {
@@ -99,7 +102,7 @@ async function oneRun(run: number): Promise<{ result: RunResult; repo: Synthetic
     const kernel = await startKernel(scope, { readyPollMs: 2 });
     const repo = writeSyntheticRepo(kernel.workspace, DEFAULT_SYNTHETIC_REPO);
     const index: IndexSample[] = [];
-    let rssAfterIndexBytes = 0;
+    let rssAfterIndexBytes: number | null = null;
     for (let i = 0; i < indexRepeats; i++) {
       const res = await timedFetch(kernel, '/api/repo/index', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -151,7 +154,7 @@ function markdown(report: Report): string {
     `- Machine: ${m.cpuModel}, ${m.logicalCores} logical cores, ${(m.totalMemoryBytes / 1024 ** 3).toFixed(1)} GiB RAM, ${m.os} (${m.platform}/${m.arch})`,
     `- Node: ${m.node}; load average at start: ${m.loadAverage?.join(' / ') ?? 'n/a'}, at end: ${report.loadAverageAtEnd?.join(' / ') ?? 'n/a'}`,
     `- Kernel command: \`${report.kernel.command.join(' ')}\`; git commit ${report.kernel.gitCommit ?? 'unknown'}${report.kernel.gitDirty ? ' (with local changes)' : ''}`,
-    `- Settings: ${report.settings.runs} run(s) × ${report.settings.starts} cold starts; ${report.settings.indexRepeats} forced index builds per run; ${report.settings.requests} requests per route after ${report.settings.warmup} warm-up requests, one at a time`,
+    `- Settings: ${report.settings.runs} run(s) × ${report.settings.starts} cold starts; ${report.settings.indexRepeats ? report.settings.indexRepeats + ' forced index builds per run' : 'no index builds (--no-index)'}; ${report.settings.requests} requests per route after ${report.settings.warmup} warm-up requests, one at a time`,
     `- Synthetic repository: ${report.syntheticRepo.files} TypeScript files, ${(report.syntheticRepo.totalBytes / 1024 ** 2).toFixed(2)} MiB, ${report.syntheticRepo.totalLines} lines, seed ${report.syntheticRepo.options.seed}, sha256 ${report.syntheticRepo.sha256.slice(0, 16)}…`,
     `- Memory: resident set of the started process (${report.memoryMethod})`,
     '',
@@ -161,18 +164,17 @@ function markdown(report: Report): string {
     '|---|---|---|---|---|---|---|',
     row('Cold start: spawn to ready file', s.coldStartMs, 'ms'),
     row('Resident memory right after ready', s.rssAfterReadyMiB, 'MiB'),
-    row('Code index, first build of the synthetic project (wall)', s.firstIndexWallMs, 'ms'),
+    ...(s.firstIndexWallMs ? [row('Code index, first build of the synthetic project (wall)', s.firstIndexWallMs, 'ms')] : []),
     ...(s.reindexWallMs ? [row('Code index, forced rebuild of the same, already indexed project (wall)', s.reindexWallMs, 'ms')] : []),
-    row('Resident memory after the first index build', s.rssAfterIndexMiB, 'MiB'),
+    ...(s.rssAfterIndexMiB ? [row('Resident memory after the first index build', s.rssAfterIndexMiB, 'MiB')] : []),
     ...Object.entries(s.latencyMs).map(([name, x]) => row('Latency ' + name, x, 'ms')),
     '',
-    `Index result: ${report.runs[0].index[0].totalFiles} files, ${report.runs[0].index[0].totalSymbols} symbols, ${report.runs[0].index[0].totalEdges} edges.`,
-    '',
+    ...(report.runs[0].index.length ? [`Index result: ${report.runs[0].index[0].totalFiles} files, ${report.runs[0].index[0].totalSymbols} symbols, ${report.runs[0].index[0].totalEdges} edges.`, ''] : []),
     'Per run (medians):',
     '',
     '| run | cold start ms | RSS after ready MiB | first index ms | RSS after index MiB | ' + Object.keys(s.latencyMs).map(n => n.split(' (')[0] + ' ms').join(' | ') + ' |',
     '|---|---|---|---|---|' + Object.keys(s.latencyMs).map(() => '---|').join(''),
-    ...report.runs.map(r => `| ${r.run} | ${rounded(summarize(r.coldStartMs)).median} | ${rounded(summarize(r.rssAfterReadyBytes.map(mib))).median} | ${Math.round(r.index[0].wallMs)} | ${mib(r.rssAfterIndexBytes).toFixed(1)} | ` +
+    ...report.runs.map(r => `| ${r.run} | ${rounded(summarize(r.coldStartMs)).median} | ${rounded(summarize(r.rssAfterReadyBytes.map(mib))).median} | ${r.index.length ? Math.round(r.index[0].wallMs) : 'n/a'} | ${r.rssAfterIndexBytes === null ? 'n/a' : mib(r.rssAfterIndexBytes).toFixed(1)} | ` +
       Object.values(r.latencyMs).map(x => rounded(summarize(x)).median).join(' | ') + ' |'),
     '',
     `Produced by \`pnpm --filter @agent-office/kernel-conformance bench\` (packages/kernel-conformance/src/bench/main.ts). Raw samples are in the JSON file next to this one.`,
@@ -190,8 +192,8 @@ interface Report {
   memoryMethod: string;
   syntheticRepo: SyntheticRepoSummary;
   summary: {
-    coldStartMs: Summary; rssAfterReadyMiB: Summary; firstIndexWallMs: Summary; reindexWallMs: Summary | null;
-    rssAfterIndexMiB: Summary; latencyMs: Record<string, Summary>;
+    coldStartMs: Summary; rssAfterReadyMiB: Summary; firstIndexWallMs: Summary | null; reindexWallMs: Summary | null;
+    rssAfterIndexMiB: Summary | null; latencyMs: Record<string, Summary>;
   };
   runs: RunResult[];
 }
@@ -202,9 +204,10 @@ function summaryOf(results: RunResult[]): Report['summary'] {
   return {
     coldStartMs: rounded(summarize(results.flatMap(r => r.coldStartMs))),
     rssAfterReadyMiB: rounded(summarize(results.flatMap(r => r.rssAfterReadyBytes.map(mib))), 1),
-    firstIndexWallMs: rounded(summarize(results.map(r => r.index[0].wallMs)), 0),
+    firstIndexWallMs: results.every(r => r.index.length) ? rounded(summarize(results.map(r => r.index[0].wallMs)), 0) : null,
     reindexWallMs: rebuilds.length ? rounded(summarize(rebuilds), 0) : null,
-    rssAfterIndexMiB: rounded(summarize(results.map(r => mib(r.rssAfterIndexBytes))), 1),
+    rssAfterIndexMiB: results.every(r => r.rssAfterIndexBytes !== null)
+      ? rounded(summarize(results.map(r => mib(r.rssAfterIndexBytes as number))), 1) : null,
     latencyMs: Object.fromEntries(names.map(n => [n, rounded(summarize(results.flatMap(r => r.latencyMs[n])), 3)])),
   };
 }
