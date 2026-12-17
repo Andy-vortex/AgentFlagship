@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getAgentHubRootDir } from '../db/database.js';
+import { PRIVATE_FILE_MODE, ensurePrivateDir, tightenDataDir } from './private-files.js';
 
 export type KernelLogLevel = 'INFO' | 'WARN' | 'ERROR';
 
 const MAX_LOG_SIZE_BYTES = 5 * 1024 * 1024;
+// Permissions are checked once per log directory per process, not on every line.
+let tightenedLogDir: string | undefined;
 
 /** 获取持久化日志目录（~/.agenthub/logs） */
 export function getKernelLogDir(): string {
@@ -54,8 +57,10 @@ export function appendKernelLog(
 ): void {
   try {
     const logDir = getKernelLogDir();
-    if (!fs.existsSync(logDir)) {
-      fs.mkdirSync(logDir, { recursive: true });
+    if (tightenedLogDir !== logDir) {
+      ensurePrivateDir(logDir);
+      tightenDataDir(logDir);
+      tightenedLogDir = logDir;
     }
     const logFile = getKernelLogFilePath();
     rotateIfOversized(logFile);
@@ -64,7 +69,7 @@ export function appendKernelLog(
     const detailText = serializeDetail(detail);
     const header = `[${ts}] [pid:${process.pid}] [${level}] [${scope}] ${message}`;
     const line = detailText ? `${header}\n${detailText}\n` : `${header}\n`;
-    fs.appendFileSync(logFile, line, 'utf8');
+    fs.appendFileSync(logFile, line, { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
   } catch {
     // 静默兜底，绝不向业务调用方抛错
   }

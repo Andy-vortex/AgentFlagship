@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Attachment, AttachmentKind } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
 import type { KernelRepository } from '../db/repository.js';
+import { PRIVATE_FILE_MODE, ensurePrivateDir } from '../utils/private-files.js';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const DOCUMENT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.pdf', '.rst', '.csv', '.log']);
@@ -37,6 +38,8 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 const MAX_PREVIEW_CHARS = 2000;
+/** Bytes read from the start of a stored upload to build its preview. */
+const PREVIEW_READ_BYTES = 1024 * 1024;
 const MAX_API_TEXT_CHARS = 32000;
 
 export interface ApiFormattedImage {
@@ -86,7 +89,7 @@ export class UploadManager {
     return MIME_BY_EXT[ext] ?? 'text/plain';
   }
 
-  private extractPreviewText(buffer: Buffer, ext: string, kind: AttachmentKind): string | undefined {
+  private extractPreviewText(buffer: Buffer, ext: string, kind: AttachmentKind, totalSize = buffer.length): string | undefined {
     if (kind === 'image') {
       return undefined;
     }
@@ -104,7 +107,7 @@ export class UploadManager {
           return text.slice(0, MAX_PREVIEW_CHARS);
         }
       }
-      return `[PDF 文档 · ${(buffer.length / 1024).toFixed(1)} KB]`;
+      return `[PDF 文档 · ${(totalSize / 1024).toFixed(1)} KB]`;
     }
 
     if (DOCUMENT_EXTENSIONS.has(ext) || CODE_EXTENSIONS.has(ext) || this.isLikelyUtf8Text(buffer)) {
@@ -130,10 +133,7 @@ export class UploadManager {
     mimeType?: string;
     buffer: Buffer;
   }): Promise<Attachment> {
-    const sessionDir = this.getSessionUploadDir(params.sessionId);
-    if (!fs.existsSync(sessionDir)) {
-      fs.mkdirSync(sessionDir, { recursive: true });
-    }
+    const sessionDir = this.ensureSessionUploadDir(params.sessionId);
 
     const originalName = path.basename(params.originalName || 'upload.bin');
     const ext = path.extname(originalName).toLowerCase();
@@ -142,7 +142,7 @@ export class UploadManager {
     const storedFilename = `${id}_${baseName}${ext}`;
     const localPath = path.join(sessionDir, storedFilename);
 
-    await fs.promises.writeFile(localPath, params.buffer);
+    await fs.promises.writeFile(localPath, params.buffer, { mode: PRIVATE_FILE_MODE });
 
     const mimeType = this.resolveMimeType(ext, params.mimeType);
     const kind = this.detectAttachmentKind(ext, mimeType);
@@ -163,6 +163,63 @@ export class UploadManager {
     };
 
     return this.repo.saveAttachment(attachment);
+  }
+
+  /** Owner-only upload directory for a session, created if needed. Staged uploads are written here first. */
+  ensureSessionUploadDir(sessionId: string): string {
+    const dir = this.getSessionUploadDir(sessionId);
+    ensurePrivateDir(this.getUploadsRootDir());
+    ensurePrivateDir(dir);
+    return dir;
+  }
+
+  /**
+   * 将已流式写入磁盘的临时文件改名为正式附件并持久化至 SQLite。
+   * 预览只读取文件开头，不把整个文件读进内存。
+   */
+  async saveStagedUpload(params: {
+    sessionId: string;
+    originalName: string;
+    mimeType?: string;
+    tempPath: string;
+    size: number;
+  }): Promise<Attachment> {
+    const sessionDir = this.ensureSessionUploadDir(params.sessionId);
+    const originalName = path.basename(params.originalName || 'upload.bin');
+    const ext = path.extname(originalName).toLowerCase();
+    const baseName = this.sanitizeSegment(path.basename(originalName, ext)).slice(0, 64) || 'file';
+    const id = `att_${randomUUID().slice(0, 8)}`;
+    const storedFilename = `${id}_${baseName}${ext}`;
+    const localPath = path.join(sessionDir, storedFilename);
+    await fs.promises.rename(params.tempPath, localPath);
+
+    const mimeType = this.resolveMimeType(ext, params.mimeType);
+    const kind = this.detectAttachmentKind(ext, mimeType);
+    let previewText: string | undefined;
+    if (kind !== 'image') {
+      const handle = await fs.promises.open(localPath, 'r');
+      try {
+        const head = Buffer.alloc(Math.min(params.size, PREVIEW_READ_BYTES));
+        const { bytesRead } = await handle.read(head, 0, head.length, 0);
+        previewText = this.extractPreviewText(head.subarray(0, bytesRead), ext, kind, params.size);
+      } finally {
+        await handle.close();
+      }
+    }
+
+    return this.repo.saveAttachment({
+      id,
+      sessionId: params.sessionId,
+      filename: storedFilename,
+      originalName,
+      mimeType,
+      size: params.size,
+      kind,
+      localPath,
+      url: `/api/uploads/${encodeURIComponent(params.sessionId)}/${encodeURIComponent(storedFilename)}`,
+      previewText,
+      createdAt: Date.now(),
+    });
   }
 
   /**
