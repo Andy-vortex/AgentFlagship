@@ -1,0 +1,424 @@
+{
+  "$comment": "tools/list of --mcp-stdio (name and inputSchema). Refresh: AO_CONTRACT_WRITE=1 on this test.",
+  "tools": [
+    {
+      "name": "dispatch_worker",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "当前会话 ID"
+          },
+          "agent_id": {
+            "type": "string",
+            "description": "目标执行智能体 ID"
+          },
+          "task_title": {
+            "type": "string",
+            "description": "子任务标题"
+          },
+          "execution_spec": {
+            "type": "string",
+            "description": "详细执行规范"
+          },
+          "target_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "目标改动文件路径清单"
+          }
+        },
+        "required": [
+          "session_id",
+          "agent_id",
+          "task_title",
+          "execution_spec"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "find_references",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "symbol_name": {
+            "type": "string",
+            "description": "精确符号名，例如 initDatabase 或 buildWorkerPrompt"
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "可选工作区目录"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 80,
+            "default": 30,
+            "description": "最多返回引用条数"
+          }
+        },
+        "required": [
+          "session_id",
+          "symbol_name"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "find_symbol",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "query": {
+            "type": "string",
+            "description": "符号名称或检索关键词"
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "可选工作区目录"
+          },
+          "kind": {
+            "type": "string",
+            "description": "可选符号类型过滤，如 function / class / method / interface / type"
+          },
+          "file_prefix": {
+            "type": "string",
+            "description": "可选相对路径前缀过滤，如 packages/kernel/"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 15,
+            "description": "最多返回条数"
+          }
+        },
+        "required": [
+          "session_id",
+          "query"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_project_blueprint",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "可选工作区目录，默认当前活跃会话工作区"
+          },
+          "force": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否强制刷新重构蓝图"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_repo_map",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "可选工作区目录，默认当前活跃会话工作区"
+          },
+          "focus_dir": {
+            "type": "string",
+            "description": "聚焦相对子目录，例如 packages/kernel/src/supervisor"
+          },
+          "query": {
+            "type": "string",
+            "description": "按相关性加权的关键词或任务描述"
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 800,
+            "maximum": 20000,
+            "default": 6000,
+            "description": "最大返回字符数"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "inspect_and_verify",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "子任务线程 ID"
+          }
+        },
+        "required": [
+          "session_id",
+          "thread_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "match_and_load_skill",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "task_description": {
+            "type": "string",
+            "description": "用户原始任务描述或文档摘要"
+          },
+          "explicit_skill_name": {
+            "type": "string",
+            "description": "用户通过 /skill: 指定加载的技能名称"
+          }
+        },
+        "required": [
+          "session_id",
+          "task_description"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "propose_execution_plan",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "当前会话 ID"
+          },
+          "plan_markdown": {
+            "type": "string",
+            "description": "完整 Markdown 技术执行方案书"
+          },
+          "proposed_tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "agentId": {
+                  "type": "string",
+                  "description": "目标执行智能体 ID，如 claude / codex / opencode / aider / antigravity / grok / cursor / codebuddy / gemini / qwen / kimi / copilot / api_xxx"
+                },
+                "agentName": {
+                  "type": "string",
+                  "description": "智能体展示名称"
+                },
+                "title": {
+                  "type": "string",
+                  "description": "子任务标题"
+                },
+                "executionSpec": {
+                  "type": "string",
+                  "description": "详细执行规范与验收要求"
+                },
+                "targetFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": [],
+                  "description": "预期改动的文件路径列表"
+                },
+                "estimatedOrder": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "agentId",
+                "title",
+                "executionSpec"
+              ],
+              "additionalProperties": false
+            },
+            "description": "拆解后的拟派发子任务列表"
+          },
+          "skill_name": {
+            "type": "string",
+            "description": "挂载的 Skill 名称"
+          }
+        },
+        "required": [
+          "session_id",
+          "plan_markdown",
+          "proposed_tasks"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "read_history_message",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "message_id": {
+            "type": "string",
+            "description": "目标历史消息 ID"
+          },
+          "neighbor_radius": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5,
+            "default": 1,
+            "description": "前后附带的邻近对话条数，默认 1"
+          }
+        },
+        "required": [
+          "session_id",
+          "message_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "read_symbol_body",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "调用所归属的当前会话 ID"
+          },
+          "file_path": {
+            "type": "string",
+            "description": "相对工作区的文件路径"
+          },
+          "symbol_name": {
+            "type": "string",
+            "description": "目标符号名称（如 buildWorkerPrompt 或 Orchestrator.buildWorkerPrompt）"
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "若不按符号名定位，可指定起始行号（1-based）"
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选结束行号"
+          },
+          "context_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 2,
+            "description": "上下附带上下文行数，默认 2"
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "可选工作区目录"
+          }
+        },
+        "required": [
+          "session_id",
+          "file_path"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "search_conversation_history",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索关键词或核心问题短语，如“a股走势预测”"
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "当前会话 ID"
+          },
+          "date_hint": {
+            "type": "string",
+            "description": "可选日期线索，如“昨天”“昨晚”“前天”“12月6日”"
+          },
+          "include_cross_session": {
+            "type": "boolean",
+            "default": true,
+            "description": "是否同时检索同一工作区的其他历史会话，默认 true"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "最多返回条数"
+          }
+        },
+        "required": [
+          "query",
+          "session_id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    }
+  ]
+}

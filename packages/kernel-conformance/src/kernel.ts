@@ -41,7 +41,7 @@ function findOnPath(name: string): string | undefined {
 }
 
 /** A bin folder with stub CLIs plus node and git, so the kernel never sees the machine's own CLIs. */
-function makeBin(bin: string): string[] {
+export function makeBin(bin: string): string[] {
   mkdirSync(bin, { recursive: true });
   const extra: string[] = [];
   for (const name of STUB_CLI_NAMES) {
