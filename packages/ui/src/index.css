@@ -167,6 +167,21 @@
     -webkit-app-region: no-drag;
   }
 
+  /* 成员状态小点：只在忙、等你、出错时出现；外圈与所在底色一致，让点和头像分开 */
+  .ao-dot {
+    box-shadow: 0 0 0 2px var(--ao-dot-ring, var(--ao-bg-canvas));
+  }
+  .bg-ao-accent-dot {
+    background-color: var(--ao-accent);
+  }
+  .ao-breathe {
+    animation: ao-breathe 2.4s var(--ao-ease) infinite;
+  }
+  /* 主色淡底：自己发出的消息与选中项，只用一种强调色 */
+  .bg-ao-accent-soft {
+    background-color: var(--ao-accent-soft);
+  }
+
   .ao-composer-shell {
     box-shadow: var(--ao-composer-shadow);
   }
@@ -181,6 +196,16 @@
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+}
+
+@keyframes ao-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
   }
 }
 
@@ -215,6 +240,7 @@
   --ao-text-secondary: #334155;
   --ao-text-muted: #64748b;
   --ao-accent: #0284c7;
+  --ao-accent-soft: rgba(2, 132, 199, 0.08);
   --ao-btn-bg: #0f172a;
   --ao-btn-bg-hover: #1e293b;
   --ao-btn-text: #ffffff;
@@ -268,6 +294,7 @@
   --ao-text-secondary: #cbd5e1;
   --ao-text-muted: #7c8799;
   --ao-accent: #38bdf8;
+  --ao-accent-soft: rgba(56, 189, 248, 0.1);
   --ao-btn-bg: #f1f5f9;
   --ao-btn-bg-hover: #ffffff;
   --ao-btn-text: #08090c;
@@ -398,6 +425,11 @@ summary:focus-visible,
 [tabindex]:not([tabindex='-1']):focus-visible {
   outline: 2px solid var(--ao-focus-ring) !important;
   outline-offset: 2px;
+}
+/* 菜单和列表里的焦点环收在行内，不压到旁边的行 */
+[role='menu'] button:focus-visible,
+[role='listbox'] button:focus-visible {
+  outline-offset: -2px;
 }
 input:focus-visible,
 textarea:focus-visible,
