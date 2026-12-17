@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -83,6 +84,29 @@ test('WS: origin and session required before upgrade; only public protocol retur
   socket.close();
   await once(socket, 'close');
   assert.equal(selected, SOCKET_PROTOCOL);
+});
+
+test('WS: a client that resets the connection during a refused or accepted handshake does not raise an uncaught error', async t => {
+  const { kernel, base } = await fixture(t);
+  const uncaught: unknown[] = [];
+  const record = (error: unknown) => { uncaught.push(error); };
+  process.on('uncaughtException', record);
+  t.after(() => { process.off('uncaughtException', record); });
+  const handshake = (origin: string, protocol: string) => `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${kernel.port}\r\nOrigin: ${origin}\r\n` +
+    `Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n` +
+    `Sec-WebSocket-Protocol: ${protocol}\r\n\r\n`;
+  const cases = [handshake('http://refused.invalid', SOCKET_PROTOCOL), handshake(base, `${SOCKET_PROTOCOL}, auth.${kernel.sessionToken}`)];
+  for (let round = 0; round < 100; round++) {
+    for (const text of cases) {
+      await new Promise<void>(resolve => {
+        const socket = net.connect(kernel.port, '127.0.0.1', () => { socket.write(text); socket.resetAndDestroy(); resolve(); });
+        socket.on('error', () => resolve());
+      });
+    }
+  }
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.deepEqual(uncaught, []);
+  assert.equal((await fetch(base + '/api/health', { headers: { Authorization: 'Bearer ' + kernel.sessionToken } })).status, 200);
 });
 
 test('authenticated approval dispatches once through HTTP, SQLite, queue and isolated Git worktree', async t => {

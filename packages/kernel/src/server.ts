@@ -1749,6 +1749,9 @@ export async function startKernelServer(options?: {
   });
 
   httpServer.on('upgrade', (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Node hands the raw socket over without its own error listener; a client that resets
+    // the connection during the handshake must not become an uncaught error.
+    socket.on('error', (err) => appendKernelLog('WARN', 'WS', 'WebSocket 握手连接中断', err));
     const status = access.checkUpgrade(request);
     if (status !== 101) {
       socket.end('HTTP/1.1 ' + status + ' Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
