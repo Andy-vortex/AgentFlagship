@@ -1,4 +1,19 @@
-# 从“确认方案”到交付回执
+# 架构说明
+
+## 模块地图
+
+仓库是 pnpm 工作区，`packages/` 下有 4 个包（2026-12-18 按 `main` 分支提交 `eb275b6` 核对）：
+
+| 包 | 名称 | 做什么 |
+| --- | --- | --- |
+| `shared/` | `@agent-office/shared` | 内核和界面共用的类型与纯函数（派工、交付、模型路由、3D 办公室数据等）。 |
+| `kernel/` | `@agent-office/kernel` | 本机调度内核：Node/TypeScript，HTTP + WebSocket 只监听本机回环地址，SQLite 数据库，监工编排，CLI 子进程，MCP stdio 模式。依赖 `shared`。 |
+| `ui/` | `@agent-office/ui` | React 界面（含 3D 办公室），构建后由内核作为静态页面提供。依赖 `shared`。 |
+| `desktop/` | `@agent-office/desktop` | Electron 外壳：找空闲端口、启动内核子进程、等内核就绪后打开窗口。打包时把内核放进安装包的 `kernel/` 资源目录。 |
+
+内核计划分阶段换成 Rust 实现，界面和桌面外壳不跟着改；这项工作尚未合入 `main`，进度只记在 [维护说明](../MAINTAINERS.md#路线) 里。
+
+## 从“确认方案”到交付回执
 
 一条排查路径：如果点击确认后看不到交付，依次核对方案修订号、同仓库可用槽位、线程现场和回执，最后才查渲染。以下路径均相对 packages/。
 
