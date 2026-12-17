@@ -36,7 +36,9 @@ pub struct AppState {
     pub access: Access,
     pub db: Db,
     pub secrets: Arc<SecretBox>,
-    pub hub: Hub,
+    pub hub: Arc<Hub>,
+    /// Worker terminals (`PTY_*`).
+    pub pty: crate::pty::PtyManager,
     pub home: PathBuf,
     pub data_dir: PathBuf,
     pub workspace: String,
@@ -91,25 +93,67 @@ enum Outgoing {
     Close,
 }
 
+struct Client {
+    sender: mpsc::UnboundedSender<Outgoing>,
+    /// Session named by this socket's last `SUBSCRIBE_SESSION`.
+    session: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Hub {
-    clients: Mutex<HashMap<u64, mpsc::UnboundedSender<Outgoing>>>,
+    clients: Mutex<HashMap<u64, Client>>,
     next: AtomicU64,
 }
 
+/// Forwards terminal output to sockets as `PTY_DATA` (ws.md); a terminal's exit has no event.
+pub fn pty_events(hub: Arc<Hub>) -> crate::pty::PtyEvents {
+    Arc::new(move |event| {
+        if let crate::pty::PtyEvent::Data { id, session_id, data } = event {
+            hub.broadcast(&serde_json::json!({
+                "type": "PTY_DATA",
+                "threadId": id,
+                "sessionId": session_id,
+                "data": data,
+                "timestamp": crate::util::now_ms(),
+            }));
+        }
+    })
+}
+
+/// Events that only go to sockets subscribed to their session (or to none), ws.md.
+fn session_filtered(event: &Value) -> Option<&str> {
+    match event["type"].as_str() {
+        Some("PTY_DATA") | Some("MESSAGE_STREAM_DELTA") => Some(event["sessionId"].as_str().unwrap_or_default()),
+        _ => None,
+    }
+}
+
 impl Hub {
-    /// Sends one server event to every connected socket.
+    /// Sends one server event to every connected socket; `PTY_DATA` and `MESSAGE_STREAM_DELTA`
+    /// skip sockets subscribed to another session.
     pub fn broadcast(&self, event: &Value) {
         let text: Arc<str> = Arc::from(event.to_string());
+        let only = session_filtered(event);
         for client in self.clients.lock().unwrap_or_else(|p| p.into_inner()).values() {
-            let _ = client.send(Outgoing::Text(text.clone()));
+            if let (Some(session), Some(subscribed)) = (only, client.session.as_deref())
+                && session != subscribed
+            {
+                continue;
+            }
+            let _ = client.sender.send(Outgoing::Text(text.clone()));
         }
     }
 
     fn join(&self, sender: mpsc::UnboundedSender<Outgoing>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.clients.lock().unwrap_or_else(|p| p.into_inner()).insert(id, sender);
+        self.clients.lock().unwrap_or_else(|p| p.into_inner()).insert(id, Client { sender, session: None });
         id
+    }
+
+    fn subscribe(&self, id: u64, session: String) {
+        if let Some(client) = self.clients.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&id) {
+            client.session = Some(session);
+        }
     }
 
     fn leave(&self, id: u64) {
@@ -119,7 +163,7 @@ impl Hub {
     /// Asks every socket to close; used on shutdown.
     pub fn close_all(&self) {
         for (_, client) in self.clients.lock().unwrap_or_else(|p| p.into_inner()).drain() {
-            let _ = client.send(Outgoing::Close);
+            let _ = client.sender.send(Outgoing::Close);
         }
     }
 }
@@ -376,25 +420,40 @@ async fn client(state: Shared, socket: WebSocket) {
         };
         // Frames the kernel cannot use are ignored without an answer (ws.md).
         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
-        if frame["type"] == "SUBSCRIBE_SESSION" {
-            let Some(session_id) = frame["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) else { continue };
-            if frame["resume"] == true && !resumed {
-                resumed = true;
-                let (reply, pending) = oneshot::channel();
-                let _ = sender.send(Outgoing::Snapshot(pending));
-                let state = state.clone();
-                let timeline = frame.get("timeline").filter(|t| t.is_object()).cloned();
-                tokio::spawn(async move {
-                    match resume_event(&state, session_id, timeline).await {
-                        Ok(event) => {
-                            let _ = reply.send(event.to_string());
+        match frame["type"].as_str() {
+            Some("SUBSCRIBE_SESSION") => {
+                let Some(session_id) = frame["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) else { continue };
+                state.hub.subscribe(id, session_id.clone());
+                if frame["resume"] == true && !resumed {
+                    resumed = true;
+                    let (reply, pending) = oneshot::channel();
+                    let _ = sender.send(Outgoing::Snapshot(pending));
+                    let state = state.clone();
+                    let timeline = frame.get("timeline").filter(|t| t.is_object()).cloned();
+                    tokio::spawn(async move {
+                        match resume_event(&state, session_id, timeline).await {
+                            Ok(event) => {
+                                let _ = reply.send(event.to_string());
+                            }
+                            Err(error) => drop(error.into_response()),
                         }
-                        Err(error) => drop(error.into_response()),
-                    }
-                });
+                    });
+                }
             }
+            // Unknown threads and malformed values are ignored (ws.md).
+            Some("PTY_INPUT") => {
+                if let (Some(thread), Some(data)) = (frame["threadId"].as_str(), frame["data"].as_str()) {
+                    state.pty.write(thread, data);
+                }
+            }
+            Some("PTY_RESIZE") => {
+                let size = |v: &Value| v.as_u64().and_then(|n| u16::try_from(n).ok());
+                if let (Some(thread), Some(cols), Some(rows)) = (frame["threadId"].as_str(), size(&frame["cols"]), size(&frame["rows"])) {
+                    state.pty.resize(thread, cols, rows);
+                }
+            }
+            _ => {}
         }
-        // PTY_INPUT and PTY_RESIZE name threads; this stage runs none, so they find nothing.
     }
     state.hub.leave(id);
     drop(sender);
@@ -453,6 +512,47 @@ pub fn router(state: Shared) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(receiver: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(item) = receiver.try_recv() {
+            if let Outgoing::Text(text) = item {
+                out.push(text.to_string());
+            }
+        }
+        out
+    }
+
+    /// ws.md: terminal output and stream deltas skip sockets subscribed to another session.
+    #[test]
+    fn terminal_output_reaches_only_sockets_of_its_session() {
+        let hub = Hub::default();
+        let (a, mut a_rx) = mpsc::unbounded_channel();
+        let (b, mut b_rx) = mpsc::unbounded_channel();
+        let (c, mut c_rx) = mpsc::unbounded_channel();
+        let (a_id, b_id) = (hub.join(a), hub.join(b));
+        hub.join(c);
+        hub.subscribe(a_id, "s1".into());
+        hub.subscribe(b_id, "s2".into());
+
+        let hub = Arc::new(hub);
+        let events = pty_events(hub.clone());
+        events(crate::pty::PtyEvent::Data { id: "t1".into(), session_id: "s1".into(), data: "hi".into() });
+        hub.broadcast(&serde_json::json!({ "type": "MESSAGE_STREAM_DELTA", "sessionId": "s2", "delta": "x" }));
+        hub.broadcast(&serde_json::json!({ "type": "SESSION_UPDATED", "session": {} }));
+
+        let a = texts(&mut a_rx);
+        assert_eq!(a.len(), 2, "{a:?}");
+        let data: Value = serde_json::from_str(&a[0]).unwrap();
+        assert_eq!((data["type"].as_str(), data["threadId"].as_str(), data["data"].as_str()), (Some("PTY_DATA"), Some("t1"), Some("hi")));
+        assert!(data["timestamp"].is_u64());
+        assert!(a[1].contains("SESSION_UPDATED"));
+        let b = texts(&mut b_rx);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert!(b[0].contains("MESSAGE_STREAM_DELTA"));
+        // A socket that never subscribed receives everything.
+        assert_eq!(texts(&mut c_rx).len(), 3);
+    }
 
     /// The list above must stay equal to the /api operations of openapi.yaml.
     #[test]

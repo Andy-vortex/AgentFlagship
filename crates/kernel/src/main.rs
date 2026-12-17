@@ -17,6 +17,8 @@ mod logging;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
 mod process;
+#[allow(dead_code)]
+mod pty;
 mod repo;
 mod routes;
 mod secret;
@@ -142,6 +144,9 @@ fn request_stop(reason: Stop) {
         let _ = stop.send(reason);
     }
 }
+
+/// Upper bound for stopping all child process groups on shutdown (grace 1.5 s + forced kill).
+const CHILD_STOP_DEADLINE: Duration = Duration::from_secs(3);
 
 /// Panics are fatal everywhere, including inside tasks the runtime would otherwise survive.
 fn install_panic_hook() {
@@ -296,11 +301,14 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     }
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
+    let hub = Arc::new(server::Hub::default());
+    let pty = pty::PtyManager::new(server::pty_events(hub.clone()));
     let state = Arc::new(server::AppState {
         access,
         db: database,
         secrets,
-        hub: server::Hub::default(),
+        hub,
+        pty,
         home,
         data_dir,
         workspace,
@@ -337,10 +345,22 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
 
     state.hub.close_all();
     let _ = shutdown_sender.send(());
-    // Idle keep-alive connections end with the graceful shutdown; a stuck one cannot hold the exit.
-    if tokio::time::timeout(Duration::from_secs(3), serve).await.is_err() {
-        logging::warn("KERNEL", "部分连接未及时关闭", json!({}));
-    }
+    // Every child process group and terminal is stopped (polite signal, grace, forced kill)
+    // while the HTTP server closes; neither may hold the exit past its deadline.
+    let children = async {
+        let (terminals, processes) =
+            tokio::join!(state.pty.stop_all(CHILD_STOP_DEADLINE), process::Registry::global().stop_all(CHILD_STOP_DEADLINE));
+        if terminals + processes > 0 {
+            logging::info("KERNEL", "已停止子进程", json!({ "terminals": terminals, "processes": processes }));
+        }
+    };
+    let http = async {
+        // Idle keep-alive connections end with the graceful shutdown; a stuck one cannot hold the exit.
+        if tokio::time::timeout(Duration::from_secs(3), serve).await.is_err() {
+            logging::warn("KERNEL", "部分连接未及时关闭", json!({}));
+        }
+    };
+    tokio::join!(children, http);
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }
