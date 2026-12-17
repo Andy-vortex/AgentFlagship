@@ -82,6 +82,8 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         ref={triggerRef}
         type="button"
         data-testid="footer-agents-popover-trigger"
+        data-ready={ready.length}
+        data-busy={busy}
         aria-expanded={open}
         aria-haspopup="dialog"
         title={compact ? `${summary}，点开看每位成员用了多少` : '看看每位成员用了多少'}

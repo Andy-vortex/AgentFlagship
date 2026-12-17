@@ -111,3 +111,77 @@ test('voice: running line, send hint and system events are plain sentences',()=>
   assert.equal(systemEventText('恢复了 2 个任务'),'恢复了 2 个任务');
   for (const s of [presence(agent()).sentence,sendHint('A',true),line.who]) assert.doesNotMatch(s,/[!！]|智能|旗舰|赋能|一键/);
 });
+
+// ---- browser scripts: every hook the Playwright checks rely on must exist in the UI source ----
+// The scripts/verify-*-browser.py checks need Playwright and Chrome, so they are not part of this run.
+// This keeps their selectors honest: renaming a test id, label or attribute in the UI fails here first.
+import { readFileSync as readText, readdirSync as listDir, statSync as statPath } from 'node:fs';
+const repo=new URL('../',import.meta.url);
+const uiFiles=(dir)=>listDir(new URL(dir,repo)).flatMap(name=>{
+  const rel=dir+name;
+  if(name==='vendor') return [];
+  return statPath(new URL(rel,repo)).isDirectory() ? uiFiles(rel+'/') : /\.tsx?$/.test(name) ? [rel] : [];
+});
+const ui=uiFiles('packages/ui/src/').map(f=>readText(new URL(f,repo),'utf8')).join('\n');
+const scripts=listDir(new URL('scripts/',repo)).filter(n=>/^(verify-.*|browser_session)\.py$/.test(n) && n!=='verify-last-seat.py') // that one drives examples/, not the app
+  .map(n=>[n,readText(new URL('scripts/'+n,repo),'utf8')]);
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+// Template literals in the UI as patterns, so `任务 ${id} 派工选择` matches 「任务 api 派工选择」.
+// Same for 'a '+x+' b' concatenations. Patterns with too little fixed text would match anything, so they are skipped.
+const pattern=parts=>parts.join('').replace(/\s/g,'').length>=3 ? new RegExp('^'+parts.map(esc).join('.+?')+'$') : null;
+const templates=[
+  ...[...ui.matchAll(/`([^`]*\$\{[^`]*)`/g)].map(m=>pattern(m[1].split(/\$\{[^}]*\}/))),
+  ...[...ui.matchAll(/'[^'\n]*'(?:\s*\+\s*[\w.?()]+\s*\+\s*'[^'\n]*')+/g)].map(m=>pattern(m[0].match(/'[^'\n]*'/g).map(q=>q.slice(1,-1)))),
+].filter(Boolean);
+const quoted=s=>new RegExp('["\'`>]\\s*'+esc(s)+'\\s*(["\'`<]|$)','m').test(ui);
+function hasTestId(id,prefix=false){
+  if(new RegExp('["\'`]'+esc(id)+(prefix?'':'["\'`]')).test(ui)) return true;
+  // data-testid={`settings-tab-${tab}`} with 'bench' as one of the values
+  for(let i=id.indexOf('-');i>0;i=id.indexOf('-',i+1)){
+    const head=id.slice(0,i+1), tail=id.slice(i+1);
+    if(ui.includes('`'+head+'${') && (prefix || !tail || new RegExp('["\'`]'+esc(tail)+'["\'`]').test(ui))) return true;
+  }
+  return false;
+}
+const hasText=s=>quoted(s) || templates.some(re=>re.test(s));
+function hooks(){
+  const out=[];
+  for(const [file,src] of scripts){
+    const add=(kind,value)=>out.push({file,kind,value});
+    for(const m of src.matchAll(/get_by_test_id\(\s*'([^']+)'/g)) add('testid',m[1]);
+    for(const m of src.matchAll(/data-testid(\^?)=["']?([A-Za-z0-9_-]+)/g)) add(m[1]?'testid-prefix':'testid',m[2]);
+    for(const m of src.matchAll(/\[(data-[a-z-]+)/g)) if(m[1]!=='data-testid') add('attribute',m[1]);
+    for(const m of src.matchAll(/(?:to_have_attribute|get_attribute)\(\s*'(data-[a-z-]+)'/g)) add('attribute',m[1]);
+    for(const m of src.matchAll(/get_by_placeholder\(\s*'([^']+)'/g)) add('placeholder',m[1]);
+    // Playwright matches these as substrings unless exact=True is passed
+    for(const m of src.matchAll(/get_by_(label|title)\(\s*'([^']+)'([^)]*)\)/g)) add(/exact\s*=\s*True/.test(m[3])?'text':'part',m[2]);
+    for(const m of src.matchAll(/get_by_role\(\s*'[a-z]+'\s*,\s*name\s*=\s*'([^']+)'([^)]*)\)/g)) add(/exact\s*=\s*True/.test(m[2])?'text':'part',m[1]);
+  }
+  return out;
+}
+
+test('browser scripts: every test id, attribute, label, title and role name they use exists in the UI',()=>{
+  const all=hooks();
+  assert.ok(all.length>100,'expected to find the scripts\' selectors, found '+all.length);
+  const missing=all.filter(({kind,value})=>{
+    if(kind==='testid') return !hasTestId(value);
+    if(kind==='testid-prefix') return !hasTestId(value,true);
+    if(kind==='attribute') return !new RegExp('\\s'+esc(value)+'=').test(ui);
+    if(kind==='placeholder') return ![...ui.matchAll(/placeholder="([^"]*)"/g)].some(m=>m[1].includes(value));
+    if(kind==='part') return !ui.includes(value) && !hasText(value);
+    return !hasText(value);
+  });
+  assert.deepEqual(missing,[],'selectors used by scripts/*.py that the UI no longer renders');
+});
+test('browser scripts: "connected" is read from a stable attribute, not from visible copy',()=>{
+  const app=readText(new URL('packages/ui/src/App.tsx',repo),'utf8');
+  assert.match(app,/data-kernel-status=\{wsStatus\}/);
+  assert.match(app,/const wsStatus = useOfficeStore\(\(s\) => s\.wsStatus\)/);
+  for(const name of ['verify-delivery-browser.py','verify-desk-browser.py','verify-rc-browser.py']){
+    const src=scripts.find(([n])=>n===name)[1];
+    assert.ok(src.includes('[data-kernel-status=connected]'),name+' should wait for the kernel status attribute');
+  }
+  for(const [name,src] of scripts) for(const gone of ['内核已连接','输入研发指令','输入修改意见']) assert.ok(!src.includes(gone),name+' still waits for '+gone);
+  assert.match(ui,/data-testid="composer-textarea"/);
+  assert.match(ui,/data-testid="plan-feedback-textarea"/);
+});

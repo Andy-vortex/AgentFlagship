@@ -32,7 +32,7 @@ with sync_playwright() as api:
             try:
                 assert any(line.startswith('AF_READY') for line in proc.stdout)
                 page.goto(url,wait_until='domcontentloaded'); connect(page,tmp)
-                page.get_by_text('内核已连接',exact=True).first.wait_for()
+                page.locator('[data-kernel-status=connected]').wait_for()
                 page.get_by_test_id('view-tab-3d').click()
                 inbox=page.get_by_test_id('desk-inbox')
                 tags=page.get_by_test_id('desk-tag')

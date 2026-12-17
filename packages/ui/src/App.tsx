@@ -56,6 +56,7 @@ export const App: React.FC = () => {
   const stageFloatOpen = useOfficeStore((s) => s.stageFloatOpen);
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
   const errorBanner = useOfficeStore((s) => s.errorBanner);
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
 
   const bootstrap = useOfficeStore((s) => s.bootstrap);
   const clearError = useOfficeStore((s) => s.clearError);
@@ -269,7 +270,8 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
+    // data-kernel-status：与内核的连接状态，供端到端脚本判断「已连上」，不依赖界面文案
+    <div data-testid="app-shell" data-kernel-status={wsStatus} className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
       <TopBar />
 
       {/* 极简系统错误 / 连接提示横幅 */}

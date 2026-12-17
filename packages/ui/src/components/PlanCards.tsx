@@ -320,6 +320,8 @@ export const PlanApprovalCard: React.FC<{
           {reviseMode ? (
             <form onSubmit={handleSubmitRevise} className="space-y-2">
               <textarea
+                data-testid="plan-feedback-textarea"
+                aria-label="修改意见"
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
                 rows={2}
