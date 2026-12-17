@@ -39,6 +39,13 @@
     border-color: var(--ao-btn-edge);
     box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
   }
+  /* 发送按钮点不了时不再是变淡的实心按钮，而是空心的一圈细边，和能点时一眼分得开 */
+  .ao-btn-send:disabled {
+    background-color: transparent;
+    color: var(--ao-text-muted);
+    border-color: var(--ao-border-strong);
+    box-shadow: none;
+  }
 }
 
 @layer utilities {

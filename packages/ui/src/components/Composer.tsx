@@ -350,7 +350,7 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
             disabled={!canSend}
             onClick={() => void send()}
             title="发送 (⌘⏎)"
-            className="h-8 pl-3 pr-2 rounded-lg flex items-center gap-2 text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-[background-color,opacity] duration-ao-fast"
+            className="h-8 pl-3 pr-2 rounded-lg flex items-center gap-2 text-ao-body font-medium ao-btn-primary ao-btn-send cursor-pointer disabled:cursor-not-allowed transition-[background-color,color,border-color] duration-ao-fast"
           >
             <span>{sending ? '发送中' : '发送'}</span>
             <span className="text-ao-caption font-mono-tabular opacity-60">⌘⏎</span>
