@@ -170,3 +170,22 @@ test('quality is picked from the device once and only steps down when frames are
   for (let i = 0; i < 10; i++) q = nextQuality(q, 80, 2);
   assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 0 });
 });
+
+test('the model folder holds exactly the allow-listed files and nothing else', async () => {
+  const { readdirSync } = await import('node:fs');
+  const { join, relative, sep } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const publicDir = fileURLToPath(new URL('../../public', import.meta.url));
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else found.push('/' + relative(publicDir, full).split(sep).join('/'));
+    }
+  };
+  walk(join(publicDir, 'models'));
+  const expected = [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS,
+    '/models/characters/Textures/colormap.png', '/models/LICENSE-CC0.txt'].sort();
+  assert.deepEqual(found.sort(), expected);
+});

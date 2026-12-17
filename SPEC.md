@@ -82,7 +82,7 @@ packages/
 当前实现：
 
 - 主界面：左侧是会话协作流和输入框（拖拽、粘贴、附件按钮上传）；顶部有主控切换、方案确认开关、进度、急停和视图切换（2D 拓扑 / 3D 办公室 / 办公列表 / 分屏）；监视栏显示调用指令、`@xterm/xterm` 终端、回执与差异。
-- 2D 视图用 `@xyflow/react` 和 `@dagrejs/dagre`。3D 视图用 `three` 和仓库内置的场景脚本 `ui/src/vendor/magpie-scene3d.js`，加载 `ui/public/models/` 下的 GLB 模型（来源见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)）。
+- 2D 视图用 `@xyflow/react` 和 `@dagrejs/dagre`。3D 视图是一间办公室，用 `three` 和 `@react-three/fiber` 写在 `ui/src/office3d/`（说明见该目录的 `README.md`），只加载白名单里 `ui/public/models/` 下的 Kenney CC0 模型（来源见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)）；没有 WebGL 时退回列表。
 - 设置弹窗分页：CLI 工具、模型与 API、调度与省流、Skill / MCP、本地中转、项目实绩、评测工作台、派单与能耗、关于与更新；支持跟随系统、浅色、深色三种主题。
 - 模型输出里的 HTML/SVG 预览默认只显示源码。用户点“运行预览”后，才在没有同源权限的沙箱 iframe 里运行，该页面不能联网（内核下发的内容安全策略见 [`process.md` 的 Static UI 一节](./docs/kernel-contract/process.md#static-ui-and-content-security-policy)）。
 
