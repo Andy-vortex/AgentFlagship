@@ -8,6 +8,7 @@ import type {
   ThinkingLevel,
 } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
+import { DENY_ALL_SOURCES, type SourceGate } from './external-sources.js';
 
 export interface ApiUsageTelemetry {
   promptTokens?: number;
@@ -146,9 +147,16 @@ export class ModelQuotaTracker {
   private readonly records = new Map<string, InternalQuotaRecord>();
   private readonly persistPath: string;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly homeDir?: string;
+  private readonly canRead: SourceGate;
 
-  constructor(persistPath?: string) {
+  /**
+   * 其他 CLI 的配置文件只在用户对相应来源点了同意后才会打开；未传 canRead 时一律不读，使用默认模型。
+   */
+  constructor(persistPath?: string, options?: { homeDir?: string; canRead?: SourceGate }) {
     this.persistPath = persistPath ?? path.join(getAgentHubRootDir(), 'quota-usage.json');
+    this.homeDir = options?.homeDir;
+    this.canRead = options?.canRead ?? DENY_ALL_SOURCES;
     this.loadPersistedUsage();
   }
 
@@ -282,7 +290,7 @@ export class ModelQuotaTracker {
    * 探测本机已安装 CLI 的非敏感模型配置（仅提取白名单字段）
    */
   probeLocalCliModels(): void {
-    const home = os.homedir();
+    const home = this.homeDir ?? os.homedir();
     const now = Date.now();
 
     // 1. Claude Code (~/.claude/settings.json -> model, autoCompactWindow)
@@ -290,7 +298,7 @@ export class ModelQuotaTracker {
     let claudeWindow = DEFAULT_CLI_MODELS.claude.limitTokens;
     const claudeSettingsPath = path.join(home, '.claude', 'settings.json');
     try {
-      if (fs.existsSync(claudeSettingsPath)) {
+      if (this.canRead('claude') && fs.existsSync(claudeSettingsPath)) {
         const raw = fs.readFileSync(claudeSettingsPath, 'utf8');
         const parsed = JSON.parse(raw) as { model?: unknown; autoCompactWindow?: unknown };
         if (typeof parsed.model === 'string' && parsed.model.trim()) {
@@ -309,7 +317,7 @@ export class ModelQuotaTracker {
     let codexModel = process.env.OPENAI_MODEL || DEFAULT_CLI_MODELS.codex.modelId;
     const codexConfigPath = path.join(home, '.codex', 'config.toml');
     try {
-      if (fs.existsSync(codexConfigPath)) {
+      if (this.canRead('codex') && fs.existsSync(codexConfigPath)) {
         const raw = fs.readFileSync(codexConfigPath, 'utf8');
         const match = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
         if (match?.[1]?.trim()) {
@@ -328,10 +336,10 @@ export class ModelQuotaTracker {
 
     // 3. OpenCode (~/.config/opencode/config.json 或 opencode.json -> model)
     let opencodeModel = DEFAULT_CLI_MODELS.opencode.modelId;
-    for (const candidate of [
+    for (const candidate of this.canRead('opencode') ? [
       path.join(home, '.config', 'opencode', 'config.json'),
       path.join(home, '.config', 'opencode', 'opencode.json'),
-    ]) {
+    ] : []) {
       try {
         if (fs.existsSync(candidate)) {
           const raw = fs.readFileSync(candidate, 'utf8');
@@ -356,7 +364,7 @@ export class ModelQuotaTracker {
     let aiderModel = DEFAULT_CLI_MODELS.aider.modelId;
     const aiderConfPath = path.join(home, '.aider.conf.yml');
     try {
-      if (fs.existsSync(aiderConfPath)) {
+      if (this.canRead('aider') && fs.existsSync(aiderConfPath)) {
         const raw = fs.readFileSync(aiderConfPath, 'utf8');
         const match = raw.match(/^\s*model\s*:\s*["']?([^\s"'#]+)["']?/m);
         if (match?.[1]?.trim()) {
@@ -376,7 +384,7 @@ export class ModelQuotaTracker {
     // 5. Antigravity CLI (~/.gemini/antigravity-cli/settings.json 或 magpie-settings.json)
     let agyModel = process.env.ANTIGRAVITY_MODEL || '';
     const agyDir = path.join(home, '.gemini', 'antigravity-cli');
-    for (const filename of ['settings.json', 'magpie-settings.json']) {
+    for (const filename of this.canRead('antigravity') ? ['settings.json', 'magpie-settings.json'] : []) {
       if (agyModel) break;
       const candidate = path.join(agyDir, filename);
       try {
@@ -408,7 +416,9 @@ export class ModelQuotaTracker {
     const grokConfigPath = path.join(home, '.grok', 'config.toml');
     const grokSettingsPath = path.join(home, '.grok', 'settings.json');
     try {
-      if (fs.existsSync(grokConfigPath)) {
+      if (!this.canRead('grok')) {
+        // 未同意：不打开 Grok CLI 的配置
+      } else if (fs.existsSync(grokConfigPath)) {
         const raw = fs.readFileSync(grokConfigPath, 'utf8');
         if (!grokModel) {
           const modelsStart = raw.match(/^\s*\[models\]\s*$/m);
@@ -465,7 +475,7 @@ export class ModelQuotaTracker {
     );
 
     // 7. 扩展大厂 CLI 只读默认模型探测（Cursor / CodeBuddy / Gemini / Qwen / Kimi / Copilot）
-    const jsonCliProbes: Array<{ agentId: string; paths: string[] }> = [
+    const jsonCliProbes: Array<{ agentId: 'cursor' | 'codebuddy' | 'gemini' | 'qwen' | 'copilot'; paths: string[] }> = [
       {
         agentId: 'cursor',
         paths: [path.join(home, '.cursor', 'cli-config.json')],
@@ -489,7 +499,7 @@ export class ModelQuotaTracker {
     ];
     for (const probe of jsonCliProbes) {
       let model = DEFAULT_CLI_MODELS[probe.agentId].modelId;
-      for (const cfgPath of probe.paths) {
+      for (const cfgPath of this.canRead(probe.agentId) ? probe.paths : []) {
         try {
           if (!fs.existsSync(cfgPath)) continue;
           const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
@@ -517,7 +527,7 @@ export class ModelQuotaTracker {
     let kimiModel = process.env.KIMI_MODEL || DEFAULT_CLI_MODELS.kimi.modelId;
     try {
       const kimiToml = path.join(home, '.kimi', 'config.toml');
-      if (fs.existsSync(kimiToml)) {
+      if (this.canRead('kimi') && fs.existsSync(kimiToml)) {
         const raw = fs.readFileSync(kimiToml, 'utf8');
         const m = raw.match(/^\s*(?:default_model|model)\s*=\s*["']([^"']+)["']/m);
         if (m?.[1]?.trim()) kimiModel = m[1].trim();

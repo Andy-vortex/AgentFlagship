@@ -12,3 +12,4 @@ export * from './dispatch.js';
 export * from './workbench.js';
 export * from './team.js';
 export * from './plugins.js';
+export * from './consent.js';

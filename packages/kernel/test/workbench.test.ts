@@ -12,8 +12,10 @@ import { snapshotBeforeWorkbench } from '../src/db/workbench-backup.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 function fixture(t: TestContext) {
+  confirmWorkspaceCommands(t);
   const root = realpathSync(mkdtempSync(join(tmpdir(),'af-tabs-')));
   const path = join(root,'history.db');
   const db = initDatabase(path);
@@ -44,12 +46,12 @@ test('v5 snapshot includes committed WAL; layout, drafts and last session surviv
   db.close();
   const restored=initDatabase(path);
   const reader=new ProjectWorkbench(restored,new KernelRepository(restored));
-  assert.equal(getDatabaseSchemaVersion(restored),5);
+  assert.equal(getDatabaseSchemaVersion(restored),6);
   assert.deepEqual(reader.overview(),saved);
   assert.equal(reader.draft(b.id).text,'B'); assert.equal(reader.draft(a.id).text,'A');
   restored.close();
   const rollback=initDatabase(file);
-  assert.equal(getDatabaseSchemaVersion(rollback),5);
+  assert.equal(getDatabaseSchemaVersion(rollback),6);
   assert.equal(new KernelRepository(rollback).getMessageById(message.id)?.content,'history');
   assert.equal(rollback.prepare("SELECT count(*) AS n FROM app_settings WHERE key LIKE 'workbench:%'").get()?.n,0);
   rollback.close();
@@ -217,5 +219,5 @@ test('an unusable backup path stops startup without changing existing rows',asyn
   mkdirSync(path+'.pre-1.7.0.bak');
   await assert.rejects(snapshotBeforeWorkbench(path),/副本路径异常/);
   assert.deepEqual(repo.listSessions(),sessions);
-  assert.equal(getDatabaseSchemaVersion(db),5);
+  assert.equal(getDatabaseSchemaVersion(db),6);
 });

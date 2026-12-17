@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import type { WorkspaceCommand } from '@agent-office/shared';
 
 export const MAX_REVIEW_DIFF_BYTES = 64 * 1024;
 const MAX_CHECK_OUTPUT_BYTES = 16 * 1024;
@@ -279,6 +280,8 @@ export interface RunTrustedChecksInput {
   checks: readonly string[];
   /** 隔离环境中运行候选代码的显式授权，不能来自模型、Worker 或候选仓库。 */
   approvedChecks: readonly string[];
+  /** 用户是否已确认这组工作区命令（按内容）；返回 false 时一条也不执行。 */
+  commandsApproved: (commands: WorkspaceCommand[]) => boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -345,6 +348,22 @@ function packageScript(manifest: string, name: string): string | undefined {
   return isText(script, 16 * 1024) ? script : undefined;
 }
 
+/** 将要执行的脚本原文，顺序跟随 names；用来请用户按内容确认。 */
+export function packageScriptCommands(manifest: string, names: readonly string[]): WorkspaceCommand[] {
+  let scripts: unknown;
+  try {
+    const parsed: unknown = JSON.parse(manifest);
+    scripts = parsed && typeof parsed === 'object' && 'scripts' in parsed ? parsed.scripts : undefined;
+  } catch {
+    return [];
+  }
+  if (!scripts || typeof scripts !== 'object') return [];
+  return names.flatMap((name) => {
+    const command = Object.hasOwn(scripts, name) ? (scripts as Record<string, unknown>)[name] : undefined;
+    return typeof command === 'string' && command.trim() ? [{ name, command }] : [];
+  });
+}
+
 export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<VerifiedCheck[]> {
   const { candidateSha, signal, trustedBaseSha } = input;
   const record = (name: string, output: string): VerifiedCheck => ({ name, sha: candidateSha, exitCode: null, output, outputTruncated: false });
@@ -393,6 +412,10 @@ export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<Ve
     if (base.exitCode !== 0 || base.output.trim() !== trustedBaseSha) return input.checks.map((name) => record(name, '无法验证可信基础提交。'));
     const baseManifest = await git(['cat-file', 'blob', `${trustedBaseSha}:package.json`]);
     if (baseManifest.exitCode !== 0 || baseManifest.outputTruncated) return input.checks.map((name) => record(name, '可信基础提交缺少完整的 package.json。'));
+    const commands = packageScriptCommands(baseManifest.output, input.checks.filter(allowed));
+    if (commands.length && !(typeof input.commandsApproved === 'function' && input.commandsApproved(commands))) {
+      return input.checks.map((name) => record(name, '这些工作区命令还没有得到你的确认，未执行。'));
+    }
     for (const name of input.checks) {
       if (!allowed(name)) {
         results.push(record(name, '检查未获授权或不在允许列表内。'));

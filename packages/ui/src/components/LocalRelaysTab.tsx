@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { LocalRelayInfo, LocalRelayModelInfo, ModelTier } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { ExternalSourcesPanel } from './ExternalSourcesPanel';
 
 const TIER_BADGE: Record<ModelTier, { label: string; cls: string }> = {
   free: {
@@ -142,7 +143,7 @@ export const LocalRelaysTab: React.FC = () => {
           <p className="text-[11px] text-ao-muted mt-1 flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <span>
-              只读扫描本机中转与数据库，绝不泄露密钥；扫描结果默认仅用于查看，需你显式点击导入或指派后才参与调度。
+              只读取你在下方同意的来源，不会把密钥显示出来；扫描结果默认仅用于查看，需你显式点击导入或指派后才参与调度。
             </span>
           </p>
         </div>
@@ -165,6 +166,8 @@ export const LocalRelaysTab: React.FC = () => {
           <span>{notice}</span>
         </div>
       )}
+
+      <ExternalSourcesPanel onChanged={() => void refreshLocalRelays(true)} />
 
       {/* 区块 1：本机 CLI 中转绑定与显式模型覆盖 */}
       <div className="p-3.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2.5">

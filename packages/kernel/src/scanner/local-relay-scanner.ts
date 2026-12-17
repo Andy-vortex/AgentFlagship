@@ -12,6 +12,7 @@ import {
   type ProviderConfig,
   type UpsertProviderRequest,
 } from '@agent-office/shared';
+import { DENY_ALL_SOURCES, type SourceGate } from './external-sources.js';
 
 interface ParsedCliConfig {
   agentId: string;
@@ -109,10 +110,21 @@ export class LocalRelayScanner {
   private readonly applicationsDir: string;
   private cachedSnapshot: LocalRelaySnapshot | null = null;
   private magpieKeyCache = 'magpie';
+  private readonly canRead: SourceGate;
 
-  constructor(options?: { homeDir?: string; applicationsDir?: string }) {
+  /**
+   * 其他工具的配置只在用户对相应来源点了同意后才会打开；未传 canRead 时一律不读。
+   */
+  constructor(options?: { homeDir?: string; applicationsDir?: string; canRead?: SourceGate }) {
     this.homeDir = options?.homeDir ?? os.homedir();
     this.applicationsDir = options?.applicationsDir ?? '/Applications';
+    this.canRead = options?.canRead ?? DENY_ALL_SOURCES;
+  }
+
+  /** 用户撤回同意后丢弃已缓存的扫描结果和密钥，之后的扫描按新的同意状态进行。 */
+  forget(): void {
+    this.cachedSnapshot = null;
+    this.magpieKeyCache = 'magpie';
   }
 
   getCachedSnapshot(): LocalRelaySnapshot | null {
@@ -316,7 +328,7 @@ export class LocalRelayScanner {
       configPath: claudePath,
     };
     try {
-      if (fs.existsSync(claudePath)) {
+      if (this.canRead('claude') && fs.existsSync(claudePath)) {
         const parsed = JSON.parse(fs.readFileSync(claudePath, 'utf8')) as {
           model?: unknown;
           env?: Record<string, unknown>;
@@ -343,7 +355,7 @@ export class LocalRelayScanner {
       configPath: codexPath,
     };
     try {
-      if (fs.existsSync(codexPath)) {
+      if (this.canRead('codex') && fs.existsSync(codexPath)) {
         const raw = fs.readFileSync(codexPath, 'utf8');
         codexCfg.currentModel = extractTopLevelTomlValue(raw, 'model');
         const activeProviderName = extractTopLevelTomlValue(raw, 'model_provider');
@@ -378,7 +390,7 @@ export class LocalRelayScanner {
       agentId: 'opencode',
       agentName: 'OpenCode',
     };
-    for (const candidate of opencodeCandidates) {
+    for (const candidate of this.canRead('opencode') ? opencodeCandidates : []) {
       try {
         if (!fs.existsSync(candidate)) continue;
         opencodeCfg.configPath = candidate;
@@ -429,7 +441,7 @@ export class LocalRelayScanner {
       configPath: aiderPath,
     };
     try {
-      if (fs.existsSync(aiderPath)) {
+      if (this.canRead('aider') && fs.existsSync(aiderPath)) {
         const raw = fs.readFileSync(aiderPath, 'utf8');
         const modelMatch = raw.match(/^\s*model\s*:\s*["']?([^\s"'#]+)["']?/m);
         if (modelMatch?.[1]?.trim()) aiderCfg.currentModel = modelMatch[1].trim();
@@ -448,9 +460,9 @@ export class LocalRelayScanner {
     const agyCfg: ParsedCliConfig = {
       agentId: 'antigravity',
       agentName: 'Antigravity CLI',
-      configPath: fs.existsSync(agyMagpiePath) ? agyMagpiePath : agySettingsPath,
+      configPath: agySettingsPath,
     };
-    for (const candidate of [agySettingsPath, agyMagpiePath]) {
+    for (const candidate of this.canRead('antigravity') ? [agySettingsPath, agyMagpiePath] : []) {
       try {
         if (!fs.existsSync(candidate)) continue;
         const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as {
@@ -497,10 +509,13 @@ export class LocalRelayScanner {
     const grokCfg: ParsedCliConfig = {
       agentId: 'grok',
       agentName: 'Grok CLI',
-      configPath: fs.existsSync(grokConfigPath) ? grokConfigPath : grokSettingsPath,
+      configPath: grokConfigPath,
     };
     try {
-      if (fs.existsSync(grokConfigPath)) {
+      if (!this.canRead('grok')) {
+        // 未同意：不打开 Grok CLI 的配置
+      } else if (fs.existsSync(grokConfigPath)) {
+        grokCfg.configPath = grokConfigPath;
         const raw = fs.readFileSync(grokConfigPath, 'utf8');
         const modelsSection = extractTomlSection(raw, 'models');
         const defaultModel =
@@ -527,6 +542,7 @@ export class LocalRelayScanner {
           }
         }
       } else if (fs.existsSync(grokSettingsPath)) {
+        grokCfg.configPath = grokSettingsPath;
         const parsed = JSON.parse(fs.readFileSync(grokSettingsPath, 'utf8')) as {
           model?: unknown;
           baseUrl?: unknown;
@@ -646,6 +662,22 @@ export class LocalRelayScanner {
     const dbExists = fs.existsSync(dbPath);
     const installed = appExists || dbExists;
 
+    if (dbExists && !this.canRead('cc-switch')) {
+      return {
+        id: 'cc-switch',
+        kind: 'cc-switch',
+        name: 'CC Switch',
+        installed,
+        online: false,
+        configPath: dbPath,
+        models: [],
+        channels: [],
+        boundClis: [],
+        summary: '检测到 CC Switch；你同意读取它的数据后才会显示渠道',
+        scannedAt,
+      };
+    }
+
     if (!dbExists) {
       return {
         id: 'cc-switch',
@@ -761,7 +793,7 @@ export class LocalRelayScanner {
 
   private readCcSwitchChannelRaw(channelId: string): ParsedCcSwitchChannel | null {
     const dbPath = path.join(this.homeDir, '.cc-switch', 'cc-switch.db');
-    if (!fs.existsSync(dbPath)) return null;
+    if (!this.canRead('cc-switch') || !fs.existsSync(dbPath)) return null;
     let db: DatabaseSync | null = null;
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });

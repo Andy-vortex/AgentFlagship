@@ -15,6 +15,7 @@ function git(cwd: string, ...args: string[]) {
 }
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
 function fixture(t: TestContext, supervisorId = 'supervisor') {
+  confirmWorkspaceCommands(t);
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
   const cwd = realpathSync(root);
   const oldHome = process.env.HOME;
@@ -49,6 +50,7 @@ const task=(id:string,writeScope: string[] = [`${id}.txt`],dependsOn:string[] = 
 import { projectDelivery, hasReview } from '../src/supervisor/delivery.js';
 import { projectInsights } from '../src/supervisor/project-insights.js';
 import { reviewRun } from '../src/supervisor/run-review.js';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 const reason=(id:string,index=1,evidenceIds=['diff','check:test'])=>({message:'实测候选与交付一致',taskIds:[id],criterionIds:[id+':'+index],evidenceIds});
 const checks=(n:number)=>Array.from({length:n},(_,i)=>reason('api',i+1));

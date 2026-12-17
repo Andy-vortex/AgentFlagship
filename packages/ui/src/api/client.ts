@@ -44,6 +44,12 @@ import type {
   UpsertProviderRequest,
   UpsertSkillRequest,
 } from '@agent-office/shared';
+import type {
+  DecideWorkspaceCommandsRequest,
+  ExternalSourceId,
+  ExternalSourceInfo,
+  WorkspaceCommandRequest,
+} from '@agent-office/shared';
 import type { WorktreeFileNode } from '../utils/codeWorktree';
 
 export interface TokenEfficiencySummaryDto {
@@ -590,6 +596,38 @@ export const apiClient = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  /** 其他工具的配置来源及是否已同意读取 */
+  getExternalSources(): Promise<{ sources: ExternalSourceInfo[] }> {
+    return requestJson('/api/external-sources');
+  },
+
+  /** 同意或撤回读取某个来源 */
+  setExternalSourceConsent(id: ExternalSourceId, granted: boolean): Promise<{ sources: ExternalSourceInfo[] }> {
+    return requestJson(`/api/external-sources/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ granted }),
+    });
+  },
+
+  /** 工作区命令的确认记录（含待确认） */
+  listWorkspaceCommands(workspacePath?: string): Promise<{ requests: WorkspaceCommandRequest[] }> {
+    const query = workspacePath ? `?workspacePath=${encodeURIComponent(workspacePath)}` : '';
+    return requestJson(`/api/workspace-commands${query}`);
+  },
+
+  /** 执行或不执行一组工作区命令 */
+  decideWorkspaceCommands(id: string, body: DecideWorkspaceCommandsRequest): Promise<{ request: WorkspaceCommandRequest }> {
+    return requestJson(`/api/workspace-commands/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** 撤销一条记录；下次遇到同样的命令会重新询问 */
+  revokeWorkspaceCommands(id: string): Promise<{ ok: true }> {
+    return requestJson(`/api/workspace-commands/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   /** 获取 Token 效率与省流归因汇总 */
