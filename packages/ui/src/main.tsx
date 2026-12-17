@@ -21,7 +21,7 @@ async function start() {
   }
   // Web development only; no unauthenticated credential endpoint or persistent browser state.
   const form = document.createElement('form');
-  form.className = 'p-8 space-x-2';
+  form.className = 'p-7 space-x-2';
   const input = document.createElement('input');
   input.type = 'password';
   input.autocomplete = 'off';

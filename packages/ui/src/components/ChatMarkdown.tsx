@@ -95,11 +95,11 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
   };
 
   return (
-    <div className="my-2.5 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden">
-      <div className="px-3 py-1.5 border-b border-ao-hairline bg-ao-rail flex flex-wrap items-center justify-between gap-2 text-ao-caption">
+    <div className="my-2 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden">
+      <div className="px-3 py-1 border-b border-ao-hairline bg-ao-rail flex flex-wrap items-center justify-between gap-2 text-ao-caption">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 font-medium text-ao-primary">
-            <Eye className="w-3.5 h-3.5 text-ao-muted" />
+          <span className="inline-flex items-center gap-1 font-medium text-ao-primary">
+            <Eye className="w-3 h-3 text-ao-muted" />
             <span>{isSvg ? 'SVG 预览' : 'HTML 预览'}</span>
           </span>
           <span className="text-ao-muted font-mono-tabular">{lineCount} 行</span>
@@ -113,59 +113,59 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
               setHasRun(true);
               setViewMode('preview');
             }}
-            className={`h-6 px-2 rounded border text-ao-caption flex items-center gap-1 cursor-pointer ${
+            className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
             }`}
           >
-            <Eye className="w-3 h-3" />
+            <Eye className="w-2.5 h-2.5" />
             <span>{hasRun ? '预览' : '运行预览'}</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('code')}
-            className={`h-6 px-2 rounded border text-ao-caption flex items-center gap-1 cursor-pointer ${
+            className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 cursor-pointer ${
               viewMode === 'code'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
             }`}
           >
-            <Code2 className="w-3 h-3" />
+            <Code2 className="w-2.5 h-2.5" />
             <span>源码</span>
           </button>
           {viewMode === 'preview' && (
             <button
               type="button"
               onClick={() => setTall((v) => !v)}
-              className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+              className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
             >
-              {tall ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+              {tall ? <Minimize2 className="w-2.5 h-2.5" /> : <Maximize2 className="w-2.5 h-2.5" />}
               <span>{tall ? '还原' : '放大'}</span>
             </button>
           )}
           <button
             type="button"
             onClick={handleOpenWindow}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
-            <ExternalLink className="w-3 h-3" />
+            <ExternalLink className="w-2.5 h-2.5" />
             <span>新窗口</span>
           </button>
           <button
             type="button"
             onClick={handleDownload}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
-            <Download className="w-3 h-3" />
+            <Download className="w-2.5 h-2.5" />
             <span>下载</span>
           </button>
           <button
             type="button"
             onClick={handleCopy}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
-            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            {copied ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Copy className="w-2.5 h-2.5" />}
             <span>{copied ? '已复制' : '复制'}</span>
           </button>
         </div>
@@ -204,18 +204,18 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
   };
   return (
     <div className="my-2 rounded-md border border-ao-hairline bg-ao-canvas overflow-hidden">
-      <div className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
+      <div className="px-2 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
         <span>{lang || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
           className="flex items-center gap-1 text-ao-secondary hover:text-ao-primary cursor-pointer"
         >
-          {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+          {copied ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Copy className="w-2.5 h-2.5" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="p-2.5 text-ao-caption leading-relaxed font-mono-tabular text-ao-primary overflow-x-auto m-0">
+      <pre className="p-2 text-ao-caption leading-relaxed font-mono-tabular text-ao-primary overflow-x-auto m-0">
         <code>{code}</code>
       </pre>
     </div>
@@ -269,8 +269,8 @@ const MarkdownImageCard: React.FC<{
   const imageSrc = usePreviewImage(isRemote ? null : resolvedSrc);
   if (!resolvedSrc || !imageSrc || failed) {
     return (
-      <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-md border border-ao-hairline bg-ao-canvas text-ao-caption text-ao-secondary">
-        <ImageIcon className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+      <span className="inline-flex items-center gap-1 my-1 px-2 py-1 rounded-md border border-ao-hairline bg-ao-canvas text-ao-caption text-ao-secondary">
+        <ImageIcon className="w-3 h-3 text-ao-muted shrink-0" />
         <span>{alt || '图片产物'}</span>
         {src && (
           <code className="text-ao-caption text-ao-muted font-mono-tabular break-all">{src}</code>
@@ -281,9 +281,9 @@ const MarkdownImageCard: React.FC<{
 
   return (
     <span className="block my-2 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden max-w-full">
-      <span className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between gap-2 text-ao-caption text-ao-muted">
-        <span className="flex items-center gap-1.5 truncate">
-          <ImageIcon className="w-3 h-3 text-ao-muted shrink-0" />
+      <span className="px-2 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between gap-2 text-ao-caption text-ao-muted">
+        <span className="flex items-center gap-1 truncate">
+          <ImageIcon className="w-2.5 h-2.5 text-ao-muted shrink-0" />
           <span className="truncate">{alt || '图片预览'}</span>
         </span>
         {!resolvedSrc.startsWith('data:') && (
@@ -294,7 +294,7 @@ const MarkdownImageCard: React.FC<{
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-ao-secondary hover:text-ao-primary shrink-0"
           >
-            <ExternalLink className="w-3 h-3" />
+            <ExternalLink className="w-2.5 h-2.5" />
             <span>原图</span>
           </a>
         )}
@@ -326,7 +326,7 @@ export function createFeedbackMarkdownComponents(ctx: { sessionId?: string; thre
           className="inline-flex items-center gap-0.5 text-sky-600 dark:text-sky-400 hover:underline break-all"
         >
           <span>{children}</span>
-          <ExternalLink className="w-3 h-3 inline shrink-0 opacity-75" />
+          <ExternalLink className="w-2.5 h-2.5 inline shrink-0 opacity-75" />
         </a>
       );
     },

@@ -23,40 +23,40 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
   return (
     <div className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden">
       <div className="h-[2px] w-full bg-amber-500 animate-pulse" />
-      <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-ao-title">
+      <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-ao-title">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <Loader2 className="w-4 h-4 animate-spin text-amber-500 shrink-0" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
           <span className="font-medium text-ao-primary truncate">
             {message.senderName || '皇冠主控'} · 正在思考并拆解当前任务...
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0 ml-auto">
+        <div className="flex flex-wrap items-center gap-1 shrink-0 ml-auto">
           <button
             type="button"
             onClick={() => setShowThinking((v) => !v)}
-            className="h-7 px-2.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
             <span>{showThinking ? '隐藏思考过程' : '查看思考过程'}</span>
             <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${showThinking ? 'rotate-180' : ''}`}
+              className={`w-3 h-3 transition-transform ${showThinking ? 'rotate-180' : ''}`}
             />
           </button>
           <button
             type="button"
             onClick={() => selectThread(SUPERVISOR_STREAM_THREAD_ID, true, true, 'terminal')}
-            className="h-7 px-2.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
-            <Terminal className="w-3.5 h-3.5 text-ao-accent" />
+            <Terminal className="w-3 h-3 text-ao-accent" />
             <span>实时终端</span>
           </button>
         </div>
       </div>
       {showThinking && (
-        <div className="px-3.5 py-2.5 border-t border-ao-hairline ao-markdown text-ao-body max-h-[260px] overflow-y-auto">
+        <div className="px-3 py-2 border-t border-ao-hairline ao-markdown text-ao-body max-h-[260px] overflow-y-auto">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{smoothPlan}</ReactMarkdown>
           <span
             aria-hidden="true"
-            className="inline-block w-1.5 h-3.5 ml-1 align-middle bg-amber-500 animate-pulse rounded-xs"
+            className="inline-block w-1.5 h-3 ml-1 align-middle bg-amber-500 animate-pulse rounded-xs"
           />
         </div>
       )}
@@ -117,7 +117,7 @@ export const PlanApprovalCard: React.FC<{
   // 非待确认状态的方案书默认收起为单行极简胶囊，避免与下方正式回答形成双卡堆叠
   if (!isPending && !cardExpanded) {
     return (
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg  border border-ao-hairline text-ao-body">
+      <div className="flex items-center justify-between gap-2 px-3 py-1 rounded-lg  border border-ao-hairline text-ao-body">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -143,7 +143,7 @@ export const PlanApprovalCard: React.FC<{
             className="text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
           >
             <span>展开方案</span>
-            <ChevronDown className="w-3 h-3" />
+            <ChevronDown className="w-2.5 h-2.5" />
           </button>
           <span className="text-ao-caption text-ao-muted font-mono-tabular whitespace-nowrap">
             {formatTimeHms(message.timestamp)}
@@ -194,10 +194,10 @@ export const PlanApprovalCard: React.FC<{
       <div className="h-[2px] w-full" style={{ backgroundColor: topLineColor }} />
 
       {/* 卡片顶栏：采用弹性换行布局，避免多徽章与右侧操作区在窄宽下重叠或裁切 */}
-      <div className="px-3.5 py-2.5 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5">
+      <div className="px-3 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-ao-title">
-          <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-            <Puzzle className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+          <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+            <Puzzle className="w-3 h-3 text-ao-muted shrink-0" />
             <span className="text-ao-primary font-medium truncate">
               {plan.skillName ? `已挂载 [${plan.skillName}]` : '主控执行方案书'}
             </span>
@@ -205,9 +205,9 @@ export const PlanApprovalCard: React.FC<{
           {plan.prerequisiteSkills && plan.prerequisiteSkills.length > 0 && (
             <span
               title={`本轮前置技能：${plan.prerequisiteSkills.join('、')}`}
-              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-ao-caption text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap"
+              className="shrink-0 inline-flex items-center gap-1 px-1 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-ao-caption text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap"
             >
-              <ShieldCheck className="w-3 h-3 shrink-0" />
+              <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
               <span>
                 前置: {plan.prerequisiteSkills[0]}
                 {plan.prerequisiteSkills.length > 1
@@ -221,7 +221,7 @@ export const PlanApprovalCard: React.FC<{
             {statusText}
           </span>
           {plan.revisionCount > 0 && (
-            <span className="text-ao-caption px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-secondary font-mono-tabular shrink-0 whitespace-nowrap">
+            <span className="text-ao-caption px-1  rounded bg-ao-elevated border border-ao-hairline text-ao-secondary font-mono-tabular shrink-0 whitespace-nowrap">
               v{plan.revisionCount + 1}
             </span>
           )}
@@ -250,7 +250,7 @@ export const PlanApprovalCard: React.FC<{
               className="text-ao-body text-ao-muted hover:text-ao-primary flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
             >
               <span>收起方案</span>
-              <ChevronDown className="w-3.5 h-3.5 rotate-180" />
+              <ChevronDown className="w-3 h-3 rotate-180" />
             </button>
           )}
           {hasDetails && plan.proposedTasks.length > 0 && (
@@ -261,7 +261,7 @@ export const PlanApprovalCard: React.FC<{
             >
               <span>{showDetails ? '收起思考详情' : '查看思考与方案详情'}</span>
               <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${showDetails ? 'rotate-180' : ''}`}
+                className={`w-3 h-3 transition-transform ${showDetails ? 'rotate-180' : ''}`}
               />
             </button>
           )}
@@ -273,7 +273,7 @@ export const PlanApprovalCard: React.FC<{
 
       {/* 拟派发子任务列表（当前任务拆解主体，默认直观展示） */}
       {plan.planningInfo && (
-        <div data-testid="plan-diagnostics" className="px-3.5 py-2 text-ao-body text-ao-secondary break-words border-b border-ao-hairline">
+        <div data-testid="plan-diagnostics" className="px-3 py-2 text-ao-body text-ao-secondary break-words border-b border-ao-hairline">
           <div>
             {{ api: 'API 规划', cli: 'CLI 规划', template: '本地模板（未调用模型）', blocked: '规划受阻' }[plan.planningInfo.source]}
             {plan.planningInfo.model && ` · ${plan.planningInfo.model}`} · {plan.planningInfo.elapsedMs} ms
@@ -302,7 +302,7 @@ export const PlanApprovalCard: React.FC<{
       )}
 
       {plan.proposedTasks.length > 0 && (
-        <div className="px-3.5 py-3">
+        <div className="px-3 py-3">
           {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks}/>}
           {isPending && plan.proposedTasks.length>0 && <TeamTemplates sessionId={message.sessionId} planId={plan.planId}
             selected={team} onChange={next=>{setTeam(next); if(next)setSelection(undefined);}} onBusy={setCheckingTeam} onEditing={setEditingTeam} disabled={submitting}/>}
@@ -316,7 +316,7 @@ export const PlanApprovalCard: React.FC<{
           {!isPending && plan.dispatchDecisions?.map(d=><p key={d.taskId} className="text-ao-body text-ao-secondary">
             {d.taskId} · 建议 {d.suggested}（一次回传 {d.first}/{d.tasks}） · {d.action==='accept'?'已采纳':d.action==='change'?'改选 '+d.member:'未采纳'}
           </p>)}
-          <div className="text-ao-body text-ao-muted my-1.5 flex items-center justify-between">
+          <div className="text-ao-body text-ao-muted my-1 flex items-center justify-between">
             <span>当前任务拆解</span>
             <span className="font-mono-tabular">{plan.proposedTasks.length} 项</span>
           </div>
@@ -332,7 +332,7 @@ export const PlanApprovalCard: React.FC<{
                         #{index + 1}
                       </span>
                       <span
-                        className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded border text-ao-caption font-mono-tabular shrink-0 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-1  rounded border text-ao-caption font-mono-tabular shrink-0 whitespace-nowrap"
                         style={{
                           color: cliTheme.brandColor,
                           backgroundColor: cliTheme.softBg,
@@ -347,11 +347,11 @@ export const PlanApprovalCard: React.FC<{
                       </span>
                     </div>
                     {task.targetFiles.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1 pl-6">
+                      <div className="mt-1 flex flex-wrap gap-1 pl-5">
                         {task.targetFiles.map((file) => (
                           <span
                             key={file}
-                            className="text-ao-caption text-ao-muted font-mono-tabular px-1.5 py-0.2 rounded bg-ao-hover"
+                            className="text-ao-caption text-ao-muted font-mono-tabular px-1  rounded bg-ao-hover"
                           >
                             {file}
                           </span>
@@ -368,20 +368,20 @@ export const PlanApprovalCard: React.FC<{
 
       {/* Markdown 方案详情与思考说明（默认收起，点击按需展开） */}
       {detailsVisible && (
-        <div className="px-3.5 py-2.5 border-t border-ao-hairline ao-markdown max-h-[420px] overflow-y-auto">
+        <div className="px-3 py-2 border-t border-ao-hairline ao-markdown max-h-[420px] overflow-y-auto">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{cleanedPlanMarkdown}</ReactMarkdown>
         </div>
       )}
 
       {/* 历史修订意见 */}
       {plan.feedbackHistory && plan.feedbackHistory.length > 0 && (
-        <div className="px-3.5 pb-2.5 space-y-1">
+        <div className="px-3 pb-2 space-y-1">
           {plan.feedbackHistory.map((fb, idx) => (
             <div
               key={idx}
-              className="text-ao-caption text-ao-secondary bg-ao-canvas border-l-2 border-amber-500/60 px-2.5 py-1.5 rounded-r"
+              className="text-ao-caption text-ao-secondary bg-ao-canvas border-l-2 border-amber-500/60 px-2 py-1 rounded-r"
             >
-              <span className="text-ao-muted font-mono-tabular mr-1.5">意见 #{idx + 1}:</span>
+              <span className="text-ao-muted font-mono-tabular mr-1">意见 #{idx + 1}:</span>
               {fb}
             </div>
           ))}
@@ -390,7 +390,7 @@ export const PlanApprovalCard: React.FC<{
 
       {/* 底部三按钮操作栏（仅待确认状态可用） */}
       {isPending && (
-        <div className="px-3.5 py-2.5 bg-ao-elevated border-t border-ao-hairline">
+        <div className="px-3 py-2 bg-ao-elevated border-t border-ao-hairline">
           {reviseMode ? (
             <form onSubmit={handleSubmitRevise} className="space-y-2">
               <textarea
@@ -398,21 +398,21 @@ export const PlanApprovalCard: React.FC<{
                 onChange={(e) => setFeedback(e.target.value)}
                 rows={2}
                 placeholder="输入修改意见，例如：将鉴权模块拆分为独立测试线程..."
-                className="w-full p-2.5 rounded-md bg-ao-surface border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary resize-none"
+                className="w-full p-2 rounded-md bg-ao-surface border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary resize-none"
                 autoFocus
               />
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setReviseMode(false)}
-                  className="h-7 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer"
+                  className="h-6 px-2 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer"
                 >
                   取消编辑
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || !feedback.trim()}
-                  className="h-7 px-3 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-ao-caption font-medium hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                  className="h-6 px-3 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-ao-caption font-medium hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
                 >
                   提交修改意见
                 </button>
@@ -427,27 +427,27 @@ export const PlanApprovalCard: React.FC<{
                 type="button"
                 disabled={submitting || overBudget || checkingTeam || editingTeam}
                 onClick={() => void handlePlanAction()}
-                className="h-7 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-ao-body font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                className="h-6 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-ao-body font-medium flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {plan.proposedTasks.length > 0 && <Check className="w-3.5 h-3.5" />}
+                {plan.proposedTasks.length > 0 && <Check className="w-3 h-3" />}
                 <span>{plan.proposedTasks.length ? '确认方案，立即派发' : '重新规划'}</span>
               </button>
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setReviseMode(true)}
-                className="h-7 px-3 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-ao-body flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                className="h-6 px-3 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-ao-body flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                <Pencil className="w-3 h-3" />
+                <Pencil className="w-2.5 h-2.5" />
                 <span>提出修改意见</span>
               </button>
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleCancel()}
-                className="h-7 px-2.5 rounded-md bg-transparent hover:bg-red-500/10 border border-transparent hover:border-red-500/30 text-ao-muted hover:text-red-600 dark:hover:text-red-300 text-ao-body flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-transparent hover:bg-red-500/10 border border-transparent hover:border-red-500/30 text-ao-muted hover:text-red-600 dark:hover:text-red-300 text-ao-body flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3 h-3" />
                 <span>取消</span>
               </button>
             </div>

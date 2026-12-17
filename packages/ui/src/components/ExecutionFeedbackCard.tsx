@@ -180,7 +180,7 @@ export const ExecutionFeedbackCard: React.FC<{
       className="bg-ao-surface border border-ao-hairline rounded-xl overflow-hidden"
     >
       {/* 极简顶栏：只保留回复者、状态与时间，工程按钮与核验详情折叠至「过程与工具」 */}
-      <div className="px-3.5 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-2">
+      <div className="px-3 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-ao-body">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${isStreaming ? 'animate-pulse' : ''}`}
@@ -190,11 +190,11 @@ export const ExecutionFeedbackCard: React.FC<{
             {message.senderName || '主控 Agent'}
           </span>
           {isStreaming ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-sky-500/12 border border-sky-500/30 text-ao-caption text-sky-600 dark:text-sky-300 font-medium shrink-0 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 px-1  rounded-full bg-sky-500/12 border border-sky-500/30 text-ao-caption text-sky-600 dark:text-sky-300 font-medium shrink-0 whitespace-nowrap">
               <span>回复中</span>
             </span>
           ) : hasWarning ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-500/12 border border-amber-500/30 text-ao-caption text-amber-700 dark:text-amber-300 font-medium shrink-0 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 px-1  rounded-full bg-amber-500/12 border border-amber-500/30 text-ao-caption text-amber-700 dark:text-amber-300 font-medium shrink-0 whitespace-nowrap">
               <span>需关注</span>
             </span>
           ) : null}
@@ -202,7 +202,7 @@ export const ExecutionFeedbackCard: React.FC<{
             {formatTimeHms(message.timestamp)}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+        <div className="flex items-center gap-1 shrink-0 ml-auto">
           {isLongReport && (
             <button
               type="button"
@@ -211,7 +211,7 @@ export const ExecutionFeedbackCard: React.FC<{
             >
               <span>{expanded ? '收起' : '展开全文'}</span>
               <ChevronDown
-                className={`w-3 h-3 transition-transform ${expanded ? 'rotate-180' : ''}`}
+                className={`w-2.5 h-2.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
               />
             </button>
           )}
@@ -224,7 +224,7 @@ export const ExecutionFeedbackCard: React.FC<{
             >
               <span>{showProcess ? '收起过程' : '过程与工具'}</span>
               <ChevronDown
-                className={`w-3 h-3 transition-transform ${showProcess ? 'rotate-180' : ''}`}
+                className={`w-2.5 h-2.5 transition-transform ${showProcess ? 'rotate-180' : ''}`}
               />
             </button>
           )}
@@ -233,14 +233,14 @@ export const ExecutionFeedbackCard: React.FC<{
 
       {/* 可展开的「过程与工具」抽屉（默认收起，保持主界面清爽） */}
       {showProcess && hasProcessDrawer && (
-        <div className="px-3.5 py-2.5 border-b border-ao-hairline  space-y-2 text-ao-caption">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="px-3 py-2 border-b border-ao-hairline  space-y-2 text-ao-caption">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => openStageFloat('2d')}
-              className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
             >
-              <LayoutGrid className="w-3 h-3 text-ao-accent" />
+              <LayoutGrid className="w-2.5 h-2.5 text-ao-accent" />
               <span>2D 路由</span>
             </button>
             {message.linkedThreadId && !isStreaming && (
@@ -248,9 +248,9 @@ export const ExecutionFeedbackCard: React.FC<{
                 type="button"
                 data-testid="feedback-open-worktree-btn"
                 onClick={() => selectThread(message.linkedThreadId!, true, true, 'receipt')}
-                className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-emerald-600 dark:text-emerald-400 hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-emerald-600 dark:text-emerald-400 hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
               >
-                <Check className="w-3 h-3" />
+                <Check className="w-2.5 h-2.5" />
                 <span>代码工作树</span>
               </button>
             )}
@@ -259,9 +259,9 @@ export const ExecutionFeedbackCard: React.FC<{
                 type="button"
                 data-testid="feedback-open-terminal-btn"
                 onClick={() => selectThread(terminalThreadId, true, true, 'terminal')}
-                className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
               >
-                <Terminal className="w-3 h-3 text-ao-accent" />
+                <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                 <span>实时终端</span>
               </button>
             )}
@@ -270,7 +270,7 @@ export const ExecutionFeedbackCard: React.FC<{
           {deliveryCheck && !isStreaming && (
             <div
               data-testid={`delivery-check-bar-${message.id}`}
-              className="flex flex-wrap items-center gap-1.5 text-ao-caption"
+              className="flex flex-wrap items-center gap-1 text-ao-caption"
             >
               <span
                 className={`inline-flex items-center gap-1 font-medium ${
@@ -281,9 +281,9 @@ export const ExecutionFeedbackCard: React.FC<{
                 title={deliveryCheck.summary}
               >
                 {deliveryCheck.passed ? (
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
                 ) : (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
                 )}
                 <span>{deliveryCheck.passed ? '检测到交付产物' : '交付待核实'}</span>
               </span>
@@ -293,7 +293,7 @@ export const ExecutionFeedbackCard: React.FC<{
                   <span
                     key={c.kind}
                     title={c.detail}
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded border text-ao-caption font-mono-tabular ${
+                    className={`inline-flex items-center gap-1 px-1  rounded border text-ao-caption font-mono-tabular ${
                       c.ok
                         ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
                         : 'bg-amber-500/12 border-amber-500/30 text-amber-700 dark:text-amber-300'
@@ -308,7 +308,7 @@ export const ExecutionFeedbackCard: React.FC<{
           )}
 
           {processSummary && (
-            <div className="pt-1.5 border-t border-ao-hairline ao-markdown text-ao-caption text-ao-secondary">
+            <div className="pt-1 border-t border-ao-hairline ao-markdown text-ao-caption text-ao-secondary">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{processSummary}</ReactMarkdown>
             </div>
           )}
@@ -317,13 +317,13 @@ export const ExecutionFeedbackCard: React.FC<{
 
       {/* 核心回答正文区 */}
       <div
-        className={`px-3.5 py-3 ao-markdown text-ao-body overflow-y-auto ${
+        className={`px-3 py-3 ao-markdown text-ao-body overflow-y-auto ${
           expanded || isStreaming ? 'max-h-none' : 'max-h-[460px]'
         }`}
       >
         {managed ? <div className="whitespace-pre-wrap break-words">{answerBody}</div> : isStreaming && !smoothReport ? (
           <div className="flex items-center gap-2 text-ao-body text-ao-muted py-1">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
+            <Loader2 className="w-3 h-3 animate-spin text-sky-500" />
             <span>正在接收 Agent 实时流式响应...</span>
           </div>
         ) : (
@@ -341,7 +341,7 @@ export const ExecutionFeedbackCard: React.FC<{
               <div className="my-2 rounded-lg border border-sky-500/30 bg-sky-500/5 overflow-hidden">
                 <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-ao-caption">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-ao-primary">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500 shrink-0" />
+                    <Loader2 className="w-3 h-3 animate-spin text-sky-500 shrink-0" />
                     <span className="font-medium">
                       正在生成 {streamSplit.openFence.lang.toUpperCase()} 成品代码
                     </span>
@@ -352,7 +352,7 @@ export const ExecutionFeedbackCard: React.FC<{
                   <button
                     type="button"
                     onClick={() => setShowStreamingRawCode((v) => !v)}
-                    className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary shrink-0 whitespace-nowrap ml-auto cursor-pointer"
+                    className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary shrink-0 whitespace-nowrap ml-auto cursor-pointer"
                   >
                     {showStreamingRawCode ? '隐藏源码' : '查看源码'}
                   </button>
@@ -367,14 +367,14 @@ export const ExecutionFeedbackCard: React.FC<{
             {isStreaming && !streamSplit.openFence && (
               <span
                 aria-hidden="true"
-                className="inline-block w-1.5 h-3.5 ml-1 align-middle bg-sky-500 animate-pulse rounded-xs"
+                className="inline-block w-1.5 h-3 ml-1 align-middle bg-sky-500 animate-pulse rounded-xs"
               />
             )}
           </>
         )}
       </div>
       {previewableAssets.length > 0 && !isStreaming && (
-        <div className="px-3.5 py-2 border-t border-ao-hairline  flex flex-wrap items-center gap-1.5">
+        <div className="px-3 py-2 border-t border-ao-hairline  flex flex-wrap items-center gap-1">
           {previewableAssets.map((asset) => {
             const assetUrl = buildWorkspaceAssetUrl(
               asset.path,
@@ -393,12 +393,12 @@ export const ExecutionFeedbackCard: React.FC<{
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 text-ao-caption font-mono-tabular"
               >
                 {asset.kind === 'image' ? (
-                  <ImageIcon className="w-3 h-3 shrink-0" />
+                  <ImageIcon className="w-2.5 h-2.5 shrink-0" />
                 ) : (
-                  <Eye className="w-3 h-3 shrink-0" />
+                  <Eye className="w-2.5 h-2.5 shrink-0" />
                 )}
                 <span className="max-w-[160px] truncate">{asset.path}</span>
-                <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                <ExternalLink className="w-2 h-2 shrink-0 opacity-80" />
               </a>
             );
           })}

@@ -144,7 +144,7 @@ export const HistoryDrawer: React.FC = () => {
             className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-surface border-r border-ao-hairline shadow-ao-drawer z-40 flex flex-col"
           >
             {/* 抽屉头部 */}
-            <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between">
+            <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between">
               <span className="text-ao-body font-medium text-ao-primary tracking-wide">
                 工作记录与项目记忆
               </span>
@@ -152,30 +152,30 @@ export const HistoryDrawer: React.FC = () => {
                 type="button"
                 aria-label="关闭历史抽屉"
                 onClick={() => setHistoryDrawerOpen(false)}
-                className="p-1 text-ao-muted hover:text-ao-primary rounded cursor-pointer"
+                className="p-1 text-ao-muted hover:text-ao-primary rounded-md cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3 h-3" />
               </button>
             </div>
 
             {/* 新建会话栏 */}
             <form
               onSubmit={handleCreate}
-              className="p-3 border-b border-ao-hairline flex items-center gap-1.5"
+              className="p-3 border-b border-ao-hairline flex items-center gap-1"
             >
               <input
                 type="text"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="输入新会话名称（可选）"
-                className="flex-1 h-7 px-2.5 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
+                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
               />
               <button
                 type="submit"
                 disabled={creating}
-                className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" />
                 <span>新建</span>
               </button>
             </form>
@@ -195,7 +195,7 @@ export const HistoryDrawer: React.FC = () => {
                     return (
                       <div
                         key={s.id}
-                        className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border transition-colors cursor-pointer ${
+                        className={`group flex items-center justify-between gap-2 px-2 py-2 rounded-md border transition-colors cursor-pointer ${
                           isActive
                             ? 'bg-ao-elevated border-ao-strong'
                             : 'bg-transparent border-transparent hover:bg-ao-hover hover:border-ao-hairline'
@@ -203,7 +203,7 @@ export const HistoryDrawer: React.FC = () => {
                         onClick={() => void switchSession(s.id)}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1">
                             <span
                               className="w-1.5 h-1.5 rounded-full shrink-0"
                               style={{ backgroundColor: meta.color }}
@@ -231,7 +231,7 @@ export const HistoryDrawer: React.FC = () => {
                           title="删除该会话"
                           className="opacity-0 group-hover:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     );
@@ -243,11 +243,11 @@ export const HistoryDrawer: React.FC = () => {
               <div className="p-3 space-y-2">
                 {activeSession && (
                   <div className="rounded-md bg-ao-canvas border border-ao-hairline overflow-hidden">
-                    <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-ao-caption text-ao-secondary">
+                    <div className="px-2 py-1 flex items-center justify-between gap-2 text-ao-caption text-ao-secondary">
                       <button
                         type="button"
                         onClick={() => activeSession.rollingSummary && setSummaryExpanded((v) => !v)}
-                        className="flex items-center gap-1.5 text-left hover:text-ao-primary cursor-pointer min-w-0 flex-1"
+                        className="flex items-center gap-1 text-left hover:text-ao-primary cursor-pointer min-w-0 flex-1"
                       >
                         <span className="font-medium truncate">
                           {activeSession.rollingSummary
@@ -256,7 +256,7 @@ export const HistoryDrawer: React.FC = () => {
                         </span>
                         {activeSession.rollingSummary && (
                           <ChevronDown
-                            className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                            className={`w-3 h-3 shrink-0 transition-transform ${
                               summaryExpanded ? 'rotate-180' : ''
                             }`}
                           />
@@ -267,18 +267,18 @@ export const HistoryDrawer: React.FC = () => {
                         disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
                         title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
-                        className="h-5 px-1.5 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        className="h-6 px-1 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
                       >
                         {compacting ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
                         ) : (
-                          <Sparkles className="w-3 h-3 text-ao-accent" />
+                          <Sparkles className="w-2.5 h-2.5 text-ao-accent" />
                         )}
                         <span>{compacting ? '压缩中' : '压缩检查点'}</span>
                       </button>
                     </div>
                     {activeSession.rollingSummary && summaryExpanded && (
-                      <div className="px-2.5 pb-2 pt-1.5 border-t border-ao-hairline text-ao-caption text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
+                      <div className="px-2 pb-2 pt-1 border-t border-ao-hairline text-ao-caption text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
                         {activeSession.rollingSummary}
                       </div>
                     )}
@@ -286,17 +286,17 @@ export const HistoryDrawer: React.FC = () => {
                 )}
 
                 <div className="text-ao-caption font-medium text-ao-muted flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Brain className="w-3.5 h-3.5 text-ao-secondary" />
+                  <span className="flex items-center gap-1">
+                    <Brain className="w-3 h-3 text-ao-secondary" />
                     项目长期记忆
                     <span className="font-mono-tabular">({memories.length})</span>
                   </span>
                   <button
                     type="button"
                     onClick={openNewMemoryForm}
-                    className="h-5 px-1.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
+                    className="h-6 px-1 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
+                    <Plus className="w-2.5 h-2.5" />
                     <span>新增</span>
                   </button>
                 </div>
@@ -312,17 +312,17 @@ export const HistoryDrawer: React.FC = () => {
                       value={memoryText}
                       onChange={(e) => setMemoryText(e.target.value)}
                       placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
-                      className="w-full p-1.5 rounded bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
+                      className="w-full p-1 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
-                    <div className="flex items-center justify-between gap-1.5 text-ao-caption">
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-1 text-ao-caption">
+                      <div className="flex items-center gap-1">
                         <select
                           aria-label="记忆分类"
                           value={memoryCategory}
                           onChange={(e) =>
                             setMemoryCategory(e.target.value as ProjectMemoryCategory)
                           }
-                          className="h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-primary outline-none cursor-pointer"
+                          className="h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-primary outline-none cursor-pointer"
                         >
                           <option value="preference">偏好</option>
                           <option value="architecture">架构</option>
@@ -346,14 +346,14 @@ export const HistoryDrawer: React.FC = () => {
                             setMemoryFormOpen(false);
                             setEditingMemoryId(null);
                           }}
-                          className="h-6 px-2 rounded bg-ao-surface border border-ao-hairline text-ao-muted hover:text-ao-primary cursor-pointer"
+                          className="h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-muted hover:text-ao-primary cursor-pointer"
                         >
                           取消
                         </button>
                         <button
                           type="submit"
                           disabled={savingMemory || !memoryText.trim()}
-                          className="h-6 px-2 rounded bg-ao-btn text-ao-btn-text font-medium disabled:opacity-40 cursor-pointer"
+                          className="h-6 px-2 rounded-md bg-ao-btn text-ao-btn-text font-medium disabled:opacity-40 cursor-pointer"
                         >
                           {savingMemory ? '保存…' : '保存'}
                         </button>
@@ -367,7 +367,7 @@ export const HistoryDrawer: React.FC = () => {
                     任务验收通过后将自动提炼，也可点击上方手动新增
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {memories.map((mem) => {
                       const catMeta = MEMORY_CATEGORY_META[mem.category ?? 'experience'];
                       return (
@@ -378,15 +378,15 @@ export const HistoryDrawer: React.FC = () => {
                           }`}
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 mb-1">
+                            <div className="flex items-center gap-1 mb-1">
                               <span
-                                className={`px-1.5 py-0.2 rounded text-ao-caption font-medium border leading-tight ${catMeta.className}`}
+                                className={`px-1  rounded text-ao-caption font-medium border leading-tight ${catMeta.className}`}
                               >
                                 {catMeta.label}
                               </span>
                               {mem.pinned && (
                                 <span className="inline-flex items-center gap-0.5 text-ao-caption text-amber-600 dark:text-amber-300">
-                                  <Pin className="w-2.5 h-2.5" />
+                                  <Pin className="w-2 h-2" />
                                   置顶
                                 </span>
                               )}
@@ -418,7 +418,7 @@ export const HistoryDrawer: React.FC = () => {
                                   : 'text-ao-muted hover:text-amber-500'
                               }`}
                             >
-                              <Pin className="w-3 h-3" />
+                              <Pin className="w-2.5 h-2.5" />
                             </button>
                             <button
                               type="button"
@@ -427,7 +427,7 @@ export const HistoryDrawer: React.FC = () => {
                               onClick={() => openEditMemoryForm(mem)}
                               className="p-1 text-ao-muted hover:text-ao-primary cursor-pointer"
                             >
-                              <Pencil className="w-3 h-3" />
+                              <Pencil className="w-2.5 h-2.5" />
                             </button>
                             <button
                               type="button"
@@ -436,7 +436,7 @@ export const HistoryDrawer: React.FC = () => {
                               title="移除该记忆条目"
                               className="p-1 text-ao-muted hover:text-red-500 cursor-pointer"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-2.5 h-2.5" />
                             </button>
                           </div>
                         </div>

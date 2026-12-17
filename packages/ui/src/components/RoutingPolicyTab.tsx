@@ -63,13 +63,13 @@ const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
       />
       <span
         aria-hidden="true"
-        className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+        className={`w-8 h-5 rounded-full p-0.5 transition-colors flex items-center ${
           checked ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
         }`}
       >
         <span
           className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-            checked ? 'translate-x-4' : 'translate-x-0'
+            checked ? 'translate-x-3' : 'translate-x-0'
           }`}
         />
       </span>
@@ -93,7 +93,7 @@ function CapabilityMatrix() {
   return <details className="rounded-xl border border-ao-hairline px-3 py-2 text-ao-body text-ao-secondary">
     <summary className="cursor-pointer font-medium text-ao-primary">成员能力 · {tools.length} 个 CLI</summary>
     <p className="my-2">扫描仅确认可执行文件和版本。已适配不等于实跑通过，规划与复核还需主控授权。</p>
-    <div className="overflow-auto max-h-72"><table className="w-full text-left whitespace-nowrap text-ao-caption">
+    <div className="overflow-auto max-h-64"><table className="w-full text-left whitespace-nowrap text-ao-caption">
       <thead className="sticky top-0 bg-ao-surface"><tr>{['成员 / 版本','规划','写入','检查','复核','最近扫描 / 说明'].map(h=><th className="p-1" key={h}>{h}</th>)}</tr></thead>
       <tbody>{tools.map(tool=>{
         const caps=cliRoles(tool);
@@ -358,7 +358,7 @@ export const RoutingPolicyTab: React.FC = () => {
   };
 
   const inputClass =
-    'w-full h-8 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted transition-colors';
+    'w-full h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted transition-colors';
 
   const freeAvail = livePool.freeCandidates.filter((c) => c.available).length;
   const cheapAvail = livePool.cheapCandidates.filter((c) => c.available).length;
@@ -374,15 +374,15 @@ export const RoutingPolicyTab: React.FC = () => {
           onClick={() => void refreshRoutingPolicy()}
           className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
         >
-          <RefreshCw className="w-3 h-3" />
+          <RefreshCw className="w-2.5 h-2.5" />
           <span>刷新</span>
         </button>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
-          <div className="flex items-center gap-1.5 text-ao-caption text-ao-muted">
-            <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+        <div className="p-2 rounded-xl bg-ao-canvas border border-ao-hairline">
+          <div className="flex items-center gap-1 text-ao-caption text-ao-muted">
+            <Crown className="w-3 h-3 text-ao-muted shrink-0" />
             <span>主控旗舰</span>
           </div>
           <div
@@ -397,10 +397,10 @@ export const RoutingPolicyTab: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
+        <div className="p-2 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
-            <span className="flex items-center gap-1.5">
-              <Leaf className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <span className="flex items-center gap-1">
+              <Leaf className="w-3 h-3 text-ao-muted shrink-0" />
               <span>免费模型池</span>
             </span>
             <span className="font-mono-tabular text-ao-secondary">
@@ -418,10 +418,10 @@ export const RoutingPolicyTab: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
+        <div className="p-2 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
-            <span className="flex items-center gap-1.5">
-              <Coins className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <span className="flex items-center gap-1">
+              <Coins className="w-3 h-3 text-ao-muted shrink-0" />
               <span>经济模型池</span>
             </span>
             <span className="font-mono-tabular text-ao-secondary">
@@ -435,10 +435,10 @@ export const RoutingPolicyTab: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
+        <div className="p-2 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
-            <span className="flex items-center gap-1.5">
-              <ShieldAlert className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <span className="flex items-center gap-1">
+              <ShieldAlert className="w-3 h-3 text-ao-muted shrink-0" />
               <span>兜底模型</span>
             </span>
             <span
@@ -481,7 +481,7 @@ export const RoutingPolicyTab: React.FC = () => {
           />
 
           {/* 合并关联省流选项为清晰子行 */}
-          <div className="px-4 py-3 space-y-2.5">
+          <div className="px-4 py-3 space-y-2">
             <div>
               <div className="text-ao-body font-medium text-ao-primary">子任务省流策略</div>
               <div className="text-ao-caption text-ao-muted mt-0.5">
@@ -494,7 +494,7 @@ export const RoutingPolicyTab: React.FC = () => {
                   type="checkbox"
                   checked={preferFreeForWorkers}
                   onChange={(e) => setPreferFreeForWorkers(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                  className="w-3 h-3 rounded accent-emerald-500 cursor-pointer"
                 />
                 <span>优先选用免费模型</span>
               </label>
@@ -504,7 +504,7 @@ export const RoutingPolicyTab: React.FC = () => {
                   type="checkbox"
                   checked={fallbackToCheapForWorkers}
                   onChange={(e) => setFallbackToCheapForWorkers(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-sky-500 cursor-pointer"
+                  className="w-3 h-3 rounded accent-sky-500 cursor-pointer"
                 />
                 <span>无免费或耗尽时自动切换便宜模型</span>
               </label>
@@ -538,7 +538,7 @@ export const RoutingPolicyTab: React.FC = () => {
                   setWorkerConcurrency(Math.max(1, Math.min(6, Math.round(value))));
                 }
               }}
-              className="w-20 h-8 px-2 rounded-lg bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary"
+              className="w-16 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary"
             />
           </div>
 
@@ -550,7 +550,7 @@ export const RoutingPolicyTab: React.FC = () => {
             <p className="mt-2 text-ao-caption text-amber-700 dark:text-amber-300">
               启用的检查会在隔离 worktree 中对提议的候选代码运行项目脚本。未勾选任何检查时，不会自动合并代码。
             </p>
-            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
               {(['test', 'typecheck', 'build'] as const).map((check) => (
                 <label key={check} className="inline-flex items-center gap-2 text-ao-body text-ao-primary">
                   <input
@@ -564,7 +564,7 @@ export const RoutingPolicyTab: React.FC = () => {
                           : current.filter((item) => item !== check),
                       );
                     }}
-                    className="w-3.5 h-3.5 rounded accent-emerald-500"
+                    className="w-3 h-3 rounded accent-emerald-500"
                   />
                   {check}
                 </label>
@@ -593,7 +593,7 @@ export const RoutingPolicyTab: React.FC = () => {
                     key={preset.value}
                     type="button"
                     onClick={() => setWorkerTimeoutSeconds(preset.value)}
-                    className={`h-6 px-2.5 rounded-[5px] text-ao-caption transition-colors cursor-pointer ${
+                    className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer ${
                       active
                         ? 'bg-ao-elevated text-ao-primary font-medium shadow-sm'
                         : 'text-ao-muted hover:text-ao-primary'
@@ -611,8 +611,8 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="p-4 rounded-xl bg-ao-canvas border border-ao-hairline space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <div className="text-ao-body font-medium text-ao-primary flex items-center gap-1.5">
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
+              <div className="text-ao-body font-medium text-ao-primary flex items-center gap-1">
+                <ShieldAlert className="w-3 h-3 text-amber-500" />
                 <span>兜底模型（免费与经济模型均不可用时接管）</span>
               </div>
             </div>
@@ -622,13 +622,13 @@ export const RoutingPolicyTab: React.FC = () => {
                 onClick={() => void handleClearFallback()}
                 className="text-ao-caption text-ao-muted hover:text-red-500 flex items-center gap-1 cursor-pointer"
               >
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-2.5 h-2.5" />
                 <span>清空</span>
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
               <label className="block text-ao-caption text-ao-secondary mb-1">兜底方式</label>
               <select
@@ -734,7 +734,7 @@ export const RoutingPolicyTab: React.FC = () => {
             value={fbLabel}
             onChange={(e) => setFbLabel(e.target.value)}
             placeholder="可选备注（例如：个人备用主力）"
-            className="w-full h-7 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
+            className="w-full h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
           />
         </div>
 
@@ -744,22 +744,22 @@ export const RoutingPolicyTab: React.FC = () => {
             type="button"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
+            className="w-full px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2 text-ao-body font-medium text-ao-secondary">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+              <SlidersHorizontal className="w-3 h-3 text-ao-muted shrink-0" />
               <span>高级定制（主控指定模型、单模型切流上限、人设与派单话术）</span>
             </span>
             <ChevronDown
-              className={`w-3.5 h-3.5 text-ao-muted shrink-0 transition-transform ${
+              className={`w-3 h-3 text-ao-muted shrink-0 transition-transform ${
                 advancedOpen ? 'rotate-180' : ''
               }`}
             />
           </button>
 
           {advancedOpen && (
-            <div className="px-4 pb-4 pt-3 border-t border-ao-hairline space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="px-4 pb-4 pt-3 border-t border-ao-hairline space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-ao-caption text-ao-secondary mb-1">
                     主控指定模型（留空自动选最强）
@@ -823,21 +823,21 @@ export const RoutingPolicyTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-ao-hairline space-y-2.5">
+              <div className="pt-2 border-t border-ao-hairline space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-ao-caption font-medium text-ao-primary flex items-center gap-1.5">
-                    <Crown className="w-3.5 h-3.5 text-ao-muted" />
+                  <span className="text-ao-caption font-medium text-ao-primary flex items-center gap-1">
+                    <Crown className="w-3 h-3 text-ao-muted" />
                     <span>主控人设与派单前置嘱托</span>
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setPreviewOpen((v) => !v)}
-                      className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                     >
                       <span>{previewOpen ? '收起预览' : '预览派单结构'}</span>
                       <ChevronDown
-                        className={`w-3 h-3 transition-transform ${previewOpen ? 'rotate-180' : ''}`}
+                        className={`w-2.5 h-2.5 transition-transform ${previewOpen ? 'rotate-180' : ''}`}
                       />
                     </button>
                     <button
@@ -846,15 +846,15 @@ export const RoutingPolicyTab: React.FC = () => {
                         setSupervisorSystemPrompt(DEFAULT_SUPERVISOR_SYSTEM_PROMPT);
                         setWorkerDispatchPreface(DEFAULT_WORKER_DISPATCH_PREFACE);
                       }}
-                      className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                     >
-                      <RotateCcw className="w-3 h-3" />
+                      <RotateCcw className="w-2.5 h-2.5" />
                       <span>恢复默认</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-ao-caption text-ao-secondary mb-1">
                       主控系统提示词（Supervisor Prompt）
@@ -864,7 +864,7 @@ export const RoutingPolicyTab: React.FC = () => {
                       value={supervisorSystemPrompt}
                       onChange={(e) => setSupervisorSystemPrompt(e.target.value)}
                       placeholder="定义皇冠主控的架构统筹风格与任务拆解原则..."
-                      className="w-full p-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
+                      className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
                     />
                   </div>
                   <div>
@@ -876,13 +876,13 @@ export const RoutingPolicyTab: React.FC = () => {
                       value={workerDispatchPreface}
                       onChange={(e) => setWorkerDispatchPreface(e.target.value)}
                       placeholder="主控每次向子 Agent 派单时统一附在最前面的管理者嘱托..."
-                      className="w-full p-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
+                      className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
                     />
                   </div>
                 </div>
 
                 {previewOpen && (
-                  <div className="p-2.5 rounded-lg bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary font-mono-tabular whitespace-pre-wrap leading-relaxed">
+                  <div className="p-2 rounded-lg bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary font-mono-tabular whitespace-pre-wrap leading-relaxed">
                     {[
                       '[推理模式: 均衡思考 / 深度思考]',
                       workerDispatchPreface.trim() || DEFAULT_WORKER_DISPATCH_PREFACE,
@@ -910,13 +910,13 @@ export const RoutingPolicyTab: React.FC = () => {
 
         {/* 清晰底部操作条 */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setSettingsTab('dispatch')}
-              className="h-8 px-2.5 rounded-lg hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-7 px-2 rounded-md hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
             >
-              <MessageSquareText className="w-3.5 h-3.5 text-ao-muted" />
+              <MessageSquareText className="w-3 h-3 text-ao-muted" />
               <span>查看派单记录</span>
             </button>
 
@@ -926,7 +926,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 data-testid="routing-save-error"
                 className="inline-flex items-center gap-1 text-ao-caption text-red-600 dark:text-red-400"
               >
-                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <ShieldAlert className="w-3 h-3 shrink-0" />
                 <span>{saveError}</span>
               </span>
             )}
@@ -935,7 +935,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 data-testid="routing-saved-notice"
                 className="inline-flex items-center gap-1 text-ao-caption text-emerald-600 dark:text-emerald-400"
               >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
                 <span>{savedNotice}</span>
               </span>
             )}
@@ -947,9 +947,9 @@ export const RoutingPolicyTab: React.FC = () => {
               data-testid="simulate-routing-btn"
               disabled={simulating}
               onClick={() => void handleRunSimulation()}
-              className="h-8 px-3 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-7 px-3 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <Play className={`w-3.5 h-3.5 text-emerald-500 ${simulating ? 'animate-pulse' : ''}`} />
+              <Play className={`w-3 h-3 text-emerald-500 ${simulating ? 'animate-pulse' : ''}`} />
               <span>{simulating ? '演练中…' : '演练测试'}</span>
             </button>
 
@@ -957,9 +957,9 @@ export const RoutingPolicyTab: React.FC = () => {
               type="submit"
               data-testid="save-routing-policy-btn"
               disabled={saving}
-              className="h-8 px-3.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-7 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Save className="w-3 h-3" />
               <span>{saving ? '保存中…' : '保存设置'}</span>
             </button>
           </div>
@@ -970,7 +970,7 @@ export const RoutingPolicyTab: React.FC = () => {
       {simulationReport && (
         <div
           data-testid="routing-simulation-results"
-          className="p-3.5 rounded-xl bg-ao-canvas border border-ao-strong space-y-2.5"
+          className="p-3 rounded-xl bg-ao-canvas border border-ao-strong space-y-2"
         >
           <div className="flex items-center justify-between border-b border-ao-hairline pb-2">
             <span className="text-ao-body font-medium text-ao-primary">
@@ -990,20 +990,20 @@ export const RoutingPolicyTab: React.FC = () => {
                 key={sc.id}
                 data-testid={`simulation-scenario-${sc.id}`}
                 data-route-stage={sc.decision.stage}
-                className="p-2.5 rounded-lg bg-ao-surface border border-ao-hairline space-y-1"
+                className="p-2 rounded-lg bg-ao-surface border border-ao-hairline space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {sc.passed ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
                     ) : (
-                      <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      <XCircle className="w-3 h-3 text-red-500 shrink-0" />
                     )}
                     <span className="text-ao-body font-medium text-ao-primary truncate">
                       {sc.title}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <RouteStageBadge
                       stage={sc.decision.stage}
                       modelId={sc.decision.modelId}
@@ -1015,7 +1015,7 @@ export const RoutingPolicyTab: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                <div className="text-ao-caption text-ao-muted pl-5">
+                <div className="text-ao-caption text-ao-muted pl-4">
                   {sc.decision.fallbackTrail.join(' → ')}
                 </div>
               </div>

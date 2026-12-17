@@ -10,7 +10,7 @@ export function UsageCard({usage:u}:{usage:CallSummary}) {
   const {stages,sources,input,output}=usageBreakdown(u.rows);
   const known=input===null && output===null ? 'Token 未知' : fmt((input??0)+(output??0))+' 已记录 Token';
   const amount=Object.entries(u.amounts).map(([c,v])=>c+' '+fmt(v)).join(' · ');
-  return <details className="rounded-lg border border-ao-hairline px-2 py-1.5" data-testid="run-cost">
+  return <details className="rounded-lg border border-ao-hairline px-2 py-1" data-testid="run-cost">
     <summary className="cursor-pointer text-ao-primary">本轮用量 · {u.rows.length} 次尝试 · {known}</summary>
     <div className="mt-2 grid grid-cols-4 gap-1" data-testid="usage-stages">
       {(Object.keys(stages) as Array<keyof typeof stages>).map(k=><div key={k} className="rounded bg-ao-subtle text-center py-1">
@@ -24,7 +24,7 @@ export function UsageCard({usage:u}:{usage:CallSummary}) {
       <div>含估算 {u.estimated} 次</div><div>计量不全 {u.missing} 次</div>
     </div>
     <p>{amount?'已知单价折算 '+amount:'金额未知'} · {u.unpriced} 次无法计价</p>
-    <div className="max-h-48 overflow-y-auto divide-y divide-ao-hairline">
+    <div className="max-h-44 overflow-y-auto divide-y divide-ao-hairline">
       {u.rows.map(r=><div key={r.id} className="py-1">
         <div className="flex flex-wrap gap-x-2 font-medium text-ao-primary">
           <span>{role[usageStage(r)]} {r.task} #{r.attempt}</span>
@@ -44,12 +44,12 @@ export function RoutePreview({plan,budget,setBudget,locks}:{locks:Record<string,
   const advice=advisePlan(plan.proposedTasks,agents,limit,locks,budget===''?undefined:Number(budget));
   const label={ask:'需人工决定',pair:'可双成员并行',single:'建议单成员'};
   const names=advice.ids.map(id=>agents.find(a=>a.id===id)?.displayName ?? id);
-  return <details className="mt-2 px-2.5 py-2 text-ao-body leading-5 text-ao-secondary rounded-lg border border-ao-hairline space-y-1" data-testid="route-preview">
+  return <details className="mt-2 px-2 py-2 text-ao-body leading-5 text-ao-secondary rounded-lg border border-ao-hairline space-y-1" data-testid="route-preview">
     <summary className="cursor-pointer font-medium text-ao-primary">派工预览 · {label[advice.mode]}</summary>
-    {names.length>0 && <div className="flex flex-wrap gap-1 py-1.5">{names.map(n=>
+    {names.length>0 && <div className="flex flex-wrap gap-1 py-1">{names.map(n=>
       <span className="bg-ao-subtle rounded-md text-ao-primary font-medium py-1 px-2" key={n}>{n}</span>)}</div>}
     {advice.reasons.map(r=><p key={r}>{r}</p>)}
-    <label className="flex items-center justify-between gap-2 py-1.5">首次派工预算（次）<input className="bg-ao-canvas border border-ao-hairline rounded px-2 py-1 w-20" type="number" min="0" step="1" value={budget}
+    <label className="flex items-center justify-between gap-2 py-1">首次派工预算（次）<input className="bg-ao-canvas border border-ao-hairline rounded-md px-2 py-1 w-16" type="number" min="0" step="1" value={budget}
       placeholder="未设" onChange={e=>setBudget(e.target.value)}/></label>
     <p>只在此卡片试算，不含返工、规划或复核。预览不改派、不调用模型，不是扣费上限。</p>
     {!!advice.declined.length && <details><summary className="cursor-pointer">未选成员 · {advice.declined.length}</summary>

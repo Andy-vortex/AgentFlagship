@@ -50,9 +50,9 @@ class Office3DErrorBoundary extends Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="w-full h-full bg-ao-canvas flex flex-col items-center justify-center p-6 text-center">
-          <div className="max-w-sm border border-ao-hairline bg-ao-surface rounded-lg p-5 shadow-ao-card">
-            <div className="text-ao-body font-medium text-ao-primary mb-1.5">
+        <div className="w-full h-full bg-ao-canvas flex flex-col items-center justify-center p-5 text-center">
+          <div className="max-w-sm border border-ao-hairline bg-ao-surface rounded-lg p-4 shadow-ao-card">
+            <div className="text-ao-body font-medium text-ao-primary mb-1">
               3D 办公室渲染受限
             </div>
             <p className="text-ao-caption text-ao-muted leading-relaxed mb-4">
@@ -61,7 +61,7 @@ class Office3DErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.props.onFallbackTo2D}
-              className="h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
+              className="h-6 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
             >
               切换回 2D 拓扑流
             </button>
@@ -719,16 +719,16 @@ const Office3DInner: React.FC = () => {
 
   if (initError) {
     return (
-      <div className="w-full h-full bg-ao-canvas flex flex-col items-center justify-center p-6 text-center">
-        <div className="max-w-sm border border-ao-hairline bg-ao-surface rounded-lg p-5 shadow-ao-card">
-          <div className="text-ao-body font-medium text-ao-primary mb-1.5">
+      <div className="w-full h-full bg-ao-canvas flex flex-col items-center justify-center p-5 text-center">
+        <div className="max-w-sm border border-ao-hairline bg-ao-surface rounded-lg p-4 shadow-ao-card">
+          <div className="text-ao-body font-medium text-ao-primary mb-1">
             3D 办公室 WebGL 不可用
           </div>
           <p className="text-ao-caption text-ao-muted leading-relaxed mb-4">{initError}</p>
           <button
             type="button"
             onClick={() => setViewMode('2d')}
-            className="h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
+            className="h-6 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
           >
             切换回 2D 拓扑流
           </button>
@@ -766,14 +766,14 @@ const Office3DInner: React.FC = () => {
               onClick={() => handleActivateKey(tag.key)}
               style={{ display: 'none', left: 0, top: 0 }}
               title={tag.subLabel ? `${tag.label} · ${tag.subLabel}` : tag.label}
-              className={`pointer-events-auto absolute items-center gap-1.5 px-2 py-0.5 rounded-full border text-ao-caption transition-colors cursor-pointer whitespace-nowrap shadow-ao-card ${
+              className={`pointer-events-auto absolute items-center gap-1 px-2 py-0.5 rounded-full border text-ao-caption transition-colors cursor-pointer whitespace-nowrap shadow-ao-card ${
                 impacted ? 'bg-ao-surface border-amber-500 text-ao-primary' : isSelected
                   ? 'bg-ao-surface border-ao-primary text-ao-primary'
                   : 'ao-glass hover:bg-ao-surface text-ao-primary'
               }`}
             >
               {impacted && <strong className="text-amber-600">受影响</strong>}
-              {tag.isSupervisor && <Crown className="w-3 h-3 text-ao-muted shrink-0" />}
+              {tag.isSupervisor && <Crown className="w-2.5 h-2.5 text-ao-muted shrink-0" />}
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: tag.dotColor }}
@@ -798,7 +798,7 @@ const Office3DInner: React.FC = () => {
       </div>
 
       {/* 左上角极简场景提示 + 全部/路由切换 + 打开完整列表快捷按钮 */}
-      <div className="pointer-events-auto absolute top-2.5 left-3 z-10 flex flex-wrap items-center gap-1.5">
+      <div className="pointer-events-auto absolute top-2 left-3 z-10 flex flex-wrap items-center gap-1">
         <div className="px-2 py-1 rounded ao-glass text-ao-caption text-ao-secondary font-mono-tabular flex items-center gap-2">
           <span>MAGPIE 3D</span>
           <span>·</span>
@@ -809,7 +809,7 @@ const Office3DInner: React.FC = () => {
           type="button"
           data-testid="office3d-route-filter"
           onClick={() => setRouteOnly((v) => !v)}
-          className={`h-6 px-2 rounded ao-glass text-ao-caption font-medium transition-colors cursor-pointer ${
+          className={`h-6 px-2 rounded-md ao-glass text-ao-caption font-medium transition-colors cursor-pointer ${
             routeOnly
               ? 'text-ao-primary !bg-ao-surface'
               : 'text-ao-secondary hover:text-ao-primary'
@@ -822,9 +822,9 @@ const Office3DInner: React.FC = () => {
           type="button"
           data-testid="office3d-open-list-btn"
           onClick={() => setViewMode('list')}
-          className="h-6 px-2 rounded ao-glass hover:bg-ao-surface text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+          className="h-6 px-2 rounded-md ao-glass hover:bg-ao-surface text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
         >
-          <Users className="w-3 h-3" />
+          <Users className="w-2.5 h-2.5" />
           <span>完整列表</span>
         </button>
 
@@ -833,12 +833,12 @@ const Office3DInner: React.FC = () => {
           data-testid="office3d-clock-lamp-btn"
           onClick={cycleLightingMode}
           title="同步本机时间与自动开关灯，点击切换：自动 → 常亮 → 关灯"
-          className="h-6 px-2 rounded ao-glass hover:bg-ao-surface text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1.5 font-mono-tabular transition-colors cursor-pointer"
+          className="h-6 px-2 rounded-md ao-glass hover:bg-ao-surface text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular transition-colors cursor-pointer"
         >
-          <Clock className="w-3 h-3 shrink-0" />
+          <Clock className="w-2.5 h-2.5 shrink-0" />
           <span>{liveClock.timeText.slice(0, 5)}</span>
           <Lamp
-            className={`w-3 h-3 shrink-0 ${
+            className={`w-2.5 h-2.5 shrink-0 ${
               liveClock.lampsOn ? 'text-amber-500' : 'text-ao-muted'
             }`}
           />
@@ -847,16 +847,16 @@ const Office3DInner: React.FC = () => {
       </div>
 
       {/* 右上角极简 11 场景 + 画质 + DIY 建模按钮 */}
-      <div className="pointer-events-auto absolute top-2.5 right-3 z-10 flex items-center gap-1.5">
+      <div className="pointer-events-auto absolute top-2 right-3 z-10 flex items-center gap-1">
         <button
           type="button"
           data-testid="office3d-diy-btn"
           onClick={() => setDiyOpen((v) => !v)}
-          className={`h-7 px-2.5 rounded-md ao-glass text-ao-caption font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+          className={`h-6 px-2 rounded-md ao-glass text-ao-caption font-medium flex items-center gap-1 transition-colors cursor-pointer ${
             diyOpen ? 'text-ao-primary !bg-ao-surface' : 'hover:bg-ao-surface text-ao-primary'
           }`}
         >
-          <Box className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+          <Box className="w-3 h-3 text-ao-muted shrink-0" />
           <span>DIY 建模</span>
           {diyConfig.items.length > 0 && (
             <span className="text-ao-caption font-mono-tabular px-1 rounded bg-ao-hover text-ao-secondary">
@@ -864,8 +864,8 @@ const Office3DInner: React.FC = () => {
             </span>
           )}
         </button>
-        <div className="h-7 px-2 rounded-md ao-glass flex items-center gap-1.5">
-          <Sparkles className="w-3 h-3 text-ao-muted shrink-0" />
+        <div className="h-6 px-2 rounded-md ao-glass flex items-center gap-1">
+          <Sparkles className="w-2.5 h-2.5 text-ao-muted shrink-0" />
           <select
             aria-label="选择 3D 办公室场景"
             value={officeSceneTheme}
@@ -880,7 +880,7 @@ const Office3DInner: React.FC = () => {
           </select>
         </div>
 
-        <div className="hidden sm:flex h-7 p-0.5 rounded-md ao-glass items-center">
+        <div className="hidden sm:flex h-6 p-0.5 rounded-md ao-glass items-center">
           {(
             [
               { id: 'high', label: '高' },
@@ -895,7 +895,7 @@ const Office3DInner: React.FC = () => {
                 type="button"
                 onClick={() => setOfficeSceneQuality(q.id as MagpieQuality)}
                 title={`3D 渲染画质：${q.label}`}
-                className={`px-2 h-full rounded-[4px] text-ao-caption font-medium transition-colors cursor-pointer ${
+                className={`px-2 h-full rounded text-ao-caption font-medium transition-colors cursor-pointer ${
                   active ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
                 }`}
               >
@@ -908,11 +908,11 @@ const Office3DInner: React.FC = () => {
 
       {(!connected || signals.actions.length > 0) && (
         <div data-testid="desk-inbox" aria-label="本会话待处理"
-          className="absolute z-10 bottom-2 left-3 right-3 flex items-center gap-2 overflow-x-auto rounded-lg ao-glass p-1.5 text-ao-caption text-ao-primary whitespace-nowrap">
+          className="absolute z-10 bottom-2 left-3 right-3 flex items-center gap-2 overflow-x-auto rounded-lg ao-glass p-1 text-ao-caption text-ao-primary whitespace-nowrap">
           <span className="font-medium pl-1">{connected ? '本会话待处理 · ' + signals.actions.length : '离线快照 · 重连后可处理'}</span>
           {signals.actions.map(a => (
             <button key={a.key} type="button" data-desk-target={a.type} title={a.detail}
-              className="shrink-0 flex items-center gap-1.5 rounded-md px-2 py-1 border border-ao-hairline bg-ao-surface hover:bg-ao-active"
+              className="shrink-0 flex items-center gap-1 rounded-md px-2 py-1 border border-ao-hairline bg-ao-surface hover:bg-ao-active"
               onClick={() => void openDeskAction(a)}>
               <strong className="text-amber-700 dark:text-amber-300">{a.label}</strong>
               <span className="truncate max-w-[140px]">{a.detail}</span> ↗

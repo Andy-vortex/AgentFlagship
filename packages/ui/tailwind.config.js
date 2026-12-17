@@ -3,6 +3,23 @@ export default {
   darkMode: 'class',
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
+    // 间距统一为 4px 网格（px 单位）。根字号是 14px，默认 rem 刻度会落在 3.5px 网格上，因此这里改用固定像素；
+    // 半格（0.5 / 1.5 / 2.5 / 3.5）只用于图标与圆点尺寸，不用于内外边距
+    spacing: Object.fromEntries(
+      [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 72, 80, 96]
+        .map((n) => [String(n), `${n * 4}px`])
+        .concat([['px', '1px']]),
+    ),
+    borderRadius: {
+      none: '0px',
+      sm: '2px',
+      DEFAULT: '4px',
+      md: '6px',
+      lg: '8px',
+      xl: '12px',
+      '2xl': '16px',
+      full: '9999px',
+    },
     extend: {
       colors: {
         ao: {

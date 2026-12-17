@@ -9,7 +9,7 @@ const outcomes = { merged:'已合入', passed:'待合入', blocked:'受阻', rew
 const card = 'rounded-xl border border-ao-hairline p-3 bg-ao-surface';
 const action = 'inline-flex items-center gap-1 rounded-md border border-ao-hairline px-2 py-1 text-ao-primary hover:bg-ao-hover disabled:opacity-50';
 const heading = 'text-ao-title font-semibold text-ao-primary';
-const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1.5 [&_th]:py-1';
+const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1 [&_th]:py-1';
 function time(r: {medianMs:number|null; timed:number}, n:number) {
   const t = r.medianMs;
   if (t === null) return '—';
@@ -49,7 +49,7 @@ function ProjectLesson({workspace}:{workspace:string}) {
   return <details className={card} data-testid="project-lesson">
     <summary className="cursor-pointer font-medium text-ao-primary">记录项目经验</summary>
     <p>只保存你确认的经验。后续规划可能引用到模型上下文，请勿填写敏感内容。</p>
-    <textarea aria-label="本次交付经验" className="w-full bg-ao-canvas rounded border border-ao-hairline p-2 my-2" rows={2}
+    <textarea aria-label="本次交付经验" className="w-full bg-ao-canvas rounded-md border border-ao-hairline p-2 my-2" rows={2}
       placeholder="例如：预约接口修改后，先验证幂等和最后一席并发，再提交验收。" maxLength={400}
       value={note} disabled={status==='saving'} onChange={e=>{setNote(e.target.value);setStatus('idle');}}/>
     <button className={action} disabled={!note.trim() || status==='saving'} onClick={()=>void submit()}>保存到当前项目</button>
@@ -83,7 +83,7 @@ function Report({data}:{data:ProjectInsights}) {
           <select className={action+' bg-ao-surface'} aria-label="筛选任务角色" value={role} onChange={e=>setRole(e.target.value)}>
             <option value="all">全部角色</option>{[...new Set(profiles.map(m=>m.role))].map(k=><option key={k} value={k}>{roles[k]}</option>)}
           </select></div>
-        <div className="overflow-auto max-h-52"><table className={table} data-testid="member-profiles">
+        <div className="overflow-auto max-h-44"><table className={table} data-testid="member-profiles">
           <thead><tr><th className="text-left">成员 / 角色</th><th>任务</th><th>一次回传</th><th>有效回传</th><th>重试</th><th>中位时长</th><th>随批通过</th><th>直接返工</th><th>依赖重验</th><th>可核算费用</th></tr></thead>
           <tbody>{visible.map(m => <tr key={m.member+':'+m.role}>
             <td className="text-left"><strong className="text-ao-primary">{m.member==='other'?'其他成员合计':m.member}</strong> · {roles[m.role]}</td>
@@ -104,7 +104,7 @@ function Report({data}:{data:ProjectInsights}) {
         <details className="mt-2"><summary className="cursor-pointer">全部批次 · 不区分任务难度</summary><Comparison {...data}/></details>
       </div>
       <div className={card}><h3 className={heading}>最近执行 · 按末次退出时间</h3>
-        <div className="mt-2 flex flex-wrap gap-1.5">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300':'bg-ao-subtle')}>
+        <div className="mt-2 flex flex-wrap gap-1">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300':'bg-ao-subtle')}>
           {r.mode==='team'?'多人':'单人'} · {r.tasks} 任务 · {outcomes[r.outcome]}{r.retried?' · 重试':''}</span>)}{!recent.length && '暂无完整计时'}</div></div>
     </>}
     <p>执行时长从首次启动到最后退出，含重试和间隔，不累加并行时间。括号表示有效计时数 / 总数。这里不统计费用，也不代替受控评测。</p>

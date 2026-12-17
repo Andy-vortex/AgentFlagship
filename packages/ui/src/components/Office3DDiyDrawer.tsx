@@ -206,12 +206,12 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
   return (
     <div
       data-testid="office3d-diy-drawer"
-      className="pointer-events-auto absolute top-11 right-3 bottom-3 w-[320px] max-w-[calc(100%-24px)] z-20 rounded-xl ao-glass shadow-ao-card flex flex-col overflow-hidden"
+      className="pointer-events-auto absolute top-10 right-3 bottom-3 w-[320px] max-w-[calc(100%-24px)] z-20 rounded-xl ao-glass shadow-ao-card flex flex-col overflow-hidden"
     >
       {/* 顶栏 */}
       <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between gap-2 ">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Box className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+        <div className="flex items-center gap-1 min-w-0">
+          <Box className="w-3 h-3 text-ao-muted shrink-0" />
           <span className="text-ao-body font-medium text-ao-primary truncate">
             3D 工作室 DIY 建模与灯光
           </span>
@@ -220,19 +220,19 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
           type="button"
           onClick={onClose}
           aria-label="关闭 DIY 建模面板"
-          className="p-1 rounded text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+          className="p-1 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
         >
-          <X className="w-3.5 h-3.5" />
+          <X className="w-3 h-3" />
         </button>
       </div>
 
       {/* 内容滚动区 */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3.5 text-ao-caption">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-ao-caption">
         {/* 1. 本机时间灯光与挂钟联动控制 */}
-        <div className="p-2.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2">
+        <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-ao-primary flex items-center gap-1.5">
-              <Lamp className={`w-3.5 h-3.5 ${lampsOn ? 'text-amber-500' : 'text-ao-muted'}`} />
+            <span className="font-medium text-ao-primary flex items-center gap-1">
+              <Lamp className={`w-3 h-3 ${lampsOn ? 'text-amber-500' : 'text-ao-muted'}`} />
               <span>办公室灯光与时钟</span>
             </span>
             <span className="text-ao-caption font-mono-tabular text-ao-secondary">
@@ -252,7 +252,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 key={opt.mode}
                 type="button"
                 onClick={() => setLightingMode(opt.mode)}
-                className={`h-6 rounded text-ao-caption transition-colors cursor-pointer ${
+                className={`h-6 rounded-md text-ao-caption transition-colors cursor-pointer ${
                   config.lightingMode === opt.mode
                     ? 'bg-ao-surface text-ao-primary shadow-sm font-medium'
                     : 'text-ao-muted hover:text-ao-primary'
@@ -267,7 +267,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
           <div className="space-y-1 pt-0.5">
             <div className="flex items-center justify-between text-ao-caption text-ao-muted">
               <span className="flex items-center gap-1">
-                <Clock className="w-3 h-3" />
+                <Clock className="w-2.5 h-2.5" />
                 {previewHour == null
                   ? '当前：本机实时同步'
                   : `预览时间：${formatHourLabel(previewHour)}`}
@@ -278,13 +278,13 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   onClick={() => onChangePreviewHour(null)}
                   className="text-sky-500 hover:underline flex items-center gap-0.5 cursor-pointer"
                 >
-                  <RotateCcw className="w-2.5 h-2.5" />
+                  <RotateCcw className="w-2 h-2" />
                   <span>恢复本机时间</span>
                 </button>
               )}
             </div>
             <div className="flex items-center gap-2">
-              <Sun className="w-3 h-3 text-ao-muted shrink-0" />
+              <Sun className="w-2.5 h-2.5 text-ao-muted shrink-0" />
               <input
                 type="range"
                 min={0}
@@ -299,10 +299,10 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
         </div>
 
         {/* 1.5 3D 人物角色造型设置（默认精致 3D 手办形象，也支持替换外部 .glb） */}
-        <div className="p-2.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-1.5">
+        <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-ao-primary flex items-center gap-1.5">
-              <UserRound className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <span className="font-medium text-ao-primary flex items-center gap-1">
+              <UserRound className="w-3 h-3 text-ao-muted shrink-0" />
               <span>3D 人物模型</span>
             </span>
             {config.avatarGlbUrl ? (
@@ -329,7 +329,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
               })
             }
             placeholder="可选：填入自定义 3D 人物 .glb 地址（如 /models/hero.glb）"
-            className="w-full h-6 px-2 rounded bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption font-mono-tabular text-ao-primary placeholder:text-ao-muted"
+            className="w-full h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption font-mono-tabular text-ao-primary placeholder:text-ao-muted"
           />
         </div>
 
@@ -340,40 +340,40 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
             <button
               type="button"
               onClick={onTogglePickMode}
-              className={`h-6 px-2 rounded border text-ao-caption flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 cursor-pointer transition-colors ${
                 pickMode
                   ? 'bg-sky-500/15 border-sky-500/40 text-sky-600 dark:text-sky-300 font-medium'
                   : 'bg-ao-elevated border-ao-hairline text-ao-secondary hover:text-ao-primary'
               }`}
             >
-              <MapPin className="w-3 h-3" />
+              <MapPin className="w-2.5 h-2.5" />
               <span>{pickMode ? '点击地面落点中…' : '点击地面放置'}</span>
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-3 gap-1">
             {BASIC_SHAPES.map((item) => (
               <button
                 key={item.shape}
                 type="button"
                 onClick={() => addShape(item.shape, item.label, item.color, 'matte')}
-                className="h-7 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3 h-3 text-ao-muted" />
+                <Plus className="w-2.5 h-2.5 text-ao-muted" />
                 <span>{item.label}</span>
               </button>
             ))}
           </div>
 
           <div className="text-ao-caption font-medium text-ao-secondary pt-1">升级办公模型 & GLB</div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-1">
             {OFFICE_PROPS.map((item) => (
               <button
                 key={item.label}
                 type="button"
                 onClick={() => addShape(item.shape, item.label, item.color, item.material, item.glbUrl)}
-                className="h-7 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3 h-3 text-ao-muted" />
+                <Plus className="w-2.5 h-2.5 text-ao-muted" />
                 <span>{item.label}</span>
               </button>
             ))}
@@ -382,7 +382,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
 
         {/* 3. 已放置 DIY 模型列表 */}
         {config.items.length > 0 && (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <div className="flex items-center justify-between text-ao-caption text-ao-secondary">
               <span>场景自定义物体 ({config.items.length})</span>
               <button
@@ -403,15 +403,15 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   <div
                     key={item.id}
                     onClick={() => onSelectId(item.id)}
-                    className={`px-2 py-1.5 rounded-md border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    className={`px-2 py-1 rounded-md border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                       active
                         ? 'bg-ao-active border-ao-hairline text-ao-primary'
                         : 'bg-ao-canvas border-ao-hairline text-ao-secondary hover:text-ao-primary'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1 min-w-0">
                       <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
+                        className="w-2 h-2 rounded-full shrink-0 border border-white/30"
                         style={{ backgroundColor: item.color }}
                       />
                       <span className="truncate text-ao-caption">{item.name}</span>
@@ -432,9 +432,9 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                         title={item.visible === false ? '显示' : '隐藏'}
                       >
                         {item.visible === false ? (
-                          <EyeOff className="w-3 h-3" />
+                          <EyeOff className="w-2.5 h-2.5" />
                         ) : (
-                          <Eye className="w-3 h-3" />
+                          <Eye className="w-2.5 h-2.5" />
                         )}
                       </button>
                       <button
@@ -446,7 +446,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                         className="p-0.5 text-ao-muted hover:text-ao-primary"
                         title="复制"
                       >
-                        <Copy className="w-3 h-3" />
+                        <Copy className="w-2.5 h-2.5" />
                       </button>
                       <button
                         type="button"
@@ -457,7 +457,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                         className="p-0.5 text-ao-muted hover:text-red-500"
                         title="删除"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-2.5 h-2.5" />
                       </button>
                     </div>
                   </div>
@@ -469,19 +469,19 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
 
         {/* 4. 选中模型的精细参数调整 */}
         {selectedItem && (
-          <div className="p-2.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2.5">
+          <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2">
             <div className="flex items-center justify-between gap-2">
               <input
                 type="text"
                 value={selectedItem.name}
                 onChange={(e) => updateSelected({ name: e.target.value })}
-                className="flex-1 h-6 px-2 rounded bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary outline-none"
+                className="flex-1 h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary outline-none"
               />
               <input
                 type="color"
                 value={selectedItem.color}
                 onChange={(e) => updateSelected({ color: e.target.value })}
-                className="w-6 h-6 rounded border border-ao-hairline cursor-pointer bg-transparent p-0"
+                className="w-5 h-6 rounded-md border border-ao-hairline cursor-pointer bg-transparent p-0"
               />
             </div>
 
@@ -491,7 +491,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   key={col}
                   type="button"
                   onClick={() => updateSelected({ color: col })}
-                  className={`w-4 h-4 rounded-full border cursor-pointer ${
+                  className={`w-3.5 h-3.5 rounded-full border cursor-pointer ${
                     selectedItem.color.toLowerCase() === col ? 'ring-2 ring-ao-accent' : 'border-ao-hairline'
                   }`}
                   style={{ backgroundColor: col }}
@@ -509,12 +509,12 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   value={selectedItem.glbUrl ?? ''}
                   onChange={(e) => updateSelected({ glbUrl: e.target.value })}
                   placeholder="/models/desk-cat.glb 或 https://..."
-                  className="w-full h-6 px-2 rounded bg-ao-surface border border-ao-hairline text-ao-caption font-mono-tabular text-ao-primary outline-none"
+                  className="w-full h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption font-mono-tabular text-ao-primary outline-none"
                 />
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               <div>
                 <label className="block text-ao-caption text-ao-muted mb-0.5">材质风格</label>
                 <select
@@ -522,7 +522,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   onChange={(e) =>
                     updateSelected({ material: e.target.value as Office3DDiyMaterial })
                   }
-                  className="w-full h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary"
+                  className="w-full h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary"
                 >
                   <option value="matte">哑光</option>
                   <option value="metal">拉丝金属</option>
@@ -537,7 +537,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                   onChange={(e) =>
                     updateSelected({ animation: e.target.value as Office3DDiyAnimation })
                   }
-                  className="w-full h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary"
+                  className="w-full h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary"
                 >
                   <option value="none">静止</option>
                   <option value="spin">匀速自转</option>
@@ -547,9 +547,9 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
             </div>
 
             {/* 坐标与缩放 */}
-            <div className="space-y-1.5 text-ao-caption text-ao-secondary">
+            <div className="space-y-1 text-ao-caption text-ao-secondary">
               <div className="flex items-center gap-2">
-                <span className="w-14 shrink-0">X ({selectedItem.x.toFixed(1)})</span>
+                <span className="w-12 shrink-0">X ({selectedItem.x.toFixed(1)})</span>
                 <input
                   type="range"
                   min={0.5}
@@ -561,7 +561,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 />
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-14 shrink-0">Z ({selectedItem.z.toFixed(1)})</span>
+                <span className="w-12 shrink-0">Z ({selectedItem.z.toFixed(1)})</span>
                 <input
                   type="range"
                   min={0.5}
@@ -573,7 +573,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 />
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-14 shrink-0">高度 ({selectedItem.y.toFixed(1)})</span>
+                <span className="w-12 shrink-0">高度 ({selectedItem.y.toFixed(1)})</span>
                 <input
                   type="range"
                   min={0}
@@ -585,7 +585,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 />
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-14 shrink-0">缩放 ({selectedItem.sx.toFixed(1)}x)</span>
+                <span className="w-12 shrink-0">缩放 ({selectedItem.sx.toFixed(1)}x)</span>
                 <input
                   type="range"
                   min={0.3}
@@ -600,7 +600,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 />
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-14 shrink-0">旋转 ({Math.round(selectedItem.rotationY)}°)</span>
+                <span className="w-12 shrink-0">旋转 ({Math.round(selectedItem.rotationY)}°)</span>
                 <input
                   type="range"
                   min={0}
@@ -618,21 +618,21 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
 
       {/* 底部导入/导出 JSON */}
       <div className="px-3 py-2 border-t border-ao-hairline  flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={handleExport}
-            className="h-6 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
-            <Download className="w-3 h-3" />
+            <Download className="w-2.5 h-2.5" />
             <span>导出方案</span>
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-6 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
-            <Upload className="w-3 h-3" />
+            <Upload className="w-2.5 h-2.5" />
             <span>导入</span>
           </button>
           <input

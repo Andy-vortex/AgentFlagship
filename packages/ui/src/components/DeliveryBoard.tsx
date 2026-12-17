@@ -66,8 +66,8 @@ function exportReceipt(d: DeliveryReceipt) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-const button = 'rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2.5 py-1 min-h-7 disabled:opacity-50';
-const primary = 'rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover px-3 py-1 min-h-7 disabled:opacity-50';
+const button = 'rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2 py-1 min-h-6 disabled:opacity-50';
+const primary = 'rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover px-3 py-1 min-h-6 disabled:opacity-50';
 
 function Evidence({item:d}:{item:DeliveryReceipt}) {
   const focus = useOfficeStore(s=>s.impactFocus);
@@ -85,11 +85,11 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
       {!c.inventoryComplete && <p>清单不完整，请人工对照 Git。</p>}
       {!c.readable && <p>旁路摘要 {c.blocks.length}/{c.expected || '?'}，不作为通过依据。请按依赖拆分阶段，二进制单独核对。</p>}
       {!!c.constraints.length && <p>跨任务依赖 · {c.constraints.join('、')}</p>}
-      <ul className="max-h-40 overflow-auto select-text break-all">{c.files.map((f,i)=><li key={i}>
+      <ul className="max-h-36 overflow-auto select-text break-all">{c.files.map((f,i)=><li key={i}>
         {f.from && f.from+' → '}{f.name} · {f.removed?'删除':f.bytes === undefined ? '子模块' : f.bytes+' B'} {f.binary?'二进制':''}
       </li>)}</ul>
       {!!c.blocks.length && <details><summary className="cursor-pointer">只读块摘要 · {c.sha.slice(0,12)}</summary>
-        <div className="max-h-32 overflow-auto select-text">{c.blocks.map(b=><p key={b.index}>#{b.index+1} · {b.bytes} B · {b.digest.slice(0,16)}
+        <div className="max-h-28 overflow-auto select-text">{c.blocks.map(b=><p key={b.index}>#{b.index+1} · {b.bytes} B · {b.digest.slice(0,16)}
           {' · '}{b.files?.map(i=>c.files[i]?.name).join('、')}</p>)}</div>
       </details>}
     </details>}
@@ -133,7 +133,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   ];
   return (
     <article tabIndex={-1} data-delivery-run={d.runId} data-testid="delivery-card" data-reason={d.reason}
-      className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2.5 text-ao-body leading-5 [overflow-wrap:anywhere]">
+      className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2 text-ao-body leading-5 [overflow-wrap:anywhere]">
       <header className="flex items-center flex-wrap gap-x-2">
         <GitBranch size={14} className={d.attention?'text-amber-600':'text-ao-secondary'}/>
         <h3 className="font-semibold text-ao-body text-ao-primary">{title}</h3>
@@ -141,7 +141,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       </header>
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
-          <div key={label} className="px-2.5"><div className="text-ao-caption flex items-center gap-1.5">
+          <div key={label} className="px-2"><div className="text-ao-caption flex items-center gap-1">
             <span className="font-mono-tabular text-ao-muted">0{i+1}</span>{label}</div>
             <span className="font-medium text-ao-primary">{value}</span>
             {label==='执行' && d.total>0 && <span> {d.completed}/{d.total}</span>}
@@ -185,7 +185,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
   const first = rows.find(row=>row.runId===focus && row.attention) ?? rows[0];
   const rest = rows.filter(row=>row!==first);
   return <section aria-label="交付回执" className="space-y-2">
-    <div className="flex items-center gap-1.5 text-ao-body text-ao-secondary">
+    <div className="flex items-center gap-1 text-ao-body text-ao-secondary">
       <Inbox size={14}/>交付回执
       <button type="button" onClick={()=>openHistory(true)} className="ml-auto rounded-md px-2 py-0.5 hover:bg-ao-hover hover:underline">
         等我处理 {waiting.length} ↗

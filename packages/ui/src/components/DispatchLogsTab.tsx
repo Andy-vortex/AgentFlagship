@@ -113,32 +113,32 @@ export const DispatchLogsTab: React.FC = () => {
   }, [logs, typeFilter, searchQuery]);
 
   return (
-    <div data-testid="routing-dispatch-transcripts" className="space-y-3.5">
+    <div data-testid="routing-dispatch-transcripts" className="space-y-3">
       {/* 标题与持久化说明 */}
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-ao-hairline">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-ao-hairline">
         <div className="space-y-1">
-          <h3 className="text-ao-body font-medium text-ao-primary flex items-center gap-1.5">
-            <MessageSquareText className="w-4 h-4 text-ao-muted shrink-0" />
+          <h3 className="text-ao-body font-medium text-ao-primary flex items-center gap-1">
+            <MessageSquareText className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span>主控派单对话记录</span>
-            <span className="text-ao-caption font-mono-tabular px-1.5 py-0.2 rounded-full bg-ao-elevated border border-ao-hairline text-ao-secondary">
+            <span className="text-ao-caption font-mono-tabular px-1  rounded-full bg-ao-elevated border border-ao-hairline text-ao-secondary">
               {filteredLogs.length}
               {filteredLogs.length !== logs.length ? ` / ${logs.length}` : ''} 条
             </span>
           </h3>
           <p className="text-ao-caption text-ao-muted flex items-center gap-1">
-            <Database className="w-3 h-3 text-ao-muted shrink-0" />
+            <Database className="w-2.5 h-2.5 text-ao-muted shrink-0" />
             <span>已持久化至本地 SQLite，服务重启不丢失，并自动兼容回填历史派单任务。</span>
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             disabled={loading}
             onClick={() => void loadLogs()}
-            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-2.5 h-2.5 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
           <button
@@ -146,9 +146,9 @@ export const DispatchLogsTab: React.FC = () => {
             disabled={clearing || logs.length === 0}
             onClick={() => void handleClear()}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-red-500/10 border border-ao-hairline hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-red-500/10 border border-ao-hairline hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40"
           >
-            <Trash2 className="w-3 h-3" />
+            <Trash2 className="w-2.5 h-2.5" />
             <span>{clearing ? '清空中…' : '清空记录'}</span>
           </button>
         </div>
@@ -213,7 +213,7 @@ export const DispatchLogsTab: React.FC = () => {
           <button
             type="button"
             onClick={() => setScopeFilter('all')}
-            className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer ${
+            className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer ${
               scopeFilter === 'all'
                 ? 'bg-ao-surface text-ao-primary shadow-sm'
                 : 'text-ao-muted hover:text-ao-primary'
@@ -225,7 +225,7 @@ export const DispatchLogsTab: React.FC = () => {
             type="button"
             disabled={!activeSession?.id}
             onClick={() => setScopeFilter('session')}
-            className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer disabled:opacity-40 ${
               scopeFilter === 'session'
                 ? 'bg-ao-surface text-ao-primary shadow-sm'
                 : 'text-ao-muted hover:text-ao-primary'
@@ -248,7 +248,7 @@ export const DispatchLogsTab: React.FC = () => {
               key={tab.key}
               type="button"
               onClick={() => setTypeFilter(tab.key)}
-              className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer ${
+              className={`h-6 px-2 rounded-md text-ao-caption transition-colors cursor-pointer ${
                 typeFilter === tab.key
                   ? 'bg-ao-surface text-ao-primary shadow-sm'
                   : 'text-ao-muted hover:text-ao-primary'
@@ -261,20 +261,20 @@ export const DispatchLogsTab: React.FC = () => {
 
         {/* 关键词搜索 */}
         <div className="relative flex-1 min-w-[180px]">
-          <Search className="w-3.5 h-3.5 text-ao-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3 h-3 text-ao-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索任务标题、执行成员、模型或 Prompt 内容…"
-            className="w-full h-7 pl-7 pr-2.5 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
+            className="w-full h-6 pl-6 pr-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
           />
         </div>
       </div>
 
       {/* 派单记录列表 */}
       {filteredLogs.length === 0 ? (
-        <div className="p-6 rounded-lg bg-ao-canvas border border-ao-hairline text-center space-y-1">
+        <div className="p-5 rounded-lg bg-ao-canvas border border-ao-hairline text-center space-y-1">
           <div className="text-ao-body text-ao-secondary">
             {logs.length === 0
               ? '暂无派单对话记录'
@@ -301,26 +301,26 @@ export const DispatchLogsTab: React.FC = () => {
                   onClick={() => setExpandedLogId(isOpen ? null : log.id)}
                   className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-ao-caption">
+                  <div className="flex items-center gap-1 min-w-0 flex-1 text-ao-caption">
                     <span className="font-medium text-ao-primary shrink-0">
                       {log.isDirectMention ? '@直通派单' : log.supervisorName} →{' '}
                       {log.workerAgentName}
                     </span>
-                    <span className="text-ao-caption font-mono-tabular px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-secondary shrink-0">
+                    <span className="text-ao-caption font-mono-tabular px-1  rounded bg-ao-elevated border border-ao-hairline text-ao-secondary shrink-0">
                       {log.modelId}
                     </span>
                     {log.routeStage && <RouteStageBadge stage={log.routeStage} compact />}
                     <span className="text-ao-secondary truncate">「{log.taskTitle}」</span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     {isLegacy && (
-                      <span className="text-ao-caption px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-muted">
+                      <span className="text-ao-caption px-1  rounded bg-ao-elevated border border-ao-hairline text-ao-muted">
                         历史回填
                       </span>
                     )}
                     {log.prerequisiteSkills.length > 0 && (
-                      <span className="text-ao-caption px-1.5 py-0.2 rounded bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300">
+                      <span className="text-ao-caption px-1  rounded bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300">
                         前置 {log.prerequisiteSkills.length}
                       </span>
                     )}
@@ -328,7 +328,7 @@ export const DispatchLogsTab: React.FC = () => {
                       {formatTimeHms(log.timestamp)}
                     </span>
                     <ChevronDown
-                      className={`w-3.5 h-3.5 text-ao-muted transition-transform ${
+                      className={`w-3 h-3 text-ao-muted transition-transform ${
                         isOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -336,14 +336,14 @@ export const DispatchLogsTab: React.FC = () => {
                 </button>
 
                 {isOpen && (
-                  <div className="px-3 py-2.5 border-t border-ao-hairline  space-y-2.5 text-ao-caption">
+                  <div className="px-3 py-2 border-t border-ao-hairline  space-y-2 text-ao-caption">
                     {log.prerequisiteSkills.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1 text-ao-caption text-ao-muted">
                         <span>注入前置技能：</span>
                         {log.prerequisiteSkills.map((skill) => (
                           <span
                             key={skill}
-                            className="px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300"
+                            className="px-1  rounded bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300"
                           >
                             {skill}
                           </span>
@@ -354,7 +354,7 @@ export const DispatchLogsTab: React.FC = () => {
                     {log.systemPrompt && (
                       <div>
                         <div className="text-ao-caption text-ao-muted mb-1">System Prompt</div>
-                        <pre className="p-2.5 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-secondary whitespace-pre-wrap break-words max-h-[160px] overflow-y-auto">
+                        <pre className="p-2 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-secondary whitespace-pre-wrap break-words max-h-[160px] overflow-y-auto">
                           {log.systemPrompt}
                         </pre>
                       </div>
@@ -368,22 +368,22 @@ export const DispatchLogsTab: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleCopyPrompt(log.id, log.dispatchedPrompt)}
-                          className="h-5 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                          className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                         >
                           {copiedId === log.id ? (
                             <>
-                              <Check className="w-3 h-3 text-emerald-500" />
+                              <Check className="w-2.5 h-2.5 text-emerald-500" />
                               <span>已复制</span>
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3 h-3" />
+                              <Copy className="w-2.5 h-2.5" />
                               <span>复制 Prompt</span>
                             </>
                           )}
                         </button>
                       </div>
-                      <pre className="p-2.5 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-primary whitespace-pre-wrap break-words max-h-[280px] overflow-y-auto">
+                      <pre className="p-2 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-primary whitespace-pre-wrap break-words max-h-[280px] overflow-y-auto">
                         {log.dispatchedPrompt}
                       </pre>
                     </div>

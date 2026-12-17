@@ -59,10 +59,10 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
   return (
     <div
       title={`${data.displayName} · ${data.planStatusLabel}\n模型: ${data.modelName} · ${data.usedTokensText}`}
-      className="w-[196px] min-h-[76px] bg-ao-surface border border-ao-hairline rounded-xl px-3 py-2.5 flex items-center gap-2.5 select-none shadow-ao-card"
+      className="w-[196px] min-h-[76px] bg-ao-surface border border-ao-hairline rounded-xl px-3 py-2 flex items-center gap-2 select-none shadow-ao-card"
     >
       <div
-        className="relative w-10 h-10 rounded-[11px] flex items-center justify-center shrink-0"
+        className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
         style={getCliTileStyle(cliTheme, {
           isSupervisor: true,
           supervisorGapBg: 'var(--ao-bg-surface)',
@@ -75,15 +75,15 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
           onTile
         />
         <span
-          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-ao-surface border border-ao-hairline flex items-center justify-center"
+          className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-ao-surface border border-ao-hairline flex items-center justify-center"
           aria-hidden="true"
         >
-          <Crown className="w-2.5 h-2.5 text-ao-muted" />
+          <Crown className="w-2 h-2 text-ao-muted" />
         </span>
       </div>
 
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center justify-between gap-1">
           <span className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate">
             {data.modelName}
           </span>
@@ -274,14 +274,14 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               }}
               className="px-2 py-0.5 rounded-full bg-ao-surface hover:bg-ao-elevated border border-red-500/55 text-red-600 dark:text-amber-400 text-ao-caption font-medium shadow-sm flex items-center gap-1 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+              <RotateCcw className="w-2 h-2 shrink-0" />
               <span>返工</span>
               {attempt > 1 && <span className="font-mono-tabular opacity-80">#{attempt}</span>}
             </button>
 
             <div
               data-testid={`rework-popover-${threadId}`}
-              className="pointer-events-none opacity-0 translate-y-1 group-hover/rework:opacity-100 group-hover/rework:translate-y-0 group-focus-within/rework:opacity-100 transition-all duration-150 absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-[236px] p-2.5 rounded-lg bg-ao-elevated border border-red-500/50 shadow-ao-card text-left"
+              className="pointer-events-none opacity-0 translate-y-1 group-hover/rework:opacity-100 group-hover/rework:translate-y-0 group-focus-within/rework:opacity-100 transition-all duration-150 absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-[236px] p-2 rounded-lg bg-ao-elevated border border-red-500/50 shadow-ao-card text-left"
             >
               <div className="text-ao-caption font-mono-tabular font-bold text-red-500 dark:text-amber-400 uppercase tracking-wider mb-1">
                 REWORK · #{Math.max(1, attempt)}
@@ -561,13 +561,13 @@ const Flow2DInner: React.FC = () => {
       {runBatches.length > 1 && (
         <div
           data-testid="flow-run-selector"
-          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1.5 text-ao-caption font-mono-tabular text-ao-secondary"
+          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
         >
           <button
             type="button"
             data-testid="flow-run-latest-btn"
             onClick={() => setSelectedRunId('latest')}
-            className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+            className={`px-1 py-0.5 rounded-md transition-colors cursor-pointer ${
               selectedRunId === 'latest'
                 ? 'bg-ao-active text-ao-primary font-medium'
                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover'
@@ -585,7 +585,7 @@ const Flow2DInner: React.FC = () => {
             onChange={(e) => {
               if (e.target.value) setSelectedRunId(e.target.value);
             }}
-            className="h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary outline-none cursor-pointer max-w-[130px]"
+            className="h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary outline-none cursor-pointer max-w-[130px]"
           >
             <option value="" disabled>
               历史轮次 ({runBatches.length})
@@ -601,7 +601,7 @@ const Flow2DInner: React.FC = () => {
             type="button"
             data-testid="flow-run-all-btn"
             onClick={() => setSelectedRunId('all')}
-            className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+            className={`px-1 py-0.5 rounded-md transition-colors cursor-pointer ${
               selectedRunId === 'all'
                 ? 'bg-ao-active text-ao-primary font-medium'
                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover'
@@ -634,9 +634,9 @@ const Flow2DInner: React.FC = () => {
         data-testid="flow-fit-view-button"
         onClick={() => void fitView({ padding: 0.26, duration: 280, maxZoom: 1.15 })}
         title="自动居中对齐拓扑图"
-        className="absolute right-12 top-3 z-10 h-7 px-2 rounded-md ao-glass hover:bg-ao-surface text-ao-caption font-mono-tabular text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+        className="absolute right-11 top-3 z-10 h-6 px-2 rounded-md ao-glass hover:bg-ao-surface text-ao-caption font-mono-tabular text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
       >
-        <Maximize2 className="w-3 h-3" />
+        <Maximize2 className="w-2.5 h-2.5" />
         <span className="hidden sm:inline">居中</span>
       </button>
 
