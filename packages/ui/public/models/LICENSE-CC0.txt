@@ -1,7 +1,15 @@
-Kenney 3D Assets (CC0 1.0 Universal Public Domain Dedication)
+Kenney 3D assets — CC0 1.0 Universal (public domain dedication)
 
-- Furniture Kit (23 GLB models in ./furniture/)
-- Mini Characters (8 animated GLB character models + Textures/colormap.png in ./characters/)
+This directory holds exactly these files:
 
-Source: Kenney.nl (https://kenney.nl) / GLB mirror (https://github.com/shorepine/kenney)
-License: CC0 1.0 Universal (Public Domain — free for personal and commercial use without attribution required).
+- ./furniture/ — 16 GLB models from Kenney's Furniture Kit:
+  bear, books, coatRackStanding, computerKeyboard, computerMouse, computerScreen, desk,
+  kitchenBar, lampRoundFloor, lampRoundTable, laptop, plantSmall2, rugRounded, speaker,
+  televisionModern, trashcan
+- ./characters/ — 8 animated GLB models from Kenney's Mini Characters
+  (character-female-a to -d, character-male-a to -d) and the texture they share,
+  ./characters/Textures/colormap.png
+
+Source as recorded when the files were added: Kenney.nl (https://kenney.nl), GLB copies from
+https://github.com/shorepine/kenney. The model files carry no licence text of their own; this note
+is a summary, not the full CC0 1.0 legal code (https://creativecommons.org/publicdomain/zero/1.0/).
