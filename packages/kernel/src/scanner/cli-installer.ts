@@ -81,13 +81,35 @@ export class CliInstaller {
     let lastErrorLine = '';
 
     const processId = `install_${cliId}_${Date.now()}`;
-    let timedOut = false;
     let timer: NodeJS.Timeout | undefined;
 
     await new Promise<void>((resolve) => {
+      // Timeout, exit and spawn failure can each end the install; only the first one reports.
+      // kill() may or may not be followed by an exit event, so the timeout settles on its own.
+      let settled = false;
+      const settle = async (finish: () => Promise<void> | void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.activeInstalls.delete(cliId);
+        try {
+          await finish();
+        } finally {
+          resolve();
+        }
+      };
+      const fail = async (logLine: string, error: string) => {
+        this.scanner.setInstallingProgress(cliId, false, 0);
+        const updatedStore = await this.scanner.scanCliTools();
+        callbacks.onProgress({ cliId, status: 'FAILED', progress: 0, logLine, error });
+        callbacks.onCompleted(updatedStore);
+      };
       timer = setTimeout(() => {
-        timedOut = true;
-        this.ptyManager.kill(processId);
+        void settle(() => {
+          this.ptyManager.kill(processId);
+          const reason = `安装超时（超过 ${Math.max(1, Math.round(this.timeoutMs / 60000))} 分钟），已停止安装进程`;
+          return fail(reason, reason);
+        });
       }, this.timeoutMs);
       void this.ptyManager
         .spawnProcess({
@@ -116,53 +138,42 @@ export class CliInstaller {
               });
             }
           },
-          onExit: async (code) => {
-            clearTimeout(timer);
-            this.activeInstalls.delete(cliId);
-            if (timedOut) {
-              lastErrorLine = `安装超时（超过 ${Math.max(1, Math.round(this.timeoutMs / 60000))} 分钟），已停止安装进程`;
-            }
-            if (code === 0 && !timedOut) {
-              this.scanner.setInstallingProgress(cliId, false, 100);
-              const updatedStore = await this.scanner.scanCliTools();
-              const matched = updatedStore.find((item) => item.id === cliId);
+          onExit: (code) => {
+            void settle(async () => {
+              if (code === 0) {
+                this.scanner.setInstallingProgress(cliId, false, 100);
+                const updatedStore = await this.scanner.scanCliTools();
+                const matched = updatedStore.find((item) => item.id === cliId);
 
-              callbacks.onProgress({
-                cliId,
-                status: 'COMPLETED',
-                progress: 100,
-                logLine: `${def.displayName} 安装完成！`,
-                executablePath: matched?.executablePath,
-              });
-              callbacks.onCompleted(updatedStore);
-            } else {
-              this.scanner.setInstallingProgress(cliId, false, 0);
-              const updatedStore = await this.scanner.scanCliTools();
-              callbacks.onProgress({
-                cliId,
-                status: 'FAILED',
-                progress: 0,
-                logLine: lastErrorLine || `安装进程退出，错误码 ${code}`,
-                error: lastErrorLine || `Install exited with code ${code}`,
-              });
-              callbacks.onCompleted(updatedStore);
-            }
-            resolve();
+                callbacks.onProgress({
+                  cliId,
+                  status: 'COMPLETED',
+                  progress: 100,
+                  logLine: `${def.displayName} 安装完成！`,
+                  executablePath: matched?.executablePath,
+                });
+                callbacks.onCompleted(updatedStore);
+              } else {
+                await fail(
+                  lastErrorLine || `安装进程退出，错误码 ${code}`,
+                  lastErrorLine || `Install exited with code ${code}`
+                );
+              }
+            });
           },
         })
         .catch((err) => {
-          clearTimeout(timer);
-          this.activeInstalls.delete(cliId);
-          this.scanner.setInstallingProgress(cliId, false, 0);
-          const msg = err instanceof Error ? err.message : String(err);
-          callbacks.onProgress({
-            cliId,
-            status: 'FAILED',
-            progress: 0,
-            logLine: `无法启动安装进程: ${msg}`,
-            error: msg,
+          void settle(() => {
+            this.scanner.setInstallingProgress(cliId, false, 0);
+            const msg = err instanceof Error ? err.message : String(err);
+            callbacks.onProgress({
+              cliId,
+              status: 'FAILED',
+              progress: 0,
+              logLine: `无法启动安装进程: ${msg}`,
+              error: msg,
+            });
           });
-          resolve();
         });
     });
   }
