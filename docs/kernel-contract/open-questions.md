@@ -38,6 +38,10 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 
 18. **A malformed routing policy patch is a 500.** `packages/kernel/src/db/queries-settings.ts:352` calls `Object.entries` on `approvedVerificationChecksByWorkspace` and `:369` calls `.trim()` on `supervisorPreferredModel` without checking their types, so `PUT /api/routing-policy` with `approvedVerificationChecksByWorkspace: null` or a non-string `supervisorPreferredModel` throws and the route answers 500. The Rust kernel reads `null`/non-object checks as "no checks" and ignores a non-string model. From code reading; not tested.
 
+19. **The trailing token count of a CLI log is kept.** `packages/kernel/src/supervisor/cli-output-cleaner.ts` (`filterCommonNoiseLines`) drops trailing lines like `1,234` only when the very last line is one; a log that ends with a line break has an empty last line, so the count stays in the receipt's answer. The Rust port keeps this behaviour (`crates/kernel/src/orchestrator/cleaner.rs`).
+
+20. **A paused worker's time limit keeps running.** `interveneThread` pauses the terminal (`ops-lifecycle.ts`), but the worker's time limit in `executeCliWorker` is not stopped, so a long pause ends the worker as timed out. The Rust port keeps this behaviour.
+
 ## Rust kernel differences
 
 Where the Rust kernel (`crates/kernel`, stages 2 to 4) knowingly answers differently from the TypeScript kernel. None of these is pinned by the suite; each was chosen as the cleaner behaviour or follows from what this stage does not have yet.
@@ -47,16 +51,23 @@ Where the Rust kernel (`crates/kernel`, stages 2 to 4) knowingly answers differe
 - **`POST /api/providers` checks `type`**: anything but the documented provider types is `400 INVALID_PROVIDER`.
 - **`500 INTERNAL_ERROR` carries only "内核内部错误"**; the TypeScript kernel puts the exception message in the body. The detail goes to the log.
 - **An unknown `/api/…` path is a JSON `404 {"error":"接口不存在","code":"NOT_FOUND"}`**; the TypeScript kernel answers Hono's plain-text 404. A path the contract lists but the Rust kernel does not serve is `501 NOT_IMPLEMENTED`.
-- **Orchestration stops at the plan approval gate.** A chat message is planned in the background with the tool-free supervisor CLI and becomes a pending plan card (events, statuses and messages as in the TypeScript kernel). Not ported yet, so answered differently:
-  - approving a plan (`POST /plan/approve`) is 501; the chat phrase "确认方案" with one pending plan is an `ERROR` event "Rust 内核暂未实现方案派发…"; a session that does not require approval still gets a pending plan (the TypeScript kernel starts it at once);
+- **Orchestration is ported up to runs, review and recovery, with these gaps:**
   - `@`-mention direct dispatch and the `/compact` chat command are `ERROR` events;
   - light chat and status questions are planned like other messages (the TypeScript kernel lets the supervisor answer them directly); a light message without attachments gets the local template plan;
-  - the planning prompt has no project blueprint, repo map, skills or session memory block (project memories are included); there is no API planner (the diagnostic says so, worded as the TypeScript kernel's), no quota tracker (no model counts as exhausted) and no rolling summary refresh;
-  - with active threads, cancelling a plan leaves the session status as it is (the TypeScript kernel recomputes completion).
+  - the planning prompt has no project blueprint, repo map, skills or session memory block (project memories are included); there is no API planner or API reviewer (the diagnostic says so, worded as the TypeScript kernel's), no quota tracker (no model counts as exhausted, `getActiveExhaustedKeys` is empty) and no rolling summary refresh;
+  - with active threads, cancelling a plan leaves the session status as it is (the TypeScript kernel recomputes completion);
+  - the planner's standard output is bounded at 16 MiB (the TypeScript kernel reads it unbounded); every other child stream is bounded too;
+  - the worker prompt has the task, its contract, the routing preface and the rework reason, but no blueprint, repo map, context pack, skills, session memory or attachment text; read-back blobs are not kept;
+  - the delivery verifier of a receipt checks that the target files exist and are not empty and that the attempt changed something; the TypeScript kernel's deeper per-file checks are not ported;
+  - the answer kept in a receipt is cleaned for Claude stream-json, Codex and the generic noise filter; the OpenCode, Aider and generic stream-json parsers and the live terminal parsing are not ported (those logs take the generic path);
+  - telemetry, quota and usage tallies are not recorded; project insights list no member profiles;
+  - the batch review's preflight has no lock-file analysis (it is never `eligible`, so the recovery action `prepare` is never offered), the review diff has no integrity blocks for an unreadable diff, and the check output is stdout followed by stderr rather than interleaved;
+  - a review stopped for workspace commands has no `repairReasons`; the next plan stage is not offered after a merge (`offerNextPlanStage`); the recovery suggestion's model explanation (`explainAdjustment`) is not asked for;
+  - a Git command whose output exceeds its bound counts as failed.
   There is no skill library: `bootstrap` returns `skills: []`, `enabled-skills` returns `{skills: []}`, a message that names a skill explicitly is `409` "本项目未启用该技能…", and the plugin catalog lists the built-in MCP tools only. `bootstrap` has no `routingPolicy`/`routingPool`, and agents carry no quota figures.
 - **Routing policy patches with wrongly typed fields** are read leniently instead of failing with 500 (item 18).
-- **Routes that need the orchestrator answer only their empty case.** `recoveries`, `project-insights` and `deliveries/pending` answer the TypeScript kernel's empty result when there is no managed run for the project folder, and 501 otherwise. `compact` answers the "nothing to compact" result when there is nothing to fold in, and 501 when a checkpoint would have to be written (that needs the summarizer).
-- **`stop-all` on an existing session** stops the session's planner, then records the system message, resets the plan status to `IDLE` and announces `MESSAGE_ADDED`, `SESSION_UPDATED` and `AGENTS_UPDATED`, as the TypeScript kernel does once its workers have stopped; there are no workers to stop.
+- **`compact`** answers the "nothing to compact" result when there is nothing to fold in, and 501 when a checkpoint would have to be written (that needs the summarizer).
+- **Shutdown** aborts runs and workers and waits up to 2 s for their exits, like the TypeScript kernel; then every terminal and child group is stopped within the process deadline.
 - **`context-packs` `limit`** is rounded down to a whole number; the TypeScript kernel binds a fractional limit as is, which SQLite refuses.
 - **No Node IPC ready message, `--dev-ui` or `--mcp-stdio`.** The ready file is the only ready signal; the two modes exit 1 with a message. New: `--exit-when-stdin-closes`.
 - **Log format and rotation**: JSON lines, `kernel.1.log` … `kernel.4.log` (TypeScript: text lines, `kernel.prev.log`). `GET /api/logs/recent` is 501.
@@ -66,6 +77,6 @@ Where the Rust kernel (`crates/kernel`, stages 2 to 4) knowingly answers differe
 - **Children stop as a whole group.** Stopping, timing out or finishing a one-shot run ends the child's whole process group (Windows: `taskkill /T`); the TypeScript kernel kills only the leader on some paths. Pause/resume signal the whole group (TypeScript: the leader only).
 - **Install output** is read from pipes (stdout and stderr), not a pseudo-terminal, so tools that only print progress to a terminal print less; the progress figures, messages and events are the TypeScript ones.
 - **Local relays**: `GET /api/local-relays` and `POST /api/local-relays/scan` answer `relays: []` and the six CLI bindings, reading only Claude Code's `settings.json`, and only after consent; the other readers, Magpie, CC Switch and generic relay detection are not ported. The scan sends `AGENTS_UPDATED` but no `ROUTING_POLICY_UPDATED`. `import` and `cli-override` stay 501.
-- **Work trees** (`crates/kernel/src/worktree.rs`, not reachable over HTTP yet): session and thread ids must always match `[A-Za-z0-9_-]+`; clean-up never removes a path outside `<data>/worktrees`; git runs with `core.fsmonitor=false` and `GIT_TERMINAL_PROMPT=0`; approved setup commands run without a shell, and one that needs shell syntax (`| & ; < > ( ) $` backquote, globs, `~`, line breaks) is skipped with a "setup failed" note (item 17).
+- **Work trees** (`crates/kernel/src/worktree.rs`): session and thread ids must always match `[A-Za-z0-9_-]+`; clean-up never removes a path outside `<data>/worktrees`; git runs with `core.fsmonitor=false` and `GIT_TERMINAL_PROMPT=0`; approved setup commands run without a shell, and one that needs shell syntax (`| & ; < > ( ) $` backquote, globs, `~`, line breaks) is skipped with a "setup failed" note (item 17).
 - **Terminals** have no exit event on the socket (as in the TypeScript kernel); the exit is internal. A terminal's scrollback is the last 32 000 characters.
 - **Old thread log snapshots** are cut to their last 4 000 characters counted as Unicode scalar values; JavaScript counts UTF-16 units, so the two differ only for characters outside the Basic Multilingual Plane.
