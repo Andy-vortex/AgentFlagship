@@ -43,34 +43,14 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
-import {
-  MAGPIE_SCENE_IDS,
-  type MagpieQuality,
-  type MagpieSceneId,
-} from '../vendor/magpieScene3dBridge';
+import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 
-function readInitialSceneTheme(): MagpieSceneId {
-  try {
-    const saved = window.localStorage.getItem('ao.scene3d.theme');
-    if (saved && MAGPIE_SCENE_IDS.has(saved)) {
-      return saved as MagpieSceneId;
-    }
-  } catch {
-    // 忽略无 localStorage 环境
-  }
-  return 'office';
-}
-
-function readInitialSceneQuality(): MagpieQuality {
-  try {
-    const saved = window.localStorage.getItem('ao.scene3d.quality');
-    if (saved === 'high' || saved === 'medium' || saved === 'low') {
-      return saved;
-    }
-  } catch {
-    // 忽略无 localStorage 环境
-  }
-  return 'high';
+// The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
+// neither setting; drop the two keys once, quietly, so nothing stale is left behind.
+try {
+  cleanLegacySceneKeys(typeof window === 'undefined' ? undefined : window.localStorage);
+} catch {
+  // no storage in this environment
 }
 
 function readInitialLeftRailExpanded(): boolean {
@@ -325,10 +305,6 @@ export interface OfficeStoreState extends RecoverySlice {
   themeMode: ThemeMode;
   /** 当前实际解析后的亮度主题 */
   resolvedTheme: ResolvedTheme;
-  /** 3D 办公室场景主题（11 种 Magpie 场景） */
-  officeSceneTheme: MagpieSceneId;
-  /** 3D 办公室画质等级 */
-  officeSceneQuality: MagpieQuality;
   /** 上方舞台高度模式 */
   stageHeightMode: StageHeightMode;
   /** 拖拽调整后的自定义舞台高度（px），为 null 时使用预设档位 */
@@ -387,8 +363,6 @@ export interface OfficeStoreState extends RecoverySlice {
   toggleStageFloatMaximized: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   syncSystemTheme: () => void;
-  setOfficeSceneTheme: (theme: MagpieSceneId) => void;
-  setOfficeSceneQuality: (quality: MagpieQuality) => void;
   setStageHeightMode: (mode: StageHeightMode) => void;
   setStageCustomHeightPx: (px: number | null) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -510,8 +484,6 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   stageFloatMaximized: false,
   themeMode: initialThemeMode,
   resolvedTheme: initialResolvedTheme,
-  officeSceneTheme: readInitialSceneTheme(),
-  officeSceneQuality: readInitialSceneQuality(),
   stageHeightMode: 'standard',
   stageCustomHeightPx: null,
   inspectorOpen: false,
@@ -1103,22 +1075,6 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     if (resolvedTheme !== get().resolvedTheme) {
       set({ resolvedTheme });
     }
-  },
-  setOfficeSceneTheme: (officeSceneTheme) => {
-    try {
-      window.localStorage.setItem('ao.scene3d.theme', officeSceneTheme);
-    } catch {
-      // ignore
-    }
-    set({ officeSceneTheme });
-  },
-  setOfficeSceneQuality: (officeSceneQuality) => {
-    try {
-      window.localStorage.setItem('ao.scene3d.quality', officeSceneQuality);
-    } catch {
-      // ignore
-    }
-    set({ officeSceneQuality });
   },
   setStageHeightMode: (stageHeightMode) =>
     set({ stageHeightMode, stageCustomHeightPx: null }),

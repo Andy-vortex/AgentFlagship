@@ -18,7 +18,7 @@ import { deferredPanel } from './DeferredPanel';
 import { OfficeDirectoryView } from './OfficeDirectoryView';
 
 const Flow2DView = deferredPanel('任务拓扑', () => import('./Flow2DView').then(m=>m.Flow2DView));
-const Office3DView = deferredPanel('办公室', () => import('./Office3DView').then(m=>m.Office3DView));
+const Office3DView = deferredPanel('办公室', () => import('../office3d/Office3DView').then(m=>m.Office3DView));
 
 const FLOAT_VIEW_TABS: ReadonlyArray<{
   key: ViewMode;
@@ -78,12 +78,11 @@ const WorkspaceStageContent: React.FC<{ viewMode: ViewMode }> = ({ viewMode }) =
   </div>
 );
 
-const StageViewSwitcher: React.FC<{
-  mode: 'docked' | 'floating';
-}> = ({ mode }) => {
+// Only the floating window has its own view switch: a maximized float covers the top bar's tabs.
+// The docked panel sits next to the top bar, so a second switch there would only repeat it.
+const StageViewSwitcher: React.FC = () => {
   const viewMode = useOfficeStore((s) => s.viewMode);
   const setViewMode = useOfficeStore((s) => s.setViewMode);
-  const setStageDisplayMode = useOfficeStore((s) => s.setStageDisplayMode);
 
   return (
     <div
@@ -98,18 +97,8 @@ const StageViewSwitcher: React.FC<{
             key={tab.key}
             type="button"
             data-testid={`float-tab-${tab.key}`}
-            title={
-              mode === 'docked' && active
-                ? `再次点击「${tab.label}」弹出独立浮窗`
-                : `切换至「${tab.label}」`
-            }
-            onClick={() => {
-              if (mode === 'docked' && active) {
-                setStageDisplayMode('floating');
-              } else {
-                setViewMode(tab.key);
-              }
-            }}
+            title={`切换至「${tab.label}」`}
+            onClick={() => setViewMode(tab.key)}
             className={`relative px-2 h-full rounded-[5px] text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
                 ? 'bg-ao-elevated border-ao-accent text-ao-primary shadow-sm'
@@ -205,8 +194,6 @@ export const DockedWorkspacePanel: React.FC = () => {
             </span>
           )}
         </div>
-
-        <StageViewSwitcher mode="docked" />
 
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -402,7 +389,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             )}
           </div>
 
-          <StageViewSwitcher mode="floating" />
+          <StageViewSwitcher />
 
           {/* 右侧：回停靠侧边 + 最大化 / 还原 + 关闭浮窗 */}
           <div data-no-drag="true" className="flex items-center gap-1 shrink-0">

@@ -4,6 +4,11 @@ from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
 
+def open_from_tag(page,tag):
+    # A name tag opens the member's card; the card's 「去处理」 button does the navigation.
+    tag.click()
+    page.get_by_test_id('office3d-card-action').click()
+
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
@@ -42,11 +47,11 @@ with sync_playwright() as api:
                 page.screenshot(path=str(out/(case+'.png')))
                 if case=='ADVICE':
                     expect(inbox.locator('[data-desk-target=approval]')).to_have_count(1)
-                    tag.click()
+                    open_from_tag(page,tag)
                     expect(page.locator('[id^="approval-"]:focus')).to_have_count(1)
                 elif case=='DESK_FAILURE':
                     expect(inbox.locator('[data-desk-target=thread]')).to_have_count(1)
-                    tag.click()
+                    open_from_tag(page,tag)
                     expect(page.get_by_test_id('terminal-live-status')).to_be_visible()
                 elif case=='MERGED':
                     expect(inbox).to_have_count(0)
@@ -65,7 +70,8 @@ with sync_playwright() as api:
                         git('add','advance.txt'); git('commit','-qm','advance target while looking at the desk')
                         advanced=git('rev-parse','HEAD'); assert advanced!=base
                         print('3D TARGET_CHANGED',base,advanced,flush=True)
-                    (target if case in ('INCOMPLETE_DIFF','AWAITING_MERGE') else tag).click()
+                    if case in ('INCOMPLETE_DIFF','AWAITING_MERGE'): target.click()
+                    else: open_from_tag(page,tag)
                     expect(page.locator('[data-delivery-run="run_plan_demo"]:focus')).to_have_attribute('data-reason',case)
                     if case=='TARGET_CHANGED':
                         card=page.locator('[data-delivery-run="run_plan_demo"]:focus')

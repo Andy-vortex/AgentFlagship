@@ -42,10 +42,6 @@
         "to": "AgentFlagship-LICENSE.txt"
       },
       {
-        "from": "../ui/src/vendor/MAGPIE-AGENT-OFFICE-LICENSE.txt",
-        "to": "MAGPIE-AGENT-OFFICE-LICENSE.txt"
-      },
-      {
         "from": "bundle/kernel",
         "to": "kernel"
       },
