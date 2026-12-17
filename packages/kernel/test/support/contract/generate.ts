@@ -83,11 +83,6 @@ function program(): { program: ts.Program; virtual: ts.SourceFile } {
   return { program: p, virtual: p.getSourceFile(virtualFile)! };
 }
 
-function strip(node: ts.Expression): ts.Expression {
-  while (ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
-  return node;
-}
-
 function isCall(node: ts.Node, object: string, member: string): node is ts.CallExpression {
   if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
   return node.expression.name.text === member && node.expression.expression.getText() === object;

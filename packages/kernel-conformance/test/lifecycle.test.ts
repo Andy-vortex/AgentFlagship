@@ -14,11 +14,11 @@ const mode = (file: string) => statSync(file).mode & 0o777;
 describe('WebSocket subscription and resume', () => {
   it('SUBSCRIBE_SESSION with resume sends one SESSION_RESUMED snapshot to that socket only', async t => {
     const kernel = await startKernel(t);
-    const boot = await kernel.api('GET /api/bootstrap');
+    const boot = await kernel.api<any>('GET /api/bootstrap');
     const sessionId = boot.body.activeSession.session.id;
-    const sent = await kernel.api('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '恢复测试' } });
-    const resuming = await kernel.ws();
-    const bystander = await kernel.ws();
+    const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '恢复测试' } });
+    const resuming = await kernel.ws<any>();
+    const bystander = await kernel.ws<any>();
     resuming.send({ type: 'SUBSCRIBE_SESSION', sessionId, resume: true });
     const resumed = await resuming.waitFor('SESSION_RESUMED');
     assert.equal(resumed.sessionId, sessionId);
@@ -31,7 +31,7 @@ describe('WebSocket subscription and resume', () => {
     resuming.sendRawText(JSON.stringify({ type: 'NO_SUCH_MESSAGE' }));
     resuming.send({ type: 'PTY_INPUT', threadId: 'no-such-thread', data: 'x' });
     resuming.send({ type: 'PTY_RESIZE', threadId: 'no-such-thread', cols: 80, rows: 24 });
-    const created = await kernel.api('POST /api/sessions', { body: { title: '广播' } });
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '广播' } });
     const id = created.body.session.session.id;
     await resuming.waitFor('SESSION_UPDATED', e => e.session.id === id);
     await bystander.waitFor('SESSION_UPDATED', e => e.session.id === id);
@@ -42,7 +42,7 @@ describe('WebSocket subscription and resume', () => {
 
   it('resume for an unknown session answers with detail null', async t => {
     const kernel = await startKernel(t);
-    const socket = await kernel.ws();
+    const socket = await kernel.ws<any>();
     socket.send({ type: 'SUBSCRIBE_SESSION', sessionId: 'no-such-session', resume: true });
     const resumed = await socket.waitFor('SESSION_RESUMED');
     assert.equal(resumed.detail, null);
@@ -52,7 +52,7 @@ describe('WebSocket subscription and resume', () => {
 describe('process and data directory', () => {
   it('ready file is owner-only; data directory and database are private; SIGTERM ends the process', async t => {
     const kernel = await startKernel(t);
-    await kernel.api('POST /api/providers', { body: { name: '密钥', type: 'openai-compatible', baseUrl: 'https://example.invalid/v1', apiKey: 'sk-at-rest', models: ['m'] } });
+    await kernel.api<any>('POST /api/providers', { body: { name: '密钥', type: 'openai-compatible', baseUrl: 'https://example.invalid/v1', apiKey: 'sk-at-rest', models: ['m'] } });
     const data = path.join(kernel.home, '.agenthub');
     assert.ok(existsSync(path.join(data, 'history.db')));
     assert.ok(existsSync(path.join(data, 'secret.key')), 'a stored API key creates the key file');
@@ -76,9 +76,9 @@ describe('process and data directory', () => {
 
   it('a second start on the same home keeps sessions and memories, at the documented schema version', async t => {
     const first = await startKernel(t);
-    const created = await first.api('POST /api/sessions', { body: { title: '重启后仍在' } });
+    const created = await first.api<any>('POST /api/sessions', { body: { title: '重启后仍在' } });
     const id = created.body.session.session.id;
-    await first.api('POST /api/memories', { body: { workspacePath: first.workspace, ruleSummary: '重启记忆' } });
+    await first.api<any>('POST /api/memories', { body: { workspacePath: first.workspace, ruleSummary: '重启记忆' } });
     await first.stop();
     const db = new DatabaseSync(path.join(first.home, '.agenthub', 'history.db'), { readOnly: true });
     try {
@@ -87,10 +87,10 @@ describe('process and data directory', () => {
       assert.deepEqual(versions, [1, 2, 3, 4, 5]);
     } finally { db.close(); }
     const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
-    const found = await second.api('GET /api/sessions/{id}', { params: { id } });
+    const found = await second.api<any>('GET /api/sessions/{id}', { params: { id } });
     assert.equal(found.status, 200);
     assert.equal(found.body.session.session.title, '重启后仍在');
-    const memories = await second.api('GET /api/memories', { query: { workspacePath: first.workspace } });
+    const memories = await second.api<any>('GET /api/memories', { query: { workspacePath: first.workspace } });
     assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '重启记忆'));
     assert.notEqual(second.token, first.token, 'every start has a new session token');
   });

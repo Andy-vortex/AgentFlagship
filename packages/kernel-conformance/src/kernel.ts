@@ -82,7 +82,8 @@ export interface ApiOptions {
   /** Skip schema validation; only for responses the contract leaves undeclared on purpose. */
   unchecked?: boolean;
 }
-export interface ApiResult<T = any> {
+/** Bodies default to `unknown`; tests that read fields pick a type (or `any`) per call. */
+export interface ApiResult<T = unknown> {
   status: number;
   body: T;
   headers: Headers;
@@ -96,8 +97,8 @@ export interface Kernel {
   token: string;
   base: string;
   output(): string;
-  api<T = any>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
-  ws(): Promise<EventSocket>;
+  api<T = unknown>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
+  ws<E extends ServerEvent = ServerEvent>(): Promise<EventSocket<E>>;
   stop(): Promise<number | null>;
 }
 
@@ -159,7 +160,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     throw new Error('ready file does not match the contract: ' + JSON.stringify(ready));
   }
   const base = 'http://127.0.0.1:' + ready.port;
-  const sockets = new Set<EventSocket>();
+  const sockets = new Set<{ close(): Promise<void> }>();
 
   const stop = async () => {
     for (const s of sockets) await s.close();
@@ -200,11 +201,11 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       if (!opts.unchecked) checkResponse(key, response.status, type, parsed);
       return { status: response.status, body: parsed, headers: response.headers };
     },
-    async ws() {
+    async ws<E extends ServerEvent = ServerEvent>() {
       const result = await upgrade(ready!.port, { origin: base, protocols: ['agentflagship.v1', 'auth.' + ready!.token] });
       if (result.status !== 101 || !result.socket) throw new Error('WebSocket upgrade refused: ' + result.status);
       if (result.protocol !== 'agentflagship.v1') throw new Error('kernel must echo only the public sub-protocol, got ' + result.protocol);
-      const socket = new EventSocket(result.socket);
+      const socket = new EventSocket<E>(result.socket);
       sockets.add(socket);
       return socket;
     },
@@ -212,17 +213,17 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   return kernel;
 }
 
-export interface ServerEvent { type: string; [key: string]: any }
+export interface ServerEvent { type: string; [key: string]: unknown }
 
 /** Collects every server event, validating each against the schema as it arrives. */
-export class EventSocket {
-  readonly events: ServerEvent[] = [];
+export class EventSocket<E extends ServerEvent = ServerEvent> {
+  readonly events: E[] = [];
   readonly invalid: Error[] = [];
-  private waiters: Array<{ match: (e: ServerEvent) => boolean; resolve: (e: ServerEvent) => void }> = [];
+  private waiters: Array<{ match: (e: E) => boolean; resolve: (e: E) => void }> = [];
 
   constructor(private readonly connection: WsConnection) {
     connection.onText(text => {
-      let event: ServerEvent;
+      let event: E;
       try {
         event = JSON.parse(text);
         checkServerEvent(event);
@@ -249,7 +250,7 @@ export class EventSocket {
   }
 
   /** Resolves with the first event of this type (already received or still to come) that matches. */
-  waitFor(type: string, match: (e: ServerEvent) => boolean = () => true, timeoutMs = 15_000): Promise<ServerEvent> {
+  waitFor(type: string, match: (e: E) => boolean = () => true, timeoutMs = 15_000): Promise<E> {
     const seen = this.events.find(e => e.type === type && match(e));
     if (seen) return Promise.resolve(seen);
     return new Promise((resolve, reject) => {

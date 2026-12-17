@@ -25,7 +25,7 @@ describe('access', () => {
   before(() => { kernel = ref.kernel; });
 
   it('GET /api/health answers with a protocolVersion equal to the contract version', async () => {
-    const { status, body, headers } = await kernel.api('GET /api/health');
+    const { status, body, headers } = await kernel.api<any>('GET /api/health');
     assert.equal(status, 200);
     assert.equal(body.ok, true);
     assert.ok(Number.isInteger(body.protocolVersion) && body.protocolVersion >= 1);
@@ -40,7 +40,7 @@ describe('access', () => {
     for (const op of guarded) {
       const params = Object.fromEntries([...op.path.matchAll(/\{(\w+)\}/g)].map(m => [m[1], 'x']));
       for (const token of [null, 'wrong-token']) {
-        const result = await kernel.api(op.key, { params, token });
+        const result = await kernel.api<any>(op.key, { params, token });
         assert.equal(result.status, 401, op.key + ' with token ' + token);
         assert.equal(result.headers.get('www-authenticate'), 'Bearer', op.key);
       }
@@ -59,11 +59,11 @@ describe('access', () => {
       assert.equal(typeof JSON.parse(denied.body).error, 'string');
     }
     for (const Origin of ['null', 'https://example.invalid', 'http://127.0.0.1:1']) {
-      const denied = await kernel.api('GET /api/health', { headers: { Origin } });
+      const denied = await kernel.api<any>('GET /api/health', { headers: { Origin } });
       assert.equal(denied.status, 403, Origin);
       assert.equal(denied.headers.get('access-control-allow-origin'), null);
     }
-    const same = await kernel.api('GET /api/health', { headers: { Origin: kernel.base } });
+    const same = await kernel.api<any>('GET /api/health', { headers: { Origin: kernel.base } });
     assert.equal(same.status, 200);
     assert.equal(same.headers.get('access-control-allow-origin'), kernel.base);
   });
