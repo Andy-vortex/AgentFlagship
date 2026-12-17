@@ -110,6 +110,11 @@ function CapabilityMatrix() {
   </details>;
 }
 
+function describeSaveFailure(err: unknown): string {
+  const reason = err instanceof Error && err.message ? err.message : '内核没有响应';
+  return `未保存，仍按上次的设置运行：${reason}`;
+}
+
 export const RoutingPolicyTab: React.FC = () => {
   const agents = useOfficeStore((s) => s.agents);
   const providers = useOfficeStore((s) => s.providers);
@@ -181,6 +186,7 @@ export const RoutingPolicyTab: React.FC = () => {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [simulationReport, setSimulationReport] = useState<RoutingSimulationReport | null>(null);
 
@@ -314,9 +320,12 @@ export const RoutingPolicyTab: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     setSavedNotice(null);
+    setSaveError(null);
     try {
       await updateRoutingPolicy(buildDraftPatch(false));
       setSavedNotice('调度与兜底策略已保存');
+    } catch (err) {
+      setSaveError(describeSaveFailure(err));
     } finally {
       setSaving(false);
     }
@@ -327,9 +336,12 @@ export const RoutingPolicyTab: React.FC = () => {
     setFbLabel('');
     setSaving(true);
     setSavedNotice(null);
+    setSaveError(null);
     try {
       await updateRoutingPolicy(buildDraftPatch(true));
       setSavedNotice('已清空兜底模型');
+    } catch (err) {
+      setSaveError(describeSaveFailure(err));
     } finally {
       setSaving(false);
     }
@@ -908,6 +920,16 @@ export const RoutingPolicyTab: React.FC = () => {
               <span>查看派单记录</span>
             </button>
 
+            {saveError && (
+              <span
+                role="alert"
+                data-testid="routing-save-error"
+                className="inline-flex items-center gap-1 text-[11.5px] text-red-600 dark:text-red-400"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span>{saveError}</span>
+              </span>
+            )}
             {savedNotice && (
               <span
                 data-testid="routing-saved-notice"

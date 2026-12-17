@@ -325,3 +325,19 @@ test('CLI 断点接力：退出码、接手人、剩余次数与二次确认；�
   assert.match(end,/已用尽 3 次尝试/);
   assert.doesNotMatch(end,/继续剩余任务|改派成员|确认继续/);
 });
+
+test('调度策略保存失败时抛出错误，界面与本地缓存保持上次已保存的值', async () => {
+  const saved = { ...state().routingPolicy, workerConcurrency: 2, updatedAt: 1 };
+  store.setState({ routingPolicy: saved });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/routing-policy');
+    assert.equal(init.method, 'PUT');
+    return Response.json({ error: '数据库写入失败' }, { status: 500 });
+  };
+  await assert.rejects(state().updateRoutingPolicy({ workerConcurrency: 5 }), /数据库写入失败/);
+  assert.equal(state().routingPolicy, saved);
+  const next = { ...saved, workerConcurrency: 5, updatedAt: 2 };
+  globalThis.fetch = async () => Response.json({ policy: next, pool: state().routingPool });
+  assert.deepEqual(await state().updateRoutingPolicy({ workerConcurrency: 5 }), next);
+  assert.deepEqual(state().routingPolicy, next);
+});
