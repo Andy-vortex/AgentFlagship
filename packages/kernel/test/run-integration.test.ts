@@ -7,6 +7,9 @@ import test, { type TestContext } from 'node:test';
 import { RunIntegration } from '../src/pty/run-integration.js';
 import { WorktreeManager, type WorktreeContext } from '../src/pty/worktree-manager.js';
 
+// Directory junctions need no extra privilege on Windows; elsewhere use a normal symlink.
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
@@ -181,7 +184,7 @@ test('excludes shared dependency links from a scoped candidate', async (t) => {
   const ctx = child('shared');
   const dependencyDir = path.join(scratch, 'deps');
   mkdirSync(dependencyDir);
-  symlinkSync(dependencyDir, path.join(ctx.executionPath, 'node_modules'), 'dir');
+  symlinkSync(dependencyDir, path.join(ctx.executionPath, 'node_modules'), dirLink);
   writeFileSync(path.join(ctx.executionPath, 'allowed.txt'), 'allowed\n');
   const { sha } = await run.stage({ ...ctx, sharedLinks: ['node_modules'] }, initial, { writeScope: ['allowed.txt'] });
   assert.equal(git(run.executionPath, 'diff', '--name-only', initial, sha), 'allowed.txt');
