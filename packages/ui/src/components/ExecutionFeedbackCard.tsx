@@ -16,10 +16,10 @@ import {
 } from 'lucide-react';
 import { SUPERVISOR_STREAM_THREAD_ID, type ChatMessage, type DeliveryVerificationResult } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { formatTimeHms } from '../utils/format';
 import { sanitizeSupervisorReport } from './ChatFormatting';
 import { buildWorkspaceAssetUrl, createFeedbackMarkdownComponents } from './ChatMarkdown';
 import { splitStreamingCodeFence, useSmoothStreamText } from './ChatStreaming';
+import { MemberMessage, messageAction } from './MemberMessage';
 
 /**
  * 将后端拼接的“系统任务总结头 + #### 💬 执行说明与回答 + 真正正文”拆分：
@@ -153,7 +153,6 @@ export const ExecutionFeedbackCard: React.FC<{
     [smoothReport, isStreaming],
   );
   const isLongReport = !isStreaming && answerBody.length > 700;
-  const barColor = isStreaming ? '#38BDF8' : hasWarning ? '#F59E0B' : '#10B981';
   const terminalThreadId =
     message.linkedThreadId ||
     (ptyBuffers[SUPERVISOR_STREAM_THREAD_ID] || isStreaming
@@ -174,84 +173,56 @@ export const ExecutionFeedbackCard: React.FC<{
     Boolean(message.linkedThreadId && !isStreaming) ||
     Boolean(terminalThreadId);
 
+  const btn =
+    'h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn';
   return (
-    <div
-      data-testid={`feedback-card-${message.id}`}
-      className="bg-ao-surface border border-ao-hairline rounded-xl overflow-hidden"
-    >
-      {/* 极简顶栏：只保留回复者、状态与时间，工程按钮与核验详情折叠至「过程与工具」 */}
-      <div className="px-3 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-ao-body">
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${isStreaming ? 'animate-pulse' : ''}`}
-            style={{ backgroundColor: barColor }}
-          />
-          <span className="font-semibold text-ao-primary break-words">
-            {message.senderName || '主控 Agent'}
-          </span>
-          {isStreaming ? (
-            <span className="inline-flex items-center gap-1 px-1  rounded-full bg-sky-500/12 border border-sky-500/30 text-ao-caption text-sky-600 dark:text-sky-300 font-medium shrink-0 whitespace-nowrap">
-              <span>回复中</span>
-            </span>
-          ) : hasWarning ? (
-            <span className="inline-flex items-center gap-1 px-1  rounded-full bg-amber-500/12 border border-amber-500/30 text-ao-caption text-amber-700 dark:text-amber-300 font-medium shrink-0 whitespace-nowrap">
-              <span>需关注</span>
-            </span>
-          ) : null}
-          <span className="text-ao-caption text-ao-muted font-mono-tabular shrink-0 whitespace-nowrap">
-            {formatTimeHms(message.timestamp)}
-          </span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0 ml-auto">
+    <MemberMessage
+      testId={`feedback-card-${message.id}`}
+      senderId={message.senderId}
+      name={message.senderName || '带队的成员'}
+      timestamp={message.timestamp}
+      status={
+        isStreaming ? (
+          <span className="text-ao-caption text-ao-accent">还在写</span>
+        ) : hasWarning ? (
+          <span className="text-ao-caption text-amber-700 dark:text-amber-300">有地方要你看一下</span>
+        ) : null
+      }
+      actions={
+        <>
           {isLongReport && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
-            >
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className={messageAction}>
               <span>{expanded ? '收起' : '展开全文'}</span>
-              <ChevronDown
-                className={`w-2.5 h-2.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
-              />
+              <ChevronDown className={`w-3 h-3 transition-transform duration-ao-fast ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
           )}
           {hasProcessDrawer && (
-            <button
-              type="button"
-              onClick={() => setShowProcess((v) => !v)}
-              className="h-6 px-2 rounded-md text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
-              title="查看执行过程、交付核验与终端入口"
-            >
-              <span>{showProcess ? '收起过程' : '过程与工具'}</span>
-              <ChevronDown
-                className={`w-2.5 h-2.5 transition-transform ${showProcess ? 'rotate-180' : ''}`}
-              />
+            <button type="button" aria-expanded={showProcess} onClick={() => setShowProcess((v) => !v)} title="怎么做的、交付物核对和终端入口" className={messageAction}>
+              <span>{showProcess ? '收起过程' : '看过程'}</span>
+              <ChevronDown className={`w-3 h-3 transition-transform duration-ao-fast ${showProcess ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
           )}
-        </div>
-      </div>
-
-      {/* 可展开的「过程与工具」抽屉（默认收起，保持主界面清爽） */}
+        </>
+      }
+    >
+    <div className="mt-1 rounded-2xl rounded-tl-md bg-ao-surface border border-ao-hairline overflow-hidden">
+      {/* 过程：默认收起 */}
       {showProcess && hasProcessDrawer && (
-        <div className="px-3 py-2 border-b border-ao-hairline  space-y-2 text-ao-caption">
+        <div className="px-4 py-3 border-b border-ao-hairline space-y-2 text-ao-caption">
           <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => openStageFloat('2d')}
-              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
-            >
-              <LayoutGrid className="w-2.5 h-2.5 text-ao-accent" />
-              <span>2D 路由</span>
+            <button type="button" onClick={() => openStageFloat('2d')} className={btn}>
+              <LayoutGrid className="w-3 h-3 text-ao-muted" aria-hidden="true" />
+              <span>流程图</span>
             </button>
             {message.linkedThreadId && !isStreaming && (
               <button
                 type="button"
                 data-testid="feedback-open-worktree-btn"
                 onClick={() => selectThread(message.linkedThreadId!, true, true, 'receipt')}
-                className="h-6 px-2 rounded-md text-ao-caption text-emerald-600 dark:text-emerald-400 hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
+                className={btn}
               >
-                <Check className="w-2.5 h-2.5" />
-                <span>代码工作树</span>
+                <Check className="w-3 h-3 text-ao-muted" aria-hidden="true" />
+                <span>看改动</span>
               </button>
             )}
             {terminalThreadId && (
@@ -259,10 +230,10 @@ export const ExecutionFeedbackCard: React.FC<{
                 type="button"
                 data-testid="feedback-open-terminal-btn"
                 onClick={() => selectThread(terminalThreadId, true, true, 'terminal')}
-                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
+                className={btn}
               >
-                <Terminal className="w-2.5 h-2.5 text-ao-accent" />
-                <span>实时终端</span>
+                <Terminal className="w-3 h-3 text-ao-muted" aria-hidden="true" />
+                <span>看终端输出</span>
               </button>
             )}
           </div>
@@ -275,17 +246,17 @@ export const ExecutionFeedbackCard: React.FC<{
               <span
                 className={`inline-flex items-center gap-1 font-medium ${
                   deliveryCheck.passed
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-300'
                 }`}
                 title={deliveryCheck.summary}
               >
                 {deliveryCheck.passed ? (
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
                 ) : (
-                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
                 )}
-                <span>{deliveryCheck.passed ? '检测到交付产物' : '交付待核实'}</span>
+                <span>{deliveryCheck.passed ? '交付物都找到了' : '交付物还没对上'}</span>
               </span>
               {deliveryCheck.checks
                 .filter((c) => c.required || c.ok)
@@ -293,13 +264,11 @@ export const ExecutionFeedbackCard: React.FC<{
                   <span
                     key={c.kind}
                     title={c.detail}
-                    className={`inline-flex items-center gap-1 px-1  rounded border text-ao-caption font-mono-tabular ${
-                      c.ok
-                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/12 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                    className={`inline-flex items-center gap-1 px-1 rounded text-ao-caption ${
+                      c.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
                     }`}
                   >
-                    <span>{c.ok ? '✓' : '✕'}</span>
+                    <span>{c.ok ? '有' : '缺'}</span>
                     <span>{c.label}</span>
                     {typeof c.count === 'number' && c.count > 0 && <span>({c.count})</span>}
                   </span>
@@ -308,7 +277,7 @@ export const ExecutionFeedbackCard: React.FC<{
           )}
 
           {processSummary && (
-            <div className="pt-1 border-t border-ao-hairline ao-markdown text-ao-caption text-ao-secondary">
+            <div className="pt-2 border-t border-ao-hairline ao-markdown text-ao-caption text-ao-secondary">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{processSummary}</ReactMarkdown>
             </div>
           )}
@@ -317,14 +286,14 @@ export const ExecutionFeedbackCard: React.FC<{
 
       {/* 核心回答正文区 */}
       <div
-        className={`px-3 py-3 ao-markdown text-ao-body overflow-y-auto ${
+        className={`px-4 py-3 ao-markdown text-ao-body overflow-y-auto ${
           expanded || isStreaming ? 'max-h-none' : 'max-h-[460px]'
         }`}
       >
         {managed ? <div className="whitespace-pre-wrap break-words">{answerBody}</div> : isStreaming && !smoothReport ? (
           <div className="flex items-center gap-2 text-ao-body text-ao-muted py-1">
             <Loader2 className="w-3 h-3 animate-spin text-sky-500" />
-            <span>正在接收 Agent 实时流式响应...</span>
+            <span>正在写…</span>
           </div>
         ) : (
           <>
@@ -334,7 +303,7 @@ export const ExecutionFeedbackCard: React.FC<{
                 components={markdownComponents}
               >
                 {streamSplit.prose ||
-                  '工作任务已执行完毕，请在右侧工作栏查看详细代码工作树与终端信息。'}
+                  '做完了。改了什么、过程怎样，可以点右上角的「过程」看。'}
               </ReactMarkdown>
             )}
             {streamSplit.openFence && (
@@ -343,10 +312,10 @@ export const ExecutionFeedbackCard: React.FC<{
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-ao-primary">
                     <Loader2 className="w-3 h-3 animate-spin text-sky-500 shrink-0" />
                     <span className="font-medium">
-                      正在生成 {streamSplit.openFence.lang.toUpperCase()} 成品代码
+                      正在写 {streamSplit.openFence.lang.toUpperCase()} 代码
                     </span>
                     <span className="text-ao-muted font-mono-tabular">
-                      {streamSplit.openFence.lines} 行 · {streamSplit.openFence.code.length} 字符（完成后自动可视化预览）
+                      {streamSplit.openFence.lines} 行，写完后可以预览
                     </span>
                   </div>
                   <button
@@ -374,7 +343,7 @@ export const ExecutionFeedbackCard: React.FC<{
         )}
       </div>
       {previewableAssets.length > 0 && !isStreaming && (
-        <div className="px-3 py-2 border-t border-ao-hairline  flex flex-wrap items-center gap-1">
+        <div className="px-4 py-2 border-t border-ao-hairline flex flex-wrap items-center gap-1">
           {previewableAssets.map((asset) => {
             const assetUrl = buildWorkspaceAssetUrl(
               asset.path,
@@ -405,5 +374,6 @@ export const ExecutionFeedbackCard: React.FC<{
         </div>
       )}
     </div>
+    </MemberMessage>
   );
 };
