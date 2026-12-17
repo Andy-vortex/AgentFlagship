@@ -54,6 +54,30 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 `AO_KERNEL_CMD` is a JSON array of argv, run without a shell. The suite appends `--ready-file <path>` (and `--mcp-stdio` for the MCP test) and sets, per test file, a fresh temp folder as `HOME`/`USERPROFILE` and `AGENT_OFFICE_WORKSPACE`, `PORT=0`, and a `PATH` that starts with stub programs for every AI CLI name, so no real CLI is found or run. Provider tests use a loopback fake endpoint; nothing leaves the machine. The kernel must therefore implement the ready file (see `process.md`).
 
+### Optional cases
+
+- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has. Today only `exit-when-stdin-closes` (see `process.md`); with it, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
+- `AO_KERNEL_CMD_B`: a second kernel, written like `AO_KERNEL_CMD`. With it, `test/cross-kernel-db.test.ts` lets each kernel write a session, a message, a memory, a consent and a sealed provider key, stops it, starts the other on the same home folder and checks it reads them all; it also compares `sqlite_master` (whitespace folded, planner statistics tables left out) from a fresh start of each. It needs Node's `node:sqlite`. Without it the file is skipped.
+
+```sh
+# TypeScript kernel as A, Rust kernel as B
+AO_KERNEL_CMD_B='["/abs/path/target/release/agentflagship-kernel"]' pnpm --filter @agent-office/kernel-conformance exec tsx --test test/cross-kernel-db.test.ts
+```
+
+## Rust kernel
+
+`crates/kernel` (package and binary `agentflagship-kernel`) is the stage-2 skeleton of a kernel in Rust: process shell, log, database, local access rules and the session/message routes. The TypeScript kernel stays the one the desktop app starts. Module map and how to add a route: [`crates/kernel/README.md`](../../crates/kernel/README.md).
+
+```sh
+cargo build --release -p agentflagship-kernel          # toolchain pinned in rust-toolchain.toml
+target/release/agentflagship-kernel --ready-file /tmp/ready.json   # any folder only you can read
+pnpm test:kernel-rs                                    # builds (release) and runs the suite against it
+```
+
+`pnpm test:kernel-rs` (`scripts/kernel-rs.mjs`) is not part of `pnpm test`. It runs each conformance file against the Rust binary as [`rust-kernel-progress.json`](./rust-kernel-progress.json) lists it: a file marked `pass` must pass with no failure and no skip, a file marked `not-yet` must not pass in full (when it starts passing, the script fails until the list is updated), and every file of the suite must be listed. Options: `--skip-build`, `--bin <path>`, `--only <file>`, `--repeat <n>`. It sets `AO_KERNEL_FEATURES` from the list's `features`; for `cross-kernel-db.test.ts` it runs the TypeScript kernel as A and the Rust binary as B.
+
+A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the suite reports such a route as a failure, which is what keeps those files `not-yet`. Where the Rust kernel knowingly answers differently from the TypeScript kernel, `open-questions.md` lists it under "Rust kernel differences".
+
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
 Run time on the Linux sandbox (4 cores, shared with other jobs): about 50 seconds for the whole package. `flow-workers.test.ts` alone takes about 35 seconds, 30 of them in the worker time-limit case (the kernel accepts no limit below 30 seconds, open question 12).
@@ -87,6 +111,8 @@ The generator reports properties whose TypeScript type is `any`/`unknown`. There
 - latency: 20 warm-up and 200 measured requests, one at a time, for `GET /api/health` (no database), `GET /api/sessions` (database) and `GET /api/repo/symbols/search` (full-text search over the code index).
 
 `--render <file.json>` rewrites the Markdown from a stored JSON result. Options: `--runs`, `--starts`, `--requests`, `--warmup`, `--index-repeats`, `--note`.
+
+Rust kernel, stage 2: [`baseline/rust-kernel-stage2-linux-sandbox.md`](./baseline/rust-kernel-stage2-linux-sandbox.md).
 
 Baseline of the TypeScript kernel: [`baseline/typescript-kernel-linux-sandbox.md`](./baseline/typescript-kernel-linux-sandbox.md). A second file, [`baseline/typescript-kernel-built-linux-sandbox.md`](./baseline/typescript-kernel-built-linux-sandbox.md), measures the compiled kernel (`node --import tsx dist/index.js`, the way the desktop app starts it from a checkout) with one index build per run; compare a new kernel against that one for start-up. It was taken on a shared 4-core cloud Linux sandbox, not on a user machine; the load averages are in the file. The TypeScript kernel is started through `tsx`, so its start-up includes transpiling the kernel source. A forced rebuild of an already indexed project took about 20 times as long as the first build (about 90 s against 4.3 s); the likely cause is that deleting a file's old symbols removes their full-text rows one symbol at a time by an unindexed column. This is a measurement of current behaviour, not a target for the next kernel.
 

@@ -4,7 +4,7 @@ How a kernel is started, tells its launcher that it is ready, stores data, and s
 
 ## Launch
 
-The desktop app runs `node [--import tsx] packages/kernel/dist/index.js` (dev: `src/index.ts`) with `cwd` set to the kernel package folder and `stdio: ['ignore', 'pipe', 'pipe', 'ipc']`. A kernel in another language is started directly.
+The desktop app runs `node [--import tsx] packages/kernel/dist/index.js` (dev: `src/index.ts`) with `cwd` set to the kernel package folder and `stdio: ['ignore', 'pipe', 'pipe', 'ipc']`. A kernel in another language is started directly. The Rust kernel (`crates/kernel`, built with `cargo build --release -p agentflagship-kernel`) is started as `target/release/agentflagship-kernel[.exe] --ready-file <path> [--exit-when-stdin-closes]`, with any `cwd`; it has no Node IPC channel, so its launcher must use `--ready-file`. The desktop app still starts the TypeScript kernel.
 
 ### Arguments
 
@@ -14,6 +14,9 @@ The desktop app runs `node [--import tsx] packages/kernel/dist/index.js` (dev: `
 | `--ready-file <path>` or `--ready-file=<path>` | After the server listens, write the ready message (below) to `<path>`. Added in protocol version 1; see "Ready signal". |
 | `--dev-ui` | Web development mode: also allow the Vite origin `http://{127.0.0.1,localhost}:5173`, do not send the IPC ready message, and write the token instead to a new owner-only file `af-dev-*/session` under the OS temp folder, removed on exit. Not used by the desktop app. |
 | `--mcp-stdio` | MCP server on stdin/stdout instead of HTTP (see "MCP stdio mode"). All other arguments are ignored. |
+| `--exit-when-stdin-closes` | Optional; the Rust kernel has it, the TypeScript kernel does not. When stdin reaches end of file (the launcher closed the pipe or died), shut down as on `SIGTERM` and exit 0. It is the portable stand-in for the Node IPC `disconnect` rule below: a launcher that starts the kernel with a stdin pipe and this flag needs no IPC channel to stop an orphaned kernel. Without the flag stdin is not read. The suite tests it only when `AO_KERNEL_FEATURES` lists `exit-when-stdin-closes` (see README.md). |
+
+The Rust kernel refuses `--dev-ui` and `--mcp-stdio` in this stage: it prints a message saying to use the TypeScript kernel and exits 1. Unknown arguments are ignored by both kernels.
 
 ### Environment variables the kernel reads
 
@@ -51,11 +54,13 @@ Once the HTTP server listens, the kernel publishes one message:
 ## Shutdown
 
 - `SIGINT` or `SIGTERM`: stop orchestration, close every WebSocket, close the HTTP server and the database, exit with code 0.
-- When started with an IPC channel (and not `--dev-ui`), losing the parent (`disconnect`) has the same effect.
+- When started with an IPC channel (and not `--dev-ui`), losing the parent (`disconnect`) has the same effect. With `--exit-when-stdin-closes`, end of file on stdin has the same effect.
+- On Windows the Rust kernel treats Ctrl-C and Ctrl-Break (console control events) like `SIGINT`/`SIGTERM` and exits 0. The close steps (sockets, HTTP server, database) have 5 s; if they take longer the Rust kernel exits 1.
 - The desktop app sends `SIGTERM` and `SIGKILL`s after 3 s. On Windows `child.kill()` ends the process at once, so none of the clean-up above runs; the database relies on SQLite's WAL recovery.
 - An uncaught exception or an unhandled promise rejection is fatal (`packages/kernel/src/fatal-exit.ts`): the kernel logs it (with the session token and any `Bearer …` value masked), runs the same close steps as a signal (orchestration, sockets, HTTP server, database) for at most 5 s, and exits with code **1**. A second fatal error while closing exits at once with code 1. The desktop app treats an unexpected exit as a crash and starts the kernel again with a bounded restart policy (`packages/desktop/src/kernel-restart.ts`); a new start has a new port, token and ready message, and clients must reconnect.
 - Ordinary failures (a provider that cannot be reached, a CLI that is missing or exits non-zero, a file that disappears, a WebSocket client that goes away) must be handled where they happen and must not reach the process-level handlers; only programming errors should end the process. A second implementation must keep this split: exit non-zero on a real internal fault, stay up on ordinary failures.
 - A failure during start-up is logged and ends the process with code 1.
+- In the Rust kernel a panic is the fatal error: it is logged (masked like every log line), the close steps run for at most 5 s, and the process exits 1; a second panic while closing exits 1 at once. `#![forbid(unsafe_code)]` holds for the whole crate.
 - Not covered by the black-box suite: nothing in the HTTP, WebSocket or stdio interface can trigger an internal fault on purpose, and a product hook for it would be a fault injection point in a shipped program. The behaviour is proven inside the repository by `packages/kernel/test/fatal-exit.test.ts`, which runs a kernel process with a test-only preload.
 
 ## Data directory
@@ -68,7 +73,8 @@ Once the HTTP server listens, the kernel publishes one message:
 | `history.db`, `history.db-wal`, `history.db-shm` | 0600 | SQLite database (WAL mode) |
 | `history.db.pre-1.7.0.bak` | 0600 | one-time snapshot taken before the first start of 1.7.0+ on an existing database; never changed or removed |
 | `secret.key` | 0600 | 32-byte master key for stored API keys, created on first use |
-| `logs/kernel.log`, `logs/kernel.prev.log` | 0700 dir / 0600 files | kernel log, rotated by size |
+| `logs/kernel.log`, `logs/kernel.prev.log` | 0700 dir / 0600 files | kernel log, rotated by size (Rust kernel: `kernel.1.log` … `kernel.4.log`, see "Log") |
+| `history.db.schema-v<N>.bak` | 0600 | Rust kernel only: checked copy taken before it upgrades a database from version `N` (see "SQLite database") |
 | `uploads/<sessionId>/<attachmentId>_<name>` | 0700 dirs / 0600 files | chat attachments |
 | `mcp/supervisor-mcp.json` | see open-questions.md | MCP client config that points supervisor CLIs at `--mcp-stdio` |
 | `skills/*.md`, `skills/.seeded-defaults.json` | not tightened | skill library and seeded defaults |
@@ -83,8 +89,21 @@ On every start the kernel creates the data directory owner-only and tightens exi
 - Tables at version 6: `sessions`, `messages` (+ FTS5 `messages_fts` with triggers), `thread_nodes`, `attachments`, `project_memories`, `providers`, `custom_agents`, `app_settings`, `dispatch_transcripts`, `repo_files`, `repo_symbols` (+ FTS5 `repo_symbols_fts`), `repo_edges`, `project_blueprints`, `context_packs`, `task_token_telemetry`, `delivery_events`, `stage_offers`, `external_source_consents`, `workspace_command_approvals`, `schema_migrations`. The DDL in `SCHEMA_MIGRATIONS` in `database.ts` is the normative definition; some columns are added later with `ALTER TABLE` by `ensureColumn`.
 - Version 6 adds the two consent tables (see "User consent"): `external_source_consents(source_id TEXT PRIMARY KEY, granted_at INTEGER NOT NULL)`, one row per granted source, and `workspace_command_approvals(id TEXT PRIMARY KEY, workspace_key, content_hash, source, origin, commands_json, status IN ('pending','approved','refused'), created_at, decided_at, UNIQUE(workspace_key, content_hash))`. Both start empty, so an upgraded installation starts with nothing granted and nothing approved.
 - A second implementation must open an existing user's database at any version from 0 to 6, apply the missing steps with the same DDL, and leave the data readable by the TypeScript kernel. The conformance suite checks `user_version = 6`, the six `schema_migrations` rows, that both consent tables exist, and that sessions, memories and a granted source survive a restart.
+- A database whose `user_version` is above the kernel's `LATEST_SCHEMA_VERSION` must not be changed. The Rust kernel refuses to start on it (message: 数据库版本 N 高于本内核支持的版本 6…, exit 1) without opening it for writing, so an older kernel never damages a newer user's data. The TypeScript kernel does not check this yet (see open-questions.md).
+- Backup before an upgrade (Rust kernel): before it applies any step to an existing database below version 6, it writes `history.db.schema-v<N>.bak` (`N` = the version found) with `VACUUM INTO` (which includes pages still in the WAL), checks the copy with `PRAGMA quick_check`, makes it owner-only and publishes it with a hard link, so a backup that exists is never replaced. If the backup fails, the kernel does not migrate and exits 1. A fresh database (no file yet) gets no backup. The TypeScript kernel's own `history.db.pre-1.7.0.bak` is a different file and is never touched.
+- Both kernels can work on the same data directory one after the other (never at the same time): each reads what the other wrote and neither changes the schema the other made. `test/cross-kernel-db.test.ts` checks this in both directions when `AO_KERNEL_CMD_B` is set. The Rust kernel's bundled SQLite is built with `SQLITE_ENABLE_STAT4`, so its `PRAGMA optimize` may add the planner table `sqlite_stat4`; builds without STAT4 ignore it.
 - Every start also trims `thread_nodes.log_snapshot` to its last 16 000 characters and runs `PRAGMA optimize`.
 - `app_settings` holds JSON values under string keys, for example `workbench:draft:v1:<sessionId>` for composer drafts.
+
+## Log
+
+The TypeScript kernel writes plain text lines to `logs/kernel.log` and keeps one older file, `kernel.prev.log`. The Rust kernel writes one JSON object per line to `logs/kernel.log`:
+
+```json
+{"time":"2026-12-17T10:00:00.000Z","level":"info","pid":1234,"component":"HTTP","message":"…","fields":{…}}
+```
+
+`level` is `info`, `warn` or `error`; `fields` is left out when empty. At 5 MiB the file is rotated: `kernel.log` → `kernel.1.log` → … → `kernel.4.log`, the oldest dropped. Every line is redacted before it is written: the session token, any `Bearer …` value, `afsec:` sealed values, `auth.<token>` WebSocket sub-protocol entries and API-key-like strings (`sk-…`, `AIza…`, `xai-…`, `ghp_…`, `github_pat_…`) are replaced by `[已隐藏]` (unit tests in `crates/kernel/src/logging.rs`). A `500 INTERNAL_ERROR` answer carries only a generic message (`内核内部错误`); the detail goes to the log. Logging never fails a request; without a writable log folder the kernel keeps running.
 
 ## Secrets at rest
 
