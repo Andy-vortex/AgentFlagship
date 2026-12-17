@@ -395,6 +395,32 @@ const SCHEMA_MIGRATIONS: SchemaMigration[] = [
       `);
     },
   },
+  {
+    // 两类用户同意：读取其他工具的配置（按来源）、执行工作区里写好的命令（按内容哈希）。
+    // 新表为空即“未同意”，升级后的旧安装同样从未同意开始。
+    version: 6,
+    name: 'consent_gates',
+    up(db) {
+      db.exec(`
+        CREATE TABLE external_source_consents (
+          source_id TEXT PRIMARY KEY,
+          granted_at INTEGER NOT NULL
+        );
+        CREATE TABLE workspace_command_approvals (
+          id TEXT PRIMARY KEY,
+          workspace_key TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          source TEXT NOT NULL,
+          origin TEXT NOT NULL,
+          commands_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'refused')),
+          created_at INTEGER NOT NULL,
+          decided_at INTEGER,
+          UNIQUE(workspace_key, content_hash)
+        );
+      `);
+    },
+  },
 ];
 
 function runSchemaMigrations(db: DatabaseSync): void {
