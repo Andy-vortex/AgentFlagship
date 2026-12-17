@@ -10,7 +10,7 @@
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },
     "settings.test.ts": { "status": "pass" },
-    "workspace.test.ts": { "status": "not-yet", "reason": "needs the workbench, workspace tree/file/asset and code index routes" },
+    "workspace.test.ts": { "status": "pass" },
     "consent.test.ts": { "status": "pass" },
     "mcp-stdio.test.ts": { "status": "not-yet", "reason": "--mcp-stdio is not implemented; the Rust kernel exits 1 with a message" },
     "flow-plan.test.ts": { "status": "pass" },

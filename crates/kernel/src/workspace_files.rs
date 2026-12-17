@@ -149,7 +149,7 @@ pub fn inside(root: &Path, rel: &str) -> ApiResult<PathBuf> {
 }
 
 /// Opens a regular file without following a final symbolic link; `None` when it is not one.
-fn open_regular(path: &Path) -> Option<(File, u64)> {
+pub fn open_regular(path: &Path) -> Option<(File, u64)> {
     let link = std::fs::symlink_metadata(path).ok()?;
     if link.file_type().is_symlink() || !link.is_file() {
         return None;

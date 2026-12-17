@@ -56,6 +56,8 @@ pub struct AppState {
     pub skills: crate::skills::Library,
     /// The last local relay scan.
     pub relays: crate::relays::Cache,
+    /// Code index builds (one per project at a time).
+    pub code_index: crate::code_index::Indexer,
 }
 
 pub type Shared = Arc<AppState>;

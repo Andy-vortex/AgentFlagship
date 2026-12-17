@@ -10,6 +10,7 @@
 mod access;
 mod cli;
 mod cli_configs;
+mod code_index;
 // The approved-command runner is called by managed runs, a later kernel stage.
 #[allow(dead_code)]
 mod consent;
@@ -354,6 +355,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         quotas: quota::Tracker::load(&data_dir),
         skills: skills::Library::open(&data_dir),
         relays: relays::Cache::default(),
+        code_index: code_index::Indexer::default(),
     });
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
@@ -388,6 +390,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
 
     state.orchestrator.shut_down();
+    state.code_index.cancel();
     orchestrator::control::shut_down(&state).await;
     state.hub.close_all();
     let _ = shutdown_sender.send(());

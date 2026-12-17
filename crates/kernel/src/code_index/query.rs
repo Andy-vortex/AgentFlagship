@@ -1,0 +1,387 @@
+//! Reading the index: the project skeleton (`buildRepoMap`), a symbol's source lines
+//! (`readSymbolBody`) and where a name is used (`findReferences`), as in repo-indexer.ts.
+
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+use super::store::{self, SymbolRec};
+use super::{compact, split_lines, ulen, uprefix};
+use crate::error::ApiResult;
+use crate::server::Shared;
+
+const MAX_BODY_LINES: i64 = 260;
+
+/// `Math.max(lo, Math.min(hi, Math.floor(x)))` for a finite `x`.
+fn clamp_floor(x: f64, lo: f64, hi: f64) -> i64 {
+    x.floor().min(hi).max(lo) as i64
+}
+
+pub struct MapOptions {
+    pub focus_dir: Option<String>,
+    pub query: Option<String>,
+    pub max_chars: f64,
+}
+
+fn is_entry_file(lower: &str) -> bool {
+    static ENTRY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(index|main|server|app|orchestrator|repository|database)\.[tj]sx?$").expect("entry pattern"));
+    ENTRY.is_match(lower)
+}
+
+/// `buildRepoMap` with the orchestrator's answer around it.
+pub async fn repo_map(state: &Shared, root: &str, opts: MapOptions) -> ApiResult<Value> {
+    super::ensure_fresh(state, root).await?;
+    let ws = root.to_string();
+    let (text, shown, stats) = state.db.call(move |conn| build_map(conn, &ws, &opts)).await?;
+    Ok(json!({"workspacePath": root, "map": text, "shownFiles": shown,
+        "stats": {"fileCount": stats["fileCount"], "symbolCount": stats["symbolCount"], "edgeCount": stats["edgeCount"], "lastIndexedAt": stats["lastIndexedAt"]}}))
+}
+
+fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiResult<(String, usize, Value)> {
+    let stats = store::stats(conn, ws)?;
+    let files = store::list_files(conn, ws)?;
+    if files.is_empty() {
+        return Ok((String::new(), 0, stats));
+    }
+    let degrees = store::in_degrees(conn, ws)?;
+    let max_chars = clamp_floor(opts.max_chars, 800.0, 20_000.0) as usize;
+    let max_files = 45;
+    let focus = opts.focus_dir.as_deref().unwrap_or_default().replace('\\', "/");
+    let focus = focus.trim_matches('/').to_string();
+    let mut tokens: Vec<String> = Vec::new();
+    let query = opts.query.as_deref().unwrap_or_default().to_lowercase();
+    for t in query.split(|c: char| c.is_whitespace() || "/.,:;()[]{}'\"`".contains(c)).map(str::trim) {
+        if ulen(t) >= 2 && !tokens.iter().any(|x| x == t) {
+            tokens.push(t.to_string());
+        }
+    }
+    tokens.truncate(16);
+    let mut ranked: Vec<(i64, i64, store::FileRec)> = files
+        .into_iter()
+        .map(|f| {
+            let lower = f.rel_path.to_lowercase();
+            let deg = degrees.get(&f.rel_path).copied().unwrap_or(0);
+            let mut score = (deg * 6).min(60) + (f.exports_count * 2).min(30);
+            if !focus.is_empty() && (f.rel_path == focus || f.rel_path.starts_with(&format!("{focus}/"))) {
+                score += 90;
+            }
+            if is_entry_file(&lower) {
+                score += 18;
+            }
+            for t in &tokens {
+                if lower.contains(t.as_str()) {
+                    score += 28;
+                }
+                if !f.summary.is_empty() && f.summary.to_lowercase().contains(t.as_str()) {
+                    score += 10;
+                }
+            }
+            (score, deg, f)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::util::locale_order(&a.2.rel_path, &b.2.rel_path)));
+    ranked.truncate(max_files);
+    let rels: Vec<String> = ranked.iter().map(|r| r.2.rel_path.clone()).collect();
+    let symbols = store::symbols_by_files(conn, ws, &rels)?;
+    let header = format!(
+        "工作区代码骨架 (共 {} 文件 / {} 符号{})",
+        stats["fileCount"],
+        stats["symbolCount"],
+        if focus.is_empty() { String::new() } else { format!("，聚焦: {focus}") }
+    );
+    let mut used = ulen(&header);
+    let mut blocks = vec![header];
+    let mut shown = 0;
+    for (_, deg, f) in &ranked {
+        let file_syms: Vec<&SymbolRec> = symbols.iter().filter(|s| s.rel_path == f.rel_path).collect();
+        let ordered: Vec<&SymbolRec> =
+            file_syms.iter().filter(|s| s.sym.exported).chain(file_syms.iter().filter(|s| !s.sym.exported)).copied().collect();
+        let chosen = &ordered[..ordered.len().min(8)];
+        let refs = if *deg > 0 { format!(", refs:{deg}") } else { String::new() };
+        let mut lines = vec![format!("\n## {} ({}L{refs})", f.rel_path, f.line_count)];
+        for s in chosen {
+            lines.push(format!("  - L{}-{} {}", s.sym.start_line, s.sym.end_line, s.sym.signature));
+        }
+        if file_syms.len() > chosen.len() {
+            lines.push(format!("  - ... (+{} 个内部符号，可用 read_symbol_body 查看)", file_syms.len() - chosen.len()));
+        }
+        let block = lines.join("\n");
+        let len = ulen(&block);
+        if used + len + 1 > max_chars {
+            if shown == 0 {
+                let room = (max_chars as i64 - used as i64 - 4).max(200) as usize;
+                blocks.push(format!("{}...", uprefix(&block, room)));
+                shown += 1;
+            }
+            break;
+        }
+        blocks.push(block);
+        used += len + 1;
+        shown += 1;
+    }
+    Ok((blocks.join("\n"), shown, stats))
+}
+
+/// `findSymbol` with the orchestrator's answer around it.
+pub async fn find_symbol(
+    state: &Shared,
+    root: &str,
+    query: String,
+    kind: Option<String>,
+    prefix: Option<String>,
+    limit: f64,
+) -> ApiResult<Value> {
+    super::ensure_fresh(state, root).await?;
+    let ws = root.to_string();
+    let found = state.db.call(move |conn| store::search(conn, &ws, &query, kind.as_deref(), prefix.as_deref(), limit)).await?;
+    let symbols: Vec<Value> = found
+        .iter()
+        .map(|s| {
+            json!({"name": s.sym.name, "qualifiedName": s.sym.qualified_name, "kind": s.sym.kind, "relPath": s.rel_path,
+                "startLine": s.sym.start_line, "endLine": s.sym.end_line, "exported": s.sym.exported, "signature": s.sym.signature,
+                "docSummary": s.sym.doc_summary})
+        })
+        .collect();
+    Ok(json!({"workspacePath": root, "total": symbols.len(), "symbols": symbols}))
+}
+
+pub struct BodyOptions {
+    pub file: String,
+    pub symbol: Option<String>,
+    pub start_line: Option<f64>,
+    pub end_line: Option<f64>,
+    pub context_lines: Option<f64>,
+}
+
+/// Lexical `path.resolve(root, rel)`.
+fn resolve_in(root: &Path, rel: &str) -> PathBuf {
+    let joined = root.join(rel);
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn body_miss(root: &str, rel: &str, symbol: Option<&str>, total: usize, error: String) -> Value {
+    let mut out = json!({"found": false, "workspacePath": root, "relPath": rel});
+    if let Some(name) = symbol {
+        out["symbolName"] = json!(name);
+    }
+    for (k, v) in
+        [("startLine", json!(0)), ("endLine", json!(0)), ("totalLines", json!(total)), ("truncated", json!(false)), ("content", json!(""))]
+    {
+        out[k] = v;
+    }
+    out["error"] = json!(error);
+    out
+}
+
+/// `readSymbolBody`: the lines of a symbol (from the index, or the first line naming it), or of
+/// a line range, at most 260, refused outside the project and for credential files.
+pub async fn symbol_body(state: &Shared, root: &str, opts: BodyOptions) -> ApiResult<Value> {
+    let clean = opts.file.replace('\\', "/");
+    let clean = clean.strip_prefix("./").unwrap_or(&clean).trim().to_string();
+    let root_path = PathBuf::from(root);
+    let abs = resolve_in(&root_path, &clean);
+    let real_root = std::fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+    let real = std::fs::canonicalize(&abs).ok();
+    if !abs.starts_with(&root_path) || real.as_ref().is_some_and(|r| !r.starts_with(&real_root)) {
+        return Ok(body_miss(root, &clean, None, 0, "禁止访问工作区目录之外的文件路径".into()));
+    }
+    let rel = abs.strip_prefix(&root_path).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    if crate::workspace_files::is_sensitive(&rel) {
+        return Ok(body_miss(root, &rel, None, 0, "禁止读取敏感凭证文件".into()));
+    }
+    // Read through the real path, so a link swapped in after the check is not followed.
+    let content = real.as_deref().and_then(crate::workspace_files::open_regular).and_then(|(file, _)| {
+        let mut buf = Vec::new();
+        let mut file = file;
+        file.read_to_end(&mut buf).ok().map(|_| String::from_utf8_lossy(&buf).into_owned())
+    });
+    let Some(content) = content else {
+        return Ok(body_miss(root, &rel, None, 0, format!("文件不存在: {rel}")));
+    };
+    let lines = split_lines(&content);
+    let total = lines.len() as i64;
+    let context = clamp_floor(opts.context_lines.unwrap_or(2.0), 0.0, 30.0);
+    let mut start = 1;
+    let mut end = total.min(MAX_BODY_LINES);
+    let symbol = opts.symbol.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(name) = &symbol {
+        super::ensure_fresh(state, root).await?;
+        let (ws, r, n) = (root.to_string(), rel.clone(), name.clone());
+        match state.db.call(move |conn| store::find_in_file(conn, &ws, &r, &n)).await? {
+            Some(found) => {
+                start = (found.sym.start_line - context).max(1);
+                end = total.min(found.sym.end_line + context);
+            }
+            None => {
+                let Some(index) = lines.iter().position(|l| l.contains(name.as_str())) else {
+                    return Ok(body_miss(root, &rel, Some(name), lines.len(), format!("未在 {rel} 中找到符号 {name}")));
+                };
+                let line = index as i64 + 1;
+                start = (line - context.max(3)).max(1);
+                end = total.min(line + 60);
+            }
+        }
+    } else if let Some(first) = opts.start_line {
+        start = (first.floor().max(1.0)) as i64;
+        let requested = match opts.end_line {
+            Some(last) => (last.floor().max(start as f64)) as i64,
+            None => total.min(start + 119),
+        };
+        end = total.min(requested);
+    }
+    let mut truncated = false;
+    if end - start + 1 > MAX_BODY_LINES {
+        end = start + MAX_BODY_LINES - 1;
+        truncated = true;
+    }
+    let mut rendered = Vec::new();
+    let mut n = start;
+    while n <= end {
+        rendered.push(format!("L{n}: {}", lines.get((n - 1) as usize).copied().unwrap_or_default()));
+        n += 1;
+    }
+    let mut out = json!({"found": true, "workspacePath": root, "relPath": rel});
+    if let Some(name) = &symbol {
+        out["symbolName"] = json!(name);
+    }
+    for (k, v) in [
+        ("startLine", json!(start)),
+        ("endLine", json!(end)),
+        ("totalLines", json!(total)),
+        ("truncated", json!(truncated)),
+        ("content", json!(rendered.join("\n"))),
+    ] {
+        out[k] = v;
+    }
+    Ok(out)
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
+/// `(^|[^A-Za-z0-9_$])name(?=$|[^A-Za-z0-9_$])`.
+pub fn has_word(line: &str, name: &str) -> bool {
+    line.match_indices(name).any(|(i, _)| {
+        let before = line[..i].chars().next_back();
+        let after = line[i + name.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })
+}
+
+fn is_import_line(line: &str) -> bool {
+    static IMPORT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(?:import|export\s+.*from|from\s+.*import)(?-u:\b)").expect("import pattern"));
+    IMPORT.is_match(line)
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    let (mut file, _) = crate::workspace_files::open_regular(path)?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// `findReferences` with the orchestrator's answer around it.
+pub async fn references(state: &Shared, root: &str, symbol: &str, limit: f64) -> ApiResult<Value> {
+    let name = symbol.trim().to_string();
+    let limit = clamp_floor(limit, 1.0, 80.0) as usize;
+    super::ensure_fresh(state, root).await?;
+    let (ws, n) = (root.to_string(), name.clone());
+    let (definitions, edges, files) = state
+        .db
+        .call(move |conn| {
+            let defs: Vec<SymbolRec> = store::search(conn, &ws, &n, None, None, 15.0)?
+                .into_iter()
+                .filter(|s| s.sym.name == n || s.sym.qualified_name == n || s.sym.qualified_name.ends_with(&format!(".{n}")))
+                .collect();
+            let mut def_files: Vec<String> = Vec::new();
+            for d in &defs {
+                if !def_files.contains(&d.rel_path) {
+                    def_files.push(d.rel_path.clone());
+                }
+            }
+            let edges = store::edges_for_references(conn, &ws, &def_files, &n)?;
+            Ok((defs, edges, store::list_files(conn, &ws)?))
+        })
+        .await?;
+    let def_lines: HashSet<(String, i64)> = definitions.iter().map(|d| (d.rel_path.clone(), d.sym.start_line)).collect();
+    let first: HashSet<&str> = edges.iter().map(|e| e.source.as_str()).chain(definitions.iter().map(|d| d.rel_path.as_str())).collect();
+    let order =
+        files.iter().filter(|f| first.contains(f.rel_path.as_str())).chain(files.iter().filter(|f| !first.contains(f.rel_path.as_str())));
+    let root_path = PathBuf::from(root);
+    let mut refs: Vec<Value> = Vec::new();
+    for file in order {
+        if refs.len() >= limit {
+            break;
+        }
+        let Some(content) = read_text(&root_path.join(&file.rel_path)) else { continue };
+        if !content.contains(name.as_str()) {
+            continue;
+        }
+        for (i, line) in split_lines(&content).into_iter().enumerate() {
+            if refs.len() >= limit {
+                break;
+            }
+            let number = i as i64 + 1;
+            if def_lines.contains(&(file.rel_path.clone(), number)) || !has_word(line, &name) {
+                continue;
+            }
+            refs.push(json!({"relPath": file.rel_path, "line": number, "snippet": compact(line, 160),
+                "matchType": if is_import_line(line) { "import" } else { "usage" }}));
+        }
+    }
+    let definitions: Vec<Value> = definitions
+        .iter()
+        .map(|d| {
+            json!({"name": d.sym.name, "qualifiedName": d.sym.qualified_name, "kind": d.sym.kind, "relPath": d.rel_path,
+                "startLine": d.sym.start_line, "endLine": d.sym.end_line, "signature": d.sym.signature})
+        })
+        .collect();
+    let edges: Vec<Value> = edges
+        .iter()
+        .map(
+            |e| json!({"sourceRelPath": e.source, "targetSpecifier": e.specifier, "resolvedRelPath": e.resolved, "importedNames": e.names}),
+        )
+        .collect();
+    Ok(json!({"workspacePath": root, "symbolName": name, "definitions": definitions, "importEdges": edges, "references": refs}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_matched_whole() {
+        assert!(has_word("foo(bar)", "bar"));
+        assert!(has_word("bar", "bar"));
+        assert!(!has_word("foobar", "bar"));
+        assert!(!has_word("$bar", "bar"));
+        assert!(has_word("x_bar bar", "bar"));
+        assert!(has_word("中bar", "bar"));
+    }
+
+    #[test]
+    fn import_lines_are_recognised() {
+        assert!(is_import_line("import x from './x'"));
+        assert!(is_import_line("  export { a } from './a'"));
+        assert!(is_import_line("from x import y"));
+        assert!(!is_import_line("const importer = 1"));
+        assert!(!is_import_line("exported()"));
+    }
+}

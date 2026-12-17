@@ -1,12 +1,15 @@
 # agentflagship-kernel (Rust)
 
-Stage 4 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
+Stage 5 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
 access rules, opens and migrates the same SQLite database as the TypeScript kernel, serves the
 session, message, consent and CLI store part of the HTTP + WebSocket API, runs child
 processes, terminals and git work trees through one process layer, plans chat messages with
 the supervisor CLI, and runs approved plans: worker CLIs in their own work trees, receipts, the
 batch review with the approved workspace checks, the merge, and recovery after a restart (see
-"Orchestrator" below). The TypeScript kernel (`packages/kernel`)
+"Orchestrator" below). Stage 5 adds the periphery the desktop app needs: settings, providers
+and their connectivity test, the quota view, local relays, the skill library, the workbench,
+the read-only workspace views and the code index (see "Code index" below). The TypeScript
+kernel (`packages/kernel`)
 is still the one the desktop app starts. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
 `packages/kernel-conformance` checks it from the outside.
@@ -31,16 +34,27 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 |---|---|
 | `main.rs` | arguments, environment checks, start-up order, ready file, signals, stdin watch, panic policy, shutdown deadlines |
 | `server.rs` | shared state (`AppState`), WebSocket hub and subscription/resume, the request pipeline (Host/Origin guard, CORS, bearer token, common headers), body limits, JSON helpers, the list of contract operations, 404/501 fallbacks, router |
-| `routes.rs` | the `/api` handlers this stage serves; typed request structs |
+| `routes.rs` | the `/api` handlers of sessions, messages and the other core routes; typed request structs; the router chain of the route modules below |
 | `access.rs` | allowed hosts and origins, session token, constant-time token check |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
 | `db.rs` | opening `history.db`, pragmas, migrations 1–6 (`sql/*.sql`, same DDL as the TypeScript kernel), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
-| `repo.rs` | reads and writes of sessions, messages, timeline, memories, providers, consent, drafts, attachments, context packs, managed runs; JSON built in the TypeScript field order |
+| `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
 | `secret.rs` | `secret.key` and the `afsec:v1:` AES-256-GCM sealing of provider keys; masking |
 | `cli.rs` | scan for AI CLIs on `PATH` and known folders, `--version` probe, the agent list |
+| `net.rs` | outbound HTTP, the one place the kernel uses the network: `https://`, or `http://` to a loopback host only, no credentials in the address, time limits, bounded answers, no redirects, proxy variables ignored |
+| `provider_retry.rs`, `providers/` | failure policy of provider calls (audit P1-14), one model call (`call.rs`), connectivity test, balance probes (`balance.rs`) |
+| `provider_routes.rs` | providers, connectivity test, custom API agents, quota refresh |
+| `quota.rs` | the model and usage view of each agent |
+| `external_read.rs`, `cli_configs.rs` | reading other tools' config files after consent: documented paths only, no symlink out, size bound |
+| `relays/` | local relays (Magpie, CC Switch and others), import as a provider, per-CLI model override |
+| `skills.rs`, `skills/` | the skill library: files, front matter, seeded defaults |
+| `settings_routes.rs` | skill library, token telemetry, 3D office settings and recent log routes |
+| `workbench.rs` | the project workbench overview and tabs |
+| `workspace_files.rs` | read-only workspace tree, file and asset views with their path rules |
+| `code_index/` | the code index and its routes (table below) |
 | `process/` | the one place that starts children: program resolution (`resolve.rs`, Windows PATHEXT and npm shims), `cmd.exe` quoting (`windows_cmd.rs`), the worker environment (`env.rs`), process-group signals (`group.rs`), bounded UTF-8 output (`output.rs`), `Spec`/`run`/`spawn`, stop with grace and group kill, the registry stopped on shutdown |
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
@@ -52,7 +66,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `util.rs` | ids, time, small text helpers |
 | `plan_routes.rs` | routing policy, plugin catalog, plan revise/cancel routes |
 | `run_routes.rs` | plan approve, teams, dispatch preview, thread intervention, recoveries, delivery check, project insights, pending deliveries |
-| `orchestrator/` | planning, approval, worker runs, review and recovery (table below) |
+| `orchestrator/` | planning, approval, worker runs, review and recovery (table below); `route_sim.rs` is the routing cascade rehearsal of the settings |
 
 ### Orchestrator
 
@@ -134,6 +148,26 @@ line; the thread status stays as it is, as in the TypeScript kernel.
 All SQLite work runs on one dedicated thread (`Db::call` sends a closure and awaits its answer), so
 no query blocks the async runtime.
 
+### Code index
+
+| module | ported from | what it does |
+|---|---|---|
+| `mod.rs` | `indexer/repo-indexer.ts` | walk (TypeScript order, ignored folders, `.gitignore` and `.git/info/exclude` through the `ignore` crate's matcher, no symlinks, sensitive names and large files skipped, 1500-file limit), change detection by mtime and SHA-256, parse on a few threads, one build per workspace, cancellation on shutdown |
+| `lex.rs`, `js.rs`, `js_decl.rs` | `parseTypeScriptOrJsFile` | a small scanner for TypeScript and JavaScript declarations and import edges, instead of the TypeScript compiler |
+| `generic.rs` | `parseGenericFile` | Python, Go, Rust and Java declarations by line rules |
+| `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): one transaction per build, search, in-degrees, blueprint and context pack rows |
+| `query.rs` | `repo-map.ts`, `symbol-body.ts`, `references.ts` | repo map, symbol lookup, symbol body (real-path check, sensitive files refused), references |
+| `blueprint.rs` | `project-blueprint.ts` | the project blueprint and its fingerprint |
+| `pack.rs` | `context-pack.ts` | the task context pack and its budgets |
+| `routes.rs` | server.ts | `/api/repo/…`, limited to the open project folders |
+
+A build runs on a blocking thread, never on the async runtime; a second request for the same
+workspace waits for the first and gets its result within the 15 s cooldown. A walk that stops at
+the file limit is not reported in the answer, because the contract has no field for it; the
+kernel writes a `code-index` warning to its log instead (open-questions.md). The scanner was
+checked against the TypeScript indexer's output on this repository and a third-party corpus:
+the same symbols, signatures, line ranges and edges.
+
 ## Child processes
 
 Never use `std::process` or `tokio::process` outside `process/`. Build a `process::Spec`
@@ -189,8 +223,12 @@ at 501.
 
 `tokio`, `axum` (HTTP/1 and WebSocket), `hyper` (the bare "Rejected" upgrade answer),
 `futures-util` (splitting a WebSocket into reader and writer), `portable-pty` (terminals, from
-the wezterm project), `nix` (POSIX only: process-group signals; the version `portable-pty` already
-uses), `shell-words` (splitting approved setup commands into argv without a shell), `rusqlite` (bundled SQLite with
-FTS5), `serde`/`serde_json`, `aes-gcm`, `sha2`, `subtle`, `base64`, `getrandom` (secrets and the
-token), `chrono` (local time for history time text and date hints), `regex` (the orchestrator's
-text rules, ported from JavaScript regular expressions; lookaheads are written out by hand). License: MIT.
+the wezterm project), `nix` (POSIX only: process-group signals and `O_NOFOLLOW` opens; the version
+`portable-pty` already uses), `shell-words` (splitting approved setup commands into argv without a
+shell), `rusqlite` (bundled SQLite with FTS5), `serde`/`serde_json`, `aes-gcm`, `sha2`, `subtle`,
+`base64`, `getrandom` (secrets and the token), `chrono` (local time for history time text and date
+hints), `regex` (the orchestrator's text rules, ported from JavaScript regular expressions;
+lookaheads are written out by hand), `reqwest` with `rustls` only (outbound HTTP in `net.rs`; no
+native TLS, no cookies, no redirects), `sha1` (the skill ids the TypeScript kernel derives with
+SHA-1), `ignore` (the `.gitignore` matcher of the code index; only its matcher is used, the walk is
+the kernel's own). License: MIT.
