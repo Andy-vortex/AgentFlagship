@@ -1,7 +1,7 @@
 // Name tags in the DOM, above the canvas. Positions are written straight to the elements after each
 // rendered frame (no React render per frame); the layout keeps tags apart and stable.
 import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
-import { layoutTags, type TagInput } from '../logic/tags.ts';
+import { layoutTags, type PreviousTag, type TagInput } from '../logic/tags.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { MemberProfile } from '../logic/profile.ts';
 import { nameWithTool } from '../logic/profile.ts';
@@ -30,7 +30,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   { members, profiles, connected, selectedId, focusedId, impacted, onOpen }, ref,
 ) {
   const nodes = useRef(new Map<string, HTMLButtonElement>());
-  const lifts = useRef(new Map<string, number>());
+  const previous = useRef(new Map<string, PreviousTag>());
   const last = useRef('');
 
   const place = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
@@ -42,17 +42,19 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       const height = el.offsetHeight;
       sized.push({ ...a, y: a.y - HEAD_GAP - TOP_RESERVED, width, height, visible: a.visible && a.y > TOP_RESERVED });
     }
-    const placements = layoutTags(sized, { viewWidth: view.width, viewHeight: view.height - TOP_RESERVED, previous: lifts.current });
-    const key = placements.map(p => `${p.id}:${p.left}:${p.top}:${p.visible ? 1 : 0}`).join('|');
+    const placements = layoutTags(sized, { viewWidth: view.width, viewHeight: view.height - TOP_RESERVED, previous: previous.current });
+    const key = placements.map(p => `${p.id}:${p.left}:${p.top}:${p.shift}:${p.visible ? 1 : 0}`).join('|');
     if (key === last.current) return;
     last.current = key;
     for (const p of placements) {
-      lifts.current.set(p.id, p.lift);
+      previous.current.set(p.id, { lift: p.lift, shift: p.shift });
       const el = nodes.current.get(p.id);
       if (!el) continue;
       el.style.transform = `translate3d(${p.left}px, ${p.top + TOP_RESERVED}px, 0)`;
-      // A thin stem joins a lifted tag to its person.
-      el.style.setProperty('--o3d-stem', `${Math.max(0, p.lift)}px`);
+      // A thin stem joins a lifted tag to its person's head, also when the tag slid sideways.
+      el.style.setProperty('--o3d-stem', `${p.lift > 3 ? p.lift : 0}px`);
+      const half = Math.max(0, el.offsetWidth / 2 - 12);
+      el.style.setProperty('--o3d-stem-x', `${Math.max(-half, Math.min(half, -p.shift))}px`);
       if (p.visible) el.removeAttribute('data-hidden');
       else el.setAttribute('data-hidden', '');
     }

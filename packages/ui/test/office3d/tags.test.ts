@@ -35,14 +35,29 @@ test('the same input gives the same output, and sub-pixel drift does not move ta
   assert.deepEqual(layoutTags(drift, view), first);
 });
 
-test('a tag keeps its previous lift while that still fits instead of hopping', () => {
+test('a tag keeps its place next to a neighbour instead of hopping', () => {
   const tags = [tag('a', 400, 300), tag('b', 400, 300)];
   const first = layoutTags(tags, view);
-  const previous = new Map(first.map(p => [p.id, p.lift]));
+  const previous = new Map(first.map(p => [p.id, { lift: p.lift, shift: p.shift }]));
   // b moves a little; the free place at the head is still taken by a, so b stays where it was.
   const next = layoutTags([tag('a', 400, 300), tag('b', 404, 301)], { ...view, previous });
   assert.equal(next.find(p => p.id === 'a')?.lift, first.find(p => p.id === 'a')?.lift);
-  assert.equal(next.find(p => p.id === 'b')?.lift, first.find(p => p.id === 'b')?.lift);
+  // b keeps clear of a by the exact amount: it follows its head by a pixel instead of hopping to another place.
+  const before = first.find(p => p.id === 'b')!;
+  const after = next.find(p => p.id === 'b')!;
+  assert.ok(Math.abs(after.lift - before.lift) <= 2, `lift ${before.lift} -> ${after.lift}`);
+  assert.equal(after.shift, before.shift);
+  assert.equal(anyOverlap(next, sizes([tag('a', 400, 300), tag('b', 404, 301)])), false);
+});
+
+test('a tag that has to make room moves only as far as needed, sideways before upwards', () => {
+  // Two heads side by side, 80 px apart: tags 120 px wide touch; one moves sideways by the overlap only.
+  const out = layoutTags([tag('a', 400, 300), tag('b', 480, 302)], view);
+  assert.equal(anyOverlap(out, sizes([tag('a', 400, 300), tag('b', 480, 302)])), false);
+  const moved = out.find(p => p.lift !== 0 || p.shift !== 0);
+  assert.ok(moved, 'one of them moves');
+  assert.equal(moved.lift, 0, 'no lift when a small sideways move is enough');
+  assert.ok(Math.abs(moved.shift) <= 44, `moves by about the overlap, not a whole tag (${moved.shift})`);
 });
 
 test('tags stay inside the view and hidden people have hidden tags', () => {
