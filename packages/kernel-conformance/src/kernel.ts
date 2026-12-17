@@ -42,9 +42,10 @@ function findOnPath(name: string): string | undefined {
 
 /** A bin folder with stub CLIs plus node and git, so the kernel never sees the machine's own CLIs. */
 export function makeBin(bin: string): string[] {
+  const fresh = !existsSync(bin);
   mkdirSync(bin, { recursive: true });
   const extra: string[] = [];
-  for (const name of STUB_CLI_NAMES) {
+  for (const name of fresh ? STUB_CLI_NAMES : []) {
     if (process.platform === 'win32') {
       writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${stubScript}" %*\r\n`);
     } else {
@@ -58,8 +59,8 @@ export function makeBin(bin: string): string[] {
     extra.push(path.dirname(process.execPath));
     if (git) extra.push(path.dirname(git));
   } else {
-    symlinkSync(process.execPath, path.join(bin, 'node'));
-    if (git) symlinkSync(git, path.join(bin, 'git'));
+    if (fresh) symlinkSync(process.execPath, path.join(bin, 'node'));
+    if (fresh && git) symlinkSync(git, path.join(bin, 'git'));
     // Basic tools (sh, which) the kernel may run. No AI CLI lives in these on supported systems.
     extra.push('/usr/bin', '/bin');
   }
@@ -120,7 +121,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   }
   const bin = path.join(root, 'bin');
-  const pathDirs = existsSync(bin) ? [bin, ...(process.platform === 'win32' ? [path.dirname(process.execPath)] : ['/usr/bin', '/bin'])] : makeBin(bin);
+  const pathDirs = makeBin(bin);
   const readyDir = path.join(root, 'ready');
   mkdirSync(readyDir, { recursive: true, mode: 0o700 });
   const readyFile = path.join(readyDir, 'ready-' + ++readyCounter + '.json');
