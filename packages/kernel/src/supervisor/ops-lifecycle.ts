@@ -353,7 +353,7 @@ export async function runThreadLifecycle(this: Port,
       throw new Error('执行器退出码不一致，已保留现场');
     }
     const crashed = agent.kind === 'cli' && runtime.awaitingExit === true && !!attempt.exitedAt &&
-      Number.isSafeInteger(runtime.exitCode) && runtime.exitCode !== 0 && !runtime.abortedByUser &&
+      Number.isSafeInteger(runtime.exitCode) && runtime.exitCode !== 0 && !runtime.abortedByUser && !runtime.timedOut &&
       !runtime.abortController.signal.aborted && !run.cancelled;
     const checkpoint = crashed && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
     const receipt = await this.collectExecutionReceipt({ threadId }, crashed);

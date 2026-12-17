@@ -173,6 +173,8 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
   const isAborted = runtime?.abortedByUser ?? false;
   const exitCode = runtime?.exitCode ?? 0;
   const logs = runtime?.logBuffer ?? thread.logSnapshot;
+  // 超时由下方专门的超时回执处理，不按普通非零退出返工。
+  const timedOut = !!runtime?.timedOut || logs.includes('[超时保护]');
   const outputExcerpt = extractUnifiedAgentResponse({
     agentId: thread.agentId,
     rawLogs: logs,
@@ -182,7 +184,7 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
   const session = this.deps.repo.getSessionById(thread.sessionId);
   const hasFatalError =
     isAborted ||
-    exitCode !== 0;
+    (exitCode !== 0 && !timedOut);
 
   if (checkpoint && !isAborted && exitCode !== 0) {
     return {status:'FAILED', durationMs, filesChanged:files.length, additions, deletions, files,
@@ -250,8 +252,7 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
     };
   }
 
-  const timedOut = logs.includes('[超时保护]');
-  const timeoutSecMatch = logs.match(/\[超时保护\]\s*子 CLI 执行超过\s*(\d+)\s*秒/);
+  const timeoutSecMatch = logs.match(/\[超时保护\](?:\x1b\[[0-9;]*m)?\s*子 CLI 执行超过\s*(\d+)\s*秒/);
   const timeoutSecLabel = timeoutSecMatch?.[1] ? `${timeoutSecMatch[1]}s` : '600s';
 
   // 通用交付落地核验（检查文本、链接、图片、HTML/SVG 与文件是否真实落地）
