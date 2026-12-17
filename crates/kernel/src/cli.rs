@@ -1,6 +1,7 @@
 //! AI CLI discovery (process.md "CLIs the kernel scans and runs"): find each built-in binary on
-//! PATH and the usual install folders, probe `<binary> --version` with a 3 s limit, and build the
-//! CLI store and agent list. No other tool's config file is opened here (consent rules).
+//! PATH and the usual install folders, probe `<binary> --version` with a 3 s limit through the
+//! child process layer (so Windows npm shims run as `node <script>`), and build the CLI store and
+//! agent list. No other tool's config file is opened here (consent rules). Installs: install.rs.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

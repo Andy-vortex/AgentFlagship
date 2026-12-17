@@ -26,6 +26,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         .route("/api/agents", get(agents))
         .route("/api/agents/scan", post(scan_agents))
         .route("/api/cli-store", get(cli_store))
+        .route("/api/cli-store/{id}/install", post(install_cli))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).patch(update_session).delete(delete_session))
         .route("/api/sessions/{id}/draft", get(get_draft).put(save_draft))
@@ -131,6 +132,12 @@ async fn scan_agents(State(state): State<Shared>) -> ApiResult<Response> {
 
 async fn cli_store(State(state): State<Shared>) -> ApiResult<Response> {
     ok(json!({ "cliStore": state.cli_store() }))
+}
+
+/// Starts the install and answers at once; progress arrives as `CLI_INSTALL_PROGRESS`.
+async fn install_cli(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    tokio::spawn(crate::install::install(state, id.clone()));
+    ok(json!({ "ok": true, "cliId": id }))
 }
 
 // ---------------------------------------------------------------------------------------------

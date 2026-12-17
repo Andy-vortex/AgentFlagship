@@ -39,6 +39,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     /// Worker terminals (`PTY_*`).
     pub pty: crate::pty::PtyManager,
+    /// CLI installs in progress.
+    pub installs: crate::install::Installs,
     pub home: PathBuf,
     pub data_dir: PathBuf,
     pub workspace: String,
@@ -51,8 +53,15 @@ pub struct AppState {
 pub type Shared = Arc<AppState>;
 
 impl AppState {
+    /// The cached CLI store with install progress laid over it (`getCachedCliStore`).
     pub fn cli_store(&self) -> Vec<Value> {
-        self.cli_store.read().unwrap_or_else(|p| p.into_inner()).clone()
+        let mut store = self.cli_store.read().unwrap_or_else(|p| p.into_inner()).clone();
+        for item in &mut store {
+            if let Value::Object(item) = item {
+                self.installs.overlay(item);
+            }
+        }
+        store
     }
 
     /// `orchestrator.getAgents(supervisor)` without quota figures.

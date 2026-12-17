@@ -13,6 +13,7 @@ mod db;
 mod error;
 mod fsutil;
 mod history;
+mod install;
 mod logging;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
@@ -309,6 +310,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         secrets,
         hub,
         pty,
+        installs: install::Installs::default(),
         home,
         data_dir,
         workspace,
