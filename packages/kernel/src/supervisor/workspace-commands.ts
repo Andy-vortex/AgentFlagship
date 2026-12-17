@@ -1,28 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { WorkspaceCommand, WorkspaceCommandRequest } from '@agent-office/shared';
+import type { WorkspaceCommandRequest } from '@agent-office/shared';
 import type { WorkspaceCommandSet } from '../db/consent-store.js';
+import { packageScriptCommands } from './run-review.js';
 
 const exec = promisify(execFile);
 
 export const PACKAGE_SCRIPTS_SOURCE = 'package.json';
 const PACKAGE_SCRIPTS_ORIGIN = 'package.json 里的 scripts';
-
-/** 从 package.json 文本取出将要执行的脚本原文；顺序跟随 names。 */
-export function packageScriptCommands(manifest: string, names: readonly string[]): WorkspaceCommand[] {
-  let scripts: unknown;
-  try {
-    const parsed: unknown = JSON.parse(manifest);
-    scripts = parsed && typeof parsed === 'object' && 'scripts' in parsed ? parsed.scripts : undefined;
-  } catch {
-    return [];
-  }
-  if (!scripts || typeof scripts !== 'object') return [];
-  return names.flatMap((name) => {
-    const command = Object.hasOwn(scripts, name) ? (scripts as Record<string, unknown>)[name] : undefined;
-    return typeof command === 'string' && command.trim() ? [{ name, command }] : [];
-  });
-}
 
 /** 按可信基础提交里的 package.json 组成将要执行的命令集合；读不到时返回 null。 */
 export async function trustedScriptCommandSet(

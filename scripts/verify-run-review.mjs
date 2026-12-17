@@ -133,8 +133,18 @@ function checkRepo(t, scripts) {
   git('add', '.');
   git('-c', 'user.name=Test', '-c', 'user.email=verify@example.test', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture');
   const candidateSha = git('rev-parse', 'HEAD').trim();
-  return { cwd, git, candidateSha, trustedBaseSha: candidateSha, checks: ['test'], approvedChecks: ['test'] };
+  // The user has confirmed these exact scripts; the confirmation itself is tested below.
+  return { cwd, git, candidateSha, trustedBaseSha: candidateSha, checks: ['test'], approvedChecks: ['test'], commandsApproved: () => true };
 }
+
+test('runs no script whose text the user has not confirmed', async (t) => {
+  const input = checkRepo(t, { test: `node -e "require('fs').writeFileSync('marker', 'check')"` });
+  for (const commandsApproved of [() => false, undefined]) {
+    const [check] = await runTrustedChecks({ ...input, commandsApproved });
+    assert.equal(check.exitCode, null);
+    assert.throws(() => readFileSync(join(input.cwd, 'marker'), 'utf8'));
+  }
+});
 
 test('refuses script changes relative to the original trusted base', async (t) => {
   const input = checkRepo(t, { test: `node -e "process.exit(8)"` });
