@@ -53,8 +53,10 @@ Once the HTTP server listens, the kernel publishes one message:
 - `SIGINT` or `SIGTERM`: stop orchestration, close every WebSocket, close the HTTP server and the database, exit with code 0.
 - When started with an IPC channel (and not `--dev-ui`), losing the parent (`disconnect`) has the same effect.
 - The desktop app sends `SIGTERM` and `SIGKILL`s after 3 s. On Windows `child.kill()` ends the process at once, so none of the clean-up above runs; the database relies on SQLite's WAL recovery.
-- Uncaught exceptions and unhandled rejections are logged and do not stop the kernel.
+- An uncaught exception or an unhandled promise rejection is fatal (`packages/kernel/src/fatal-exit.ts`): the kernel logs it (with the session token and any `Bearer …` value masked), runs the same close steps as a signal (orchestration, sockets, HTTP server, database) for at most 5 s, and exits with code **1**. A second fatal error while closing exits at once with code 1. The desktop app treats an unexpected exit as a crash and starts the kernel again with a bounded restart policy (`packages/desktop/src/kernel-restart.ts`); a new start has a new port, token and ready message, and clients must reconnect.
+- Ordinary failures (a provider that cannot be reached, a CLI that is missing or exits non-zero, a file that disappears, a WebSocket client that goes away) must be handled where they happen and must not reach the process-level handlers; only programming errors should end the process. A second implementation must keep this split: exit non-zero on a real internal fault, stay up on ordinary failures.
 - A failure during start-up is logged and ends the process with code 1.
+- Not covered by the black-box suite: nothing in the HTTP, WebSocket or stdio interface can trigger an internal fault on purpose, and a product hook for it would be a fault injection point in a shipped program. The behaviour is proven inside the repository by `packages/kernel/test/fatal-exit.test.ts`, which runs a kernel process with a test-only preload.
 
 ## Data directory
 
@@ -77,15 +79,32 @@ On every start the kernel creates the data directory owner-only and tightens exi
 ## SQLite database
 
 - File `history.db`, opened with foreign keys on, `journal_mode=WAL`, `wal_autocheckpoint=200`, `journal_size_limit=2097152`, `temp_store=MEMORY`, busy timeout 5 s (`packages/kernel/src/db/database.ts`).
-- Schema version is `PRAGMA user_version`, currently **5** (`LATEST_SCHEMA_VERSION`). Table `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)` records each applied step: 1 `baseline_v1_core_and_fts`, 2 `v2_repo_code_index`, 3 `v3_blueprints_and_context_packs`, 4 `v4_token_efficiency_telemetry`, 5 `delivery_ledger_and_stage_claims`. Each step runs in its own transaction and sets `user_version` to its number.
-- Tables at version 5: `sessions`, `messages` (+ FTS5 `messages_fts` with triggers), `thread_nodes`, `attachments`, `project_memories`, `providers`, `custom_agents`, `app_settings`, `dispatch_transcripts`, `repo_files`, `repo_symbols` (+ FTS5 `repo_symbols_fts`), `repo_edges`, `project_blueprints`, `context_packs`, `task_token_telemetry`, `delivery_events`, `stage_offers`, `schema_migrations`. The DDL in `SCHEMA_MIGRATIONS` in `database.ts` is the normative definition; some columns are added later with `ALTER TABLE` by `ensureColumn`.
-- A second implementation must open an existing user's database at any version from 0 to 5, apply the missing steps with the same DDL, and leave the data readable by the TypeScript kernel. The conformance suite checks `user_version = 5`, the five `schema_migrations` rows, and that sessions and memories survive a restart.
+- Schema version is `PRAGMA user_version`, currently **6** (`LATEST_SCHEMA_VERSION`). Table `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)` records each applied step: 1 `baseline_v1_core_and_fts`, 2 `v2_repo_code_index`, 3 `v3_blueprints_and_context_packs`, 4 `v4_token_efficiency_telemetry`, 5 `delivery_ledger_and_stage_claims`, 6 `consent_gates`. Each step runs in its own transaction and sets `user_version` to its number.
+- Tables at version 6: `sessions`, `messages` (+ FTS5 `messages_fts` with triggers), `thread_nodes`, `attachments`, `project_memories`, `providers`, `custom_agents`, `app_settings`, `dispatch_transcripts`, `repo_files`, `repo_symbols` (+ FTS5 `repo_symbols_fts`), `repo_edges`, `project_blueprints`, `context_packs`, `task_token_telemetry`, `delivery_events`, `stage_offers`, `external_source_consents`, `workspace_command_approvals`, `schema_migrations`. The DDL in `SCHEMA_MIGRATIONS` in `database.ts` is the normative definition; some columns are added later with `ALTER TABLE` by `ensureColumn`.
+- Version 6 adds the two consent tables (see "User consent"): `external_source_consents(source_id TEXT PRIMARY KEY, granted_at INTEGER NOT NULL)`, one row per granted source, and `workspace_command_approvals(id TEXT PRIMARY KEY, workspace_key, content_hash, source, origin, commands_json, status IN ('pending','approved','refused'), created_at, decided_at, UNIQUE(workspace_key, content_hash))`. Both start empty, so an upgraded installation starts with nothing granted and nothing approved.
+- A second implementation must open an existing user's database at any version from 0 to 6, apply the missing steps with the same DDL, and leave the data readable by the TypeScript kernel. The conformance suite checks `user_version = 6`, the six `schema_migrations` rows, that both consent tables exist, and that sessions, memories and a granted source survive a restart.
 - Every start also trims `thread_nodes.log_snapshot` to its last 16 000 characters and runs `PRAGMA optimize`.
 - `app_settings` holds JSON values under string keys, for example `workbench:draft:v1:<sessionId>` for composer drafts.
 
 ## Secrets at rest
 
 `providers.api_key` holds `afsec:v1:` + base64url(nonce ‖ tag ‖ ciphertext), AES-256-GCM, 96-bit random nonce per value, additional data `agentflagship/providers.api_key`, key from `secret.key` (`packages/kernel/src/db/secret-box.ts`, `docs/SECRETS.md`). Plaintext keys left by older builds are sealed on every start. A key that cannot be opened is treated as empty (the UI asks for it again). HTTP responses and WebSocket events carry only masked keys. The suite checks the `afsec:v1:` format and that the plaintext is not in the column.
+
+## User consent
+
+Two kinds of consent, both stored only in the tables above; no row means no consent (`packages/kernel/src/db/consent-store.ts`, `packages/shared/src/consent.ts`, routes in `packages/kernel/src/consent-routes.ts`).
+
+**Other tools' config files.** `GET /api/external-sources` lists a fixed set of sources (Claude Code, Codex CLI, OpenCode, Aider, Antigravity CLI, Grok CLI, Cursor CLI, CodeBuddy, Gemini CLI, Qwen Code, Copilot CLI, Kimi CLI, CC Switch), each with the absolute paths under the user's home it would open, what it would take from them, and whether it can hold a key. `PUT /api/external-sources/{id}` with `{"granted": true|false}` grants or withdraws one source; granting twice keeps the first `grantedAt`.
+
+- Before consent for a source, a kernel must not open, read or parse any of that source's files, for the local relay scan (`/api/local-relays*`), the CLI model probe, or anything else. It may still find CLI binaries on `PATH` and run `<binary> --version` (see "CLIs"), and it may check whether an application bundle or a database file exists without opening it (CC Switch is then shown as present with no channels). Model names fall back to the defaults and environment variables listed above.
+- After consent it reads only what the source's `reads` text says. A key found there is never returned over HTTP or WebSocket; the CC Switch key is taken only for an explicit import, and the OpenCode Magpie key is used only to talk to the local Magpie app.
+- Withdrawing consent drops any cached scan result and cached key at once; the next scan follows the new state. Consent is per source: granting one opens no other.
+
+**Workspace commands.** Verification checks run commands written in the project (today the `scripts` of `package.json` at the trusted base commit). Such a set is identified by a SHA-256 over the workspace, the source file and each command's name and text (`workspaceCommandHash`).
+
+- A kernel never runs a workspace command that is not approved for exactly that content. The first time a set is met, or after any change to it, a `pending` record is created and the run stops with the candidate kept and delivery reason `CHECK_PERMISSION`; the message lists the commands verbatim and where they came from.
+- `GET /api/workspace-commands[?workspacePath=]` lists records, newest first. `POST /api/workspace-commands/{id}/decision` with `{"decision": "approve"|"refuse", "contentHash"}` decides one; the hash must be the one the user was shown, otherwise `409 WORKSPACE_COMMANDS_CHANGED` and nothing changes. `DELETE /api/workspace-commands/{id}` revokes; the next run asks again.
+- Approval is checked again right before review continues; if it was revoked meanwhile, the run stops with `CHECK_PERMISSION`.
 
 ## HTTP surface rules shared by all routes
 

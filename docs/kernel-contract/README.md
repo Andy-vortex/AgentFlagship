@@ -6,14 +6,14 @@ The kernel (`packages/kernel`) is the local server behind the desktop app. It is
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (80: 79 under `/api`, plus the static UI): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`) | **Generated** from `packages/kernel/src/server.ts` and the TypeScript types it returns |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (85: 84 under `/api`, plus the static UI): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`) | **Generated** from `packages/kernel/src/server.ts`, the `register…Routes(app, …)` modules it calls, and the TypeScript types they return |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 16 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
 | [`process.md`](./process.md) | argv, environment variables, ready signal, shutdown, data directory and file modes, SQLite schema and versions, secrets at rest, static UI and CSP, `--mcp-stdio`, CLI scanning | written |
 | [`mcp-tools.json`](./mcp-tools.json) | `tools/list` of `--mcp-stdio`: names and input schemas | recorded from a run (see below) |
 | [`platforms.md`](./platforms.md) | macOS / Windows / Linux requirements | written |
 | [`open-questions.md`](./open-questions.md) | Behaviour that looks accidental; neither fixed nor frozen | written |
-| [`uncovered.json`](./uncovered.json) | Routes and events without a full conformance case, each with its reason | written, checked by the drift guard |
+| [`uncovered.json`](./uncovered.json) | Routes, events and process behaviour without a full conformance case, each with its reason | written, checked by the drift guard |
 
 The generated files must not be edited by hand. After changing a route, a returned type or the protocol:
 
@@ -56,7 +56,7 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
-Run time on the Linux sandbox (4 cores, shared with other jobs): about 25 seconds for the whole package, most of it kernel start-ups (ten kernel processes and one MCP process).
+Run time on the Linux sandbox (4 cores, shared with other jobs): about 25 seconds for the whole package, most of it kernel start-ups (eleven kernel processes and one MCP process).
 
 ## Coverage
 
@@ -64,14 +64,14 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 79 | 80 | missing: `PATCH /api/sessions/{id}/plugins` (open question 2, no plugin fixture yet) |
-| HTTP routes with a success case | 70 | 80 | the 10 others are listed under `successNotReached` in `uncovered.json`: plan, team, thread, delivery and recovery routes that need a real supervisor plan or managed run |
-| `/api` routes refused without token / with a wrong token | 79 | 79 | one generic test walks every operation in `openapi.yaml` |
+| HTTP routes with at least one conformance case | 84 | 85 | missing: `PATCH /api/sessions/{id}/plugins` (open question 2, no plugin fixture yet) |
+| HTTP routes with a success case | 72 | 85 | the 12 others with a case are listed under `successNotReached` in `uncovered.json`: plan, team, thread, delivery and recovery routes that need a real supervisor plan or managed run, and deciding or revoking a workspace command record, which only a managed run creates |
+| `/api` routes refused without token / with a wrong token | 84 | 84 | one generic test walks every operation in `openapi.yaml` |
 | Server events observed (and schema-checked) | 9 | 16 | not observed: `THREAD_HANDOFF`, `BATCH_REVIEW_UPDATED`, `MESSAGE_UPDATED`, `MESSAGE_STREAM_DELTA`, `THREAD_UPDATED`, `PTY_DATA`, `ERROR` (need a scripted supervisor/worker CLI) |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
-Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 5, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX).
+Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX). Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
 
 ### Members the contract cannot describe
 

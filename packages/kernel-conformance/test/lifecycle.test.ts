@@ -79,12 +79,15 @@ describe('process and data directory', () => {
     const created = await first.api<any>('POST /api/sessions', { body: { title: '重启后仍在' } });
     const id = created.body.session.session.id;
     await first.api<any>('POST /api/memories', { body: { workspacePath: first.workspace, ruleSummary: '重启记忆' } });
+    await first.api<any>('PUT /api/external-sources/{id}', { params: { id: 'codex' }, body: { granted: true } });
     await first.stop();
     const db = new DatabaseSync(path.join(first.home, '.agenthub', 'history.db'), { readOnly: true });
     try {
-      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 5);
+      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 6);
       const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r => Number((r as { version: number }).version));
-      assert.deepEqual(versions, [1, 2, 3, 4, 5]);
+      assert.deepEqual(versions, [1, 2, 3, 4, 5, 6]);
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => (r as { name: string }).name);
+      for (const table of ['external_source_consents', 'workspace_command_approvals']) assert.ok(tables.includes(table), table);
     } finally { db.close(); }
     const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
     const found = await second.api<any>('GET /api/sessions/{id}', { params: { id } });
@@ -92,6 +95,8 @@ describe('process and data directory', () => {
     assert.equal(found.body.session.session.title, '重启后仍在');
     const memories = await second.api<any>('GET /api/memories', { query: { workspacePath: first.workspace } });
     assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '重启记忆'));
+    const sources = await second.api<any>('GET /api/external-sources');
+    assert.equal(sources.body.sources.find((s: { id: string }) => s.id === 'codex').granted, true, 'consent survives a restart');
     assert.notEqual(second.token, first.token, 'every start has a new session token');
   });
 });

@@ -25,5 +25,8 @@
     "PTY_DATA": "Terminal output of a running worker; needs a dispatched task in a pty.",
     "ERROR": "Sent when background orchestration fails; no failure is deterministic with the stub CLI on all three platforms."
   },
-  "clientMessages": {}
+  "clientMessages": {},
+  "behaviour": {
+    "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. packages/kernel/test/fatal-exit.test.ts proves it with a test-only preload (process.md, Shutdown)."
+  }
 }
