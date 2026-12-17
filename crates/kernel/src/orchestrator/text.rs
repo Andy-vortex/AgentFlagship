@@ -54,11 +54,13 @@ pub fn js_tail(text: &str, units: usize) -> &str {
 }
 
 /// `text.slice(units)`.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn js_from(text: &str, units: usize) -> &str {
     &text[byte_index_at_units(text, units)..]
 }
 
 /// UTF-16 position of a byte index.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn js_pos(text: &str, byte_index: usize) -> usize {
     js_len(&text[..byte_index.min(text.len())])
 }
@@ -68,10 +70,12 @@ pub fn js_trim(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn js_trim_start(text: &str) -> &str {
     text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn js_trim_end(text: &str) -> &str {
     text.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
@@ -111,32 +115,41 @@ pub fn strip_model_thinking_tags(text: &str) -> String {
 }
 
 /// `/\n{3,}/g` → two line feeds.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn fold_blank_lines(text: &str) -> String {
     THREE_LINES.replace_all(text, "\n\n").into_owned()
 }
 
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 fn cjk_count(text: &str) -> usize {
     text.chars().filter(|c| ('\u{4e00}'..='\u{9fa5}').contains(c)).count()
 }
 
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static REASONING_LEAD: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(?:The user\s+(?:is asking|wants|asked|referred|mentioned|has)|Looking at\s+|Let me\s+|I\s+(?:need to|should|will|'ll|am going to|can(?-u:\b)|just need|don't need)|We\s+need to\s+|First,\s+let me|Okay,\s+|Now\s+let me)",
     )
 });
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static CHINESE_BODY_START: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"^(?:[\x{4e00}-\x{9fa5}]|#{1,6}\s+[\x{4e00}-\x{9fa5}*]|\*\*[\x{4e00}-\x{9fa5}]|[-*]\s+(?:\*\*)?[\x{4e00}-\x{9fa5}]|\d+[.)]\s+(?:\*\*)?[\x{4e00}-\x{9fa5}])",
     )
 });
 /// The punctuation of `inlineTransitionRe` with its white space; the lookahead is checked by hand.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?]\s*"));
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static CHINESE_AHEAD: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:[\x{4e00}-\x{9fa5}]|#{1,6}\s*[\x{4e00}-\x{9fa5}*]|\*\*[\x{4e00}-\x{9fa5}])"));
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static OPEN_QUOTE_CORNER: LazyLock<Regex> = LazyLock::new(|| re(r"「[^」]*$"));
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static OPEN_PAREN_FULL: LazyLock<Regex> = LazyLock::new(|| re(r"（[^）]*$"));
 
 /// `stripLeadingReasoningPreamble`: drops an English reasoning lead before a Chinese answer.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn strip_leading_reasoning_preamble(text: &str) -> String {
     let cleaned = strip_model_thinking_tags(text);
     if cleaned.is_empty() || cjk_count(&cleaned) < 15 {

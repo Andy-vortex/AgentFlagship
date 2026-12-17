@@ -621,6 +621,22 @@ pub fn provider_readiness(conn: &Connection, secrets: &SecretBox) -> ApiResult<V
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Providers as routing reads them: no key, only `hasKey` beside `isVerified`.
+pub fn routing_providers(conn: &Connection, secrets: &SecretBox) -> ApiResult<Vec<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM providers ORDER BY updated_at DESC")?;
+    let rows = stmt.query_map([], |row| {
+        let mut p = map_provider(row, secrets, false);
+        let has_key = !p["apiKey"].as_str().unwrap_or_default().trim().is_empty();
+        if let Value::Object(map) = &mut p {
+            map.remove("apiKey");
+            map.remove("maskedApiKey");
+            map.insert("hasKey".into(), json!(has_key));
+        }
+        Ok(p)
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub struct ProviderInput {
     pub id: Option<String>,
     pub name: String,

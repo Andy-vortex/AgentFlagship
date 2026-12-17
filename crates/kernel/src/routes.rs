@@ -20,7 +20,7 @@ use crate::{history, logging, repo, sources, uploads, util};
 type Q = Query<HashMap<String, String>>;
 
 pub fn api(router: Router<Shared>) -> Router<Shared> {
-    crate::consent::routes(router)
+    crate::plan_routes::routes(crate::consent::routes(router))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/agents", get(agents))
@@ -325,10 +325,13 @@ struct SendMessageRequest {
     content: Option<String>,
     attachment_ids: Option<Vec<String>>,
     skill_name: Option<String>,
+    target_agent_id: Option<String>,
+    thinking_mode: Option<String>,
+    disable_prerequisites: Option<bool>,
 }
 
-/// Stores the user's message and announces it. Orchestration (the supervisor's answer, plans,
-/// workers) is not part of this stage.
+/// `handleUserMessage`: stores the user's message, announces it and plans it in the background
+/// (failures are `ERROR` events).
 async fn send_message(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let request: SendMessageRequest = parse_json(&bytes, "消息内容不能为空", "INVALID_MESSAGE")?;
@@ -337,7 +340,15 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
     };
     let explicit_skill =
         request.skill_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() || content.to_lowercase().contains("/skill:");
-    let message = state
+    let session_id = id.clone();
+    let directive = crate::orchestrator::plans::UserRequest {
+        content: content.clone(),
+        skill_name: request.skill_name.clone(),
+        target_agent_id: request.target_agent_id.clone(),
+        thinking_mode: request.thinking_mode.clone(),
+        disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+    };
+    let (message, attachments) = state
         .db
         .call(move |conn| {
             repo::require_session(conn, &id)?;
@@ -349,7 +360,7 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
                 .into_iter()
                 .filter(|a| a["sessionId"] == id.as_str())
                 .collect();
-            repo::add_message(
+            let message = repo::add_message(
                 conn,
                 repo::NewMessage {
                     session_id: id,
@@ -357,12 +368,15 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
                     sender_name: Some("指挥官".into()),
                     kind: "USER_TEXT",
                     content,
-                    attachments,
+                    attachments: attachments.clone(),
                 },
-            )
+            )?;
+            Ok((message, attachments))
         })
         .await?;
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
+    let message_id = message["id"].as_str().unwrap_or_default().to_string();
+    crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
     Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
@@ -553,6 +567,7 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
 /// Stops the session's work. This stage runs no workers, so stopping records the event, resets
 /// the plan status and announces both, as the TypeScript kernel does once its workers stop.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    state.orchestrator.cancel_planner(&id);
     let stopped = state
         .db
         .call(move |conn| {

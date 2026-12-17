@@ -1,0 +1,129 @@
+//! Routes of the plan approval gate, the routing policy and the plugin grants (server.ts).
+//! `POST /plan/approve` stays unserved (501) until worker dispatch exists.
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::plans::{self, CardRequest};
+use crate::orchestrator::{plugins, routing, store};
+use crate::repo;
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
+
+pub fn routes(router: Router<Shared>) -> Router<Shared> {
+    router
+        .route("/api/routing-policy", get(get_policy).put(put_policy))
+        .route("/api/sessions/{id}/plugins", get(get_plugins).patch(patch_plugins))
+        .route("/api/sessions/{id}/plan/revise", post(revise))
+        .route("/api/sessions/{id}/plan/cancel", post(cancel))
+}
+
+/// `await c.req.json().catch(() => null)`.
+async fn body_json(headers: &HeaderMap, body: Body) -> ApiResult<Value> {
+    let bytes = read_body(headers, body, JSON_BODY_LIMIT).await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+fn ok(value: Value) -> ApiResult<Response> {
+    Ok(json_response(StatusCode::OK, value))
+}
+
+/// `buildCurrentRoutingPool`; `supervisor` `None` falls back like `getSupervisorIdFallback`.
+async fn routing_state(state: &Shared, supervisor: Option<String>) -> ApiResult<(Value, Value)> {
+    let fallback = state.first_installed_cli.clone();
+    let secrets = state.secrets.clone();
+    let (policy, providers, supervisor) = state
+        .db
+        .call(move |conn| {
+            let supervisor = match supervisor {
+                Some(s) => s,
+                None => {
+                    repo::list_sessions(conn)?.first().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string)).unwrap_or(fallback)
+                }
+            };
+            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor))
+        })
+        .await?;
+    let agents = state.agents(Some(supervisor.clone())).await?;
+    let pool = routing::pool(&supervisor, &agents, &providers, &policy);
+    Ok((policy, pool))
+}
+
+async fn get_policy(State(state): State<Shared>) -> ApiResult<Response> {
+    let (policy, pool) = routing_state(&state, None).await?;
+    ok(json!({"policy": policy, "pool": pool}))
+}
+
+async fn put_policy(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    if !body.is_object() {
+        return Err(ApiError::bad_request("无效的路由策略请求载荷", "INVALID_ROUTING_POLICY"));
+    }
+    let secrets = state.secrets.clone();
+    state
+        .db
+        .call(move |conn| {
+            let ids: Vec<String> =
+                repo::routing_providers(conn, &secrets)?.iter().filter_map(|p| p["id"].as_str().map(str::to_string)).collect();
+            if let Err((status, message, code)) = routing::check_manual_fallback(&body, |id| ids.iter().any(|p| p == id)) {
+                let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+                return Err(ApiError::new(status, message, Some(code)));
+            }
+            store::save_policy(conn, &body)
+        })
+        .await?;
+    // The pool is read with the fallback supervisor, as `buildCurrentRoutingPool()` is.
+    let (policy, pool) = routing_state(&state, None).await?;
+    state.hub.broadcast(&json!({"type": "ROUTING_POLICY_UPDATED", "policy": policy, "pool": pool}));
+    ok(json!({"policy": policy, "pool": pool}))
+}
+
+async fn get_plugins(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    let catalog = state.db.call(move |conn| plugins::catalog(conn, &id)).await?;
+    let Some(catalog) = catalog else { return Err(ApiError::not_found("会话不存在", None)) };
+    let mut response = json_response(StatusCode::OK, catalog);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn patch_plugins(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    match state.db.call(move |conn| plugins::change(conn, &id, &body)).await {
+        Ok(catalog) => ok(catalog),
+        // Every failure of `change`, internal ones included, is a 409 with its message.
+        Err(e) => Err(ApiError::conflict(e.message, None)),
+    }
+}
+
+fn text(body: &Value, key: &str) -> Option<String> {
+    body[key].as_str().map(str::to_string)
+}
+
+fn card_request(body: &Value, text_key: &str) -> CardRequest {
+    CardRequest { plan_id: text(body, "planId").unwrap_or_default(), message_id: text(body, "messageId"), text: text(body, text_key) }
+}
+
+async fn revise(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    let request = card_request(&body, "feedback");
+    if request.plan_id.is_empty() || request.text.as_deref().is_none_or(|f| f.trim().is_empty()) {
+        return Err(ApiError::bad_request("请提供有效的修改意见", "INVALID_REVISE_REQUEST"));
+    }
+    plans::revise(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
+    ok(json!({"ok": true}))
+}
+
+async fn cancel(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    let request = card_request(&body, "reason");
+    if request.plan_id.is_empty() {
+        return Err(ApiError::bad_request("缺少 planId", "INVALID_CANCEL_REQUEST"));
+    }
+    plans::cancel(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
+    ok(json!({"ok": true}))
+}

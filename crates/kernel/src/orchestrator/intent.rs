@@ -155,15 +155,20 @@ pub fn parse(req: &Request, agents: &[Value]) -> Directive {
     }
 }
 
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static STATUS_ENDING: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?:是否完成|完成了吗|完成没有|做好了吗|做好了没|好了吗|好了没|做到哪了?|进展如何|进度如何|什么状态|还有没完成)[？?！!。]*$")
 });
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static STATUS_BUILD_REQUEST: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:帮我|请|去|给我|麻烦).*(?:并|然后).*(?:实现|开发|新增|重构|修改|编写|创建|安装|改造|修复|搭建|接入|部署)"));
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static BUILD_ACTION: LazyLock<Regex> = LazyLock::new(|| re(r"(?:实现|开发|新增|重构|修改|编写|创建|安装|改造|修复|搭建|接入|部署)"));
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 static STATUS_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"(?:进度|进展|什么状态|之前的任务|刚才的任务|上一个任务|上次.*任务|任务.*完)"));
 
 /// `isTaskStatusInquiry`.
+#[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
 pub fn is_status_inquiry(text: &str) -> bool {
     let cleaned = js_trim(text);
     if cleaned.is_empty() || js_len(cleaned) > 80 {

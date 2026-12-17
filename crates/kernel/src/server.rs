@@ -48,6 +48,8 @@ pub struct AppState {
     pub cli_store: RwLock<Vec<Value>>,
     /// First installed CLI at start, else `claude` (`firstInstalledCli`).
     pub first_installed_cli: String,
+    /// Agent overlays and running planners.
+    pub orchestrator: crate::orchestrator::Orchestrator,
 }
 
 pub type Shared = Arc<AppState>;
@@ -82,7 +84,9 @@ impl AppState {
             })
             .await?;
         let lookup = |id: &str| ready.iter().find(|(pid, _, _)| pid == id).map(|(_, r, m)| (*r, m.clone())).unwrap_or((false, None));
-        Ok(crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor))
+        let mut agents = crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor);
+        self.orchestrator.apply_overlays(&mut agents);
+        Ok(agents)
     }
 
     pub async fn broadcast_agents(&self) -> ApiResult<()> {

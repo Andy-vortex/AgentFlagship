@@ -42,6 +42,7 @@ impl Level {
         }
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn short_label(self) -> &'static str {
         match self {
             Level::Low => "快速",
@@ -50,6 +51,7 @@ impl Level {
         }
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn description(self) -> &'static str {
         match self {
             Level::Low => "轻量问答或单步小改，采用低推理开销快速输出",
@@ -73,6 +75,7 @@ impl Assessment {
         self.level.label()
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn to_json(&self) -> Value {
         json!({"mode": self.mode, "level": self.level.as_str(), "score": self.score, "label": self.label(),
                "shortLabel": self.level.short_label(), "reasons": self.reasons})

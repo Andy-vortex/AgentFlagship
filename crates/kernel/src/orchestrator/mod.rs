@@ -9,6 +9,7 @@ pub mod graph;
 pub mod intent;
 pub mod plan_json;
 pub mod planner;
+pub mod plans;
 pub mod plugins;
 pub mod routing;
 pub mod store;

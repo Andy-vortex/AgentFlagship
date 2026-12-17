@@ -98,15 +98,18 @@ impl ClaudeStreamParser {
         Feed { terminal: res.terminal, delta: format!("{}{}", res.delta, flushed), reset, tokens: res.tokens }
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn saw_events(&self) -> bool {
         self.saw_json_event
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn final_text(&self) -> String {
         let text = [&self.result_text, &self.current_turn_text, &self.assistant_accum].into_iter().find(|t| !t.is_empty());
         strip_leading_reasoning_preamble(js_trim(text.map_or("", |t| t.as_str())))
     }
 
+    #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn tokens(&self) -> Option<Tokens> {
         self.has_tokens.then_some(Tokens { input: self.agg_input, output: self.agg_output })
     }

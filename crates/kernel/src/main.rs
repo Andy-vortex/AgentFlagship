@@ -18,9 +18,8 @@ mod fsutil;
 mod history;
 mod install;
 mod logging;
-// Parts of the orchestrator are added module by module; the allowance goes once all are wired.
-#[allow(dead_code)]
 mod orchestrator;
+mod plan_routes;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
 mod process;
@@ -332,6 +331,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         ui,
         cli_store: RwLock::new(cli_store),
         first_installed_cli,
+        orchestrator: orchestrator::Orchestrator::default(),
     });
     let app = server::router(state.clone());
 
@@ -360,6 +360,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     };
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
 
+    state.orchestrator.shut_down();
     state.hub.close_all();
     let _ = shutdown_sender.send(());
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)
