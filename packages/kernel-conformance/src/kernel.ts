@@ -107,6 +107,10 @@ export interface Kernel {
   /** Milliseconds from just before spawn until the ready file was seen. */
   readyAfterMs: number;
   output(): string;
+  /** Closes the kernel's stdin; only with StartOptions.stdinPipe. */
+  closeStdin(): void;
+  /** Resolves with the exit code once the process has ended. */
+  exited: Promise<number | null>;
   api<T = unknown>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
   ws<E extends ServerEvent = ServerEvent>(): Promise<EventSocket<E>>;
   stop(): Promise<number | null>;
@@ -123,6 +127,12 @@ export interface StartOptions {
   scripted?: readonly string[];
   /** Called with the new root folder before the kernel starts, to prepare the workspace or the bin folder. */
   prepare?: (folders: { root: string; home: string; workspace: string; bin: string }) => void;
+  /** Start this command instead of kernelCommand() (the cross-kernel database test starts two kernels). */
+  command?: { argv: string[]; cwd?: string };
+  /** Arguments added after --ready-file. */
+  args?: string[];
+  /** Give the kernel a stdin pipe the test can close (see Kernel.closeStdin). */
+  stdinPipe?: boolean;
 }
 
 let readyCounter = 0;
@@ -143,7 +153,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const readyDir = path.join(root, 'ready');
   mkdirSync(readyDir, { recursive: true, mode: 0o700 });
   const readyFile = path.join(readyDir, 'ready-' + ++readyCounter + '.json');
-  const { argv, cwd } = kernelCommand();
+  const { argv, cwd } = options.command ?? kernelCommand();
   const env: NodeJS.ProcessEnv = {
     ...baseEnv(),
     PATH: pathDirs.join(path.delimiter),
@@ -156,8 +166,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     ...options.env,
   };
   const spawnedAt = performance.now();
-  const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile], {
-    cwd: cwd ?? root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...(options.args ?? [])], {
+    cwd: cwd ?? root, env, stdio: [options.stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
@@ -197,6 +207,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const kernel: Kernel = {
     root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,
     output: () => output,
+    closeStdin: () => { child.stdin?.end(); },
+    exited,
     stop,
     async api(key, opts = {}) {
       const op = operation(key);
