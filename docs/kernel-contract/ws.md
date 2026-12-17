@@ -11,6 +11,7 @@ Source of the behaviour described here: `packages/kernel/src/server.ts` (connect
 - Authentication: browsers cannot send an `Authorization` header on a WebSocket, so the token travels in `Sec-WebSocket-Protocol` as exactly two comma-separated values: `agentflagship.v1, auth.<token>`. Anything else is refused with `401`.
 - On success the kernel answers `101` and echoes only `agentflagship.v1` as the selected sub-protocol, never the `auth.` value.
 - A refused upgrade gets a bare `HTTP/1.1 <status> Rejected` response with `Content-Length: 0`, and the socket is closed.
+- A client may reset the connection at any point of the handshake, refused or accepted. The kernel must treat that as a closed connection and keep running (checked by the suite).
 - Messages are UTF-8 JSON text frames, one JSON object per frame.
 
 ## Client messages

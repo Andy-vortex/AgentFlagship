@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { before, describe, it } from 'node:test';
 import { operations, protocolVersion } from '../src/contract.js';
 import { suiteKernel, type Kernel } from '../src/kernel.js';
@@ -91,5 +92,22 @@ describe('access', () => {
     assert.equal(accepted.status, 101);
     assert.equal(accepted.protocol, 'agentflagship.v1');
     await accepted.socket!.close();
+  });
+
+  it('a client that resets the connection during a WebSocket handshake does not stop the kernel', async () => {
+    const handshake = (origin: string, protocol: string) => `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${kernel.port}\r\nOrigin: ${origin}\r\n` +
+      'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n' +
+      `Sec-WebSocket-Protocol: ${protocol}\r\n\r\n`;
+    const texts = [handshake('https://example.invalid', 'agentflagship.v1'), handshake(kernel.base, 'agentflagship.v1, auth.' + kernel.token)];
+    for (let round = 0; round < 50; round++) {
+      for (const text of texts) {
+        await new Promise<void>(resolve => {
+          const socket = net.connect(kernel.port, '127.0.0.1', () => { socket.write(text); socket.resetAndDestroy(); resolve(); });
+          socket.on('error', () => resolve());
+        });
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal((await kernel.api<any>('GET /api/health')).status, 200, 'still answering:\n' + kernel.output().slice(-2000));
   });
 });
