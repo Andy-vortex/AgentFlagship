@@ -31,6 +31,7 @@ import { PlanningBudget, untilAbort } from './planning-budget.js';
 import { parsePlanJson, type PlanDraftResult } from './planning-json.js';
 import { measure, snapshotRate } from './accounting.js';
 import { CLI_AGENT_ALIASES, STREAM_JSON_CLI_IDS, shouldSplitVerificationTask, prerequisiteSkillsSection, matchedSkillSection } from './orchestration-support.js';
+import { workerEnv } from '../pty/worker-env.js';
 
 import type { OrchestrationPorts } from './orchestrator.js';
 
@@ -584,14 +585,13 @@ export async function tryRunCliPlanner(this: Port,
     const child = spawn(executablePath, args, {
       cwd,
       stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
+      env: workerEnv(process.env, {
         AGENT_OFFICE_ROLE: 'supervisor',
         ...(supervisor.id === 'claude'
           ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
           : {}),
         ...(supervisor.id === 'grok' ? { GROK_DISABLE_AUTOUPDATER: '1' } : {}),
-      },
+      }),
     });
 
     const cancel = () => {

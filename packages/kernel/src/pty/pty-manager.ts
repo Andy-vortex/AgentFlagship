@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
+import { workerEnv } from './worker-env.js';
 
 const require = createRequire(import.meta.url);
 
@@ -91,12 +92,7 @@ export class PtyManager {
     const args = options.args ?? [];
     const cols = options.cols ?? 120;
     const rows = options.rows ?? 32;
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries({ ...process.env, ...options.env })) {
-      if (typeof v === 'string') {
-        env[k] = v;
-      }
-    }
+    const env = workerEnv(process.env, options.env);
     if (!env.TERM) {
       env.TERM = 'xterm-256color';
     }
