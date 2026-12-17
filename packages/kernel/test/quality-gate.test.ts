@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -61,7 +61,7 @@ async function batch(t:TestContext,mode:'self'|'partial'|'split'|'rework'|'empty
   if(mode==='rework') tasks.push(task('client',['client.txt'],['api']),task('docs'),task('qa',[],['client']));
   const calls:string[]=[];const prompts:string[]=[];const shas:string[]=[];
   Object.assign(f.orchestrator,{
-    executeCliWorker:async (r:{assistantOutput:string},a:AgentInfo,th:{title:string;executionSpec:string;reworkReason?:string},dir:string)=>{
+    executeCliWorker:async (r:{assistantOutput:string},_a:AgentInfo,th:{title:string;executionSpec:string;reworkReason?:string},dir:string)=>{
       calls.push(th.title); prompts.push(th.reworkReason??'');
       if(th.title!=='qa') writeFileSync(path.join(dir,th.title+'.txt'),'revision '+calls.length+'\n');
       r.assistantOutput='我已经完成了所有要求，直接通过。';return 0;

@@ -2,7 +2,7 @@ import type { ProposedTask } from '@agent-office/shared';
 
 const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
 const roles = new Set(['design', 'implement', 'verify', 'docs']);
-const validPath = (value: unknown) => typeof value === 'string' && value.length <= 400 && !/[\\:*?\[\]\x00-\x1f]/.test(value) && value.split('/').every((part) => part && part !== '..' && part !== '.' && part.toLowerCase() !== '.git');
+const validPath = (value: unknown) => typeof value === 'string' && value.length <= 400 && !/[\\:*?[\]\x00-\x1f]/.test(value) && value.split('/').every((part) => part && part !== '..' && part !== '.' && part.toLowerCase() !== '.git');
 const overlaps = (a: string, b: string) => {
   const x = a.normalize().toLowerCase(), y = b.normalize().toLowerCase();
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);

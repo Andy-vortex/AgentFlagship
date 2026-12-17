@@ -543,7 +543,7 @@ export class RepoIndexer {
           }
 
           let sig: string;
-          let kind = isFnLike ? 'function' : 'const';
+          const kind = isFnLike ? 'function' : 'const';
           if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
             const params = formatParamsSignature(init.parameters, sf);
             const ret = init.type ? `: ${init.type.getText(sf)}` : '';
