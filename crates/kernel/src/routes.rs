@@ -20,7 +20,7 @@ use crate::{history, logging, repo, sources, uploads, util};
 type Q = Query<HashMap<String, String>>;
 
 pub fn api(router: Router<Shared>) -> Router<Shared> {
-    router
+    crate::consent::routes(router)
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/agents", get(agents))

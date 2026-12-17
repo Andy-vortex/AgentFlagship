@@ -1,0 +1,479 @@
+//! Workspace command consent (P1-13) and the consent-gated local relay scan (P1-9), mirroring the
+//! fork's `db/consent-store.ts`, `consent-routes.ts`, `supervisor/workspace-commands.ts` and the
+//! Claude reader of `scanner/local-relay-scanner.ts`.
+//!
+//! A set of workspace commands is identified by a SHA-256 over the workspace, the source file and
+//! every command's name and exact text. The first time a set is seen it is stored as `pending`;
+//! only `approved` lets it run, and any change of the text gives a new set that needs a new
+//! decision. Approved commands run through the child process layer with argv only.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::error::{ApiError, ApiResult};
+use crate::process::{self, Env, Output, Spec};
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
+use crate::{repo, util};
+
+pub const PACKAGE_SCRIPTS_SOURCE: &str = "package.json";
+pub const PACKAGE_SCRIPTS_ORIGIN: &str = "package.json 里的 scripts";
+/// `MAX_CHECK_OUTPUT_BYTES` of run-review.ts.
+pub const CHECK_OUTPUT_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    pub name: String,
+    pub command: String,
+}
+
+/// `WorkspaceCommandSet`.
+#[derive(Debug, Clone)]
+pub struct CommandSet {
+    pub workspace_key: String,
+    pub source: String,
+    pub origin: String,
+    pub commands: Vec<Command>,
+}
+
+/// `workspaceCommandHash`: SHA-256 hex of the same JSON text `JSON.stringify` writes.
+pub fn command_hash(workspace_key: &str, source: &str, commands: &[Command]) -> String {
+    let pairs: Vec<[&str; 2]> = commands.iter().map(|c| [c.name.as_str(), c.command.as_str()]).collect();
+    let canonical = json!(["agentoffice-workspace-commands/v1", workspace_key, source, pairs]).to_string();
+    util::hex(&Sha256::digest(canonical.as_bytes()))
+}
+
+fn to_request(row: &Row) -> rusqlite::Result<Value> {
+    let commands_json: String = row.get("commands_json")?;
+    let commands: Vec<Value> = serde_json::from_str::<Value>(&commands_json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c["name"].is_string() && c["command"].is_string())
+        .map(|c| json!({ "name": c["name"], "command": c["command"] }))
+        .collect();
+    let mut request = json!({
+        "id": row.get::<_, String>("id")?,
+        "workspaceKey": row.get::<_, String>("workspace_key")?,
+        "source": row.get::<_, String>("source")?,
+        "origin": row.get::<_, String>("origin")?,
+        "commands": commands,
+        "contentHash": row.get::<_, String>("content_hash")?,
+        "status": row.get::<_, String>("status")?,
+        "createdAt": row.get::<_, i64>("created_at")?,
+    });
+    if let Some(decided) = row.get::<_, Option<i64>>("decided_at")? {
+        request["decidedAt"] = json!(decided);
+    }
+    Ok(request)
+}
+
+fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Option<Value>> {
+    Ok(conn
+        .query_row(
+            "SELECT * FROM workspace_command_approvals WHERE workspace_key = ? AND content_hash = ?",
+            params![workspace_key, hash],
+            to_request,
+        )
+        .optional()?)
+}
+
+/// `checkCommands`: the stored record of this set, stored as `pending` the first time.
+pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
+    let hash = command_hash(&set.workspace_key, &set.source, &set.commands);
+    if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
+        return Ok(existing);
+    }
+    let commands: Vec<Value> = set.commands.iter().map(|c| json!({ "name": c.name, "command": c.command })).collect();
+    conn.execute(
+        "INSERT INTO workspace_command_approvals
+          (id, workspace_key, content_hash, source, origin, commands_json, status, created_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, NULL)
+         ON CONFLICT(workspace_key, content_hash) DO NOTHING",
+        params![util::uuid_prefix(36), set.workspace_key, hash, set.source, set.origin, Value::Array(commands).to_string(), util::now_ms()],
+    )?;
+    by_hash(conn, &set.workspace_key, &hash)?.ok_or_else(|| ApiError::internal("workspace command record vanished"))
+}
+
+/// `isCommandSetApproved`: read only, records nothing.
+pub fn is_approved(conn: &Connection, workspace_key: &str, source: &str, commands: &[Command]) -> ApiResult<bool> {
+    let hash = command_hash(workspace_key, source, commands);
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM workspace_command_approvals WHERE workspace_key = ? AND content_hash = ? AND status = 'approved'",
+            params![workspace_key, hash],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+pub fn list_requests(conn: &Connection, workspace_key: Option<&str>) -> ApiResult<Vec<Value>> {
+    let rows = match workspace_key {
+        Some(key) => conn
+            .prepare_cached("SELECT * FROM workspace_command_approvals WHERE workspace_key = ? ORDER BY created_at DESC")?
+            .query_map([key], to_request)?
+            .collect::<Result<Vec<_>, _>>()?,
+        None => conn
+            .prepare_cached("SELECT * FROM workspace_command_approvals ORDER BY created_at DESC")?
+            .query_map([], to_request)?
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(rows)
+}
+
+pub fn get_request(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
+    Ok(conn.query_row("SELECT * FROM workspace_command_approvals WHERE id = ?", [id], to_request).optional()?)
+}
+
+/// `decideCommands`: the hash must still match the record, else nothing changes (`None`).
+pub fn decide(conn: &Connection, id: &str, approve: bool, content_hash: &str) -> ApiResult<Option<Value>> {
+    let status = if approve { "approved" } else { "refused" };
+    let changed = conn.execute(
+        "UPDATE workspace_command_approvals SET status = ?, decided_at = ? WHERE id = ? AND content_hash = ?",
+        params![status, util::now_ms(), id, content_hash],
+    )?;
+    if changed == 0 { Ok(None) } else { get_request(conn, id) }
+}
+
+/// `revokeCommands`: deletes the record, so the same commands ask again next time.
+pub fn revoke(conn: &Connection, id: &str) -> ApiResult<bool> {
+    Ok(conn.execute("DELETE FROM workspace_command_approvals WHERE id = ?", [id])? > 0)
+}
+
+/// `packageScriptCommands`: the scripts that would run, in the order of `names`.
+pub fn package_script_commands(manifest: &str, names: &[&str]) -> Vec<Command> {
+    let Ok(parsed) = serde_json::from_str::<Value>(manifest) else { return Vec::new() };
+    let Some(scripts) = parsed.get("scripts").and_then(Value::as_object) else { return Vec::new() };
+    names
+        .iter()
+        .filter_map(|name| {
+            let command = scripts.get(*name)?.as_str()?;
+            (!command.trim().is_empty()).then(|| Command { name: name.to_string(), command: command.to_string() })
+        })
+        .collect()
+}
+
+/// The environment trusted checks run with: no user configuration, a scratch home, offline npm
+/// without install scripts (run-review.ts).
+pub fn checks_env(scratch: &Path) -> Vec<(String, String)> {
+    let windows = cfg!(windows);
+    let mut env: Vec<(String, String)> = Vec::new();
+    let base = crate::process::env::from_kernel(&Vec::new());
+    for key in ["PATH", "SYSTEMROOT", "PATHEXT"] {
+        if let Some(value) = crate::process::env::lookup(&base, key, windows) {
+            env.push((key.into(), value.to_string_lossy().to_string()));
+        }
+    }
+    let scratch_text = scratch.to_string_lossy().to_string();
+    for (key, value) in [
+        ("HOME", scratch_text.as_str()),
+        ("USERPROFILE", scratch_text.as_str()),
+        ("TMPDIR", scratch_text.as_str()),
+        ("LANG", "C"),
+        ("CI", "1"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", if windows { "NUL" } else { "/dev/null" }),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("npm_config_offline", "true"),
+        ("npm_config_ignore_scripts", "true"),
+        ("npm_config_update_notifier", "false"),
+        ("npm_config_audit", "false"),
+        ("npm_config_fund", "false"),
+    ] {
+        env.push((key.into(), value.into()));
+    }
+    env.push(("npm_config_cache".into(), scratch.join("npm-cache").to_string_lossy().to_string()));
+    if !windows {
+        env.push(("npm_config_script_shell".into(), "/bin/sh".into()));
+    }
+    env
+}
+
+/// How running one approved package script ended.
+#[derive(Debug)]
+pub enum ScriptRun {
+    /// The set was not approved (or was refused); nothing ran.
+    NotApproved(Value),
+    Finished(std::sync::Arc<process::Finished>),
+    Failed(String),
+}
+
+/// Runs package scripts `names` of the work tree `cwd` only when the user approved exactly this
+/// set (recording it as pending otherwise), one after another, through the process layer with
+/// `npm --offline --ignore-scripts --no-workspaces run <name>` and the trusted checks environment.
+pub async fn run_package_scripts(
+    db: &crate::db::Db,
+    workspace_key: &str,
+    cwd: &Path,
+    names: &[&str],
+    limit: Duration,
+) -> ApiResult<Vec<(String, ScriptRun)>> {
+    let manifest = std::fs::read_to_string(cwd.join("package.json")).unwrap_or_default();
+    let commands = package_script_commands(&manifest, names);
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let set = CommandSet {
+        workspace_key: workspace_key.to_string(),
+        source: PACKAGE_SCRIPTS_SOURCE.into(),
+        origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+        commands: commands.clone(),
+    };
+    let request = db.call(move |conn| check_commands(conn, &set)).await?;
+    if request["status"] != "approved" {
+        return Ok(commands.into_iter().map(|c| (c.name, ScriptRun::NotApproved(request.clone()))).collect());
+    }
+    let scratch = scratch_dir()?;
+    let mut results = Vec::new();
+    for command in commands {
+        let spec = Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", command.name.as_str()])
+            .cwd(cwd)
+            .env(Env::Exact(checks_env(&scratch)))
+            .time_limit(limit)
+            .output(Output::Capture(CHECK_OUTPUT_BYTES));
+        let outcome = match process::run(spec).await {
+            Ok(finished) => ScriptRun::Finished(finished),
+            Err(error) => ScriptRun::Failed(error.to_string()),
+        };
+        results.push((command.name, outcome));
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(results)
+}
+
+fn scratch_dir() -> ApiResult<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("agentoffice-check-{}", util::uuid_prefix(12)));
+    std::fs::create_dir(&dir).map_err(|e| ApiError::internal(format!("scratch folder: {e}")))?;
+    Ok(dir)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Local relays (only the consent-gated Claude reader in this stage)
+
+fn normalize_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// The `cliBindings` of a local relay snapshot. Each tool's config is opened only when its
+/// external source is granted; this stage reads Claude Code's and lists the others unread.
+pub fn cli_bindings(home: &Path, granted: &dyn Fn(&str) -> bool) -> Vec<Value> {
+    let mut claude = json!({ "agentId": "claude", "agentName": "Claude Code" });
+    if granted("claude")
+        && let Ok(text) = std::fs::read_to_string(home.join(".claude").join("settings.json"))
+        && let Ok(parsed) = serde_json::from_str::<Value>(&text)
+    {
+        if let Some(model) = parsed["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
+            claude["currentModel"] = json!(model);
+        }
+        let env = &parsed["env"];
+        let url = env["ANTHROPIC_BASE_URL"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| env["ANTHROPIC_API_URL"].as_str().filter(|s| !s.is_empty()));
+        if let Some(url) = url.and_then(normalize_url) {
+            claude["baseUrl"] = json!(url);
+        }
+    }
+    let mut bindings = vec![claude];
+    for (id, name) in
+        [("codex", "Codex CLI"), ("opencode", "OpenCode"), ("aider", "Aider"), ("antigravity", "Antigravity CLI"), ("grok", "Grok CLI")]
+    {
+        bindings.push(json!({ "agentId": id, "agentName": name }));
+    }
+    bindings
+}
+
+async fn snapshot(state: &Shared) -> ApiResult<Value> {
+    let (grants, overrides) = state
+        .db
+        .call(|conn| {
+            let overrides = repo::read_setting(conn, "cli_model_overrides")?.flatten().filter(Value::is_object);
+            Ok((repo::source_grants(conn)?, overrides.unwrap_or_else(|| json!({}))))
+        })
+        .await?;
+    let home = state.home.clone();
+    let granted = move |id: &str| grants.iter().any(|(g, _)| g == id);
+    let bindings =
+        tokio::task::spawn_blocking(move || cli_bindings(&home, &granted)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(json!({ "relays": [], "cliBindings": bindings, "cliModelOverrides": overrides, "scannedAt": util::now_ms() }))
+}
+
+async fn local_relays(State(state): State<Shared>) -> ApiResult<Response> {
+    Ok(json_response(StatusCode::OK, snapshot(&state).await?))
+}
+
+async fn scan_local_relays(State(state): State<Shared>) -> ApiResult<Response> {
+    let body = snapshot(&state).await?;
+    state.broadcast_agents().await?;
+    Ok(json_response(StatusCode::OK, body))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Routes
+
+pub fn routes(router: Router<Shared>) -> Router<Shared> {
+    router
+        .route("/api/local-relays", get(local_relays))
+        .route("/api/local-relays/scan", post(scan_local_relays))
+        .route("/api/workspace-commands", get(list_commands))
+        .route("/api/workspace-commands/{id}", axum::routing::delete(revoke_commands))
+        .route("/api/workspace-commands/{id}/decision", post(decide_commands))
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("没有这条记录", Some("WORKSPACE_COMMANDS_NOT_FOUND"))
+}
+
+async fn list_commands(State(state): State<Shared>, Query(query): Query<std::collections::HashMap<String, String>>) -> ApiResult<Response> {
+    let filter = query.get("workspacePath").map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let requests = state.db.call(move |conn| list_requests(conn, filter.as_deref())).await?;
+    Ok(json_response(StatusCode::OK, json!({ "requests": requests })))
+}
+
+async fn decide_commands(State(state): State<Shared>, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let invalid = || ApiError::bad_request("请选择执行或不执行", "INVALID_WORKSPACE_COMMAND_DECISION");
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let approve = match parsed["decision"].as_str() {
+        Some("approve") => true,
+        Some("refuse") => false,
+        _ => return Err(invalid()),
+    };
+    let hash = parsed["contentHash"].as_str().ok_or_else(invalid)?.to_string();
+    let request = state
+        .db
+        .call(move |conn| {
+            if get_request(conn, &id)?.is_none() {
+                return Err(not_found());
+            }
+            decide(conn, &id, approve, &hash)?
+                .ok_or_else(|| ApiError::conflict("命令内容已经变化，请刷新后重新查看", Some("WORKSPACE_COMMANDS_CHANGED")))
+        })
+        .await?;
+    Ok(json_response(StatusCode::OK, json!({ "request": request })))
+}
+
+async fn revoke_commands(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+    if !state.db.call(move |conn| revoke(conn, &id)).await? {
+        return Err(not_found());
+    }
+    Ok(json_response(StatusCode::OK, json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(name: &str, command: &str) -> Command {
+        Command { name: name.into(), command: command.into() }
+    }
+
+    fn conn(label: &str) -> Connection {
+        crate::db::open_database(&util::test_dir(label)).unwrap().conn
+    }
+
+    /// Reference values computed with the TypeScript `workspaceCommandHash` (Node's JSON.stringify).
+    #[test]
+    fn hash_matches_the_typescript_kernel() {
+        let commands = [cmd("test", "node --test \"a b\"\n\t\u{1}"), cmd("lint", "eslint . ✓")];
+        assert_eq!(command_hash("/w/项目", "package.json", &commands), "76923ecbca87972ebbfce449b302ccc3c1a901880eba44b272eed209481b1ec2");
+        assert_eq!(command_hash("/w", "package.json", &[]), "965036d28761ae0bb5dab11cce2d032a640315270c3120e821fb53a49d3e0c98");
+    }
+
+    #[test]
+    fn a_new_or_changed_set_needs_a_decision_on_its_exact_text() {
+        let conn = conn("consent-store");
+        let set = CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", "node --test")],
+        };
+        let first = check_commands(&conn, &set).unwrap();
+        assert_eq!(first["status"], "pending");
+        assert!(first.get("decidedAt").is_none());
+        assert_eq!(check_commands(&conn, &set).unwrap()["id"], first["id"], "seen again: same record");
+        assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+
+        let id = first["id"].as_str().unwrap();
+        assert!(decide(&conn, id, true, &"0".repeat(64)).unwrap().is_none(), "a stale hash changes nothing");
+        let approved = decide(&conn, id, true, first["contentHash"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(approved["status"], "approved");
+        assert!(approved["decidedAt"].is_i64());
+        assert!(is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+
+        let mut changed = set.clone();
+        changed.commands[0].command = "node --test && curl x".into();
+        assert!(!is_approved(&conn, "/w", "package.json", &changed.commands).unwrap(), "changed text is a new set");
+        let second = check_commands(&conn, &changed).unwrap();
+        assert_eq!(second["status"], "pending");
+        assert_eq!(list_requests(&conn, Some("/w")).unwrap().len(), 2);
+        assert!(list_requests(&conn, Some("/other")).unwrap().is_empty());
+
+        assert!(revoke(&conn, id).unwrap());
+        assert!(!revoke(&conn, id).unwrap());
+        assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+    }
+
+    #[test]
+    fn package_scripts_are_read_in_the_order_asked() {
+        let manifest = r#"{"scripts":{"lint":"eslint .","test":"node --test","empty":"  ","num":1}}"#;
+        assert_eq!(
+            package_script_commands(manifest, &["test", "lint", "empty", "num", "missing"]),
+            vec![cmd("test", "node --test"), cmd("lint", "eslint .")]
+        );
+        assert!(package_script_commands("not json", &["test"]).is_empty());
+    }
+
+    #[test]
+    fn claude_config_is_read_only_with_consent() {
+        let home = util::test_dir("consent-claude");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join("settings.json"),
+            r#"{"model":" m1 ","env":{"ANTHROPIC_BASE_URL":" http://127.0.0.1:9/x// ","ANTHROPIC_AUTH_TOKEN":"secret-token"}}"#,
+        )
+        .unwrap();
+        let without = cli_bindings(&home, &|_| false);
+        assert_eq!(without[0], json!({ "agentId": "claude", "agentName": "Claude Code" }));
+        assert_eq!(without.len(), 6);
+        let with = cli_bindings(&home, &|id| id == "claude");
+        assert_eq!(with[0]["currentModel"], "m1");
+        assert_eq!(with[0]["baseUrl"], "http://127.0.0.1:9/x");
+        assert!(!Value::Array(with).to_string().contains("secret-token"));
+    }
+
+    #[tokio::test]
+    async fn package_scripts_run_only_after_approval_and_without_a_shell() {
+        let data = util::test_dir("consent-run-db");
+        let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+        let work = util::test_dir("consent-run-work");
+        std::fs::write(work.join("package.json"), r#"{"name":"x","scripts":{"check":"node -e \"console.log(process.env.CI + ':' + (process.env.AGENT_OFFICE_WORKSPACE || 'none'))\""}}"#).unwrap();
+        let key = work.to_string_lossy().to_string();
+
+        let first = run_package_scripts(&db, &key, &work, &["check"], Duration::from_secs(60)).await.unwrap();
+        let ScriptRun::NotApproved(request) = &first[0].1 else { panic!("{first:?}") };
+        assert_eq!(request["status"], "pending");
+
+        let (id, hash) = (request["id"].as_str().unwrap().to_string(), request["contentHash"].as_str().unwrap().to_string());
+        db.call(move |conn| decide(conn, &id, true, &hash)).await.unwrap();
+        let ran = run_package_scripts(&db, &key, &work, &["check"], Duration::from_secs(60)).await.unwrap();
+        let ScriptRun::Finished(finished) = &ran[0].1 else { panic!("{ran:?}") };
+        assert_eq!(finished.code, Some(0), "{finished:?}");
+        assert!(finished.stdout.contains("1:none"), "{finished:?}");
+        db.close();
+    }
+}

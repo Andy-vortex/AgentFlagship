@@ -9,6 +9,9 @@
 
 mod access;
 mod cli;
+// The approved-command runner is called by managed runs, a later kernel stage.
+#[allow(dead_code)]
+mod consent;
 mod db;
 mod error;
 mod fsutil;
