@@ -16,7 +16,7 @@ The desktop app runs `node [--import tsx] packages/kernel/dist/index.js` (dev: `
 | `--mcp-stdio` | MCP server on stdin/stdout instead of HTTP (see "MCP stdio mode"). All other arguments are ignored. |
 | `--exit-when-stdin-closes` | Optional; the Rust kernel has it, the TypeScript kernel does not. When stdin reaches end of file (the launcher closed the pipe or died), shut down as on `SIGTERM` and exit 0. It is the portable stand-in for the Node IPC `disconnect` rule below: a launcher that starts the kernel with a stdin pipe and this flag needs no IPC channel to stop an orphaned kernel. Without the flag stdin is not read. The suite tests it only when `AO_KERNEL_FEATURES` lists `exit-when-stdin-closes` (see README.md). |
 
-The Rust kernel refuses `--dev-ui` and `--mcp-stdio` in this stage: it prints a message saying to use the TypeScript kernel and exits 1. Unknown arguments are ignored by both kernels.
+The Rust kernel refuses `--dev-ui`: it prints a message saying to use the TypeScript kernel and exits 1. It serves `--mcp-stdio` since stage 5 (differences in open-questions.md). Unknown arguments are ignored by both kernels.
 
 ### Environment variables the kernel reads
 

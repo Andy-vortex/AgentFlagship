@@ -1,7 +1,8 @@
 //! Project-scoped grants for the built-in MCP tools (`PluginRegistry` of mcp/plugin-registry.ts):
 //! the catalog and the grant change. Grants, usage and receipts live in `app_settings` under
 //! `plugins:v1:<sha256 of the workspace>`, shared with the TypeScript kernel and the MCP process.
-//! The skill library is not part of the Rust kernel yet, so the catalog lists the MCP tools only.
+//! The catalog lists the MCP tools, then the project's skills; a skill reaches a prompt or the
+//! MCP `match_and_load_skill` tool only while its grant matches its current revision.
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
@@ -9,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::text::js_len;
 use crate::error::{ApiError, ApiResult};
+use crate::skills::Skill;
 use crate::{repo, util};
 
 const ACTIONS: [(&str, &str); 11] = [
@@ -69,8 +71,42 @@ fn workspace_of(conn: &Connection, session_id: &str) -> ApiResult<String> {
     Ok(session["workspacePath"].as_str().unwrap_or_default().to_string())
 }
 
-fn build(workspace: &str, state: &Value) -> Value {
-    let items: Vec<Value> = ACTIONS
+fn skill_key(skill: &Skill) -> String {
+    format!("skill:{}:{}", skill.source, skill.id)
+}
+
+fn skill_revision(workspace: &str, skill: &Skill) -> String {
+    let scope = skill.scope.as_ref().map(|s| json!(s)).unwrap_or(Value::Null);
+    hash(&json!([workspace, skill_key(skill), super::routing::js_number(skill.updated_at), skill.content, skill.is_prerequisite, scope]))
+}
+
+/// `allowedSkill`: enabled at its source and granted at its current revision.
+fn allowed(state: &Value, workspace: &str, skill: &Skill) -> bool {
+    skill.enabled && state["grants"][skill_key(skill)] == skill_revision(workspace, skill).as_str()
+}
+
+/// `listSkills(workspace)` with the project's grants laid over `enabled`.
+pub fn granted_skills(conn: &Connection, workspace: &str, skills: Vec<Skill>) -> ApiResult<Vec<Skill>> {
+    let state = load(conn, workspace)?;
+    Ok(skills
+        .into_iter()
+        .map(|mut skill| {
+            skill.enabled = allowed(&state, workspace, &skill);
+            skill
+        })
+        .collect())
+}
+
+fn with_usage(mut item: Map<String, Value>, state: &Value, id: &str) -> Value {
+    let usage = state["usage"].get(id).filter(|u| u.is_object()).cloned().unwrap_or_else(usage_defaults);
+    for (k, v) in usage.as_object().into_iter().flatten() {
+        item.insert(k.clone(), v.clone());
+    }
+    Value::Object(item)
+}
+
+fn build(workspace: &str, state: &Value, skills: &[Skill]) -> Value {
+    let mut items: Vec<Value> = ACTIONS
         .iter()
         .map(|(tool, action)| {
             let id = format!("mcp:{tool}");
@@ -81,23 +117,53 @@ fn build(workspace: &str, state: &Value) -> Value {
             item.insert("kind".into(), json!("mcp"));
             item.insert("source".into(), json!("builtin"));
             item.insert("permission".into(), json!(action));
-            item.insert("enabled".into(), json!(state["grants"][&id] == revision.as_str()));
             item.insert("revision".into(), json!(revision));
-            let usage = state["usage"].get(&id).filter(|u| u.is_object()).cloned().unwrap_or_else(usage_defaults);
-            for (k, v) in usage.as_object().into_iter().flatten() {
-                item.insert(k.clone(), v.clone());
-            }
-            Value::Object(item)
+            item.insert("enabled".into(), json!(state["grants"][&id] == revision.as_str()));
+            with_usage(item, state, &id)
         })
         .collect();
+    for skill in skills {
+        let id = skill_key(skill);
+        let revision = skill_revision(workspace, skill);
+        let scope = match skill.scope.as_deref() {
+            Some("worker") => "执行成员",
+            Some("supervisor") => "主控",
+            _ => "主控和执行成员",
+        };
+        let permission = if skill.is_prerequisite {
+            format!("前置提示：自动注入{scope}")
+        } else {
+            "按关键词或点名注入提示".to_string()
+        };
+        let grant = state["grants"].get(&id).and_then(Value::as_str).filter(|g| !g.is_empty());
+        let mut item = Map::new();
+        item.insert("id".into(), json!(id));
+        item.insert("label".into(), json!(skill.name));
+        item.insert("kind".into(), json!("skill"));
+        item.insert("source".into(), json!(skill.source));
+        item.insert("permission".into(), json!(permission));
+        item.insert("revision".into(), json!(revision));
+        item.insert("enabled".into(), json!(skill.enabled && grant == Some(revision.as_str())));
+        if !skill.enabled {
+            item.insert("blocked".into(), json!("源文件已关闭，须先在规范库或原文件启用"));
+        } else if grant.is_some_and(|g| g != revision) {
+            item.insert("blocked".into(), json!("内容或范围变化，需重新确认"));
+        }
+        items.push(with_usage(item, state, &id));
+    }
     json!({"workspace": workspace, "items": items, "receipts": state["receipts"].clone()})
 }
 
+/// The workspace of a session, for listing its skills before `catalog` or `change`.
+pub fn session_workspace(conn: &Connection, session_id: &str) -> ApiResult<Option<String>> {
+    Ok(repo::get_session(conn, session_id)?.map(|s| s["workspacePath"].as_str().unwrap_or_default().to_string()))
+}
+
 /// `catalog`; `Ok(None)` when the session does not exist (the GET route answers 404).
-pub fn catalog(conn: &Connection, session_id: &str) -> ApiResult<Option<Value>> {
+pub fn catalog(conn: &Connection, session_id: &str, skills: &[Skill]) -> ApiResult<Option<Value>> {
     let Some(session) = repo::get_session(conn, session_id)? else { return Ok(None) };
     let workspace = session["workspacePath"].as_str().unwrap_or_default();
-    Ok(Some(build(workspace, &load(conn, workspace)?)))
+    Ok(Some(build(workspace, &load(conn, workspace)?, skills)))
 }
 
 struct Change {
@@ -124,18 +190,21 @@ fn parse_change(body: &Value) -> Option<Change> {
 }
 
 /// `change`: grants or withdraws one item and returns the new catalog. Errors are 409s.
-pub fn change(conn: &mut Connection, session_id: &str, body: &Value) -> ApiResult<Value> {
+pub fn change(conn: &mut Connection, session_id: &str, body: &Value, skills: &[Skill]) -> ApiResult<Value> {
     let Some(change) = parse_change(body) else { return Err(ApiError::conflict("权限变更格式无效", None)) };
     let workspace = workspace_of(conn, session_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut state = load(&tx, &workspace)?;
-    let current = build(&workspace, &state);
-    let found = current["items"].as_array().into_iter().flatten().find(|i| i["id"] == change.id.as_str());
-    if !found.is_some_and(|item| item["revision"] == change.revision.as_str()) {
+    let current = build(&workspace, &state, skills);
+    let found = current["items"].as_array().into_iter().flatten().find(|i| i["id"] == change.id.as_str()).cloned();
+    let Some(item) = found.filter(|item| item["revision"] == change.revision.as_str()) else {
         return Err(ApiError::conflict("插件或权限已变化，请刷新", None));
-    }
+    };
     if change.enabled && !change.confirmed {
         return Err(ApiError::conflict("启用或扩大权限必须明确确认", None));
+    }
+    if let Some(blocked) = item["blocked"].as_str().filter(|b| change.enabled && b.starts_with("源文件")) {
+        return Err(ApiError::conflict(blocked, None));
     }
     if !state["grants"].is_object() {
         state["grants"] = json!({});
@@ -152,7 +221,93 @@ pub fn change(conn: &mut Connection, session_id: &str, body: &Value) -> ApiResul
         params![key(&workspace), state.to_string(), util::now_ms()],
     )?;
     tx.commit()?;
-    Ok(build(&workspace, &state))
+    Ok(build(&workspace, &state, skills))
+}
+
+/// `mutate`: one read-modify-write of a project's record in an immediate transaction.
+fn mutate(conn: &mut Connection, workspace: &str, edit: impl FnOnce(&mut Value)) -> ApiResult<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut state = load(&tx, workspace)?;
+    edit(&mut state);
+    tx.execute(
+        "INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES (?,?,?)",
+        params![key(workspace), state.to_string(), util::now_ms()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `record`: counts one use (or refusal) of a plugin and keeps the newest 100 receipts.
+pub fn record(
+    conn: &mut Connection,
+    workspace: &str,
+    session_id: &str,
+    plugin_id: &str,
+    status: &str,
+    elapsed_ms: f64,
+    output_bytes: usize,
+) -> ApiResult<()> {
+    let elapsed = elapsed_ms.round().max(0.0);
+    let row = json!({"id": util::uuid_prefix(36), "sessionId": session_id, "pluginId": plugin_id, "at": util::now_ms(),
+        "status": status, "elapsedMs": super::routing::js_number(elapsed), "outputBytes": output_bytes});
+    mutate(conn, workspace, |state| {
+        if !state.is_object() {
+            *state = json!({"grants": {}, "usage": {}, "receipts": []});
+        }
+        if !state["usage"].is_object() {
+            state["usage"] = json!({});
+        }
+        let stats = state["usage"].as_object_mut().map(|u| u.entry(plugin_id.to_string()).or_insert_with(usage_defaults));
+        if let Some(stats) = stats {
+            let bump = |stats: &mut Value, key: &str, by: f64| {
+                stats[key] = super::routing::js_number(stats[key].as_f64().unwrap_or(f64::NAN) + by);
+            };
+            if status == "denied" {
+                bump(stats, "denied", 1.0);
+            } else {
+                bump(stats, "calls", 1.0);
+                if status == "failed" {
+                    bump(stats, "failures", 1.0);
+                }
+                bump(stats, "elapsedMs", elapsed);
+                bump(stats, "outputBytes", output_bytes as f64);
+            }
+        }
+        let mut receipts = vec![row];
+        receipts.extend(state["receipts"].as_array().cloned().unwrap_or_default());
+        receipts.truncate(100);
+        state["receipts"] = Value::Array(receipts);
+    })
+}
+
+/// What an MCP tool call names, for the `invoke` checks.
+pub struct Call<'a> {
+    pub tool: &'a str,
+    pub session_id: &'a str,
+    pub workspace_path: Option<&'a str>,
+    pub thread_id: Option<&'a str>,
+    pub message_id: Option<&'a str>,
+}
+
+/// The checks of `invoke` before a tool runs: the session exists, the tool is granted for its
+/// project, and a named workspace, thread or message belongs to that session. A refusal is
+/// recorded. Returns the session's workspace.
+pub fn authorize(conn: &mut Connection, call: &Call) -> ApiResult<String> {
+    let workspace = workspace_of(conn, call.session_id)?;
+    let id = format!("mcp:{}", call.tool);
+    let state = load(conn, &workspace)?;
+    let action = ACTIONS.iter().find(|(tool, _)| *tool == call.tool).map(|(_, action)| *action);
+    let granted = action.is_some_and(|action| state["grants"][&id] == tool_revision(&workspace, call.tool, action).as_str());
+    let in_session = |owner: Option<Value>| owner.is_some_and(|o| o["sessionId"] == call.session_id);
+    let refused = !granted
+        || call.workspace_path.is_some_and(|p| p != workspace)
+        || (call.tool == "inspect_and_verify" && !in_session(super::runs::get_thread(conn, call.thread_id.unwrap_or_default())?))
+        || (call.tool == "read_history_message" && !in_session(repo::get_message(conn, call.message_id.unwrap_or_default())?));
+    if refused {
+        record(conn, &workspace, call.session_id, &id, "denied", 0.0, 0)?;
+        return Err(ApiError::conflict("MCP 工具未获本项目授权或目标不属于当前会话", None));
+    }
+    Ok(workspace)
 }
 
 #[cfg(test)]
@@ -172,32 +327,91 @@ mod tests {
         let mut conn = crate::db::open_database(&util::test_dir("plugins")).unwrap().conn;
         let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
         let sid = session["id"].as_str().unwrap();
-        let catalog = catalog(&conn, sid).unwrap().unwrap();
+        let catalog = catalog(&conn, sid, &[]).unwrap().unwrap();
         let item = catalog["items"][6].clone();
         assert_eq!(item["id"], json!("mcp:get_repo_map"));
         assert_eq!(item["enabled"], json!(false));
         let rev = item["revision"].clone();
         let err = |r: ApiResult<Value>| r.unwrap_err().message;
         assert!(
-            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev})))
+            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev}), &[]))
                 .contains("启用或扩大权限必须明确确认")
         );
         assert!(
-            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev, "x": 1})))
+            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev, "x": 1}), &[]))
                 .contains("权限变更格式无效")
         );
         assert!(
-            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": "0".repeat(64)})))
+            err(change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": "0".repeat(64)}), &[]))
                 .contains("插件或权限已变化")
         );
         let granted =
-            change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev, "confirmed": true})).unwrap();
+            change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev, "confirmed": true}), &[]).unwrap();
         assert_eq!(granted["items"][6]["enabled"], json!(true));
-        let withdrawn = change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": rev})).unwrap();
+        let withdrawn = change(&mut conn, sid, &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": rev}), &[]).unwrap();
         assert_eq!(withdrawn["items"][6]["enabled"], json!(false));
         assert!(
-            err(change(&mut conn, "nope", &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": rev})))
+            err(change(&mut conn, "nope", &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": rev}), &[]))
                 .contains("请提供有效会话")
         );
+    }
+
+    #[test]
+    fn calls_are_checked_and_recorded() {
+        let mut conn = crate::db::open_database(&util::test_dir("plugin-calls")).unwrap().conn;
+        let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let sid = session["id"].as_str().unwrap().to_string();
+        fn call<'a>(tool: &'a str, session_id: &'a str, workspace_path: Option<&'a str>) -> Call<'a> {
+            Call { tool, session_id, workspace_path, thread_id: None, message_id: None }
+        }
+        assert!(authorize(&mut conn, &call("find_symbol", "", None)).unwrap_err().message.contains("请提供有效会话"));
+        let refused = authorize(&mut conn, &call("find_symbol", &sid, None)).unwrap_err();
+        assert_eq!(refused.message, "MCP 工具未获本项目授权或目标不属于当前会话");
+        let rev = catalog(&conn, &sid, &[]).unwrap().unwrap()["items"][7]["revision"].clone();
+        change(&mut conn, &sid, &json!({"id": "mcp:find_symbol", "enabled": true, "revision": rev, "confirmed": true}), &[]).unwrap();
+        assert_eq!(authorize(&mut conn, &call("find_symbol", &sid, None)).unwrap(), "/w");
+        assert!(authorize(&mut conn, &call("find_symbol", &sid, Some("/other"))).is_err());
+        record(&mut conn, "/w", &sid, "mcp:find_symbol", "ok", 12.4, 30).unwrap();
+        record(&mut conn, "/w", &sid, "mcp:find_symbol", "failed", 1.6, 0).unwrap();
+        let state = load(&conn, "/w").unwrap();
+        assert_eq!(state["usage"]["mcp:find_symbol"], json!({"calls": 2, "denied": 2, "failures": 1, "elapsedMs": 14, "outputBytes": 30}));
+        assert_eq!(state["receipts"].as_array().unwrap().len(), 4);
+        assert_eq!(state["receipts"][0]["status"], json!("failed"));
+    }
+
+    #[test]
+    fn skills_join_the_catalog_with_their_grant_state() {
+        let mut conn = crate::db::open_database(&util::test_dir("plugin-skills")).unwrap().conn;
+        let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let sid = session["id"].as_str().unwrap().to_string();
+        let skill = Skill {
+            id: "skill_abc".into(),
+            filename: "a.md".into(),
+            name: "A".into(),
+            description: String::new(),
+            triggers: Vec::new(),
+            content: "body".into(),
+            enabled: true,
+            is_prerequisite: true,
+            scope: Some("worker".into()),
+            source: "global",
+            updated_at: 1797550078737.9548,
+        };
+        // JSON.stringify(["/w","skill:global:skill_abc",1797550078737.9548,"body",true,"worker"]).
+        let text = r#"["/w","skill:global:skill_abc",1797550078737.9548,"body",true,"worker"]"#;
+        assert_eq!(skill_revision("/w", &skill), util::hex(&Sha256::digest(text.as_bytes())));
+        let item = catalog(&conn, &sid, std::slice::from_ref(&skill)).unwrap().unwrap()["items"][11].clone();
+        assert_eq!(item["permission"], json!("前置提示：自动注入执行成员"));
+        assert_eq!(item["enabled"], json!(false));
+        let body = json!({"id": item["id"], "enabled": true, "revision": item["revision"], "confirmed": true});
+        change(&mut conn, &sid, &body, std::slice::from_ref(&skill)).unwrap();
+        assert!(granted_skills(&conn, "/w", vec![skill.clone()]).unwrap()[0].enabled);
+        let changed = Skill { content: "new".into(), ..skill.clone() };
+        let item = catalog(&conn, &sid, std::slice::from_ref(&changed)).unwrap().unwrap()["items"][11].clone();
+        assert_eq!(item["blocked"], json!("内容或范围变化，需重新确认"));
+        assert!(!granted_skills(&conn, "/w", vec![changed]).unwrap()[0].enabled);
+        let off = Skill { enabled: false, ..skill };
+        let body = json!({"id": "skill:global:skill_abc", "enabled": true, "revision": skill_revision("/w", &off), "confirmed": true});
+        assert!(change(&mut conn, &sid, &body, &[off]).unwrap_err().message.starts_with("源文件已关闭"));
     }
 }

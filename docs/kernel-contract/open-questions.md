@@ -79,7 +79,13 @@ Where the Rust kernel (`crates/kernel`, stages 2 to 5) knowingly answers differe
 - **`compact`** answers the "nothing to compact" result when there is nothing to fold in, and 501 when a checkpoint would have to be written (that needs the summarizer).
 - **Shutdown** aborts runs and workers and waits up to 2 s for their exits, like the TypeScript kernel; then every terminal and child group is stopped within the process deadline.
 - **`context-packs` `limit`** is rounded down to a whole number; the TypeScript kernel binds a fractional limit as is, which SQLite refuses.
-- **No Node IPC ready message, `--dev-ui` or `--mcp-stdio`.** The ready file is the only ready signal; the two modes exit 1 with a message. New: `--exit-when-stdin-closes`.
+- **No Node IPC ready message or `--dev-ui`.** The ready file is the only ready signal; `--dev-ui` exits 1 with a message. New: `--exit-when-stdin-closes`.
+- **MCP stdio mode** (stage 5, `mcp/`): the tool list (names, descriptions, input schemas), the `initialize` answer, argument checks and their messages, the grant checks and the usage records are the TypeScript kernel's. Differences:
+  - `propose_execution_plan` and `dispatch_worker` are not ported: after the grant check they answer an error result "Rust 内核暂不支持此 MCP 工具，请使用 TypeScript 内核" (recorded as a failed use). In the TypeScript kernel the MCP process plans and dispatches in its own process, beside the running kernel.
+  - A `tools/call` or `initialize` request without `params` answers `-32603 "Invalid params"`; the SDK puts zod's issue list in the message.
+  - A line is read up to 10 MiB like the SDK's buffer, but an overlong line is dropped up to its newline and reading goes on; the SDK drops its whole buffer.
+  - End of stdin ends the process once calls in flight have answered (at most 30 s).
+  - The plugin catalog (`GET /api/sessions/{id}/plugins`) now lists the project's skills after the MCP tools, with their grant state, as the TypeScript kernel does; a skill's revision uses its file time as Node reports it (`mtimeMs`), so grants made in either kernel hold in the other.
 - **Log format and rotation**: JSON lines, `kernel.1.log` … `kernel.4.log` (TypeScript: text lines, `kernel.prev.log`). `GET /api/logs/recent` answers the last lines of `kernel.log`, so its lines are JSON lines.
 - **Backup before upgrade** is `history.db.schema-v<N>.bak`, taken before every upgrade of an existing database; a failed backup or a failed full-text step stops the start (the TypeScript kernel logs an FTS failure and goes on).
 - **Attachments named in a message** are returned in the order of the request's `attachmentIds` (the TypeScript kernel's order follows the database).

@@ -1,0 +1,284 @@
+//! `--mcp-stdio`: the MCP server that supervisor CLIs start (process.md, "MCP stdio mode";
+//! `runStdioMcpMode` of index.ts and the `@modelcontextprotocol/sdk` stdio transport).
+//!
+//! Newline-delimited JSON-RPC 2.0 on stdin and stdout. Only MCP frames go to stdout; the log goes
+//! to `<data>/logs` as in HTTP mode. Rules:
+//! - a line is read up to 10 MiB (the SDK's buffer size); a longer line is dropped up to its
+//!   newline without an answer, and reading goes on;
+//! - a line that is not JSON or not a JSON-RPC message is dropped without an answer, as the SDK
+//!   does; nothing in a frame can make the process panic or exit;
+//! - `tools/call` runs concurrently with later frames; answers are written whole, one per line;
+//! - end of stdin ends the process once the calls in flight have answered (at most 30 s);
+//!   SIGINT/SIGTERM end it at once.
+//!
+//! This process shares the database with a running kernel, so it marks no runs and starts no
+//! background work of its own.
+
+mod schema;
+mod tools;
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::{access, cli, code_index, db, install, logging, orchestrator, pty, quota, relays, secret, server, skills};
+
+/// The SDK's `STDIO_DEFAULT_MAX_BUFFER_SIZE`.
+const MAX_LINE: usize = 10 * 1024 * 1024;
+const DRAIN_DEADLINE: Duration = Duration::from_secs(30);
+const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+
+enum Input {
+    Line(Vec<u8>),
+    End,
+}
+
+/// Reads stdin on its own thread, line by line, with the length bound.
+fn read_stdin(lines: mpsc::UnboundedSender<Input>) {
+    let started = std::thread::Builder::new().name("af-mcp-stdin".into()).spawn(move || {
+        let stdin = std::io::stdin();
+        let mut reader = stdin.lock();
+        let mut line: Vec<u8> = Vec::new();
+        let mut dropping = false;
+        loop {
+            let chunk = match reader.fill_buf() {
+                Ok([]) | Err(_) => break,
+                Ok(chunk) => chunk,
+            };
+            let (part, newline) = match chunk.iter().position(|b| *b == b'\n') {
+                Some(i) => (&chunk[..i], true),
+                None => (chunk, false),
+            };
+            if !dropping {
+                if line.len() + part.len() > MAX_LINE {
+                    line.clear();
+                    dropping = true;
+                    logging::warn("MCP", "MCP 输入行过长，已丢弃", json!({ "limit": MAX_LINE }));
+                } else {
+                    line.extend_from_slice(part);
+                }
+            }
+            let used = part.len() + usize::from(newline);
+            reader.consume(used);
+            if newline {
+                if !dropping && lines.send(Input::Line(std::mem::take(&mut line))).is_err() {
+                    return;
+                }
+                line.clear();
+                dropping = false;
+            }
+        }
+        if !dropping && !line.is_empty() {
+            // A last line without a newline is incomplete, as in the SDK: it is not read.
+            logging::warn("MCP", "MCP 输入在行中结束", json!({}));
+        }
+        let _ = lines.send(Input::End);
+    });
+    if started.is_err() {
+        logging::error("MCP", "无法读取标准输入", json!({}));
+    }
+}
+
+/// Writes frames to stdout, one per line, in the order they are queued.
+fn write_stdout(mut frames: mpsc::UnboundedReceiver<Value>) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        let stdout = std::io::stdout();
+        while let Some(frame) = frames.blocking_recv() {
+            let mut out = stdout.lock();
+            let text = frame.to_string();
+            if out.write_all(text.as_bytes()).and_then(|_| out.write_all(b"\n")).and_then(|_| out.flush()).is_err() {
+                return;
+            }
+        }
+    })
+}
+
+fn result(id: &Value, result: Value) -> Value {
+    json!({"result": result, "jsonrpc": "2.0", "id": id})
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// A request frame: `jsonrpc` "2.0", a string or number id, a method, an optional object of params.
+struct Request {
+    id: Value,
+    method: String,
+    params: Option<Value>,
+}
+
+enum Frame {
+    Request(Request),
+    Notification,
+    Invalid,
+}
+
+fn classify(raw: &[u8]) -> Frame {
+    let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(raw.strip_suffix(b"\r").unwrap_or(raw)) else {
+        return Frame::Invalid;
+    };
+    if message.get("jsonrpc") != Some(&json!("2.0")) {
+        return Frame::Invalid;
+    }
+    let params = message.get("params").cloned();
+    if params.as_ref().is_some_and(|p| !p.is_object()) {
+        return Frame::Invalid;
+    }
+    match (message.get("id"), message.get("method").and_then(Value::as_str)) {
+        (Some(id @ (Value::String(_) | Value::Number(_))), Some(method)) => {
+            Frame::Request(Request { id: id.clone(), method: method.to_string(), params })
+        }
+        (None, Some(_)) => Frame::Notification,
+        // Answers from the client (the server sends no requests) and anything else.
+        (Some(Value::String(_) | Value::Number(_)), None) if message.contains_key("result") || message.contains_key("error") => {
+            Frame::Notification
+        }
+        _ => Frame::Invalid,
+    }
+}
+
+fn initialize(params: &Value) -> Value {
+    let requested = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = PROTOCOL_VERSIONS.iter().find(|v| **v == requested).copied().unwrap_or(PROTOCOL_VERSIONS[0]);
+    json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
+        "serverInfo": {"name": "agent-office-supervisor", "version": "0.4.0"}})
+}
+
+/// `tools/call`: an unknown tool, bad arguments and a failing tool all answer with an error result.
+async fn call_tool(state: &server::Shared, params: &Value) -> Value {
+    let name = params["name"].as_str().unwrap_or_default();
+    let failed = |message: String| json!({"content": [{"type": "text", "text": message}], "isError": true});
+    if !schema::known(name) {
+        return failed(format!("MCP error -32602: Tool {name} not found"));
+    }
+    let args = match schema::arguments(name, params.get("arguments")) {
+        Ok(args) => args,
+        Err(message) => return failed(message),
+    };
+    match tools::call(state, name, args).await {
+        Ok(result) => result,
+        Err(e) => failed(e.message),
+    }
+}
+
+/// Opens the shared database and serves MCP until stdin ends or a signal arrives.
+pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
+    let dir = data_dir.clone();
+    let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(e)) => {
+            logging::error("MCP", "无法打开数据库", json!({ "error": e.to_string() }));
+            return 1;
+        }
+        Err(_) => return 1,
+    };
+    let database = db::Db::start(opened.conn);
+    let cli_store = cli::scan(&home).await;
+    let first_installed_cli =
+        cli_store.iter().find(|c| c["installed"] == true).and_then(|c| c["id"].as_str()).unwrap_or("claude").to_string();
+    let hub = Arc::new(server::Hub::default());
+    let state = Arc::new(server::AppState {
+        access: access::Access::new(0, false),
+        db: database,
+        secrets: Arc::new(secret::SecretBox::new(data_dir.join("secret.key"))),
+        pty: pty::PtyManager::new(server::pty_events(hub.clone())),
+        hub,
+        installs: install::Installs::default(),
+        home,
+        data_dir: data_dir.clone(),
+        workspace,
+        ui: None,
+        cli_store: RwLock::new(cli_store),
+        first_installed_cli,
+        orchestrator: orchestrator::Orchestrator::default(),
+        quotas: quota::Tracker::load(&data_dir),
+        skills: skills::Library::open(&data_dir),
+        relays: relays::Cache::default(),
+        code_index: code_index::Indexer::default(),
+    });
+    logging::info("MCP", "MCP stdio 服务已启动", json!({}));
+
+    let (line_sender, mut lines) = mpsc::unbounded_channel();
+    read_stdin(line_sender);
+    let (frames, frame_receiver) = mpsc::unbounded_channel::<Value>();
+    let writer = write_stdout(frame_receiver);
+    let mut calls = tokio::task::JoinSet::new();
+    let signal = crate::wait_for_signal();
+    tokio::pin!(signal);
+    let by_signal = loop {
+        let input = tokio::select! {
+            _ = &mut signal => break true,
+            input = lines.recv() => input.unwrap_or(Input::End),
+            Some(_) = calls.join_next(), if !calls.is_empty() => continue,
+        };
+        let Input::Line(raw) = input else { break false };
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let request = match classify(&raw) {
+            Frame::Request(request) => request,
+            Frame::Notification => continue,
+            Frame::Invalid => {
+                logging::warn("MCP", "已忽略无效的 MCP 帧", json!({ "bytes": raw.len() }));
+                continue;
+            }
+        };
+        let id = request.id.clone();
+        let answer = match (request.method.as_str(), request.params) {
+            ("initialize", Some(params)) => result(&id, initialize(&params)),
+            ("ping", _) => result(&id, json!({})),
+            ("tools/list", _) => result(&id, schema::list()),
+            ("tools/call", Some(params)) => {
+                let (state, frames) = (state.clone(), frames.clone());
+                calls.spawn(async move {
+                    let _ = frames.send(result(&id, call_tool(&state, &params).await));
+                });
+                continue;
+            }
+            ("initialize" | "tools/call", None) => error(&id, -32603, "Invalid params"),
+            _ => error(&id, -32601, "Method not found"),
+        };
+        let _ = frames.send(answer);
+    };
+    if !by_signal {
+        // Calls in flight still answer; a stuck one cannot hold the exit past the deadline.
+        let _ = tokio::time::timeout(DRAIN_DEADLINE, async { while calls.join_next().await.is_some() {} }).await;
+    }
+    state.code_index.cancel();
+    calls.abort_all();
+    drop(frames);
+    let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    let closing = state.clone();
+    let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
+    logging::info("MCP", "MCP stdio 服务已退出", json!({ "signal": by_signal }));
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_classified_like_the_sdk() {
+        assert!(matches!(classify(b"not json"), Frame::Invalid));
+        assert!(matches!(classify(b"[1,2]"), Frame::Invalid));
+        assert!(matches!(classify(br#"{"jsonrpc":"2.0","id":8}"#), Frame::Invalid));
+        assert!(matches!(classify(br#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#), Frame::Invalid));
+        assert!(matches!(classify(br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":[1]}"#), Frame::Invalid));
+        assert!(matches!(classify(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), Frame::Notification));
+        assert!(matches!(classify(b"{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"ping\"}\r"), Frame::Request(_)));
+        assert!(matches!(classify(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#), Frame::Invalid));
+    }
+
+    #[test]
+    fn initialize_answers_a_supported_version_or_the_latest() {
+        assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}))["protocolVersion"], json!("2025-06-18"));
+        assert_eq!(initialize(&json!({"protocolVersion": "1999"}))["protocolVersion"], json!("2025-11-25"));
+        assert_eq!(initialize(&json!({}))["serverInfo"], json!({"name": "agent-office-supervisor", "version": "0.4.0"}));
+    }
+}

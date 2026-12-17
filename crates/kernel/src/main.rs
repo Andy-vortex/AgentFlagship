@@ -21,6 +21,7 @@ mod fsutil;
 mod history;
 mod install;
 mod logging;
+mod mcp;
 mod net;
 mod orchestrator;
 mod plan_routes;
@@ -243,11 +244,7 @@ fn watch_stdin() {
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
-    if args.mcp_stdio {
-        eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --mcp-stdio（MCP 服务），请使用 TypeScript 内核");
-        std::process::exit(1);
-    }
-    if args.dev_ui {
+    if args.dev_ui && !args.mcp_stdio {
         eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --dev-ui（网页开发模式），请使用 TypeScript 内核");
         std::process::exit(1);
     }
@@ -266,7 +263,12 @@ fn main() {
         Ok(runtime) => runtime,
         Err(error) => fail_start(&format!("无法启动异步运行时: {error}")),
     };
-    let code = runtime.block_on(run(args, home, data_dir));
+    let code = if args.mcp_stdio {
+        // All other arguments are ignored in this mode (process.md).
+        runtime.block_on(mcp::serve(home, data_dir, workspace_from_env()))
+    } else {
+        runtime.block_on(run(args, home, data_dir))
+    };
     runtime.shutdown_timeout(Duration::from_secs(1));
     std::process::exit(code);
 }

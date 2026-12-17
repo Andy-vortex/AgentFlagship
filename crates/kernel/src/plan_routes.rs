@@ -130,8 +130,16 @@ async fn clear_dispatch_logs(State(state): State<Shared>, Query(query): Query<Ha
     ok(json!({"ok": true, "deleted": deleted}))
 }
 
+/// The skills `discover` finds for a session's project (none for an unknown session).
+async fn session_skills(state: &Shared, id: &str) -> ApiResult<Vec<crate::skills::Skill>> {
+    let id = id.to_string();
+    let Some(workspace) = state.db.call(move |conn| plugins::session_workspace(conn, &id)).await? else { return Ok(Vec::new()) };
+    Ok(state.skills.list(Some(std::path::Path::new(&workspace))))
+}
+
 async fn get_plugins(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let catalog = state.db.call(move |conn| plugins::catalog(conn, &id)).await?;
+    let skills = session_skills(&state, &id).await?;
+    let catalog = state.db.call(move |conn| plugins::catalog(conn, &id, &skills)).await?;
     let Some(catalog) = catalog else { return Err(ApiError::not_found("会话不存在", None)) };
     let mut response = json_response(StatusCode::OK, catalog);
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -140,7 +148,8 @@ async fn get_plugins(State(state): State<Shared>, Path(id): Path<String>) -> Api
 
 async fn patch_plugins(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let body = body_json(&headers, body).await?;
-    match state.db.call(move |conn| plugins::change(conn, &id, &body)).await {
+    let skills = session_skills(&state, &id).await.map_err(|e| ApiError::conflict(e.message, None))?;
+    match state.db.call(move |conn| plugins::change(conn, &id, &body, &skills)).await {
         Ok(catalog) => ok(catalog),
         // Every failure of `change`, internal ones included, is a 409 with its message.
         Err(e) => Err(ApiError::conflict(e.message, None)),

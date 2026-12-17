@@ -8,7 +8,7 @@ the supervisor CLI, and runs approved plans: worker CLIs in their own work trees
 batch review with the approved workspace checks, the merge, and recovery after a restart (see
 "Orchestrator" below). Stage 5 adds the periphery the desktop app needs: settings, providers
 and their connectivity test, the quota view, local relays, the skill library, the workbench,
-the read-only workspace views and the code index (see "Code index" below). The TypeScript
+the read-only workspace views, the code index (see "Code index" below) and the MCP stdio mode. The TypeScript
 kernel (`packages/kernel`)
 is still the one the desktop app starts. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
@@ -55,6 +55,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `workbench.rs` | the project workbench overview and tabs |
 | `workspace_files.rs` | read-only workspace tree, file and asset views with their path rules |
 | `code_index/` | the code index and its routes (table below) |
+| `mcp/` | `--mcp-stdio`: newline-delimited JSON-RPC on stdin/stdout with a 10 MiB line bound, the tool list from the contract (`schema.rs`, with the SDK's argument checks), the tools and their grant checks (`tools.rs`) |
 | `process/` | the one place that starts children: program resolution (`resolve.rs`, Windows PATHEXT and npm shims), `cmd.exe` quoting (`windows_cmd.rs`), the worker environment (`env.rs`), process-group signals (`group.rs`), bounded UTF-8 output (`output.rs`), `Spec`/`run`/`spawn`, stop with grace and group kill, the registry stopped on shutdown |
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
@@ -83,7 +84,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `budget.rs` | `planning-budget.ts` | per-level and total planning time limits, one repair request, diagnostics and `planningInfo` |
 | `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt, local template plan, the tool-free Claude CLI run through `process::spawn` |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
-| `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools (`plugins:v1:<hash>` in `app_settings`) |
+| `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools and the skills (`plugins:v1:<hash>` in `app_settings`), the MCP call checks and usage records |
 | `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message and proposing the plan; a session without plan approval dispatches at once |
 | `plan_revise.rs` | `ops-approval.ts` | revising and cancelling a pending plan |
 | `approve.rs` | `ops-approval.ts` `approvePlan`, `persistPlanMessage` | the card turns `APPROVED` and the run record is written in one transaction, then the run is dispatched |

@@ -12,7 +12,7 @@
     "settings.test.ts": { "status": "pass" },
     "workspace.test.ts": { "status": "pass" },
     "consent.test.ts": { "status": "pass" },
-    "mcp-stdio.test.ts": { "status": "not-yet", "reason": "--mcp-stdio is not implemented; the Rust kernel exits 1 with a message" },
+    "mcp-stdio.test.ts": { "status": "pass" },
     "flow-plan.test.ts": { "status": "pass" },
     "flow-run.test.ts": { "status": "pass" },
     "flow-workers.test.ts": { "status": "pass" },

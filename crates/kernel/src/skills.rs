@@ -228,11 +228,13 @@ fn utf16_key(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// `stat.mtimeMs` as Node computes it (`sec * 1e3 + nsec / 1e6` in doubles): the value is part
+/// of a skill's grant revision, so it must match the TypeScript kernel's to the last digit.
 fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0.0, |d| (d.as_secs_f64() * 1000.0 * 1000.0).floor() / 1000.0)
+        .map_or(0.0, |d| d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6)
 }
 
 fn read_dir(dir: &Path, source: &'static str) -> Vec<Skill> {
@@ -485,7 +487,6 @@ impl Library {
 
     /// `matchAndLoadSkill` without an explicit name: the enabled domain skill whose name, triggers
     /// and description words best match the task, if it scores at least 2.
-    #[allow(dead_code)] // The planning prompt uses it (stage 4 leftover, later in this stage).
     pub fn best_match(skills: &[Skill], task: &str) -> Option<Skill> {
         let query = task.to_lowercase();
         let mut best: Option<&Skill> = None;
