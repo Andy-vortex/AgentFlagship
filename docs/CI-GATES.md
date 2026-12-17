@@ -7,7 +7,9 @@
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
 | 主流程 | `.github/workflows/ci.yml` | 每次推送、每个 PR、手动 | 在 Linux、macOS、Windows 三台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。macOS 额外跑一次磁盘镜像安装演练（只有 macOS 有这一步）。 |
+| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样三台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、`cargo clippy --locked --all-targets -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`（内核自己的单元测试）、`pnpm test:kernel-rs`（编译发布版，用接口测试套件检查 Rust 内核，见下文）。 |
 | 依赖审计 | `.github/workflows/security.yml` 里的 `dependency-audit` | 推送到 main、每个 PR、每周一、手动 | 运行 `pnpm audit`，再用 `scripts/audit-gate.mjs` 判断：出现不在白名单里的高危或严重漏洞就失败；中低危只列出，不拦。 |
+| Rust 依赖审计 | `security.yml` 里的 `rust-advisories` | 推送到 main、每个 PR、每周一、手动 | 安装固定版本的 cargo-audit（0.23.0，带 `--locked`），对照 RustSec 漏洞库检查 `Cargo.lock`；有漏洞或警告（例如依赖已停止维护）就失败。目前没有白名单。 |
 | 密钥扫描 | `security.yml` 里的 `secret-scan` | 同上 | 用 gitleaks 扫描本次提交（定时和手动时扫全部历史），发现疑似密钥就失败。 |
 | 静态安全扫描 | `.github/workflows/codeql.yml` | 推送到 main、每个 PR、每周三、手动 | 用 CodeQL 分析 JavaScript / TypeScript 代码，结果显示在仓库的 Security 页面。 |
 | 依赖更新 | `.github/dependabot.yml` | 每周 | 为 npm 依赖和 GitHub Actions 自动开更新 PR，小版本合并成一组，最多同时 5 个。 |
@@ -22,6 +24,13 @@
   - 任何错误，或某条规则的告警数超过记录的数字，`pnpm lint` 就失败。问题只能变少，不能变多。
   - 修掉一些告警后，运行 `node scripts/lint-budget.mjs --write` 把更小的数字记下来，和修改一起提交。
   - 不要为了通过检查把数字改大；评审时注意这个文件的变化。
+
+## Rust 内核的接口测试
+
+- `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再按 `docs/kernel-contract/rust-kernel-progress.json` 逐个运行接口测试文件。
+- 文件标为 `pass` 的必须全部通过；标为 `not-yet` 的写明了还缺什么，它们不能全部通过——如果某个 `not-yet` 文件已经全部通过，检查会失败，提醒把它改成 `pass`。测试目录里新加的文件也必须登记，否则失败。
+- 不要为了通过检查把 `pass` 改回 `not-yet`；评审时注意这个文件的变化。
+- 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 
 ## 依赖审计白名单
 
@@ -44,5 +53,5 @@
 
 ## 注意
 
-- 这些工作流在写好时还没有在 GitHub 上真正跑过，第一次运行时请留意结果。
+- 这些工作流在写好时还没有在 GitHub 上真正跑过，第一次运行时请留意结果。`rust-kernel` 和 `rust-advisories` 两项也一样：只在本地 Linux 上跑过其中的命令（cargo-audit 没有跑过）。
 - Windows 和 macOS 上的测试是否全部通过，要以第一次 CI 结果和真机实测为准。
