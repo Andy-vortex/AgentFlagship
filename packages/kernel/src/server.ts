@@ -224,7 +224,7 @@ export async function startKernelServer(options?: {
   const quotaTracker = new ModelQuotaTracker(undefined, { canRead: canReadSource });
   const scanner = new CliScanner(quotaTracker);
   const ptyManager = new PtyManager();
-  const worktreeManager = new WorktreeManager();
+  const worktreeManager = new WorktreeManager((check) => repo.consents.checkCommands(check).status);
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
   const plugins = new PluginRegistry(db,repo,skillManager);

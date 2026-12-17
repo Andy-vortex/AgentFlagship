@@ -12,8 +12,10 @@ import { snapshotBeforeWorkbench } from '../src/db/workbench-backup.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 function fixture(t: TestContext) {
+  confirmWorkspaceCommands(t);
   const root = realpathSync(mkdtempSync(join(tmpdir(),'af-tabs-')));
   const path = join(root,'history.db');
   const db = initDatabase(path);

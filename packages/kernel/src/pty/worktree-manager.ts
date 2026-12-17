@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { FileDiffEntry } from '@agent-office/shared';
+import type { FileDiffEntry, WorkspaceCommand, WorkspaceCommandStatus } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
 
 const execFileAsync = promisify(execFile);
@@ -123,10 +123,42 @@ function expandSharedDirCandidates(workspacePath: string, customDirs?: string[])
   return Array.from(candidates);
 }
 
+/** 工作区配置里写好的命令，交给调用方按内容确认。 */
+export interface WorkspaceCommandCheck {
+  workspaceKey: string;
+  source: string;
+  origin: string;
+  commands: WorkspaceCommand[];
+}
+
+export class WorkspaceCommandsNotApprovedError extends Error {
+  constructor(readonly check: WorkspaceCommandCheck, readonly status: WorkspaceCommandStatus) {
+    super(status === 'refused'
+      ? '你之前选择了不执行这个工作区的初始化命令，本次没有执行'
+      : '这个工作区的初始化命令需要你确认后才会执行，本次没有执行');
+    this.name = 'WorkspaceCommandsNotApprovedError';
+  }
+}
+
+/** 只保留会真正执行的命令（前 3 条非空），确认的和执行的是同一份。 */
+function setupCommandList(commands?: unknown): WorkspaceCommand[] {
+  if (!Array.isArray(commands)) return [];
+  return commands.slice(0, 3)
+    .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
+    .flatMap((command, i) => (command ? [{ name: `setup ${i + 1}`, command }] : []));
+}
+
 /**
  * Git Worktree 隔离与 Diff 收集管理器
  */
 export class WorktreeManager {
+  /**
+   * confirmCommands 返回用户对这组命令的确认状态；未提供时一律视为未确认，不执行任何工作区命令。
+   */
+  constructor(
+    private readonly confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus,
+  ) {}
+
   private getWorktreesBaseDir(): string {
     return path.join(getAgentHubRootDir(), 'worktrees');
   }
@@ -216,15 +248,26 @@ export class WorktreeManager {
 
     if (added.ok && fs.existsSync(worktreeDir)) {
       const config = readAgentOfficeConfig(workspacePath);
+      const setupCommands = setupCommandList(config.worktree?.setupCommands);
+      if (setupCommands.length) {
+        const check: WorkspaceCommandCheck = {
+          workspaceKey: workspacePath,
+          source: '.agentoffice.json',
+          origin: '.agentoffice.json 里的 worktree.setupCommands',
+          commands: setupCommands,
+        };
+        const status = this.confirmCommands?.(check) ?? 'pending';
+        if (status !== 'approved') {
+          await this.cleanupWorktree({ isGitWorktree: true, workspacePath, executionPath: worktreeDir, branchName });
+          throw new WorkspaceCommandsNotApprovedError(check, status);
+        }
+      }
       const sharedLinks = await this.linkSharedDirs(
         workspacePath,
         worktreeDir,
         config.worktree?.sharedDirs
       );
-      const setupNotes = await this.runSetupCommands(
-        worktreeDir,
-        config.worktree?.setupCommands
-      );
+      const setupNotes = await this.runSetupCommands(worktreeDir, setupCommands);
       return {
         isGitWorktree: true,
         workspacePath,
@@ -300,14 +343,12 @@ export class WorktreeManager {
 
   private async runSetupCommands(
     worktreeDir: string,
-    commands?: string[]
+    commands: WorkspaceCommand[]
   ): Promise<string[]> {
-    if (!Array.isArray(commands) || commands.length === 0) return [];
+    if (commands.length === 0) return [];
     const notes: string[] = [];
     const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-    for (const rawCmd of commands.slice(0, 3)) {
-      const cmd = typeof rawCmd === 'string' ? rawCmd.trim() : '';
-      if (!cmd) continue;
+    for (const { command: cmd } of commands) {
       try {
         const args = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
         await execFileAsync(shell, args, {
