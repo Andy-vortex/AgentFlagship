@@ -254,6 +254,9 @@ async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> 
     }
     if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
         let dir = state.data_dir.join("uploads").join(&id);
+        let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
+        let session = id.clone();
+        tokio::spawn(async move { worktrees.cleanup_session(&session).await });
         tokio::spawn(async move {
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await
                 && error.kind() != std::io::ErrorKind::NotFound

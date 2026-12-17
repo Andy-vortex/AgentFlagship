@@ -31,6 +31,9 @@ mod sources;
 mod ui;
 mod uploads;
 mod util;
+// Work trees are prepared by worker runs, a later kernel stage.
+#[allow(dead_code)]
+mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -302,6 +305,12 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         if let Err(error) = database.call(move |conn| repo::ensure_default_session(conn, &workspace, &first)).await {
             fail_start(&format!("无法创建默认会话: {}", error.message));
         }
+    }
+    // Leftover work trees of sessions that no longer exist are removed in the background.
+    if let Ok(sessions) = database.call(|conn| repo::list_sessions(conn)).await {
+        let active: Vec<String> = sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect();
+        let worktrees = worktree::Worktrees::new(&data_dir);
+        tokio::spawn(async move { worktrees.prune_stale(Some(&active)).await });
     }
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
