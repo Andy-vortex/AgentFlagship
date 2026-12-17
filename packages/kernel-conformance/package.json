@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "tsx --test --test-concurrency=2 test/*.test.ts",
+    "bench": "tsx src/bench/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

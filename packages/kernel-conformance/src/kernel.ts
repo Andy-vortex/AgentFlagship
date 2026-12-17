@@ -96,6 +96,10 @@ export interface Kernel {
   port: number;
   token: string;
   base: string;
+  /** Process id of the started command (the kernel itself unless AO_KERNEL_CMD is a wrapper). */
+  pid: number;
+  /** Milliseconds from just before spawn until the ready file was seen. */
+  readyAfterMs: number;
   output(): string;
   api<T = unknown>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
   ws<E extends ServerEvent = ServerEvent>(): Promise<EventSocket<E>>;
@@ -107,6 +111,8 @@ export interface StartOptions {
   env?: Record<string, string>;
   /** Reuse a previous kernel's folders (restart on an existing database). */
   reuse?: { root: string; home: string; workspace: string };
+  /** How often to look for the ready file; the benchmark uses a short interval. */
+  readyPollMs?: number;
 }
 
 let readyCounter = 0;
@@ -138,6 +144,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     ...(options.uiDist ? { AGENT_OFFICE_UI_DIST: options.uiDist } : {}),
     ...options.env,
   };
+  const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile], {
     cwd: cwd ?? root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -154,8 +161,9 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     if (!alive) throw new Error('kernel exited before it was ready\n' + output);
     if (Date.now() > deadline) { child.kill('SIGKILL'); throw new Error('kernel not ready within 60 s\n' + output); }
     if (existsSync(readyFile)) ready = JSON.parse(readFileSync(readyFile, 'utf8'));
-    else await new Promise(r => setTimeout(r, 50));
+    else await new Promise(r => setTimeout(r, options.readyPollMs ?? 50));
   }
+  const readyAfterMs = performance.now() - spawnedAt;
   if (ready.type !== 'kernel-ready' || !Number.isInteger(ready.port) || !/^[A-Za-z0-9_-]{43}$/.test(ready.token)) {
     throw new Error('ready file does not match the contract: ' + JSON.stringify(ready));
   }
@@ -176,7 +184,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   t.after(() => stop());
 
   const kernel: Kernel = {
-    root, home, workspace, port: ready.port, token: ready.token, base,
+    root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,
     output: () => output,
     stop,
     async api(key, opts = {}) {
