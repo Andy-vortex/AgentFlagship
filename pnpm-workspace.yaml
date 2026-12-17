@@ -2,5 +2,14 @@ packages:
   - 'packages/*'
 allowBuilds:
   electron: true
+  electron-winstaller: false
   esbuild: true
   node-pty: true
+overrides:
+  # Build chain only (electron-builder, node-gyp). Their newest releases still ask
+  # for tar 7, which has no fix for several archive-handling advisories.
+  'tar@>=7.0.0 <8.0.2': ^8.0.2
+  # app-builder-lib and @electron/universal ask for minimatch 10 and 9; fixes are in 11.
+  'minimatch@>=9.0.0 <11.0.8': ^11.0.8
+  # app-builder-lib pins ~7.7.3; the range-parsing fix is in 7.8.6.
+  'semver@>=7.0.0 <7.8.6': ^7.8.6
