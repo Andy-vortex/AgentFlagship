@@ -98,6 +98,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `cleaner.rs` | `cli-output-cleaner.ts` | the answer a receipt keeps: Claude stream-json, Codex final section, the noise filter |
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
+| `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
 | `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
 | `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |

@@ -18,6 +18,7 @@ pub mod git_run;
 pub mod graph;
 pub mod intent;
 pub mod managed;
+pub mod orphans;
 pub mod plan_json;
 pub mod plan_revise;
 pub mod planner;

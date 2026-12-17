@@ -330,6 +330,15 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(n) => logging::info("RUN", "已标记中断的运行", json!({ "count": n })),
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     }
+    // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
+    if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
+        let owner = orchestrator::orphans::owner_of(&data_dir);
+        tokio::task::spawn_blocking(move || {
+            for path in orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references) {
+                logging::info("RUN", "已清理遗留的候选目录", json!({ "path": path.to_string_lossy() }));
+            }
+        });
+    }
     // Leftover work trees of sessions that no longer exist are removed in the background.
     if let Ok(sessions) = database.call(|conn| repo::list_sessions(conn)).await {
         let active: Vec<String> = sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect();

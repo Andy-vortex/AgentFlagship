@@ -52,6 +52,8 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 
 25. **The skill file name pattern has a range by accident.** `sanitizeFilename` (`skill-manager.ts:140`) uses `[^a-zA-Z0-9._-\u4e00-\u9fa5]`; the `_-\u4e00` part is a range from `_` to U+4E00, so most punctuation and many scripts are kept while every CJK character except U+9FA5 becomes `-`. The intent was probably `_`, `-` and the CJK range. The Rust kernel mirrors the pattern exactly, so both kernels give a skill the same file name.
 
+26. **Candidate folders of a stopped run stay in the temp folder.** `RunIntegration.open` (`packages/kernel/src/pty/run-integration.ts`) makes `agentoffice-run-*` in the system temp folder; only `close()` removes it. When the kernel stops before closing a run (crash, kill, power loss) the folder and its checkout stay; the TypeScript kernel never looks for such folders again, and recovery keeps the ones a run still names. The Rust kernel removes at start, after recovery, a folder that is named that way, owned by its user, not a link, not named by any run record, and whose checkout belongs to a repository whose Git folder no longer exists (`crates/kernel/src/orchestrator/orphans.rs`). Folders of repositories that still exist are left alone in both kernels; whether those should be offered for clean-up (and how, given `git worktree prune`) is open.
+
 ## Rust kernel differences
 
 Where the Rust kernel (`crates/kernel`, stages 2 to 5) knowingly answers differently from the TypeScript kernel. None of these is pinned by the suite; each was chosen as the cleaner behaviour or follows from what this stage does not have yet.
