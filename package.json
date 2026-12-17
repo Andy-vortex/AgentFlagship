@@ -15,6 +15,7 @@
     "build:desktop": "pnpm --filter @agent-office/desktop package:dir",
     "package:mac": "pnpm --filter @agent-office/desktop package:mac",
     "test:self": "node scripts/bench/selftest.mjs",
+    "test:kernel-rs": "node scripts/kernel-rs.mjs",
     "verify:version": "node scripts/release.mjs check",
     "release:check": "node scripts/release.mjs check",
     "test": "pnpm verify:version && node --experimental-strip-types --test scripts/history-update.test.mjs scripts/release.test.mjs scripts/module-size.test.mjs scripts/docs.test.mjs scripts/lint-budget.test.mjs scripts/audit-gate.test.mjs && node --test examples/last-seat/seat.test.mjs scripts/bench/protocol.test.mjs scripts/bench/selftest.test.mjs && node --test --test-reporter=spec scripts/bench/offline.mjs && pnpm --filter @agent-office/kernel test && pnpm --filter @agent-office/kernel-conformance test && node --test scripts/verify-desk.test.mjs scripts/verify-run-review.mjs scripts/verify-flow-events.mjs scripts/verify-recovery-ui.mjs scripts/verify-desktop-recovery.test.mjs && pnpm verify:app-shell && pnpm --filter @agent-office/desktop test",
