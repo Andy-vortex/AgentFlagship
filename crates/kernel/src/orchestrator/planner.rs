@@ -288,6 +288,11 @@ impl Drop for StopOnDrop {
     }
 }
 
+/// Upper bound on one planning request's standard output. The TypeScript planner keeps the whole
+/// stream in memory with no bound; the Rust kernel stops the CLI and fails the request past this.
+pub const MAX_PLANNER_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const PLANNER_OVERFLOW: &str = "规划输出超过 16 MiB 上限，已停止该次规划。";
+
 /// The CLI a planning request runs.
 struct Cli<'a> {
     executable: &'a str,
@@ -354,6 +359,11 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
         tokio::select! {
             chunk = stdout_rx.recv(), if stdout_open => match chunk {
                 Some(chunk) => {
+                    if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
+                        running.stop().await;
+                        drop(guard);
+                        return Err(PLANNER_OVERFLOW.into());
+                    }
                     raw.push_str(&chunk);
                     let feed = parser.feed(&chunk);
                     if !feed.terminal.is_empty() {
@@ -550,5 +560,23 @@ mod tests {
         assert!(find_agent(&agents, "千问").is_some());
         assert!(find_agent(&agents, "Qwen Code").is_some());
         assert!(find_agent(&agents, "nobody").is_none());
+    }
+
+    /// A planning CLI that writes more than the bound is stopped and the request fails.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_endless_planning_output_is_cut_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::util::test_dir("planner-bound");
+        let stub = dir.join("claude");
+        std::fs::write(&stub, "#!/usr/bin/env node\nconst c='x'.repeat(1<<20);(function w(){process.stdout.write(c,w)})();\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, mut rx) = mpsc::channel(1024);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let probe = CliProbe { model: Mutex::new(String::new()), failure: Mutex::new(String::new()) };
+        let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None };
+        let result = run_claude(cli, "goal", Duration::from_secs(60), &tx, &probe).await;
+        assert_eq!(result, Err(PLANNER_OVERFLOW.to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
