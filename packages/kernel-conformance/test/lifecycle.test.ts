@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, it } from 'node:test';
+import { startKernel } from '../src/kernel.js';
+
+const posix = process.platform !== 'win32';
+const mode = (file: string) => statSync(file).mode & 0o777;
+
+describe('WebSocket subscription and resume', () => {
+  it('SUBSCRIBE_SESSION with resume sends one SESSION_RESUMED snapshot to that socket only', async t => {
+    const kernel = await startKernel(t);
+    const boot = await kernel.api('GET /api/bootstrap');
+    const sessionId = boot.body.activeSession.session.id;
+    const sent = await kernel.api('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '恢复测试' } });
+    const resuming = await kernel.ws();
+    const bystander = await kernel.ws();
+    resuming.send({ type: 'SUBSCRIBE_SESSION', sessionId, resume: true });
+    const resumed = await resuming.waitFor('SESSION_RESUMED');
+    assert.equal(resumed.sessionId, sessionId);
+    assert.equal(resumed.detail.session.id, sessionId);
+    assert.ok(resumed.detail.messages.some((m: { id: string }) => m.id === sent.body.message.id));
+    // Only the first resume on a socket gets a snapshot; a heartbeat re-subscribe does not.
+    resuming.send({ type: 'SUBSCRIBE_SESSION', sessionId, resume: true });
+    // Frames the kernel cannot use are ignored and the socket stays open.
+    resuming.sendRawText('not json');
+    resuming.sendRawText(JSON.stringify({ type: 'NO_SUCH_MESSAGE' }));
+    resuming.send({ type: 'PTY_INPUT', threadId: 'no-such-thread', data: 'x' });
+    resuming.send({ type: 'PTY_RESIZE', threadId: 'no-such-thread', cols: 80, rows: 24 });
+    const created = await kernel.api('POST /api/sessions', { body: { title: '广播' } });
+    const id = created.body.session.session.id;
+    await resuming.waitFor('SESSION_UPDATED', e => e.session.id === id);
+    await bystander.waitFor('SESSION_UPDATED', e => e.session.id === id);
+    assert.equal(resuming.events.filter(e => e.type === 'SESSION_RESUMED').length, 1);
+    assert.equal(bystander.events.filter(e => e.type === 'SESSION_RESUMED').length, 0);
+    assert.deepEqual([...resuming.invalid, ...bystander.invalid].map(e => e.message), []);
+  });
+
+  it('resume for an unknown session answers with detail null', async t => {
+    const kernel = await startKernel(t);
+    const socket = await kernel.ws();
+    socket.send({ type: 'SUBSCRIBE_SESSION', sessionId: 'no-such-session', resume: true });
+    const resumed = await socket.waitFor('SESSION_RESUMED');
+    assert.equal(resumed.detail, null);
+  });
+});
+
+describe('process and data directory', () => {
+  it('ready file is owner-only; data directory and database are private; SIGTERM ends the process', async t => {
+    const kernel = await startKernel(t);
+    await kernel.api('POST /api/providers', { body: { name: '密钥', type: 'openai-compatible', baseUrl: 'https://example.invalid/v1', apiKey: 'sk-at-rest', models: ['m'] } });
+    const data = path.join(kernel.home, '.agenthub');
+    assert.ok(existsSync(path.join(data, 'history.db')));
+    assert.ok(existsSync(path.join(data, 'secret.key')), 'a stored API key creates the key file');
+    const readyFiles = readdirSync(path.join(kernel.root, 'ready'));
+    assert.equal(readyFiles.length, 1);
+    if (posix) {
+      assert.equal(mode(path.join(kernel.root, 'ready', readyFiles[0])), 0o600);
+      assert.equal(mode(data), 0o700);
+      assert.equal(mode(path.join(data, 'history.db')), 0o600);
+      assert.equal(mode(path.join(data, 'secret.key')), 0o600);
+    }
+    const code = await kernel.stop();
+    if (posix) assert.equal(code, 0, 'SIGTERM is a clean shutdown\n' + kernel.output());
+    const db = new DatabaseSync(path.join(data, 'history.db'), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT api_key FROM providers WHERE name = '密钥'").get() as { api_key: string };
+      assert.match(row.api_key, /^afsec:v1:[A-Za-z0-9_-]+$/, 'keys are sealed at rest');
+      assert.ok(!row.api_key.includes('sk-at-rest'));
+    } finally { db.close(); }
+  });
+
+  it('a second start on the same home keeps sessions and memories, at the documented schema version', async t => {
+    const first = await startKernel(t);
+    const created = await first.api('POST /api/sessions', { body: { title: '重启后仍在' } });
+    const id = created.body.session.session.id;
+    await first.api('POST /api/memories', { body: { workspacePath: first.workspace, ruleSummary: '重启记忆' } });
+    await first.stop();
+    const db = new DatabaseSync(path.join(first.home, '.agenthub', 'history.db'), { readOnly: true });
+    try {
+      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 5);
+      const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r => Number((r as { version: number }).version));
+      assert.deepEqual(versions, [1, 2, 3, 4, 5]);
+    } finally { db.close(); }
+    const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
+    const found = await second.api('GET /api/sessions/{id}', { params: { id } });
+    assert.equal(found.status, 200);
+    assert.equal(found.body.session.session.title, '重启后仍在');
+    const memories = await second.api('GET /api/memories', { query: { workspacePath: first.workspace } });
+    assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '重启记忆'));
+    assert.notEqual(second.token, first.token, 'every start has a new session token');
+  });
+});
+
+describe('static UI', () => {
+  it('serves index.html with its CSP, the preview page with its own CSP, and never serves /api or /ws', async t => {
+    const ui = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-ui-')));
+    t.after(() => rmSync(ui, { recursive: true, force: true }));
+    const inline = 'window.__boot = 1;';
+    writeFileSync(path.join(ui, 'index.html'), `<!doctype html><html><head><script>${inline}</script><script src="/app.js"></script></head><body></body></html>`);
+    writeFileSync(path.join(ui, 'preview-frame.html'), '<!doctype html><html><body></body></html>');
+    writeFileSync(path.join(ui, 'app.js'), 'console.log(1);');
+    mkdirSync(path.join(ui, 'assets'));
+    const kernel = await startKernel(t, { uiDist: ui });
+    const hash = "'sha256-" + createHash('sha256').update(inline, 'utf8').digest('base64') + "'";
+
+    const index = await fetch(kernel.base + '/');
+    assert.equal(index.status, 200);
+    assert.match(index.headers.get('content-type') ?? '', /^text\/html/);
+    const csp = index.headers.get('content-security-policy') ?? '';
+    assert.ok(csp.includes("script-src 'self' " + hash), csp);
+    for (const part of ["default-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "img-src 'self' data: blob:"]) {
+      assert.ok(csp.includes(part), part);
+    }
+    assert.equal(index.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+
+    const fallback = await fetch(kernel.base + '/some/client/route');
+    assert.equal(fallback.status, 200);
+    assert.equal(await fallback.text(), await (await fetch(kernel.base + '/index.html')).text());
+
+    const preview = await fetch(kernel.base + '/preview-frame.html');
+    const previewCsp = preview.headers.get('content-security-policy') ?? '';
+    assert.ok(previewCsp.startsWith("default-src 'none'"), previewCsp);
+    assert.ok(previewCsp.endsWith("frame-ancestors 'self'"), previewCsp);
+    assert.ok(previewCsp.includes("connect-src 'none'"));
+
+    const script = await fetch(kernel.base + '/app.js');
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get('content-type') ?? '', /^application\/javascript/);
+    assert.equal(script.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+    assert.equal((await fetch(kernel.base + '/missing.js')).status, 404);
+    assert.equal((await fetch(kernel.base + '/%E0%A4%A')).status, 400);
+    assert.equal((await fetch(kernel.base + '/api/not-a-route')).status, 401);
+    assert.equal((await fetch(kernel.base + '/api/not-a-route', { headers: { Authorization: 'Bearer ' + kernel.token } })).status, 404);
+    assert.equal((await fetch(kernel.base + '/ws')).status, 404);
+  });
+});
