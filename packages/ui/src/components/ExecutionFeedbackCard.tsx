@@ -177,10 +177,10 @@ export const ExecutionFeedbackCard: React.FC<{
   return (
     <div
       data-testid={`feedback-card-${message.id}`}
-      className="bg-ao-surface border border-ao-hairline rounded-xl overflow-hidden shadow-xs"
+      className="bg-ao-surface border border-ao-hairline rounded-xl overflow-hidden"
     >
       {/* 极简顶栏：只保留回复者、状态与时间，工程按钮与核验详情折叠至「过程与工具」 */}
-      <div className="px-3.5 py-2 border-b border-ao-hairline/70 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-3.5 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-[13px]">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${isStreaming ? 'animate-pulse' : ''}`}
@@ -233,7 +233,7 @@ export const ExecutionFeedbackCard: React.FC<{
 
       {/* 可展开的「过程与工具」抽屉（默认收起，保持主界面清爽） */}
       {showProcess && hasProcessDrawer && (
-        <div className="px-3.5 py-2.5 border-b border-ao-hairline bg-ao-canvas/70 space-y-2 text-[11.5px]">
+        <div className="px-3.5 py-2.5 border-b border-ao-hairline  space-y-2 text-[11.5px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -308,7 +308,7 @@ export const ExecutionFeedbackCard: React.FC<{
           )}
 
           {processSummary && (
-            <div className="pt-1.5 border-t border-ao-hairline/70 ao-markdown text-[11.5px] text-ao-secondary">
+            <div className="pt-1.5 border-t border-ao-hairline ao-markdown text-[11.5px] text-ao-secondary">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{processSummary}</ReactMarkdown>
             </div>
           )}
@@ -374,7 +374,7 @@ export const ExecutionFeedbackCard: React.FC<{
         )}
       </div>
       {previewableAssets.length > 0 && !isStreaming && (
-        <div className="px-3.5 py-2 border-t border-ao-hairline/70 bg-ao-canvas/40 flex flex-wrap items-center gap-1.5">
+        <div className="px-3.5 py-2 border-t border-ao-hairline  flex flex-wrap items-center gap-1.5">
           {previewableAssets.map((asset) => {
             const assetUrl = buildWorkspaceAssetUrl(
               asset.path,

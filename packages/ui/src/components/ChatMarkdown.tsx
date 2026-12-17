@@ -95,11 +95,11 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
   };
 
   return (
-    <div className="my-2.5 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden shadow-xs">
+    <div className="my-2.5 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden">
       <div className="px-3 py-1.5 border-b border-ao-hairline bg-ao-rail flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium text-ao-primary">
-            <Eye className="w-3.5 h-3.5 text-emerald-500" />
+            <Eye className="w-3.5 h-3.5 text-ao-muted" />
             <span>{isSvg ? 'SVG 预览' : 'HTML 预览'}</span>
           </span>
           <span className="text-ao-muted font-mono-tabular">{lineCount} 行</span>
@@ -283,7 +283,7 @@ const MarkdownImageCard: React.FC<{
     <span className="block my-2 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden max-w-full">
       <span className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between gap-2 text-[10.5px] text-ao-muted">
         <span className="flex items-center gap-1.5 truncate">
-          <ImageIcon className="w-3 h-3 text-emerald-500 shrink-0" />
+          <ImageIcon className="w-3 h-3 text-ao-muted shrink-0" />
           <span className="truncate">{alt || '图片预览'}</span>
         </span>
         {!resolvedSrc.startsWith('data:') && (
@@ -299,7 +299,7 @@ const MarkdownImageCard: React.FC<{
           </a>
         )}
       </span>
-      <span className="block p-2 bg-ao-surface/50 text-center">
+      <span className="block p-2  text-center">
         <img
           src={imageSrc}
           alt={alt || 'Agent 输出图片'}

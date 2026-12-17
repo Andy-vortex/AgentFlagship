@@ -208,7 +208,7 @@ export const OfficeDirectoryView: React.FC = () => {
                 onClick={() => setRosterFilter(tab.id)}
                 className={`h-6 px-2 rounded text-[11px] font-mono-tabular border transition-colors cursor-pointer ${
                   rosterFilter === tab.id
-                    ? 'bg-ao-active border-ao-accent text-ao-primary font-medium'
+                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                     : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
                 }`}
               >
@@ -252,7 +252,6 @@ export const OfficeDirectoryView: React.FC = () => {
                 className="rounded-lg bg-ao-surface border border-ao-hairline hover:border-ao-strong transition-colors overflow-hidden flex flex-col justify-between"
               >
                 <div>
-                  <div className="h-[2.5px] w-full" style={{ backgroundColor: theme.brandColor }} />
                   <div className="p-3 space-y-2.5">
                     {/* 头部：品牌图标 + 名称 + 主控角标 + 状态 */}
                     <div className="flex items-start justify-between gap-2">
@@ -274,21 +273,11 @@ export const OfficeDirectoryView: React.FC = () => {
                               {agent.displayName}
                             </span>
                             {isSupervisor && (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[9.5px] text-amber-600 dark:text-amber-300 font-medium shrink-0">
+                              <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-ao-hover text-[9.5px] text-ao-secondary font-medium shrink-0">
                                 <Crown className="w-2.5 h-2.5" />
                                 主控
                               </span>
                             )}
-                            <span
-                              className="text-[9.5px] px-1 py-0.2 rounded font-mono-tabular uppercase border shrink-0"
-                              style={{
-                                color: theme.brandColor,
-                                backgroundColor: theme.softBg,
-                                borderColor: theme.borderTint,
-                              }}
-                            >
-                              {theme.badgeLabel}
-                            </span>
                           </div>
                           <div className="text-[11px] text-ao-muted truncate">
                             {agent.roleTag || (agent.kind === 'cli' ? 'CLI 智能体' : 'API 智能体')}
@@ -374,7 +363,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         onClick={() => void handleSetSupervisor(agent)}
                         className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                       >
-                        <Crown className="w-3 h-3 text-amber-500" />
+                        <Crown className="w-3 h-3 text-ao-muted" />
                         <span>设为主控</span>
                       </button>
                     )}
@@ -383,7 +372,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openSettings('cli')}
-                        className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-amber-600 dark:text-amber-300 cursor-pointer"
+                        className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-primary cursor-pointer"
                       >
                         去安装 CLI
                       </button>
@@ -462,7 +451,7 @@ export const OfficeDirectoryView: React.FC = () => {
                 onClick={() => setLedgerStatus(sTab.id)}
                 className={`h-6 px-2 rounded text-[11px] border cursor-pointer ${
                   ledgerStatus === sTab.id
-                    ? 'bg-ao-active border-ao-accent text-ao-primary font-medium'
+                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                     : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
                 }`}
               >
@@ -558,7 +547,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       onClick={() => selectThread(thr.id, true, true, 'receipt')}
                       className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                     >
-                      <FileDiff className="w-3 h-3 text-emerald-500" />
+                      <FileDiff className="w-3 h-3 text-ao-muted" />
                       <span>Diff</span>
                     </button>
                     <button

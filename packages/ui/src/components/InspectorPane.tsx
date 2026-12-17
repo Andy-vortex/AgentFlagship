@@ -209,9 +209,9 @@ const WorktreeTreeBranch: React.FC<{
                   <ChevronRight className="w-3 h-3 text-ao-muted shrink-0" />
                 )}
                 {isOpen ? (
-                  <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <FolderOpen className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                 ) : (
-                  <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                  <Folder className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                 )}
                 <span className="font-mono-tabular text-ao-primary truncate flex-1">
                   {node.name}
@@ -252,7 +252,7 @@ const WorktreeTreeBranch: React.FC<{
               ? 'text-red-600 dark:text-red-400 border-red-500/35 bg-red-500/10'
               : statusLetter === 'M'
                 ? 'text-amber-600 dark:text-amber-400 border-amber-500/35 bg-amber-500/10'
-                : 'text-ao-accent border-ao-accent/40 bg-ao-active';
+                : 'text-ao-accent border-ao-accent bg-ao-active';
 
         return (
           <button
@@ -503,7 +503,7 @@ const CodeWorktreeView: React.FC<{
             {receipt.deliveryCheck && (
               <div
                 data-testid="inspector-delivery-check"
-                className="pt-1.5 mt-1.5 border-t border-ao-hairline/70 space-y-1.5"
+                className="pt-1.5 mt-1.5 border-t border-ao-hairline space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span
@@ -1048,7 +1048,7 @@ export const InspectorPane: React.FC = () => {
                 </select>
               ) : (
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                   <span className="text-[13px] font-medium text-ao-primary truncate">
                     {supName} · 实时输出流
                   </span>
@@ -1597,7 +1597,7 @@ export const InspectorPane: React.FC = () => {
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ao-surface border border-ao-hairline hover:border-ao-strong text-[11.5px] text-ao-primary cursor-pointer"
                     >
                       {att.kind === 'image' ? (
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
+                        <ImageIcon className="w-3.5 h-3.5 text-ao-muted" />
                       ) : (
                         <FileText className="w-3.5 h-3.5 text-ao-muted" />
                       )}

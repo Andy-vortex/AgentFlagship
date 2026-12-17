@@ -434,7 +434,7 @@ const ProvidersTab: React.FC = () => {
                   onClick={() => selectProviderForEdit(p.id)}
                   className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2.5 transition-all ${
                     isEditing
-                      ? 'bg-ao-elevated border-ao-accent'
+                      ? 'bg-ao-elevated border-ao-strong'
                       : 'bg-ao-canvas border-ao-hairline hover:border-ao-strong'
                   }`}
                 >
@@ -1119,7 +1119,7 @@ const SkillLibrary: React.FC = () => {
                   onClick={() => loadSkillIntoEditor(sk)}
                   className={`px-2.5 py-2 rounded-lg border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                     active
-                      ? 'bg-ao-surface border-ao-strong shadow-sm'
+                      ? 'bg-ao-surface border-ao-strong'
                       : 'border-transparent hover:bg-ao-hover'
                   }`}
                 >
@@ -1413,7 +1413,7 @@ const CliStoreTab: React.FC = () => {
                     ? item.executablePath
                     : item.installCommand
                 }
-                className="text-[12px] text-ao-muted font-mono-tabular truncate pt-2 border-t border-ao-hairline/70"
+                className="text-[12px] text-ao-muted font-mono-tabular truncate pt-2 border-t border-ao-hairline"
               >
                 {item.installed && item.executablePath
                   ? item.executablePath
@@ -1580,7 +1580,7 @@ const UpdateTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <section className="rounded-xl border border-ao-hairline bg-ao-canvas/60 p-4">
+      <section className="rounded-xl border border-ao-hairline  p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="text-[12px] text-ao-muted">当前安装版本</div>
@@ -1590,7 +1590,7 @@ const UpdateTab: React.FC = () => {
             <div className="mt-1 text-[12.5px] text-ao-muted">
               AgentFlagship · {getDesktopPlatform()} · GitHub 正式发布通道
             </div>
-            <div className="mt-2 text-[12px] text-ao-muted/90 font-mono-tabular">
+            <div className="mt-2 text-[12px] text-ao-muted font-mono-tabular">
               构建：{buildInfo?.buildTime ? new Date(buildInfo.buildTime).toLocaleString('zh-CN') : '开发模式'} ·
               Commit：{buildInfo?.gitCommit ?? 'dev'} · 通道：{buildInfo?.channel ?? 'dev'}
             </div>
@@ -1716,7 +1716,7 @@ export const SettingsModal: React.FC = () => {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.14 }}
           onClick={closeSettings}
-          className="fixed inset-0 z-50 bg-ao-scrim backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
+          className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-4 sm:p-6"
         >
           <motion.div
             initial={{ scale: 0.98, opacity: 0 }}
@@ -1724,7 +1724,7 @@ export const SettingsModal: React.FC = () => {
             exit={{ scale: 0.98, opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface border border-ao-strong rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
+            className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
           >
             {/* 左侧分组导航栏 */}
             <nav className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
@@ -1753,7 +1753,7 @@ export const SettingsModal: React.FC = () => {
                             onClick={() => setSettingsTab(item.key)}
                             className={`px-2.5 py-1.5 rounded-lg text-[13.5px] flex items-center justify-between gap-2 transition-colors text-left cursor-pointer whitespace-nowrap ${
                               active
-                                ? 'bg-ao-surface text-ao-primary font-medium shadow-sm border border-ao-hairline'
+                                ? 'bg-ao-surface text-ao-primary font-medium border border-ao-hairline'
                                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover border border-transparent'
                             }`}
                           >

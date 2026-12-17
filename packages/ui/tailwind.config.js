@@ -12,7 +12,6 @@ export default {
           subtle: 'var(--ao-bg-subtle)',
           hover: 'var(--ao-bg-hover)',
           active: 'var(--ao-bg-active)',
-          glass: 'var(--ao-bg-glass)',
           hairline: 'var(--ao-border-hairline)',
           strong: 'var(--ao-border-strong)',
           primary: 'var(--ao-text-primary)',
@@ -29,6 +28,14 @@ export default {
           thinking: '#F59E0B',
           error: '#EF4444',
         },
+      },
+      transitionTimingFunction: {
+        ao: 'var(--ao-ease)',
+      },
+      transitionDuration: {
+        'ao-fast': 'var(--ao-dur-fast)',
+        'ao-base': 'var(--ao-dur-base)',
+        'ao-slow': 'var(--ao-dur-slow)',
       },
       boxShadow: {
         'ao-card': 'var(--ao-card-shadow)',

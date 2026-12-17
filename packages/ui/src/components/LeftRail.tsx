@@ -151,11 +151,11 @@ export const LeftRail: React.FC = () => {
               title="历史会话与项目记忆"
               className={`h-9 px-2.5 rounded-lg border flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 historyDrawerOpen
-                  ? 'bg-ao-active border-ao-accent text-ao-primary'
+                  ? 'bg-ao-active border-ao-hairline text-ao-primary'
                   : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary hover:border-ao-strong'
               }`}
             >
-              <Brain className="w-4 h-4 text-purple-500 shrink-0" />
+              <Brain className="w-4 h-4 text-ao-muted shrink-0" />
               <span className="text-[12px] font-mono-tabular">{memories.length}</span>
             </button>
           </div>
@@ -254,7 +254,7 @@ export const LeftRail: React.FC = () => {
                     + 更多 ({uninstalledCliCount})
                   </button>
                 ) : (
-                  <span className="text-[11px] text-ao-muted/80 font-mono-tabular">点击 @点名</span>
+                  <span className="text-[11px] text-ao-muted font-mono-tabular">点击 @点名</span>
                 )}
               </div>
 
@@ -337,7 +337,7 @@ export const LeftRail: React.FC = () => {
                               {agent.displayName}
                             </span>
                             {isSupervisor && (
-                              <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                             )}
                           </span>
                           <span
@@ -534,15 +534,8 @@ export const LeftRail: React.FC = () => {
                         <span className="text-[13.5px] font-semibold text-ao-primary whitespace-nowrap">
                           {agent.displayName}
                         </span>
-                        {isSupervisor && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
-                        <span
-                          className="text-[10.5px] px-1 py-0.2 rounded font-mono-tabular uppercase border"
-                          style={{
-                            color: cliTheme.brandColor,
-                            backgroundColor: cliTheme.softBg,
-                            borderColor: cliTheme.borderTint,
-                          }}
-                        >
+                        {isSupervisor && <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />}
+                        <span className="text-[10.5px] px-1 py-0.2 rounded font-mono-tabular uppercase bg-ao-hover text-ao-muted">
                           {cliTheme.badgeLabel}
                         </span>
                       </div>

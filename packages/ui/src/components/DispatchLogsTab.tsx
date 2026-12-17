@@ -118,7 +118,7 @@ export const DispatchLogsTab: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-ao-hairline">
         <div className="space-y-1">
           <h3 className="text-[13px] font-medium text-ao-primary flex items-center gap-1.5">
-            <MessageSquareText className="w-4 h-4 text-sky-500 shrink-0" />
+            <MessageSquareText className="w-4 h-4 text-ao-muted shrink-0" />
             <span>主控派单对话记录</span>
             <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.2 rounded-full bg-ao-elevated border border-ao-hairline text-ao-secondary">
               {filteredLogs.length}
@@ -126,7 +126,7 @@ export const DispatchLogsTab: React.FC = () => {
             </span>
           </h3>
           <p className="text-[11px] text-ao-muted flex items-center gap-1">
-            <Database className="w-3 h-3 text-emerald-500 shrink-0" />
+            <Database className="w-3 h-3 text-ao-muted shrink-0" />
             <span>已持久化至本地 SQLite，服务重启不丢失，并自动兼容回填历史派单任务。</span>
           </p>
         </div>
@@ -336,7 +336,7 @@ export const DispatchLogsTab: React.FC = () => {
                 </button>
 
                 {isOpen && (
-                  <div className="px-3 py-2.5 border-t border-ao-hairline bg-ao-surface/70 space-y-2.5 text-[11px]">
+                  <div className="px-3 py-2.5 border-t border-ao-hairline  space-y-2.5 text-[11px]">
                     {log.prerequisiteSkills.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-ao-muted">
                         <span>注入前置技能：</span>

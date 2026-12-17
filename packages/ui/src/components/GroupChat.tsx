@@ -595,7 +595,7 @@ export const GroupChat: React.FC = () => {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-4 z-40 rounded-xl bg-ao-glass backdrop-blur-md border border-dashed border-ao-strong flex flex-col items-center justify-center gap-2 pointer-events-none"
+            className="absolute inset-4 z-40 rounded-xl ao-frost border border-dashed border-ao-strong flex flex-col items-center justify-center gap-2 pointer-events-none"
           >
             <Upload className="w-6 h-6 text-ao-secondary" />
             <span className="text-[13px] text-ao-primary font-medium">
@@ -664,18 +664,11 @@ export const GroupChat: React.FC = () => {
                     {agent.displayName}
                   </span>
                   {isSupervisor && (
-                    <Crown className="w-3 h-3 text-amber-500 shrink-0" aria-label="当前主控" />
+                    <Crown className="w-3 h-3 text-ao-muted shrink-0" aria-label="当前主控" />
                   )}
 
                   {/* CLI / API 类型角标 */}
-                  <span
-                    className="text-[9.5px] px-1 py-0.2 rounded font-mono-tabular uppercase border leading-tight shrink-0"
-                    style={{
-                      color: cliTheme.brandColor,
-                      backgroundColor: cliTheme.softBg,
-                      borderColor: cliTheme.borderTint,
-                    }}
-                  >
+                  <span className="text-[9.5px] px-1 py-0.2 rounded font-mono-tabular uppercase leading-tight shrink-0 bg-ao-hover text-ao-muted">
                     {cliTheme.badgeLabel}
                   </span>
 
@@ -742,10 +735,10 @@ export const GroupChat: React.FC = () => {
                     <div
                       key={msg.id}
                       className={`flex flex-col items-end ${
-                        msgIndex > 0 ? 'pt-4 border-t border-ao-hairline/50' : ''
+                        msgIndex > 0 ? 'pt-4 border-t border-ao-hairline' : ''
                       }`}
                     >
-                      <div className="max-w-[84%] rounded-2xl rounded-tr-sm px-4 py-2.5 bg-ao-accent/10 border border-ao-accent/25 space-y-1.5">
+                      <div className="max-w-[84%] rounded-2xl rounded-tr-sm px-4 py-2.5 bg-ao-elevated space-y-1.5">
                         <div className="flex items-center justify-end gap-2">
                           {msg.skillUsed && (
                             <span className="text-[11px] px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-amber-700 dark:text-amber-300 font-mono-tabular">
@@ -773,7 +766,7 @@ export const GroupChat: React.FC = () => {
                                 className="h-7 px-2.5 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong flex items-center gap-1.5 text-[11.5px] text-ao-secondary hover:text-ao-primary transition-colors cursor-pointer"
                               >
                                 {att.kind === 'image' ? (
-                                  <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
+                                  <ImageIcon className="w-3.5 h-3.5 text-ao-muted" />
                                 ) : (
                                   <FileText className="w-3.5 h-3.5 text-ao-muted" />
                                 )}
@@ -828,7 +821,7 @@ export const GroupChat: React.FC = () => {
               {showSyntheticLatestFeedback && latestBatch && (
                 <div
                   data-testid="synthetic-run-feedback-card"
-                  className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden shadow-sm"
+                  className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden"
                 >
                   <div
                     className="h-[2px] w-full"
@@ -840,7 +833,7 @@ export const GroupChat: React.FC = () => {
                   />
                   <div className="px-3.5 py-2 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[12px]">
-                      <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                       <span className="font-semibold text-ao-primary">
                         {supervisorAgent?.displayName || '主控 Agent'} · 工作任务汇报（
                         {latestBatch.threads.filter((t) => t.status === 'DONE').length}/
@@ -861,7 +854,7 @@ export const GroupChat: React.FC = () => {
                         onClick={() => openStageFloat('list')}
                         className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                       >
-                        <Users className="w-3 h-3 text-emerald-500" />
+                        <Users className="w-3 h-3 text-ao-muted" />
                         <span>完整列表</span>
                       </button>
                     </div>
@@ -934,7 +927,7 @@ export const GroupChat: React.FC = () => {
           {liveThreads.length > 0 && (
             <div
               data-testid="chat-live-task-bar"
-              className="px-3 py-2 rounded-lg bg-ao-surface border border-ao-accent/40 shadow-sm flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
+              className="px-3 py-2 rounded-lg bg-ao-surface border border-ao-hairline flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
@@ -974,7 +967,7 @@ export const GroupChat: React.FC = () => {
                   onClick={() => selectThread(liveThreads[0].id, true, true, 'terminal')}
                   className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                 >
-                  <Terminal className="w-3 h-3 text-emerald-500" />
+                  <Terminal className="w-3 h-3 text-ao-muted" />
                   <span>右侧终端与代码树</span>
                 </button>
               </div>
@@ -988,7 +981,7 @@ export const GroupChat: React.FC = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 6 }}
                 transition={SPRING_CONFIG}
-                className="absolute left-0 right-0 bottom-full mb-2 bg-ao-surface border border-ao-strong rounded-lg shadow-ao-card overflow-hidden z-30"
+                className="absolute left-0 right-0 bottom-full mb-2 bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-card overflow-hidden z-30"
               >
                 <div className="px-3 py-1.5 border-b border-ao-hairline flex items-center justify-between text-[11px] text-ao-muted">
                   <span>
@@ -1009,7 +1002,7 @@ export const GroupChat: React.FC = () => {
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {cand.kind === 'skill' ? (
-                          <Puzzle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <Puzzle className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                         ) : (
                           <CliBrandIcon
                             agentIdOrName={cand.agentId || cand.label}
@@ -1149,7 +1142,7 @@ export const GroupChat: React.FC = () => {
                   title="选择或挂载 Skill 技能 SOP"
                   className="h-7 px-2.5 rounded-md hover:bg-ao-hover text-[12.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
                 >
-                  <Puzzle className="w-3.5 h-3.5 text-amber-500" />
+                  <Puzzle className="w-3.5 h-3.5 text-ao-muted" />
                   <span>技能</span>
                 </button>
 
@@ -1224,13 +1217,13 @@ export const GroupChat: React.FC = () => {
                     className="h-7 px-2 rounded-md hover:bg-ao-hover text-[11.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
                   >
                     {thinkingMode === 'auto' ? (
-                      <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <Sparkles className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                     ) : thinkingMode === 'high' ? (
-                      <Brain className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                      <Brain className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                     ) : thinkingMode === 'low' ? (
-                      <Zap className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <Zap className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                     ) : (
-                      <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <Sparkles className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                     )}
                     <span>
                       {thinkingMode === 'auto'
@@ -1256,7 +1249,7 @@ export const GroupChat: React.FC = () => {
                   {thinkingMenuOpen && (
                     <div
                       data-testid="composer-thinking-menu"
-                      className="absolute left-0 bottom-full mb-2 z-40 w-[252px] rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal p-1.5"
+                      className="absolute left-0 bottom-full mb-2 z-40 w-[252px] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal p-1.5"
                     >
                       <div className="px-2 py-1 text-[10.5px] font-medium text-ao-muted flex items-center justify-between border-b border-ao-hairline mb-1">
                         <span>思考强度与模型调度</span>
@@ -1361,7 +1354,7 @@ export const GroupChat: React.FC = () => {
                   (!inputText.trim() && pendingAttachments.length === 0)
                 }
                 onClick={() => void handleSend()}
-                className="h-7 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text font-medium text-[12px] flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="h-7 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text font-medium text-[12px] flex items-center gap-1.5 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
               >
                 <Send className="w-3 h-3" />
                 <span>发送</span>

@@ -43,7 +43,7 @@ export const CliInstallButton: React.FC<{
           role="dialog"
           aria-label={`安装 ${item.displayName}`}
           onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
-          className="absolute right-0 top-full mt-1.5 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-lg space-y-2 text-[12.5px] text-ao-secondary"
+          className="absolute right-0 top-full mt-1.5 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card space-y-2 text-[12.5px] text-ao-secondary"
         >
           <p className="leading-relaxed">
             {manual

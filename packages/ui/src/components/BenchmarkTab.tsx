@@ -15,7 +15,7 @@ const btn='inline-flex items-center justify-center gap-1.5 border border-ao-hair
 const box='border border-ao-hairline rounded-xl bg-ao-surface p-3.5';
 const metrics=['calls','seconds','cost'] as const;
 const outcome:Record<Outcome,string>={pending:'—',passed:'通过',failed:'失败',aborted:'中止',unknown:'待核对'};
-const shade:Record<Outcome,string>={pending:'text-ao-muted',passed:'text-teal-700 dark:text-teal-300',
+const shade:Record<Outcome,string>={pending:'text-ao-muted',passed:'text-emerald-700 dark:text-emerald-300',
   failed:'text-red-700 dark:text-red-300',aborted:'text-amber-700 dark:text-amber-300',unknown:'text-ao-secondary'};
 const metricName={calls:'调用次数',seconds:'耗时（秒）',cost:'金额'};
 const blank=()=>({calls:'',seconds:'',cost:''});
@@ -131,7 +131,7 @@ export function BenchmarkTab(){
         <span className="font-mono-tabular">{v.attempted} / {v.expected} 已记录</span>
       </div>
       <div role="progressbar" aria-label="记录进度" aria-valuenow={v.attempted} aria-valuemax={v.expected} className="my-3 h-1.5 rounded-full bg-ao-subtle overflow-hidden">
-        <div className="h-full bg-teal-500" style={{width:progress+'%'}}/>
+        <div className="h-full bg-emerald-500" style={{width:progress+'%'}}/>
       </div>
       <div className={'flex items-start gap-2 '+(stopped?'rounded-md p-2 bg-red-500/10':'')}>
         <LockKeyhole size={15} className="mt-0.5 shrink-0"/>

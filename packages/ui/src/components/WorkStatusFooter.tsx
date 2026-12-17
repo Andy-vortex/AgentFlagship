@@ -251,7 +251,7 @@ export const WorkStatusFooter: React.FC = () => {
               <span className="font-medium text-ao-primary truncate flex items-center gap-1">
                 <span className="truncate">{primaryIdleItem.agent.displayName}</span>
                 {primaryIdleItem.agent.isSupervisor && (
-                  <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                  <Crown className="w-3 h-3 text-ao-muted shrink-0" />
                 )}
               </span>
               <span className="text-ao-muted text-[11px] shrink-0">·</span>
@@ -342,10 +342,10 @@ export const WorkStatusFooter: React.FC = () => {
         <div
           ref={popoverRef}
           data-testid="footer-agents-popover"
-          className="fixed bottom-[36px] right-3 z-50 w-[392px] max-w-[calc(100vw-24px)] rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal overflow-hidden flex flex-col"
+          className="fixed bottom-[36px] right-3 z-50 w-[392px] max-w-[calc(100vw-24px)] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal overflow-hidden flex flex-col"
         >
           {/* 面板顶栏 */}
-          <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between gap-2 bg-ao-rail/60">
+          <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between gap-2 ">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-[12.5px] font-semibold text-ao-primary">
                 Agent 运行与用量
@@ -382,7 +382,7 @@ export const WorkStatusFooter: React.FC = () => {
           </div>
 
           {/* 面板列表 */}
-          <div className="max-h-[360px] overflow-y-auto divide-y divide-ao-hairline/70">
+          <div className="max-h-[360px] overflow-y-auto divide-y divide-ao-hairline">
             {items.length === 0 ? (
               <div className="px-4 py-6 text-center text-[12px] text-ao-muted">
                 暂无已注册的 Agent 成员
@@ -409,7 +409,7 @@ export const WorkStatusFooter: React.FC = () => {
                     data-active={isBusy ? 'true' : 'false'}
                     data-quota-level={tone.level}
                     onClick={() => handleItemClick(item)}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-ao-hover/80 transition-colors cursor-pointer flex flex-col gap-1.5"
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-ao-hover transition-colors cursor-pointer flex flex-col gap-1.5"
                     style={{
                       backgroundColor: isBusy ? theme.softBg : undefined,
                     }}
@@ -426,7 +426,7 @@ export const WorkStatusFooter: React.FC = () => {
                           {agent.displayName}
                         </span>
                         {agent.isSupervisor && (
-                          <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                          <Crown className="w-3 h-3 text-ao-muted shrink-0" />
                         )}
                         {isBusy ? (
                           <span
@@ -485,7 +485,7 @@ export const WorkStatusFooter: React.FC = () => {
           </div>
 
           {/* 面板底栏提示 */}
-          <div className="px-3.5 py-2 border-t border-ao-hairline bg-ao-rail/40 text-[11px] text-ao-muted flex items-center justify-between">
+          <div className="px-3.5 py-2 border-t border-ao-hairline  text-[11px] text-ao-muted flex items-center justify-between">
             <span>点击任意 Agent 定位终端或插入 @点名</span>
             <span className="font-mono-tabular">ESC 关闭</span>
           </div>

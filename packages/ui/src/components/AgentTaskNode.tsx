@@ -93,27 +93,24 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       data-testid={`agent-task-node-${thread.id}`}
       data-impacted={impacted || undefined}
       title={impacted ? '受影响 · '+hoverTitle : hoverTitle}
-      className="group relative w-[206px] min-h-[96px] rounded-[12px] bg-ao-surface/95 backdrop-blur-sm border transition-all duration-150 hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2.5 flex flex-col justify-between gap-2.5"
+      className="group relative w-[206px] min-h-[96px] rounded-xl bg-ao-surface border transition-all duration-150 hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2.5 flex flex-col justify-between gap-2.5"
       style={
-        impacted ? {borderColor:'#f59e0b',boxShadow:'0 0 0 3px #f59e0b80'} : selected
-          ? {
-              borderColor: cliTheme.brandColor,
-              boxShadow: `0 0 0 1px ${cliTheme.brandColor}, 0 8px 24px -10px ${cliTheme.brandColor}70`,
-            }
+        impacted ? { borderColor: '#f59e0b', boxShadow: 'var(--ao-card-shadow)' } : selected
+          ? { borderColor: cliTheme.brandColor, boxShadow: 'var(--ao-card-shadow)' }
           : isRunningActive
             ? {
                 borderColor:
                   thread.status === 'REWORKING'
                     ? 'rgba(249, 115, 22, 0.55)'
                     : `${cliTheme.brandColor}66`,
-                boxShadow: `0 6px 20px -8px ${cliTheme.brandColor}55`,
+                boxShadow: 'var(--ao-card-shadow)',
               }
             : {
                 borderColor:
                   thread.status === 'FAILED'
                     ? 'rgba(239, 68, 68, 0.45)'
                     : 'var(--ao-border-hairline)',
-                boxShadow: '0 4px 14px rgba(0, 0, 0, 0.14)',
+                boxShadow: 'var(--ao-card-shadow)',
               }
       }
     >
@@ -123,7 +120,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       {/* 悬停右上角快捷操作坞 */}
       <div
         data-testid={`node-quick-actions-${thread.id}`}
-        className="nodrag nopan absolute -top-8 right-1.5 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-150 flex items-center gap-0.5 p-0.5 rounded-md bg-ao-elevated border border-ao-strong shadow-ao-card"
+        className="nodrag nopan absolute -top-8 right-1.5 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-150 flex items-center gap-0.5 p-0.5 rounded-md bg-ao-surface border border-ao-hairline shadow-ao-card"
       >
         <button
           type="button"
@@ -151,7 +148,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           }}
           className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-[11px] transition-colors cursor-pointer"
         >
-          <FileDiff className="w-3 h-3 text-emerald-500" />
+          <FileDiff className="w-3 h-3 text-ao-muted" />
           <span>Diff</span>
         </button>
 

@@ -21,7 +21,7 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
   const smoothPlan = useSmoothStreamText(message.content, Boolean(message.streaming));
 
   return (
-    <div className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden shadow-sm">
+    <div className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden">
       <div className="h-[2px] w-full bg-amber-500 animate-pulse" />
       <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[13.5px]">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -117,7 +117,7 @@ export const PlanApprovalCard: React.FC<{
   // 非待确认状态的方案书默认收起为单行极简胶囊，避免与下方正式回答形成双卡堆叠
   if (!isPending && !cardExpanded) {
     return (
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-ao-canvas/80 border border-ao-hairline/80 text-[12px]">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg  border border-ao-hairline text-[12px]">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -190,14 +190,14 @@ export const PlanApprovalCard: React.FC<{
   };
 
   return (
-    <div data-pending-plan={isPending || undefined} className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden shadow-sm">
+    <div data-pending-plan={isPending || undefined} className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden">
       <div className="h-[2px] w-full" style={{ backgroundColor: topLineColor }} />
 
       {/* 卡片顶栏：采用弹性换行布局，避免多徽章与右侧操作区在窄宽下重叠或裁切 */}
       <div className="px-3.5 py-2.5 border-b border-ao-hairline flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-[13.5px]">
           <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-            <Puzzle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <Puzzle className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span className="text-ao-primary font-medium truncate">
               {plan.skillName ? `已挂载 [${plan.skillName}]` : '主控执行方案书'}
             </span>
@@ -309,7 +309,7 @@ export const PlanApprovalCard: React.FC<{
           {plan.team && <p className="text-xs text-ao-secondary">已使用 {plan.team.template.name} · {plan.team.reviewer} 独立复核 · {plan.team.required.join(' / ')}</p>}
           {isPending && !team && plan.proposedTasks.length>0 && <DispatchAdvice sessionId={message.sessionId} plan={plan}
             selection={selection} onChange={setSelection} disabled={submitting}/>}
-          {isPending && selection && <div role="status" className="mt-2 text-xs font-medium text-teal-700 dark:text-teal-300">
+          {isPending && selection && <div role="status" className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
             待确认：{selection.choices.map(c=>c.taskId+' → '+(c.action==='decline'?'不采纳，默认调度':'锁定 '+c.member)).join('；')}
             <button type="button" className="ml-2 underline" disabled={submitting} onClick={()=>setSelection(undefined)}>清空选择</button>
           </div>}

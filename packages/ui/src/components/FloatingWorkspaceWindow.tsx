@@ -112,7 +112,7 @@ const StageViewSwitcher: React.FC<{
             }}
             className={`relative px-2 h-full rounded-[5px] text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
-                ? 'bg-ao-elevated border-ao-accent text-ao-primary shadow-sm'
+                ? 'bg-ao-elevated border-ao-hairline text-ao-primary'
                 : 'border-transparent text-ao-muted hover:text-ao-secondary'
             }`}
           >
@@ -195,7 +195,7 @@ export const DockedWorkspacePanel: React.FC = () => {
       {/* 停靠工作台顶栏 */}
       <div className="h-[42px] shrink-0 px-3 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 select-none">
         <div className="flex items-center gap-2 min-w-0">
-          <PanelRight className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          <PanelRight className="w-3.5 h-3.5 text-ao-muted shrink-0" />
           <span className="text-[12px] font-semibold text-ao-primary truncate">
             工作台 · 侧边铺满
           </span>
@@ -376,8 +376,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
         }
         className={
           stageFloatMaximized
-            ? 'pointer-events-auto relative w-full h-full rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal flex flex-col overflow-hidden'
-            : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal flex flex-col overflow-hidden'
+            ? 'pointer-events-auto relative w-full h-full rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
+            : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
         }
       >
         {/* 浮窗可拖拽标题栏 + 四视图切换 */}

@@ -107,7 +107,7 @@ export const CommandPaletteModal: React.FC = () => {
           subtitle: t.receipt.summary || `${t.receipt.filesChanged} 个文件`,
           hint: `+${t.receipt.additions}/-${t.receipt.deletions}`,
           hintColor: '#10B981',
-          icon: <FileDiff className="w-3.5 h-3.5 text-emerald-500" />,
+          icon: <FileDiff className="w-3.5 h-3.5 text-ao-muted" />,
           run: () => {
             selectThread(t.id, true, true, 'receipt');
             setCommandPaletteOpen(false);
@@ -138,7 +138,7 @@ export const CommandPaletteModal: React.FC = () => {
         subtitle: sk.description,
         hint: 'SOP',
         hintColor: '#F59E0B',
-        icon: <Puzzle className="w-3.5 h-3.5 text-amber-500" />,
+        icon: <Puzzle className="w-3.5 h-3.5 text-ao-muted" />,
         run: () => {
           // 复用 pendingMentionInsert 机制，若为 /skill 需在消费端识别，这里直接触发自定义事件让 GroupChat 插入
           window.dispatchEvent(
@@ -181,7 +181,7 @@ export const CommandPaletteModal: React.FC = () => {
         title: '弹出浮窗 → 办公室完整列表（成员与任务明细）',
         hint: 'LIST FLOAT',
         hintColor: '#10B981',
-        icon: <LayoutGrid className="w-3.5 h-3.5 text-emerald-500" />,
+        icon: <LayoutGrid className="w-3.5 h-3.5 text-ao-muted" />,
         run: () => {
           openStageFloat('list');
           setCommandPaletteOpen(false);
@@ -244,7 +244,7 @@ export const CommandPaletteModal: React.FC = () => {
         group: '工作台视图与控制',
         title: '新建空白编排会话',
         hint: 'NEW',
-        icon: <Plus className="w-3.5 h-3.5 text-emerald-500" />,
+        icon: <Plus className="w-3.5 h-3.5 text-ao-muted" />,
         run: () => {
           void createSession();
           setCommandPaletteOpen(false);
@@ -259,7 +259,7 @@ export const CommandPaletteModal: React.FC = () => {
         group: '工作台视图与控制',
         title: `快速 @点名 ${firstReady.displayName}`,
         hint: `@${firstReady.name}`,
-        icon: <Crown className="w-3.5 h-3.5 text-amber-500" />,
+        icon: <Crown className="w-3.5 h-3.5 text-ao-muted" />,
         run: () => {
           requestInsertMention(firstReady.name);
           setCommandPaletteOpen(false);
@@ -333,13 +333,13 @@ export const CommandPaletteModal: React.FC = () => {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.12 }}
           onClick={() => setCommandPaletteOpen(false)}
-          className="fixed inset-0 z-50 bg-ao-scrim backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-50 ao-frost-scrim flex items-start justify-center pt-[12vh] px-4"
         >
           <div
             data-testid="global-command-palette"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={handleKeyDown}
-            className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-accent ao-telemetry-glow shadow-ao-card overflow-hidden"
+            className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal overflow-hidden"
           >
             {/* 搜索栏 */}
             <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center gap-2.5">

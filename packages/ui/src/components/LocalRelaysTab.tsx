@@ -17,19 +17,19 @@ import { useOfficeStore } from '../store/useOfficeStore';
 const TIER_BADGE: Record<ModelTier, { label: string; cls: string }> = {
   free: {
     label: '免费',
-    cls: 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
+    cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   cheap: {
     label: '便宜',
-    cls: 'text-sky-600 dark:text-sky-400 bg-sky-500/10 border-sky-500/25',
+    cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   standard: {
     label: '标准',
-    cls: 'text-ao-secondary bg-ao-elevated border-ao-hairline',
+    cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   flagship: {
     label: '旗舰',
-    cls: 'text-purple-600 dark:text-purple-400 bg-purple-500/10 border-purple-500/25',
+    cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
 };
 
@@ -136,7 +136,7 @@ export const LocalRelaysTab: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-ao-hairline">
         <div>
           <h3 className="text-[13px] font-medium text-ao-primary flex items-center gap-1.5">
-            <Network className="w-4 h-4 text-sky-500" />
+            <Network className="w-4 h-4 text-ao-muted" />
             <span>本地中转网关兼容与模型指派（Magpie / CC Switch / 本地代理）</span>
           </h3>
           <p className="text-[11px] text-ao-muted mt-1 flex items-center gap-1.5">
@@ -170,7 +170,7 @@ export const LocalRelaysTab: React.FC = () => {
       <div className="p-3.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="text-[12px] font-medium text-ao-primary flex items-center gap-1.5">
-            <Terminal className="w-3.5 h-3.5 text-sky-500" />
+            <Terminal className="w-3.5 h-3.5 text-ao-muted" />
             <span>本机 CLI 绑定状态与主程序模型覆盖</span>
           </div>
           <span className="text-[10.5px] text-ao-muted">
@@ -190,20 +190,20 @@ export const LocalRelaysTab: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                     <span className="font-medium text-ao-primary">{b.agentName}</span>
                     {linkedRelay ? (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] border border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-ao-hover text-ao-secondary">
                         经由 {linkedRelay.name}
                       </span>
                     ) : b.baseUrl ? (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] border border-ao-hairline bg-ao-elevated text-ao-secondary">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-ao-hover text-ao-secondary">
                         自定义端点
                       </span>
                     ) : (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] border border-ao-hairline bg-ao-elevated text-ao-muted">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-ao-hover text-ao-muted">
                         官方直连 / 默认
                       </span>
                     )}
                     {b.overrideModel && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-400 font-mono-tabular">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-ao-hover text-ao-secondary">
                         已覆盖
                       </span>
                     )}

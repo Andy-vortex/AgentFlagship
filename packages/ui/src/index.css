@@ -30,9 +30,6 @@
   .bg-ao-active {
     background-color: var(--ao-bg-active);
   }
-  .bg-ao-glass {
-    background-color: var(--ao-bg-glass);
-  }
   .bg-ao-btn {
     background-color: var(--ao-btn-bg);
   }
@@ -98,10 +95,32 @@
   .shadow-ao-drawer {
     box-shadow: var(--ao-drawer-shadow);
   }
-  .ao-telemetry-glow {
-    box-shadow:
-      0 0 0 1px var(--ao-border-accent),
-      0 10px 28px -12px rgba(56, 189, 248, 0.28);
+  /* 玻璃：通透表面 + 一条细边 + 顶部一道内高光，不做模糊。用于停在画布/内容之上的常驻控件与抽屉 */
+  .ao-glass {
+    background-color: var(--ao-glass-bg);
+    border: 1px solid var(--ao-glass-edge);
+    box-shadow: inset 0 1px 0 var(--ao-glass-highlight);
+  }
+  /* 毛玻璃：磨砂模糊 + 更高不透明度。只用于临时浮层（弹窗遮罩、拖放提示），同一时刻屏幕上只有一层 */
+  .ao-frost {
+    background-color: var(--ao-frost-bg);
+    -webkit-backdrop-filter: blur(var(--ao-frost-blur));
+    backdrop-filter: blur(var(--ao-frost-blur));
+  }
+  .ao-frost-scrim {
+    background-color: var(--ao-frost-scrim);
+    -webkit-backdrop-filter: blur(var(--ao-frost-blur));
+    backdrop-filter: blur(var(--ao-frost-blur));
+  }
+  /* 抽屉背后的普通压暗层：不模糊，避免与上层材质叠加 */
+  .ao-dim {
+    background-color: var(--ao-dim);
+  }
+  /* 应用画布淡柔光 */
+  .ao-canvas {
+    background-color: var(--ao-bg-canvas);
+    background-image: var(--ao-canvas-light);
+    background-repeat: no-repeat;
   }
 
   /* 桌面客户端标题栏拖拽区与 macOS 交通灯安全区 */
@@ -116,7 +135,7 @@
     box-shadow: var(--ao-composer-shadow);
   }
   .ao-composer-shell:focus-within {
-    border-color: var(--ao-border-strong);
+    border-color: var(--ao-border-accent);
     box-shadow: var(--ao-composer-focus-shadow);
   }
 
@@ -153,7 +172,6 @@
   --ao-bg-subtle: #e2e8f0;
   --ao-bg-hover: rgba(15, 23, 42, 0.045);
   --ao-bg-active: rgba(15, 23, 42, 0.08);
-  --ao-bg-glass: rgba(255, 255, 255, 0.92);
   --ao-border-hairline: rgba(15, 23, 42, 0.08);
   --ao-border-strong: rgba(15, 23, 42, 0.16);
   --ao-border-accent: rgba(2, 132, 199, 0.42);
@@ -165,17 +183,29 @@
   --ao-btn-bg-hover: #1e293b;
   --ao-btn-text: #ffffff;
   --ao-scrim: rgba(15, 23, 42, 0.32);
-  --ao-card-shadow: 0 8px 24px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ao-card-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
   --ao-modal-shadow: 0 18px 48px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --ao-drawer-shadow: -12px 0 32px rgba(15, 23, 42, 0.08);
-  --ao-composer-shadow: 0 2px 10px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ao-composer-focus-shadow:
-    0 6px 24px rgba(15, 23, 42, 0.08),
-    0 0 0 3px rgba(2, 132, 199, 0.12);
+  --ao-composer-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+  --ao-composer-focus-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   --ao-scroll-thumb: rgba(15, 23, 42, 0.16);
   --ao-scroll-thumb-hover: rgba(15, 23, 42, 0.3);
   --ao-focus-ring: rgba(2, 132, 199, 0.45);
   --ao-xterm-bg: #0f172a;
+
+  /* 两种材质：玻璃（通透、细边、不模糊）与毛玻璃（磨砂、模糊、更不透明），一个元素只用其一，互不嵌套 */
+  --ao-glass-bg: rgba(255, 255, 255, 0.74);
+  --ao-glass-edge: rgba(15, 23, 42, 0.09);
+  --ao-glass-highlight: rgba(255, 255, 255, 0.85);
+  --ao-frost-bg: rgba(248, 250, 252, 0.86);
+  --ao-frost-scrim: rgba(15, 23, 42, 0.22);
+  --ao-frost-blur: 14px;
+  --ao-dim: rgba(15, 23, 42, 0.18);
+
+  /* 画布淡柔光：两处大范围低透明度的静态光晕 */
+  --ao-canvas-light:
+    radial-gradient(1100px 720px at 8% -12%, rgba(2, 132, 199, 0.045), rgba(2, 132, 199, 0) 70%),
+    radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 72%);
 }
 
 [data-theme='dark'] {
@@ -188,7 +218,6 @@
   --ao-bg-subtle: #141925;
   --ao-bg-hover: rgba(255, 255, 255, 0.055);
   --ao-bg-active: rgba(255, 255, 255, 0.095);
-  --ao-bg-glass: rgba(16, 19, 26, 0.92);
   --ao-border-hairline: rgba(255, 255, 255, 0.075);
   --ao-border-strong: rgba(255, 255, 255, 0.15);
   --ao-border-accent: rgba(56, 189, 248, 0.45);
@@ -200,18 +229,35 @@
   --ao-btn-bg-hover: #ffffff;
   --ao-btn-text: #08090c;
   --ao-scrim: rgba(0, 0, 0, 0.62);
-  --ao-card-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ao-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   --ao-modal-shadow: 0 22px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --ao-drawer-shadow: -16px 0 40px rgba(0, 0, 0, 0.58);
-  --ao-composer-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --ao-composer-focus-shadow:
-    0 10px 30px rgba(0, 0, 0, 0.42),
-    0 0 0 2px rgba(56, 189, 248, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ao-composer-shadow: 0 8px 24px rgba(0, 0, 0, 0.26);
+  --ao-composer-focus-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
   --ao-scroll-thumb: rgba(255, 255, 255, 0.12);
   --ao-scroll-thumb-hover: rgba(255, 255, 255, 0.24);
   --ao-focus-ring: rgba(56, 189, 248, 0.45);
   --ao-xterm-bg: #06070a;
+
+  --ao-glass-bg: rgba(22, 26, 35, 0.72);
+  --ao-glass-edge: rgba(255, 255, 255, 0.09);
+  --ao-glass-highlight: rgba(255, 255, 255, 0.05);
+  --ao-frost-bg: rgba(18, 21, 29, 0.84);
+  --ao-frost-scrim: rgba(0, 0, 0, 0.48);
+  --ao-frost-blur: 14px;
+  --ao-dim: rgba(0, 0, 0, 0.36);
+
+  --ao-canvas-light:
+    radial-gradient(1100px 720px at 8% -12%, rgba(56, 189, 248, 0.05), rgba(56, 189, 248, 0) 70%),
+    radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.022), rgba(255, 255, 255, 0) 72%);
+}
+
+/* 动效：一条缓动曲线 + 三档时长，不回弹、不过冲 */
+:root {
+  --ao-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ao-dur-fast: 120ms;
+  --ao-dur-base: 180ms;
+  --ao-dur-slow: 240ms;
 }
 
 [data-desktop='macos'] .ao-macos-traffic-inset {

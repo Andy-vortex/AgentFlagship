@@ -17,19 +17,19 @@ const MEMORY_CATEGORY_META: Record<
 > = {
   preference: {
     label: '偏好',
-    className: 'bg-sky-500/12 text-sky-600 dark:text-sky-300 border-sky-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   architecture: {
     label: '架构',
-    className: 'bg-purple-500/12 text-purple-600 dark:text-purple-300 border-purple-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   pitfall: {
     label: '避坑',
-    className: 'bg-amber-500/12 text-amber-600 dark:text-amber-300 border-amber-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   experience: {
     label: '经验',
-    className: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300 border-emerald-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
 };
 
@@ -141,7 +141,7 @@ export const HistoryDrawer: React.FC = () => {
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: -320, opacity: 0.6 }}
             transition={SPRING_CONFIG}
-            className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-glass backdrop-blur-md border-r border-ao-hairline shadow-ao-card z-40 flex flex-col"
+            className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-surface border-r border-ao-hairline shadow-ao-drawer z-40 flex flex-col"
           >
             {/* 抽屉头部 */}
             <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between">

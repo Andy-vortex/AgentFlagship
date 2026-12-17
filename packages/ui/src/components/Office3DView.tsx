@@ -766,14 +766,14 @@ const Office3DInner: React.FC = () => {
               onClick={() => handleActivateKey(tag.key)}
               style={{ display: 'none', left: 0, top: 0 }}
               title={tag.subLabel ? `${tag.label} · ${tag.subLabel}` : tag.label}
-              className={`pointer-events-auto absolute items-center gap-1.5 px-2 py-0.5 rounded-full backdrop-blur-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shadow-md ${
-                impacted ? 'bg-ao-surface ring-2 ring-amber-500 text-ao-primary' : isSelected
-                  ? 'bg-ao-surface border-ao-primary text-ao-primary ring-1 ring-ao-strong'
-                  : 'bg-ao-glass border-ao-hairline hover:border-ao-strong text-ao-primary'
+              className={`pointer-events-auto absolute items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] transition-colors cursor-pointer whitespace-nowrap shadow-ao-card ${
+                impacted ? 'bg-ao-surface border-amber-500 text-ao-primary' : isSelected
+                  ? 'bg-ao-surface border-ao-primary text-ao-primary'
+                  : 'ao-glass hover:bg-ao-surface text-ao-primary'
               }`}
             >
               {impacted && <strong className="text-amber-600">受影响</strong>}
-              {tag.isSupervisor && <Crown className="w-3 h-3 text-amber-500 shrink-0" />}
+              {tag.isSupervisor && <Crown className="w-3 h-3 text-ao-muted shrink-0" />}
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: tag.dotColor }}
@@ -799,7 +799,7 @@ const Office3DInner: React.FC = () => {
 
       {/* 左上角极简场景提示 + 全部/路由切换 + 打开完整列表快捷按钮 */}
       <div className="pointer-events-auto absolute top-2.5 left-3 z-10 flex flex-wrap items-center gap-1.5">
-        <div className="px-2 py-1 rounded bg-ao-glass backdrop-blur-sm border border-ao-hairline text-[10.5px] text-ao-secondary font-mono-tabular flex items-center gap-2">
+        <div className="px-2 py-1 rounded ao-glass text-[10.5px] text-ao-secondary font-mono-tabular flex items-center gap-2">
           <span>MAGPIE 3D</span>
           <span>·</span>
           <span>{workerTags.length} 位成员</span>
@@ -809,10 +809,10 @@ const Office3DInner: React.FC = () => {
           type="button"
           data-testid="office3d-route-filter"
           onClick={() => setRouteOnly((v) => !v)}
-          className={`h-6 px-2 rounded bg-ao-glass backdrop-blur-sm border text-[10.5px] font-medium transition-colors cursor-pointer ${
+          className={`h-6 px-2 rounded ao-glass text-[10.5px] font-medium transition-colors cursor-pointer ${
             routeOnly
-              ? 'border-ao-accent text-ao-primary bg-ao-active'
-              : 'border-ao-hairline text-ao-secondary hover:text-ao-primary'
+              ? 'text-ao-primary !bg-ao-surface'
+              : 'text-ao-secondary hover:text-ao-primary'
           }`}
         >
           {routeOnly ? '仅本次路由成员' : '全部在岗成员'}
@@ -822,9 +822,9 @@ const Office3DInner: React.FC = () => {
           type="button"
           data-testid="office3d-open-list-btn"
           onClick={() => setViewMode('list')}
-          className="h-6 px-2 rounded bg-ao-glass backdrop-blur-sm border border-ao-hairline hover:border-ao-strong text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+          className="h-6 px-2 rounded ao-glass hover:bg-ao-surface text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
         >
-          <Users className="w-3 h-3 text-ao-accent" />
+          <Users className="w-3 h-3" />
           <span>完整列表</span>
         </button>
 
@@ -833,9 +833,9 @@ const Office3DInner: React.FC = () => {
           data-testid="office3d-clock-lamp-btn"
           onClick={cycleLightingMode}
           title="同步本机时间与自动开关灯，点击切换：自动 → 常亮 → 关灯"
-          className="h-6 px-2 rounded bg-ao-glass backdrop-blur-sm border border-ao-hairline hover:border-ao-strong text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1.5 font-mono-tabular transition-colors cursor-pointer"
+          className="h-6 px-2 rounded ao-glass hover:bg-ao-surface text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1.5 font-mono-tabular transition-colors cursor-pointer"
         >
-          <Clock className="w-3 h-3 text-sky-500 shrink-0" />
+          <Clock className="w-3 h-3 shrink-0" />
           <span>{liveClock.timeText.slice(0, 5)}</span>
           <Lamp
             className={`w-3 h-3 shrink-0 ${
@@ -852,21 +852,19 @@ const Office3DInner: React.FC = () => {
           type="button"
           data-testid="office3d-diy-btn"
           onClick={() => setDiyOpen((v) => !v)}
-          className={`h-7 px-2.5 rounded-md backdrop-blur-md border text-[11px] font-medium flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer ${
-            diyOpen
-              ? 'bg-sky-500/20 border-sky-500/50 text-sky-600 dark:text-sky-300'
-              : 'bg-ao-glass border-ao-hairline hover:border-ao-strong text-ao-primary'
+          className={`h-7 px-2.5 rounded-md ao-glass text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+            diyOpen ? 'text-ao-primary !bg-ao-surface' : 'hover:bg-ao-surface text-ao-primary'
           }`}
         >
-          <Box className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          <Box className="w-3.5 h-3.5 text-ao-muted shrink-0" />
           <span>DIY 建模</span>
           {diyConfig.items.length > 0 && (
-            <span className="text-[10px] font-mono-tabular px-1 rounded bg-ao-elevated border border-ao-hairline text-ao-secondary">
+            <span className="text-[10px] font-mono-tabular px-1 rounded bg-ao-hover text-ao-secondary">
               {diyConfig.items.length}
             </span>
           )}
         </button>
-        <div className="h-7 px-2 rounded-md bg-ao-glass backdrop-blur-md border border-ao-hairline flex items-center gap-1.5 shadow-sm">
+        <div className="h-7 px-2 rounded-md ao-glass flex items-center gap-1.5">
           <Sparkles className="w-3 h-3 text-ao-muted shrink-0" />
           <select
             aria-label="选择 3D 办公室场景"
@@ -882,7 +880,7 @@ const Office3DInner: React.FC = () => {
           </select>
         </div>
 
-        <div className="hidden sm:flex h-7 p-0.5 rounded-md bg-ao-glass backdrop-blur-md border border-ao-hairline items-center shadow-sm">
+        <div className="hidden sm:flex h-7 p-0.5 rounded-md ao-glass items-center">
           {(
             [
               { id: 'high', label: '高' },
@@ -910,7 +908,7 @@ const Office3DInner: React.FC = () => {
 
       {(!connected || signals.actions.length > 0) && (
         <div data-testid="desk-inbox" aria-label="本会话待处理"
-          className="absolute z-10 bottom-2 left-3 right-3 flex items-center gap-2 overflow-x-auto rounded-lg bg-ao-glass backdrop-blur-md shadow-sm border border-ao-hairline p-1.5 text-[11px] text-ao-primary whitespace-nowrap">
+          className="absolute z-10 bottom-2 left-3 right-3 flex items-center gap-2 overflow-x-auto rounded-lg ao-glass p-1.5 text-[11px] text-ao-primary whitespace-nowrap">
           <span className="font-medium pl-1">{connected ? '本会话待处理 · ' + signals.actions.length : '离线快照 · 重连后可处理'}</span>
           {signals.actions.map(a => (
             <button key={a.key} type="button" data-desk-target={a.type} title={a.detail}

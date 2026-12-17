@@ -308,7 +308,7 @@ export const App: React.FC = () => {
 
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
-        <div className="flex-1 flex items-center justify-center bg-ao-canvas">
+        <div className="flex-1 flex items-center justify-center ao-canvas">
           <div className="flex items-center gap-2.5 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-[12px] text-ao-muted font-mono-tabular shadow-ao-card">
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
             <span>正在连接 AgentFlagship 调度内核并恢复工作现场...</span>
@@ -321,7 +321,7 @@ export const App: React.FC = () => {
             <div
               aria-hidden="true"
               onClick={() => setLeftRailExpanded(false, false)}
-              className="absolute inset-0 z-30 bg-black/25 dark:bg-black/40 backdrop-blur-[1px]"
+              className="absolute inset-0 z-30 ao-dim"
             />
           )}
           <LeftRail />
@@ -329,7 +329,7 @@ export const App: React.FC = () => {
           {/* 2. 中央主作业区：全高纯净主聊天窗（主 Agent 对话与工作任务反馈） */}
           <div
             data-testid="center-cockpit-column"
-            className="flex-1 min-w-0 flex flex-col overflow-hidden bg-ao-canvas"
+            className="flex-1 min-w-0 flex flex-col overflow-hidden ao-canvas"
           >
             <GroupChat key={activeId} />
           </div>
@@ -373,7 +373,7 @@ export const App: React.FC = () => {
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.16 }}
                     onClick={() => setInspectorOpen(false)}
-                    className="absolute inset-0 z-30 bg-black/20 dark:bg-black/35 backdrop-blur-[1px]"
+                    className="absolute inset-0 z-30 ao-dim"
                   />
                   <motion.aside
                     key="inspector-drawer"
@@ -386,7 +386,7 @@ export const App: React.FC = () => {
                     style={{
                       width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px`,
                     }}
-                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-glass backdrop-blur-md border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
                   >
                     <InspectorPane />
                   </motion.aside>

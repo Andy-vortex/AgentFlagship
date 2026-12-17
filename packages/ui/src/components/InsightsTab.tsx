@@ -99,12 +99,12 @@ function Report({data}:{data:ProjectInsights}) {
           {pair && <select aria-label="选择任务组合" value={index} onChange={e=>setIndex(Number(e.target.value))} className={action+' max-w-full bg-ao-surface'}>
             {matched.map((m,i)=><option key={i} value={i}>{m.roles.map(k=>roles[k]).join(' + ')}</option>)}
           </select>}</div>
-        {pair ? <><Comparison {...pair}/><p className="mt-2 text-teal-700 dark:text-teal-300">{Math.min(pair.single.runs,pair.team.runs)<5 ? '样本不足：至少一组少于 5 批。' : '角色及数量相同，任务难度仍可能不同。'}仅作观察，不推断收益。</p></> :
+        {pair ? <><Comparison {...pair}/><p className="mt-2 text-emerald-700 dark:text-emerald-300">{Math.min(pair.single.runs,pair.team.runs)<5 ? '样本不足：至少一组少于 5 批。' : '角色及数量相同，任务难度仍可能不同。'}仅作观察，不推断收益。</p></> :
           <p>尚无相同角色和任务数量的两组记录，暂不比较。</p>}
         <details className="mt-2"><summary className="cursor-pointer">全部批次 · 不区分任务难度</summary><Comparison {...data}/></details>
       </div>
       <div className={card}><h3 className={heading}>最近执行 · 按末次退出时间</h3>
-        <div className="mt-2 flex flex-wrap gap-1.5">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-teal-500/10 text-teal-700 dark:text-teal-300':'bg-ao-subtle')}>
+        <div className="mt-2 flex flex-wrap gap-1.5">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300':'bg-ao-subtle')}>
           {r.mode==='team'?'多人':'单人'} · {r.tasks} 任务 · {outcomes[r.outcome]}{r.retried?' · 重试':''}</span>)}{!recent.length && '暂无完整计时'}</div></div>
     </>}
     <p>执行时长从首次启动到最后退出，含重试和间隔，不累加并行时间。括号表示有效计时数 / 总数。这里不统计费用，也不代替受控评测。</p>

@@ -61,7 +61,7 @@ export const AttachmentPreviewModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => setPreviewAttachment(null)}
-          className="fixed inset-0 z-50 bg-ao-scrim backdrop-blur-md flex items-center justify-center p-6"
+          className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-6"
         >
           <motion.div
             initial={{ scale: 0.96, opacity: 0 }}
@@ -69,13 +69,13 @@ export const AttachmentPreviewModal: React.FC = () => {
             exit={{ scale: 0.96, opacity: 0 }}
             transition={SPRING_CONFIG}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-strong rounded-lg shadow-ao-card flex flex-col overflow-hidden"
+            className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-modal flex flex-col overflow-hidden"
           >
             {/* 标题栏 */}
             <div className="px-4 py-2.5 border-b border-ao-hairline flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 {attachment.kind === 'image' ? (
-                  <ImageIcon className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <ImageIcon className="w-4 h-4 text-ao-muted shrink-0" />
                 ) : (
                   <FileText className="w-4 h-4 text-ao-muted shrink-0" />
                 )}

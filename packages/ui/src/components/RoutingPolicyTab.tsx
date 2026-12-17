@@ -48,7 +48,7 @@ const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
   onChange,
   testId,
 }) => (
-  <label className="px-4 py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-ao-hover/60 transition-colors">
+  <label className="px-4 py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-ao-hover transition-colors">
     <div className="min-w-0">
       <div className="text-[12.5px] font-medium text-ao-primary">{title}</div>
       <div className="text-[11px] text-ao-muted mt-0.5">{description}</div>
@@ -382,7 +382,7 @@ export const RoutingPolicyTab: React.FC = () => {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center gap-1.5 text-[11px] text-ao-muted">
-            <Crown className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+            <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span>主控旗舰</span>
           </div>
           <div
@@ -400,10 +400,10 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-[11px] text-ao-muted">
             <span className="flex items-center gap-1.5">
-              <Leaf className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <Leaf className="w-3.5 h-3.5 text-ao-muted shrink-0" />
               <span>免费模型池</span>
             </span>
-            <span className="font-mono-tabular text-emerald-600 dark:text-emerald-400">
+            <span className="font-mono-tabular text-ao-secondary">
               {freeAvail}/{livePool.freeCandidates.length}
             </span>
           </div>
@@ -421,10 +421,10 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-[11px] text-ao-muted">
             <span className="flex items-center gap-1.5">
-              <Coins className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+              <Coins className="w-3.5 h-3.5 text-ao-muted shrink-0" />
               <span>经济模型池</span>
             </span>
-            <span className="font-mono-tabular text-sky-600 dark:text-sky-400">
+            <span className="font-mono-tabular text-ao-secondary">
               {cheapAvail}/{livePool.cheapCandidates.length}
             </span>
           </div>
@@ -438,7 +438,7 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="p-2.5 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center justify-between gap-1 text-[11px] text-ao-muted">
             <span className="flex items-center gap-1.5">
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <ShieldAlert className="w-3.5 h-3.5 text-ao-muted shrink-0" />
               <span>兜底模型</span>
             </span>
             <span
@@ -744,7 +744,7 @@ export const RoutingPolicyTab: React.FC = () => {
             type="button"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-ao-hover/60 transition-colors cursor-pointer"
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2 text-[12px] font-medium text-ao-secondary">
               <SlidersHorizontal className="w-3.5 h-3.5 text-ao-muted shrink-0" />
@@ -826,7 +826,7 @@ export const RoutingPolicyTab: React.FC = () => {
               <div className="pt-2 border-t border-ao-hairline space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11.5px] font-medium text-ao-primary flex items-center gap-1.5">
-                    <Crown className="w-3.5 h-3.5 text-amber-500" />
+                    <Crown className="w-3.5 h-3.5 text-ao-muted" />
                     <span>主控人设与派单前置嘱托</span>
                   </span>
                   <div className="flex items-center gap-1.5">
