@@ -20,6 +20,9 @@ mod install;
 mod logging;
 mod orchestrator;
 mod plan_routes;
+// Used by the provider router of the next stage; tested on its own until then.
+#[allow(dead_code)]
+mod provider_retry;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
 mod process;
