@@ -21,6 +21,12 @@ const alive = (pid: number) => {
   try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return process.platform !== 'linux'; }
 };
 
+// SIGKILL 已发给整个进程组，但内核回收孙进程可能比子进程的关闭回执晚一点；轮询等待，不靠固定睡眠。
+const gone = async (pid: number) => {
+  for (let i = 0; i < 80 && alive(pid); i++) await new Promise(r => setTimeout(r, 25));
+  return !alive(pid);
+};
+
 // 孙进程装好信号处理后才写就绪文件，避免信号先于处理函数到达。
 const GRANDCHILD = JSON.stringify("process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});require('fs').writeFileSync(process.argv[1],'');setInterval(()=>{},1000)");
 // 子进程忽略 SIGTERM，并派生同样忽略 SIGTERM 的孙进程，把两者的 PID 写入文件。
@@ -71,7 +77,7 @@ for (const usePty of [true, false]) {
     assert.ok(closedAt() - requestedAt >= 250, '应先给出宽限期');
     assert.equal(pool.has(handle.id), false);
     assert.equal(alive(pids.child), false);
-    assert.equal(alive(pids.grandchild), false, '孙进程也应被结束');
+    assert.equal(await gone(pids.grandchild), true, '孙进程也应被结束');
   });
 
   test(`${mode}：子进程正常响应 SIGTERM 后不留下孙进程`, {timeout:10_000, skip:!posix}, async t => {
@@ -80,7 +86,7 @@ for (const usePty of [true, false]) {
     await closed;
     await new Promise(r => setTimeout(r, 50));
     assert.equal(alive(pids.child), false);
-    assert.equal(alive(pids.grandchild), false, '孙进程也应被结束');
+    assert.equal(await gone(pids.grandchild), true, '孙进程也应被结束');
   });
 }
 

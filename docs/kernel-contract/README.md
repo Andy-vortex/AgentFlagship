@@ -56,7 +56,7 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
-Run time on the Linux sandbox (4 cores, shared with other jobs): about 25 seconds for the whole package, most of it kernel start-ups (eleven kernel processes and one MCP process).
+Run time on the Linux sandbox (4 cores, shared with other jobs): about 50 seconds for the whole package. `flow-workers.test.ts` alone takes about 35 seconds, 30 of them in the worker time-limit case (the kernel accepts no limit below 30 seconds, open question 12).
 
 ## Coverage
 
@@ -64,10 +64,10 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 84 | 85 | missing: `PATCH /api/sessions/{id}/plugins` (open question 2, no plugin fixture yet) |
-| HTTP routes with a success case | 72 | 85 | the 12 others with a case are listed under `successNotReached` in `uncovered.json`: plan, team, thread, delivery and recovery routes that need a real supervisor plan or managed run, and deciding or revoking a workspace command record, which only a managed run creates |
+| HTTP routes with at least one conformance case | 85 | 85 | |
+| HTTP routes with a success case | 85 | 85 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`) |
 | `/api` routes refused without token / with a wrong token | 84 | 84 | one generic test walks every operation in `openapi.yaml` |
-| Server events observed (and schema-checked) | 9 | 16 | not observed: `THREAD_HANDOFF`, `BATCH_REVIEW_UPDATED`, `MESSAGE_UPDATED`, `MESSAGE_STREAM_DELTA`, `THREAD_UPDATED`, `PTY_DATA`, `ERROR` (need a scripted supervisor/worker CLI) |
+| Server events observed (and schema-checked) | 16 | 16 | |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
@@ -92,5 +92,5 @@ Baseline of the TypeScript kernel: [`baseline/typescript-kernel-linux-sandbox.md
 
 ## Next stage candidates
 
-- A scripted supervisor stub that prints a plan in the real CLI output format would reach the 10 routes and 7 events still listed in `uncovered.json`.
+- Exercise the recovery actions other than `resume` (`publish`, `end`, `reassign`, `prepare`, `dismiss`) and a manual delivery check that is not a duplicate.
 - Settle the open questions, then add their cases.

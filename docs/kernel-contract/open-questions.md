@@ -21,3 +21,11 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 9. **`ok: true` is typed as the literal `true`.** Success bodies such as `{ok: true}` are generated as `const: true`. That matches the code today; if a route is ever meant to answer `ok: false` with 200 (as `POST /api/providers/test` does through `TestProviderResult`), its type must say `boolean`. Recorded so nobody reads the literal as a deliberate rule.
 
 10. **`changedFiles` of `GET /api/workspace/tree` is typed `unknown[]`.** `server.ts:1255` (`resolveWorkspaceRootForQuery`) returns `thr.receipt?.files ?? []` as `unknown[]`, so the contract cannot describe the items. It is the only member without a type (checked by the drift guard); probably `FileDiffEntry[]`.
+
+11. **Settled: the consent routes are in the contract.** The generator now follows route helper modules, so `GET /api/workspace-commands`, `POST /api/workspace-commands/{id}/decision`, `DELETE /api/workspace-commands/{id}`, `GET /api/external-sources` and `PUT /api/external-sources/{id}` are in `openapi.yaml`, and `flow-run.test.ts` and `consent.test.ts` check their answers against it.
+
+12. **`workerTimeoutSeconds` below 30 is raised to 30 without a word.** `packages/kernel/src/db/queries-settings.ts:260` and `:340` clamp the value to 30–7200 and answer 200 with the clamped policy. A client that sends 5 sees 30 only if it reads the answer. The time-limit case in `flow-workers.test.ts` therefore takes about 30 seconds.
+
+13. **Windows: approved checks run `npm` with no shell.** `packages/kernel/src/supervisor/run-review.ts:298` spawns `npm` with `shell: false`. On Windows npm is `npm.cmd`, which Node does not start that way, so a check would probably fail to start there. The supervisor CLI is spawned the same way (`packages/kernel/src/supervisor/ops-planning.ts:585`), so an npm-installed supervisor CLI (a `.cmd` shim) may not start either. From code reading, not run on Windows.
+
+14. **Enabling a plugin without `confirmed: true` is 409.** `packages/kernel/src/mcp/plugin-registry.ts:94` throws "启用或扩大权限必须明确确认" and the handler answers 409 (item 2). It is a client error, not a state conflict; the suite does not assert the status.
