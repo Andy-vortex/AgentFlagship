@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import type { EventSocket, ServerEvent } from '../src/kernel.js';
+
+// A whole supervised run through HTTP and WebSocket only: plan, teams, dispatch preview, approval,
+// two dependent worker threads, the workspace-command consent gate, review, merge and delivery check.
+// The supervisor and the workers are the scripted stub (stubs/scripted-cli.mjs).
+
+const tasks = [
+  task('core', 'src/core.ts', { acceptanceCriteria: ['src/core.ts 导出 core 常量'] }),
+  task('docs', 'docs/core.md', { role: 'docs', dependsOn: ['core'], acceptanceCriteria: ['docs/core.md 说明 core'] }),
+];
+const script: Script = {
+  plan: { markdown: '## 方案\n\n先实现 core，再写文档。', tasks },
+  workers: [
+    { match: '[执行单] core ', write: { 'src/core.ts': 'export const core = 1;\n' }, lines: ['正在写入 src/core.ts', '已写入 src/core.ts'] },
+    { match: '[执行单] docs ', write: { 'docs/core.md': '# core\n\ncore 等于 1。\n' }, lines: ['正在写入 docs/core.md', '已写入 docs/core.md'] },
+  ],
+};
+
+describe('supervised run: plan → dispatch → workers → consent gate → review → merge', () => {
+  let kernel: FlowKernel;
+  let events: EventSocket;
+  let sessionId: string;
+  const cleanups: Array<() => unknown> = [];
+  before(async () => {
+    kernel = await startFlowKernel({ after: (fn: () => unknown) => { cleanups.push(fn); } }, { script });
+    events = await kernel.ws();
+    sessionId = (await kernel.api('GET /api/bootstrap')).body.activeSession.session.id;
+    const policy = await kernel.api('PUT /api/routing-policy', { body: policyFor(kernel.workspace) });
+    assert.equal(policy.status, 200);
+  });
+  after(async () => { for (const fn of cleanups.reverse()) await fn(); });
+
+  let firstRun = '';
+  let planCard: ServerEvent;
+  it('a goal makes the supervisor CLI stream a plan: MESSAGE_ADDED, MESSAGE_STREAM_DELTA, PTY_DATA, MESSAGE_UPDATED', { timeout: 90_000 }, async () => {
+    const card = planCard = await requestPlan(kernel, events, sessionId);
+    const placeholder = await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'SUPERVISOR_PLAN' && e.message.id === card.message.id);
+    assert.equal(placeholder.message.streaming, true);
+    const delta = await events.waitFor('MESSAGE_STREAM_DELTA', e => e.messageId === card.message.id);
+    assert.equal(delta.sessionId, sessionId);
+    assert.ok(delta.delta.length > 0);
+    await events.waitFor('PTY_DATA', e => e.sessionId === sessionId && e.data.includes('先实现 core'));
+    const plan = card.message.planPayload;
+    assert.equal(plan.status, 'PENDING');
+    assert.deepEqual(plan.proposedTasks.map((t: { id: string }) => t.id), ['core', 'docs']);
+    assert.equal(plan.planningInfo.source, 'cli');
+    await events.waitFor('SESSION_UPDATED', e => e.session.id === sessionId && e.session.planStatus === 'AWAITING_PLAN_APPROVAL');
+    const calls = kernel.calls().filter(c => c.event === 'plan');
+    assert.equal(calls.length, 1, 'the supervisor CLI was asked once for a plan');
+  });
+
+  it('teams and dispatch preview answer for the pending plan; a team template is previewed', async () => {
+    const planId = planCard.message.planPayload.planId;
+    const teams = await kernel.api('GET /api/sessions/{id}/plan/{planId}/teams', { params: { id: sessionId, planId } });
+    assert.equal(teams.status, 200);
+    assert.ok(teams.body.builtins.length > 0);
+    const template = { schema: 'agentflagship-team-v1', name: '契约小队', mode: 'solo', members: [{ id: WORKER, roles: ['implement', 'docs'] }],
+      routing: 'by-role', acceptance: { independent: true, checks: ['test'] } };
+    const preview = await kernel.api('POST /api/sessions/{id}/plan/{planId}/teams', { params: { id: sessionId, planId }, body: template });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    const dispatch = await kernel.api('GET /api/sessions/{id}/plan/{planId}/dispatch-preview', { params: { id: sessionId, planId } });
+    assert.equal(dispatch.status, 200);
+    assert.deepEqual(dispatch.body.hints.map((h: { taskId: string }) => h.taskId).sort(), ['core', 'docs']);
+  });
+
+  it('approve dispatches both tasks; the second waits for the first and is handed over (THREAD_HANDOFF)', { timeout: 120_000 }, async () => {
+    const card = planCard;
+    const planId = card.message.planPayload.planId;
+    firstRun = 'run_' + planId;
+    const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    assert.equal(approved.status, 200);
+    const running = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'RUNNING' && e.thread.agentId === WORKER, 60_000);
+    await events.waitFor('PTY_DATA', e => e.threadId === running.thread.id && e.data.includes('正在写入'), 60_000);
+    const handoff = await events.waitFor('THREAD_HANDOFF', e => e.runId === firstRun, 60_000);
+    assert.equal(handoff.sessionId, sessionId);
+    assert.notEqual(handoff.fromThreadId, handoff.toThreadId);
+    const done = await until(() => {
+      const ids = new Set(events.events.filter(e => e.type === 'THREAD_UPDATED' && e.thread.status === 'DONE').map(e => e.thread.id));
+      return ids.has(handoff.fromThreadId) && ids.has(handoff.toThreadId);
+    }, 'both threads DONE', 90_000);
+    assert.ok(done);
+  });
+
+  it('the review stops before running package.json commands nobody approved, and lists them', { timeout: 90_000 }, async () => {
+    const feedback = await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' && e.message.sessionId === sessionId, 90_000);
+    assert.match(feedback.message.content, /node -e "process\.exit\(0\)"/);
+    assert.ok(!events.events.some(e => e.type === 'BATCH_REVIEW_UPDATED' && e.runId === firstRun), 'no review started');
+    assert.ok(!kernel.calls().some(c => c.event === 'review'), 'the supervisor was not asked to review');
+    const commands = await kernel.raw('GET', '/api/workspace-commands?workspacePath=' + encodeURIComponent(kernel.workspace));
+    assert.equal(commands.status, 200);
+    const pending = (commands.body.requests ?? []).filter(r => r.status === 'pending');
+    assert.equal(pending.length, 1);
+    assert.deepEqual(pending[0].commands, [{ name: 'test', command: 'node -e "process.exit(0)"' }]);
+    const deliveries = await kernel.api('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+    const receipt = deliveries.body.deliveries.find((d: { runId: string }) => d.runId === firstRun);
+    assert.equal(receipt.reason, 'CHECK_PERMISSION');
+    assert.equal(receipt.integration, 'none');
+    assert.equal(kernel.git('rev-list', '--count', 'main'), '1', 'nothing was merged');
+    const decided = await kernel.raw('POST', '/api/workspace-commands/' + pending[0].id + '/decision', { decision: 'approve', contentHash: pending[0].contentHash });
+    assert.equal(decided.status, 200);
+    assert.equal(decided.body.request?.status, 'approved');
+  });
+
+  let secondRun = '';
+  it('after approval the next run executes the check, the supervisor reviews (BATCH_REVIEW_UPDATED) and the result is merged', { timeout: 150_000 }, async () => {
+    const card = await requestPlan(kernel, events, sessionId);
+    const planId = card.message.planPayload.planId;
+    secondRun = 'run_' + planId;
+    const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    assert.equal(approved.status, 200);
+    await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status === 'REVIEWING', 120_000);
+    const passed = await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status !== 'REVIEWING', 60_000);
+    assert.equal(passed.status, 'PASSED', passed.reason);
+    const feedback = await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' && e.message.content.includes('`test`：通过'), 60_000);
+    assert.equal(feedback.message.senderId, 'claude');
+    const review = kernel.calls().find(c => c.event === 'review');
+    assert.match(String(review?.candidateSha), /^[0-9a-f]{40}$/);
+    assert.ok(existsSync(path.join(kernel.workspace, 'src', 'core.ts')), 'merged into the workspace');
+    assert.equal(readFileSync(path.join(kernel.workspace, 'docs', 'core.md'), 'utf8'), '# core\n\ncore 等于 1。\n');
+  });
+
+  it('final state is readable through the session routes; the delivery check of a merged run is idempotent', { timeout: 60_000 }, async () => {
+    const deliveries = await until(async () => {
+      const view = await kernel.api('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+      const receipt = view.body.deliveries.find((d: { runId: string; reason: string }) => d.runId === secondRun && d.reason === 'MERGED');
+      return receipt;
+    }, 'merged delivery receipt');
+    assert.equal(deliveries.integration, 'merged');
+    assert.equal(deliveries.review, 'passed');
+    assert.deepEqual(deliveries.verified, ['test']);
+    const check = await kernel.api('POST /api/sessions/{id}/deliveries/{runId}/check', {
+      params: { id: sessionId, runId: secondRun }, body: { revision: deliveries.revision, candidate: deliveries.candidate } });
+    assert.equal(check.status, 200);
+    assert.deepEqual(check.body, { ok: true, duplicate: true });
+    const stale = await kernel.api('POST /api/sessions/{id}/deliveries/{runId}/check', {
+      params: { id: sessionId, runId: secondRun }, body: { revision: deliveries.revision, candidate: '0'.repeat(40) } });
+    assert.equal(stale.status, 409);
+
+    const detail = await kernel.api('GET /api/sessions/{id}', { params: { id: sessionId } });
+    assert.equal(detail.status, 200);
+    const threads = detail.body.session.threads as Array<{ status: string; title: string }>;
+    assert.equal(threads.filter(t => t.status === 'DONE').length, 4, 'two threads per run');
+    const cards = (detail.body.session.messages as Array<{ type: string; planPayload?: { status: string } }>).filter(m => m.type === 'PLAN_APPROVAL_CARD');
+    assert.deepEqual(cards.map(c => c.planPayload?.status), ['APPROVED', 'APPROVED']);
+    const timeline = await kernel.api('GET /api/sessions/{id}/timeline', { params: { id: sessionId } });
+    assert.equal(timeline.status, 200);
+    const pending = await kernel.api('GET /api/deliveries/pending');
+    assert.equal(pending.status, 200);
+  });
+
+  it('no event seen on the socket broke the schema', () => {
+    assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});

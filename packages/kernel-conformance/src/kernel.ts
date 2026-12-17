@@ -16,6 +16,7 @@ export const STUB_CLI_NAMES = ['claude', 'codex', 'opencode', 'aider', 'agy', 'g
   'auggie', 'cn', 'continue', 'crush', 'openhands', 'acli', 'rovodev'];
 
 const stubScript = path.join(packageDir, 'stubs', 'stub-cli.mjs');
+const scriptedStub = path.join(packageDir, 'stubs', 'scripted-cli.mjs');
 const defaultCommand = [process.execPath, '--import', 'tsx', path.join(repoRoot, 'packages', 'kernel', 'src', 'index.ts')];
 
 /** The command that starts a kernel: AO_KERNEL_CMD as a JSON array of argv, else this repo's TypeScript kernel. */
@@ -40,20 +41,25 @@ function findOnPath(name: string): string | undefined {
   return undefined;
 }
 
-/** A bin folder with stub CLIs plus node and git, so the kernel never sees the machine's own CLIs. */
-export function makeBin(bin: string): string[] {
+function writeStub(bin: string, name: string, script: string): void {
+  if (process.platform === 'win32') {
+    writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    const file = path.join(bin, name);
+    writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(script)});\n`);
+    chmodSync(file, 0o755);
+  }
+}
+
+/**
+ * A bin folder with stub CLIs plus node and git, so the kernel never sees the machine's own CLIs.
+ * Names in `scripted` run stubs/scripted-cli.mjs (driven by AF_SCRIPT) instead of the plain stub.
+ */
+export function makeBin(bin: string, scripted: readonly string[] = []): string[] {
   const fresh = !existsSync(bin);
   mkdirSync(bin, { recursive: true });
   const extra: string[] = [];
-  for (const name of fresh ? STUB_CLI_NAMES : []) {
-    if (process.platform === 'win32') {
-      writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${stubScript}" %*\r\n`);
-    } else {
-      const file = path.join(bin, name);
-      writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(stubScript)});\n`);
-      chmodSync(file, 0o755);
-    }
-  }
+  for (const name of fresh ? STUB_CLI_NAMES : []) writeStub(bin, name, scripted.includes(name) ? scriptedStub : stubScript);
   const git = findOnPath('git');
   if (process.platform === 'win32') {
     extra.push(path.dirname(process.execPath));
@@ -106,6 +112,10 @@ export interface StartOptions {
   env?: Record<string, string>;
   /** Reuse a previous kernel's folders (restart on an existing database). */
   reuse?: { root: string; home: string; workspace: string };
+  /** CLI names that run the scripted stub (see stubs/scripted-cli.mjs) instead of the plain one. */
+  scripted?: readonly string[];
+  /** Called with the new root folder before the kernel starts, to prepare the workspace or the bin folder. */
+  prepare?: (folders: { root: string; home: string; workspace: string; bin: string }) => void;
 }
 
 let readyCounter = 0;
@@ -121,7 +131,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   }
   const bin = path.join(root, 'bin');
-  const pathDirs = makeBin(bin);
+  const pathDirs = makeBin(bin, options.scripted);
+  options.prepare?.({ root, home, workspace, bin });
   const readyDir = path.join(root, 'ready');
   mkdirSync(readyDir, { recursive: true, mode: 0o700 });
   const readyFile = path.join(readyDir, 'ready-' + ++readyCounter + '.json');
