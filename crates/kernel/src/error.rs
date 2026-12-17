@@ -33,7 +33,12 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, message, code)
     }
     pub fn internal(detail: impl Into<String>) -> Self {
-        ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: "内核内部错误".into(), code: Some("INTERNAL_ERROR"), detail: Some(detail.into()) }
+        ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "内核内部错误".into(),
+            code: Some("INTERNAL_ERROR"),
+            detail: Some(detail.into()),
+        }
     }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")

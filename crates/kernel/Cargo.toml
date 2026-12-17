@@ -15,6 +15,7 @@ path = "src/main.rs"
 aes-gcm = "0.10.3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "multipart"] }
 base64 = "0.22.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3.4"
 hyper = "1.13.1"
 rusqlite = { version = "0.37.0", features = ["bundled", "functions"] }

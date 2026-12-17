@@ -15,10 +15,10 @@ pub fn home_dir() -> PathBuf {
     let first = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let second = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
     for name in [first, second] {
-        if let Some(value) = std::env::var_os(name) {
-            if !value.is_empty() {
-                return PathBuf::from(value);
-            }
+        if let Some(value) = std::env::var_os(name)
+            && !value.is_empty()
+        {
+            return PathBuf::from(value);
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))

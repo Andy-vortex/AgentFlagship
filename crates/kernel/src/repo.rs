@@ -108,19 +108,21 @@ pub struct NewSession {
 }
 
 fn last_path_segment(path: &str) -> Option<&str> {
-    path.split(['/', '\\']).filter(|s| !s.is_empty()).next_back()
+    path.split(['/', '\\']).rfind(|s| !s.is_empty())
 }
 
 pub fn create_session(conn: &Connection, input: NewSession, default_workspace: &str, default_supervisor: &str) -> ApiResult<Value> {
     let now = util::now_ms();
     let id = format!("sess_{}", util::uuid_prefix(8));
-    let workspace = input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
+    let workspace =
+        input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
     let title = input
         .title
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("工作区 · {}", last_path_segment(&workspace).unwrap_or("默认会话")));
-    let supervisor = input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
+    let supervisor =
+        input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
     let approval = input.require_plan_approval.unwrap_or(true);
     conn.execute(
         "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, require_plan_approval, plan_status, progress, created_at, updated_at)
@@ -165,7 +167,12 @@ pub fn ensure_default_session(conn: &Connection, workspace: &str, supervisor: &s
     }
     create_session(
         conn,
-        NewSession { title: Some("默认工作区".into()), workspace_path: Some(workspace.into()), supervisor_agent_id: Some(supervisor.into()), require_plan_approval: Some(true) },
+        NewSession {
+            title: Some("默认工作区".into()),
+            workspace_path: Some(workspace.into()),
+            supervisor_agent_id: Some(supervisor.into()),
+            require_plan_approval: Some(true),
+        },
         workspace,
         supervisor,
     )
@@ -243,7 +250,8 @@ pub struct Cursor {
     pub end: Option<String>,
 }
 
-const SCOPE: &str = "session_id=? AND type != 'THREAD_CARD' AND CASE WHEN type='SYSTEM_EVENT' THEN NOT af_timeline_noise(content) ELSE 1 END";
+const SCOPE: &str =
+    "session_id=? AND type != 'THREAD_CARD' AND CASE WHEN type='SYSTEM_EVENT' THEN NOT af_timeline_noise(content) ELSE 1 END";
 
 /// Version tag of a message as the client sees it: sha256 of its JSON, base64url, 22 characters.
 pub fn message_version(message: &Value) -> String {
@@ -268,7 +276,13 @@ pub fn timeline(conn: &Connection, session_id: &str, cursor: &Cursor) -> ApiResu
     if anchor.is_none() && (cursor.before.is_some() || cursor.after.is_some()) {
         return Ok(None);
     }
-    let comparison = if cursor.before.is_some() { "<" } else if cursor.after.is_some() { ">" } else { "<=" };
+    let comparison = if cursor.before.is_some() {
+        "<"
+    } else if cursor.after.is_some() {
+        ">"
+    } else {
+        "<="
+    };
     let direction = if cursor.after.is_some() { " ASC" } else { " DESC" };
     let seek = if anchor.is_some() { format!(" AND (timestamp,rowid) {comparison} (?,?)") } else { String::new() };
     let sql = format!("SELECT rowid AS pos,* FROM messages WHERE {SCOPE}{seek} ORDER BY timestamp{direction}, rowid{direction} LIMIT ?");
@@ -360,12 +374,12 @@ pub fn original_instruction(conn: &Connection, session_id: &str, run_id: &str) -
         .optional()?
         .and_then(|m| m.get("planPayload").cloned());
     let Some(plan) = plan else { return Ok(None) };
-    if let Some(origin) = plan["originMessageId"].as_str().filter(|s| !s.is_empty()) {
-        if let Some(original) = get_message(conn, origin)? {
-            if original["sessionId"] == session_id && original["type"] == "USER_TEXT" {
-                return Ok(original["content"].as_str().map(str::to_string));
-            }
-        }
+    if let Some(origin) = plan["originMessageId"].as_str().filter(|s| !s.is_empty())
+        && let Some(original) = get_message(conn, origin)?
+        && original["sessionId"] == session_id
+        && original["type"] == "USER_TEXT"
+    {
+        return Ok(original["content"].as_str().map(str::to_string));
     }
     Ok(plan["originalGoal"].as_str().map(str::to_string))
 }
@@ -403,7 +417,8 @@ fn map_thread(row: &Row) -> Value {
 
 /// Managed runs (`orchestration_run:<id>` rows of app_settings), filtered like `listManagedRuns`.
 pub fn list_managed_runs(conn: &Connection, session_id: Option<&str>) -> ApiResult<Vec<Value>> {
-    let mut stmt = conn.prepare_cached("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*' ORDER BY updated_at DESC, key")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*' ORDER BY updated_at DESC, key")?;
     let rows: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     let mut runs = Vec::new();
     for (key, raw) in rows {
@@ -430,22 +445,27 @@ pub fn list_threads(conn: &Connection, session_id: &str) -> ApiResult<Vec<Value>
     let recent = threads.len().saturating_sub(8);
     for (index, thread) in threads.iter_mut().enumerate() {
         let finished = matches!(thread["status"].as_str(), Some("DONE") | Some("FAILED"));
-        if index < recent && finished {
-            if let Some(log) = thread["logSnapshot"].as_str() {
-                if log.chars().count() > MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS {
-                    thread["logSnapshot"] = json!(util::tail_chars(log, MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS));
-                }
-            }
+        if index < recent
+            && finished
+            && let Some(log) = thread["logSnapshot"].as_str()
+            && log.chars().count() > MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS
+        {
+            thread["logSnapshot"] = json!(util::tail_chars(log, MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS));
         }
     }
     // After a restart the run map is gone; only the display is corrected, as in getSessionDetail.
     let runs = list_managed_runs(conn, Some(session_id))?;
     for thread in threads.iter_mut() {
         let id = thread["id"].as_str().unwrap_or_default().to_string();
-        let Some(run) = runs.iter().find(|r| r["threadIds"].as_array().is_some_and(|ids| ids.iter().any(|t| t == &json!(id)))) else { continue };
+        let Some(run) = runs.iter().find(|r| r["threadIds"].as_array().is_some_and(|ids| ids.iter().any(|t| t == &json!(id)))) else {
+            continue;
+        };
         thread["runId"] = run["runId"].clone();
         let latest = thread["latestLine"].as_str().unwrap_or_default();
-        if thread["status"] == "FAILED" && thread["receipt"]["status"] == "PASSED" && ["验收通过，尚未合入", "已回传，本轮未通过或待验收"].contains(&latest) {
+        if thread["status"] == "FAILED"
+            && thread["receipt"]["status"] == "PASSED"
+            && ["验收通过，尚未合入", "已回传，本轮未通过或待验收"].contains(&latest)
+        {
             thread["status"] = json!("DONE");
             thread["progress"] = json!(100);
         }
@@ -458,7 +478,8 @@ pub fn list_threads(conn: &Connection, session_id: &str) -> ApiResult<Vec<Value>
 
 fn map_memory(row: &Row) -> Value {
     let category = text(row, "category");
-    let category = if ["preference", "architecture", "pitfall", "experience"].contains(&category.as_str()) { category } else { "experience".into() };
+    let category =
+        if ["preference", "architecture", "pitfall", "experience"].contains(&category.as_str()) { category } else { "experience".into() };
     json!({
         "id": text(row, "id"),
         "workspacePath": text(row, "workspace_path"),
@@ -472,7 +493,8 @@ fn map_memory(row: &Row) -> Value {
 pub fn list_memories(conn: &Connection, workspace: Option<&str>) -> ApiResult<Vec<Value>> {
     let rows = match workspace {
         Some(w) => {
-            let mut stmt = conn.prepare_cached("SELECT * FROM project_memories WHERE workspace_path = ? ORDER BY pinned DESC, updated_at DESC")?;
+            let mut stmt =
+                conn.prepare_cached("SELECT * FROM project_memories WHERE workspace_path = ? ORDER BY pinned DESC, updated_at DESC")?;
             stmt.query_map([w], |row| Ok(map_memory(row)))?.collect::<Result<Vec<_>, _>>()?
         }
         None => {
@@ -509,12 +531,19 @@ pub fn upsert_memory(conn: &Connection, input: MemoryInput) -> ApiResult<Value> 
     };
     let now = util::now_ms();
     if let Some(existing) = existing {
-        let summary = Some(input.rule_summary.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| existing["ruleSummary"].as_str().unwrap_or_default().to_string());
+        let summary = Some(input.rule_summary.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| existing["ruleSummary"].as_str().unwrap_or_default().to_string());
         let category = input.category.unwrap_or_else(|| existing["category"].as_str().unwrap_or("experience").to_string());
         let pinned = input.pinned.unwrap_or(existing["pinned"].as_bool().unwrap_or(false));
         let id = existing["id"].as_str().unwrap_or_default().to_string();
-        conn.execute("UPDATE project_memories SET rule_summary = ?, category = ?, pinned = ?, updated_at = ? WHERE id = ?", params![summary, category, i64::from(pinned), now, id])?;
-        return Ok(json!({ "id": id, "workspacePath": existing["workspacePath"], "ruleSummary": summary, "category": category, "pinned": pinned, "updatedAt": now }));
+        conn.execute(
+            "UPDATE project_memories SET rule_summary = ?, category = ?, pinned = ?, updated_at = ? WHERE id = ?",
+            params![summary, category, i64::from(pinned), now, id],
+        )?;
+        return Ok(
+            json!({ "id": id, "workspacePath": existing["workspacePath"], "ruleSummary": summary, "category": category, "pinned": pinned, "updatedAt": now }),
+        );
     }
     let trimmed = input.rule_summary.trim().to_string();
     let key = memory_key(&trimmed);
@@ -540,7 +569,9 @@ pub fn upsert_memory(conn: &Connection, input: MemoryInput) -> ApiResult<Value> 
         "INSERT INTO project_memories (id, workspace_path, rule_summary, category, pinned, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         params![id, input.workspace_path, trimmed, category, i64::from(pinned), now],
     )?;
-    Ok(json!({ "id": id, "workspacePath": input.workspace_path, "ruleSummary": trimmed, "category": category, "pinned": pinned, "updatedAt": now }))
+    Ok(
+        json!({ "id": id, "workspacePath": input.workspace_path, "ruleSummary": trimmed, "category": category, "pinned": pinned, "updatedAt": now }),
+    )
 }
 
 pub fn delete_memory(conn: &Connection, id: &str) -> ApiResult<bool> {
@@ -762,7 +793,10 @@ pub fn read_setting(conn: &Connection, key: &str) -> ApiResult<Option<Option<Val
 }
 
 pub fn write_setting(conn: &Connection, key: &str, value: &Value) -> ApiResult<()> {
-    conn.execute("INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES (?,?,?)", params![key, value.to_string(), util::now_ms()])?;
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES (?,?,?)",
+        params![key, value.to_string(), util::now_ms()],
+    )?;
     Ok(())
 }
 
@@ -795,7 +829,9 @@ fn resolve_layout(conn: &Connection) -> ApiResult<Layout> {
         }
     }
     let saved = read_setting(conn, LAYOUT_KEY)?.flatten().filter(|v| {
-        v["active"].is_string() && v["tabs"].as_array().is_some_and(|a| a.iter().all(Value::is_string)) && v["last"].as_array().is_some_and(|a| a.iter().all(Value::is_string))
+        v["active"].is_string()
+            && v["tabs"].as_array().is_some_and(|a| a.iter().all(Value::is_string))
+            && v["last"].as_array().is_some_and(|a| a.iter().all(Value::is_string))
     });
     if let Some(saved) = &saved {
         for id in saved["last"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -911,11 +947,8 @@ pub fn map_attachment(row: &Row) -> Value {
 pub fn draft(conn: &Connection, id: &str) -> ApiResult<Value> {
     let d = load_draft(conn, id)?;
     let files = attachments_by_ids(conn, &d.attachment_ids)?;
-    let attachments: Vec<Value> = d
-        .attachment_ids
-        .iter()
-        .filter_map(|aid| files.iter().find(|f| f["id"] == aid.as_str() && f["sessionId"] == id).cloned())
-        .collect();
+    let attachments: Vec<Value> =
+        d.attachment_ids.iter().filter_map(|aid| files.iter().find(|f| f["id"] == aid.as_str() && f["sessionId"] == id).cloned()).collect();
     Ok(json!({ "revision": d.revision, "text": d.text, "attachments": attachments }))
 }
 

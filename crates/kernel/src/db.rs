@@ -137,7 +137,9 @@ pub fn is_timeline_noise(content: &str) -> bool {
 #[derive(Debug)]
 pub enum OpenError {
     /// The file's `user_version` is above what this kernel supports; nothing was changed.
-    Newer { found: i64 },
+    Newer {
+        found: i64,
+    },
     Backup(String),
     Migration(MigrationError),
     Io(String),
@@ -147,10 +149,9 @@ pub enum OpenError {
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OpenError::Newer { found } => write!(
-                f,
-                "数据库版本 {found} 高于本内核支持的版本 {LATEST_SCHEMA_VERSION}，请使用更新的内核；数据库未被改动"
-            ),
+            OpenError::Newer { found } => {
+                write!(f, "数据库版本 {found} 高于本内核支持的版本 {LATEST_SCHEMA_VERSION}，请使用更新的内核；数据库未被改动")
+            }
             OpenError::Backup(text) => write!(f, "升级前备份失败，已停止启动，请检查磁盘和权限: {text}"),
             OpenError::Migration(error) => write!(f, "{error}"),
             OpenError::Io(text) => write!(f, "无法打开数据目录: {text}"),
@@ -229,20 +230,14 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
          PRAGMA journal_size_limit = 2097152;
          PRAGMA temp_store = MEMORY;",
     )?;
-    conn.create_scalar_function(
-        "af_timeline_noise",
-        1,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            let text: Option<String> = ctx.get(0).ok();
-            Ok(i64::from(is_timeline_noise(text.as_deref().unwrap_or(""))))
-        },
-    )
+    conn.create_scalar_function("af_timeline_noise", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        let text: Option<String> = ctx.get(0).ok();
+        Ok(i64::from(is_timeline_noise(text.as_deref().unwrap_or(""))))
+    })
 }
 
 pub struct Opened {
     pub conn: Connection,
-    pub path: PathBuf,
     pub previous_version: Option<i64>,
     pub applied: Vec<i64>,
     pub backup: Option<PathBuf>,
@@ -252,10 +247,10 @@ pub struct Opened {
 pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
     let path = data_dir.join("history.db");
     let previous_version = existing_version(&path)?;
-    if let Some(found) = previous_version {
-        if found > LATEST_SCHEMA_VERSION {
-            return Err(OpenError::Newer { found });
-        }
+    if let Some(found) = previous_version
+        && found > LATEST_SCHEMA_VERSION
+    {
+        return Err(OpenError::Newer { found });
     }
     let backup = match previous_version {
         Some(version) if version < LATEST_SCHEMA_VERSION => take_backup(&path, version)?,
@@ -280,7 +275,7 @@ pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
         name.push(suffix);
         fsutil::make_file_private(&path.with_file_name(name), &mut |m| logging::warn("DB", &m, json!({})));
     }
-    Ok(Opened { conn, path, previous_version, applied, backup })
+    Ok(Opened { conn, previous_version, applied, backup })
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -409,7 +404,8 @@ mod tests {
             assert_eq!(applied, ((start + 1)..=6).collect::<Vec<_>>(), "from {start}");
             assert_eq!(user_version(&conn).unwrap(), 6);
             assert_eq!(schema(&conn), reference, "schema after migrating from {start}");
-            let hits: i64 = conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '迁移前'", [], |r| r.get(0)).unwrap();
+            let hits: i64 =
+                conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '迁移前'", [], |r| r.get(0)).unwrap();
             assert_eq!(hits, 1);
         }
     }

@@ -18,7 +18,6 @@ pub const KEPT_FILES: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
-    Debug,
     Info,
     Warn,
     Error,
@@ -27,7 +26,6 @@ pub enum Level {
 impl Level {
     pub fn as_str(self) -> &'static str {
         match self {
-            Level::Debug => "DEBUG",
             Level::Info => "INFO",
             Level::Warn => "WARN",
             Level::Error => "ERROR",
@@ -50,11 +48,7 @@ struct Logger {
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
 fn logger() -> &'static Logger {
-    LOGGER.get_or_init(|| Logger {
-        sink: Mutex::new(None),
-        secrets: Mutex::new(Vec::new()),
-        min_level: Level::Info,
-    })
+    LOGGER.get_or_init(|| Logger { sink: Mutex::new(None), secrets: Mutex::new(Vec::new()), min_level: Level::Info })
 }
 
 /// Point the log at `<data>/logs`. Creates the folder owner-only; failures are reported on
@@ -231,12 +225,7 @@ pub fn rfc3339(ms: i64) -> String {
     let days = secs.div_euclid(86_400);
     let day_secs = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        day_secs / 3600,
-        (day_secs % 3600) / 60,
-        day_secs % 60
-    )
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z", day_secs / 3600, (day_secs % 3600) / 60, day_secs % 60)
 }
 
 /// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
@@ -261,7 +250,7 @@ mod tests {
     fn masks_registered_secrets_and_bearer_values() {
         let token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde".to_string();
         let text = format!("token {token} header Authorization: Bearer {token} and bearer other-value.123");
-        let out = redact(&text, &[token.clone()]);
+        let out = redact(&text, std::slice::from_ref(&token));
         assert!(!out.contains(&token));
         assert!(!out.contains("other-value.123"));
         assert!(out.contains("Bearer [已隐藏]"));
@@ -269,7 +258,8 @@ mod tests {
 
     #[test]
     fn masks_sealed_values_sub_protocol_and_api_keys() {
-        let text = "k=afsec:v1:AAAA_bbbb-cccc p=agentflagship.v1, auth.ZZZZZZZZZZZZ key sk-ant-api03-abcdefghijklmnop gem AIzaSyA1234567890abcdef";
+        let text =
+            "k=afsec:v1:AAAA_bbbb-cccc p=agentflagship.v1, auth.ZZZZZZZZZZZZ key sk-ant-api03-abcdefghijklmnop gem AIzaSyA1234567890abcdef";
         let out = redact(text, &[]);
         for leaked in ["AAAA_bbbb", "ZZZZZZZZZZZZ", "api03-abcdefghijklmnop", "SyA1234567890abcdef"] {
             assert!(!out.contains(leaked), "{leaked} in {out}");

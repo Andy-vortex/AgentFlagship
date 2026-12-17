@@ -158,7 +158,11 @@ impl SecretBox {
         match self.open(stored) {
             Opened::Value(value) => value,
             other => {
-                logging::warn("SECRETS", "服务商的 API Key 无法解密，已按未填写处理", json!({ "provider": provider_id, "reason": format!("{other:?}") }));
+                logging::warn(
+                    "SECRETS",
+                    "服务商的 API Key 无法解密，已按未填写处理",
+                    json!({ "provider": provider_id, "reason": format!("{other:?}") }),
+                );
                 String::new()
             }
         }

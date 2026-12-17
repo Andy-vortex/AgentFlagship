@@ -39,10 +39,6 @@ impl Access {
         &self.token
     }
 
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
     pub fn token_matches(&self, candidate: &str) -> bool {
         let expected = self.token.as_bytes();
         let given = candidate.as_bytes();
@@ -54,9 +50,9 @@ impl Access {
     }
 
     pub fn allowed_origin(&self, origin: &str) -> bool {
-        LOOPBACK.iter().any(|name| {
-            origin == format!("http://{name}:{}", self.port) || (self.dev_ui && origin == format!("http://{name}:5173"))
-        })
+        LOOPBACK
+            .iter()
+            .any(|name| origin == format!("http://{name}:{}", self.port) || (self.dev_ui && origin == format!("http://{name}:5173")))
     }
 
     /// Exactly one Host header, on the loopback list, and an Origin (when present) of this server.
@@ -79,11 +75,9 @@ impl Access {
     pub fn authorized(&self, headers: &HeaderMap) -> bool {
         let mut values = headers.get_all(header::AUTHORIZATION).iter();
         match (values.next(), values.next()) {
-            (Some(value), None) => value
-                .to_str()
-                .ok()
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .is_some_and(|token| self.token_matches(token)),
+            (Some(value), None) => {
+                value.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|token| self.token_matches(token))
+            }
             _ => false,
         }
     }
@@ -105,18 +99,11 @@ impl Access {
             (Some(host), None) => host.to_str().map(|h| self.allowed_host(h)).unwrap_or(false),
             _ => false,
         };
-        let origin_ok = headers
-            .get(header::ORIGIN)
-            .and_then(|o| o.to_str().ok())
-            .is_some_and(|o| self.allowed_origin(o));
+        let origin_ok = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_some_and(|o| self.allowed_origin(o));
         if !host_ok || !origin_ok {
             return Upgrade::Refuse(403);
         }
-        let joined: Vec<&str> = headers
-            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .collect();
+        let joined: Vec<&str> = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().filter_map(|v| v.to_str().ok()).collect();
         let joined = joined.join(",");
         let protocols: Vec<&str> = joined.split(',').map(str::trim).collect();
         let ok = protocols.len() == 2
@@ -177,7 +164,13 @@ mod tests {
     fn bearer_token_is_checked_exactly() {
         let access = Access::with_token(TOKEN, 4000, false);
         assert!(access.authorized(&headers(&[("authorization", &format!("Bearer {TOKEN}"))])));
-        for value in [TOKEN.to_string(), format!("bearer {TOKEN}"), format!("Bearer {TOKEN}x"), "Bearer ".to_string(), format!("Bearer {}", &TOKEN[1..])] {
+        for value in [
+            TOKEN.to_string(),
+            format!("bearer {TOKEN}"),
+            format!("Bearer {TOKEN}x"),
+            "Bearer ".to_string(),
+            format!("Bearer {}", &TOKEN[1..]),
+        ] {
             assert!(!access.authorized(&headers(&[("authorization", &value)])), "{value}");
         }
         assert!(!access.authorized(&headers(&[])));
@@ -187,7 +180,9 @@ mod tests {
     fn upgrade_rules_in_order() {
         let access = Access::with_token(TOKEN, 4000, false);
         let good = format!("{SOCKET_PROTOCOL}, auth.{TOKEN}");
-        let base = |protocols: &str| headers(&[("host", "127.0.0.1:4000"), ("origin", "http://127.0.0.1:4000"), ("sec-websocket-protocol", protocols)]);
+        let base = |protocols: &str| {
+            headers(&[("host", "127.0.0.1:4000"), ("origin", "http://127.0.0.1:4000"), ("sec-websocket-protocol", protocols)])
+        };
         assert_eq!(access.check_upgrade("/ws", &base(&good)), Upgrade::Accept);
         assert_eq!(access.check_upgrade("/other", &base(&good)), Upgrade::Refuse(404));
         assert_eq!(access.check_upgrade("/ws?x=1", &base(&good)), Upgrade::Refuse(404));
