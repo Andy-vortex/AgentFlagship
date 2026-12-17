@@ -83,3 +83,33 @@ for (const usePty of [true, false]) {
     assert.equal(alive(pids.grandchild), false, '孙进程也应被结束');
   });
 }
+
+test('writing to a child that has closed its input does not raise an uncaught error', {timeout:10000}, async t => {
+  // The warning goes to the kernel log under HOME; keep it in a temp folder.
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-stdin-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(home, { recursive: true, force: true });
+  });
+  const pool = new PtyManager({ usePty: false });
+  const uncaught: unknown[] = [];
+  const record = (error: unknown) => { uncaught.push(error); };
+  process.on('uncaughtException', record);
+  t.after(() => { process.off('uncaughtException', record); });
+  const ready = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const handle = await pool.spawnProcess({ command: process.execPath,
+    args: ['-e', "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500)"],
+    cwd: process.cwd(), onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
+  await ready.promise;
+  for (let i = 0; i < 50; i++) {
+    pool.write(handle.id, 'x'.repeat(65536));
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  pool.kill(handle.id);
+  await closed.promise;
+  assert.deepEqual(uncaught, []);
+});

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
+import { appendKernelLog } from '../utils/logger.js';
 import { workerEnv } from './worker-env.js';
 
 const require = createRequire(import.meta.url);
@@ -213,6 +214,13 @@ export class PtyManager {
     };
     this.processes.set(id, record);
 
+    // Typed input can reach a child that already closed its stdin or exited (EPIPE).
+    let inputClosedLogged = false;
+    child.stdin?.on('error', (err) => {
+      if (inputClosedLogged) return;
+      inputClosedLogged = true;
+      appendKernelLog('WARN', 'PTY', `进程 ${id} 的输入已关闭，后续输入不再写入`, err);
+    });
     child.stdout?.on('data', (chunk: Buffer) => {
       record.onData(chunk.toString('utf8'));
     });
