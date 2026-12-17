@@ -9,21 +9,26 @@
 
 mod access;
 mod cli;
+mod cli_configs;
 // The approved-command runner is called by managed runs, a later kernel stage.
 #[allow(dead_code)]
 mod consent;
 mod db;
 mod error;
+mod external_read;
 mod fsutil;
 mod history;
 mod install;
 mod logging;
+mod net;
 mod orchestrator;
 mod plan_routes;
-mod run_routes;
-// Used by the provider router of the next stage; tested on its own until then.
-#[allow(dead_code)]
 mod provider_retry;
+mod provider_routes;
+mod providers;
+mod quota;
+mod relays;
+mod run_routes;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
 mod process;
@@ -33,6 +38,8 @@ mod repo;
 mod routes;
 mod secret;
 mod server;
+mod settings_routes;
+mod skills;
 mod sources;
 mod ui;
 mod uploads;
@@ -336,13 +343,19 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         pty,
         installs: install::Installs::default(),
         home,
-        data_dir,
+        data_dir: data_dir.clone(),
         workspace,
         ui,
         cli_store: RwLock::new(cli_store),
         first_installed_cli,
         orchestrator: orchestrator::Orchestrator::default(),
+        quotas: quota::Tracker::load(&data_dir),
+        skills: skills::Library::open(&data_dir),
+        relays: relays::Cache::default(),
     });
+    // The model of each CLI is read now; provider balances arrive in the background.
+    quota::refresh_cli(&state).await;
+    tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
     let app = server::router(state.clone());

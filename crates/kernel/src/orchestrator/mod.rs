@@ -26,6 +26,7 @@ pub mod receipt;
 pub mod recovery;
 pub mod recovery_ops;
 pub mod review;
+pub mod route_sim;
 pub mod routing;
 pub mod runs;
 pub mod store;

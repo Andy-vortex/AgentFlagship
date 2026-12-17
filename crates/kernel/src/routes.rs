@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{get, patch, post, put};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ use crate::{history, logging, repo, sources, uploads, util};
 type Q = Query<HashMap<String, String>>;
 
 pub fn api(router: Router<Shared>) -> Router<Shared> {
+    let router = crate::relays::routes(crate::provider_routes::routes(crate::settings_routes::routes(router)));
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
@@ -46,8 +47,6 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         .route("/api/sessions/{id}/stop-all", post(stop_all))
         .route("/api/memories", get(list_memories).post(add_memory))
         .route("/api/memories/{id}", patch(update_memory).delete(delete_memory))
-        .route("/api/providers", get(list_providers).post(save_provider))
-        .route("/api/providers/{id}", delete(delete_provider))
         .route("/api/external-sources", get(external_sources))
         .route("/api/external-sources/{id}", put(set_external_source))
 }
@@ -100,12 +99,14 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
         .await?;
     let (summary, detail, sessions, providers, custom_agents, memories, path) = data;
     let agents = state.agents(summary["supervisorAgentId"].as_str().map(str::to_string)).await?;
+    let worker = state.clone();
+    let skills = tokio::task::spawn_blocking(move || worker.skills.list_json()).await.map_err(|e| ApiError::internal(e.to_string()))?;
     ok(json!({
         "activeSession": detail,
         "sessions": sessions,
         "agents": agents,
         "cliStore": state.cli_store(),
-        "skills": [],
+        "skills": skills,
         "providers": providers,
         "customAgents": custom_agents,
         "memories": memories,
@@ -121,6 +122,8 @@ async fn agents(State(state): State<Shared>) -> ApiResult<Response> {
 async fn scan_agents(State(state): State<Shared>) -> ApiResult<Response> {
     let store = crate::cli::scan(&state.home).await;
     *state.cli_store.write().unwrap_or_else(|p| p.into_inner()) = store;
+    crate::quota::refresh_all(&state).await?;
+    tokio::spawn(crate::relays::rescan(state.clone()));
     let agents = state.agents(None).await?;
     let cli_store = state.cli_store();
     state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": cli_store }));
@@ -469,7 +472,9 @@ async fn download(State(state): State<Shared>, Path((session_id, filename)): Pat
     Ok(response)
 }
 
-/// This stage has no skill library, so no project has an enabled skill.
+/// Skills a project enabled. A skill is enabled for a project only through a plugin grant
+/// (plugin-registry.ts `allowedSkill`); grants of skills are not read yet, so the list is empty
+/// (open-questions.md).
 async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     session_or_404(&state, &id, None).await?;
     ok(json!({ "skills": [] }))
@@ -626,73 +631,6 @@ async fn delete_memory(State(state): State<Shared>, Path(id): Path<String>) -> A
 }
 
 // ---------------------------------------------------------------------------------------------
-// Providers
-
-async fn list_providers(State(state): State<Shared>) -> ApiResult<Response> {
-    let secrets = state.secrets.clone();
-    let (providers, custom_agents) =
-        state.db.call(move |conn| Ok((repo::list_providers(conn, &secrets)?, repo::list_custom_agents(conn)?))).await?;
-    ok(json!({ "providers": providers, "customAgents": custom_agents }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProviderRequest {
-    id: Option<String>,
-    name: Option<String>,
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    base_url: Option<String>,
-    api_key: Option<String>,
-    models: Option<Vec<String>>,
-    selected_model: Option<String>,
-    is_verified: Option<bool>,
-}
-
-async fn announce_providers(state: &Shared) -> ApiResult<(Vec<Value>, Vec<Value>)> {
-    let secrets = state.secrets.clone();
-    let (providers, custom_agents) =
-        state.db.call(move |conn| Ok((repo::list_providers(conn, &secrets)?, repo::list_custom_agents(conn)?))).await?;
-    state.hub.broadcast(&json!({ "type": "PROVIDERS_UPDATED", "providers": providers, "customAgents": custom_agents }));
-    state.broadcast_agents().await?;
-    Ok((providers, custom_agents))
-}
-
-async fn save_provider(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
-    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
-    let invalid = || ApiError::bad_request("服务商名称与 Base URL 不能为空", "INVALID_PROVIDER");
-    let request: ProviderRequest = parse_json(&bytes, "服务商名称与 Base URL 不能为空", "INVALID_PROVIDER")?;
-    let name = request.name.filter(|n| !n.trim().is_empty()).ok_or_else(invalid)?;
-    let base_url = request.base_url.filter(|b| !b.trim().is_empty()).ok_or_else(invalid)?;
-    let kind = request.kind.unwrap_or_else(|| "openai-compatible".into());
-    if !["openai-compatible", "anthropic"].contains(&kind.as_str()) {
-        return Err(ApiError::bad_request("服务商协议类型无效", "INVALID_PROVIDER"));
-    }
-    let input = repo::ProviderInput {
-        id: request.id.filter(|i| !i.is_empty()),
-        name,
-        kind,
-        base_url,
-        api_key: request.api_key.unwrap_or_default(),
-        models: request.models,
-        selected_model: request.selected_model.filter(|m| !m.is_empty()),
-        is_verified: request.is_verified,
-    };
-    let secrets = state.secrets.clone();
-    let provider = state.db.call(move |conn| repo::upsert_provider(conn, &secrets, input)).await?;
-    let (providers, _) = announce_providers(&state).await?;
-    ok(json!({ "provider": provider, "providers": providers }))
-}
-
-async fn delete_provider(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    if !state.db.call(move |conn| repo::delete_provider(conn, &id)).await? {
-        return Err(ApiError::not_found("服务商不存在", Some("PROVIDER_NOT_FOUND")));
-    }
-    let (providers, custom_agents) = announce_providers(&state).await?;
-    ok(json!({ "ok": true, "providers": providers, "customAgents": custom_agents }))
-}
-
-// ---------------------------------------------------------------------------------------------
 // Consent for other tools' config files
 
 async fn external_sources(State(state): State<Shared>) -> ApiResult<Response> {
@@ -720,5 +658,8 @@ async fn set_external_source(State(state): State<Shared>, Path(id): Path<String>
             repo::source_grants(conn)
         })
         .await?;
+    // Nothing read under the old consent is reused (`onSourcesChanged`).
+    state.relays.forget();
+    crate::quota::refresh_cli(&state).await;
     ok(json!({ "sources": sources::describe(&state.home, &grants) }))
 }

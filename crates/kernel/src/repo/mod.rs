@@ -1,0 +1,510 @@
+//! Reads and writes of the tables this stage serves, ported from packages/kernel/src/db
+//! (queries-timeline.ts, queries-memory.ts, queries-settings.ts, queries-runs.ts, workbench.ts,
+//! consent-store.ts). Every function runs on the database thread. Answers are built as JSON in
+//! the TypeScript field order, so both kernels produce the same bodies for the same rows.
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Map, Value, json};
+
+use crate::error::{ApiError, ApiResult};
+use crate::util;
+
+mod memories;
+mod providers;
+mod telemetry;
+mod workbench;
+pub use memories::*;
+pub use providers::*;
+pub use telemetry::*;
+pub use workbench::*;
+
+pub const TIMELINE_SIZE: i64 = 100;
+const MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS: usize = 4_000;
+
+// ---------------------------------------------------------------------------------------------
+// Row helpers with the TypeScript conversions (asString, asOptionalString, asNumber, safeParseJson)
+
+fn text(row: &Row, column: &str) -> String {
+    match row.get_ref(column) {
+        Ok(ValueRef::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => String::new(),
+    }
+}
+
+fn opt_text(row: &Row, column: &str) -> Option<String> {
+    Some(text(row, column)).filter(|s| !s.is_empty())
+}
+
+fn number(row: &Row, column: &str, fallback: i64) -> Value {
+    match row.get_ref(column) {
+        Ok(ValueRef::Integer(n)) => json!(n),
+        Ok(ValueRef::Real(f)) if f.fract() == 0.0 && f.abs() < 9.0e15 => json!(f as i64),
+        Ok(ValueRef::Real(f)) => json!(f),
+        _ => json!(fallback),
+    }
+}
+
+fn int(row: &Row, column: &str, fallback: i64) -> i64 {
+    match row.get_ref(column) {
+        Ok(ValueRef::Integer(n)) => n,
+        Ok(ValueRef::Real(f)) => f as i64,
+        _ => fallback,
+    }
+}
+
+fn parse_json(row: &Row, column: &str) -> Option<Value> {
+    let raw = text(row, column);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
+
+fn put_opt(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+    if let Some(value) = value {
+        map.insert(key.into(), value.into());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions
+
+pub fn map_session(row: &Row) -> Value {
+    let mut s = Map::new();
+    s.insert("id".into(), json!(text(row, "id")));
+    s.insert("title".into(), json!(text(row, "title")));
+    s.insert("workspacePath".into(), json!(text(row, "workspace_path")));
+    s.insert("supervisorAgentId".into(), json!(text(row, "supervisor_agent_id")));
+    s.insert("requirePlanApproval".into(), json!(int(row, "require_plan_approval", 1) != 0));
+    let status = match row.get_ref("plan_status") {
+        Ok(ValueRef::Text(b)) => String::from_utf8_lossy(b).into_owned(),
+        _ => "IDLE".into(),
+    };
+    s.insert("planStatus".into(), json!(status));
+    s.insert("progress".into(), number(row, "progress", 0));
+    put_opt(&mut s, "rollingSummary", opt_text(row, "rolling_summary"));
+    let summarized = int(row, "summarized_count", 0);
+    if summarized > 0 {
+        s.insert("summarizedCount".into(), json!(summarized));
+    }
+    s.insert("createdAt".into(), number(row, "created_at", 0));
+    s.insert("updatedAt".into(), number(row, "updated_at", 0));
+    Value::Object(s)
+}
+
+pub fn list_sessions(conn: &Connection) -> ApiResult<Vec<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM sessions ORDER BY updated_at DESC, created_at DESC")?;
+    let rows = stmt.query_map([], |row| Ok(map_session(row)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn get_session(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM sessions WHERE id = ?")?;
+    Ok(stmt.query_row([id], |row| Ok(map_session(row))).optional()?)
+}
+
+pub fn require_session(conn: &Connection, id: &str) -> ApiResult<Value> {
+    get_session(conn, id)?.ok_or_else(ApiError::session_not_found)
+}
+
+pub struct NewSession {
+    pub title: Option<String>,
+    pub workspace_path: Option<String>,
+    pub supervisor_agent_id: Option<String>,
+    pub require_plan_approval: Option<bool>,
+}
+
+fn last_path_segment(path: &str) -> Option<&str> {
+    path.split(['/', '\\']).rfind(|s| !s.is_empty())
+}
+
+pub fn create_session(conn: &Connection, input: NewSession, default_workspace: &str, default_supervisor: &str) -> ApiResult<Value> {
+    let now = util::now_ms();
+    let id = format!("sess_{}", util::uuid_prefix(8));
+    let workspace =
+        input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
+    let title = input
+        .title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("工作区 · {}", last_path_segment(&workspace).unwrap_or("默认会话")));
+    let supervisor =
+        input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
+    let approval = input.require_plan_approval.unwrap_or(true);
+    conn.execute(
+        "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, require_plan_approval, plan_status, progress, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'IDLE', 0, ?, ?)",
+        params![id, title, workspace, supervisor, i64::from(approval), now, now],
+    )?;
+    get_session(conn, &id)?.ok_or_else(|| ApiError::internal("created session not found"))
+}
+
+pub struct SessionPatch {
+    pub title: Option<String>,
+    pub workspace_path: Option<String>,
+    pub supervisor_agent_id: Option<String>,
+    pub require_plan_approval: Option<bool>,
+}
+
+pub fn update_session(conn: &Connection, id: &str, patch: SessionPatch) -> ApiResult<Option<Value>> {
+    let Some(existing) = get_session(conn, id)? else { return Ok(None) };
+    let get = |k: &str| existing[k].as_str().unwrap_or_default().to_string();
+    let title = patch.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| get("title"));
+    let workspace = patch.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| get("workspacePath"));
+    let supervisor = patch.supervisor_agent_id.unwrap_or_else(|| get("supervisorAgentId"));
+    let approval = patch.require_plan_approval.unwrap_or(existing["requirePlanApproval"].as_bool().unwrap_or(true));
+    let rolling = get("rollingSummary");
+    let summarized = existing["summarizedCount"].as_i64().unwrap_or(0);
+    let now = util::now_ms();
+    conn.execute(
+        "UPDATE sessions SET title = ?, workspace_path = ?, supervisor_agent_id = ?, require_plan_approval = ?, plan_status = ?, progress = ?,
+             rolling_summary = ?, summarized_count = ?, updated_at = ? WHERE id = ?",
+        params![title, workspace, supervisor, i64::from(approval), get("planStatus"), existing["progress"].as_f64().unwrap_or(0.0).round() as i64, rolling, summarized, now, id],
+    )?;
+    get_session(conn, id)
+}
+
+pub fn delete_session(conn: &Connection, id: &str) -> ApiResult<bool> {
+    Ok(conn.execute("DELETE FROM sessions WHERE id = ?", [id])? > 0)
+}
+
+pub fn ensure_default_session(conn: &Connection, workspace: &str, supervisor: &str) -> ApiResult<Value> {
+    if let Some(first) = list_sessions(conn)?.into_iter().next() {
+        return Ok(first);
+    }
+    create_session(
+        conn,
+        NewSession {
+            title: Some("默认工作区".into()),
+            workspace_path: Some(workspace.into()),
+            supervisor_agent_id: Some(supervisor.into()),
+            require_plan_approval: Some(true),
+        },
+        workspace,
+        supervisor,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages and the windowed timeline
+
+pub fn map_message(row: &Row) -> Value {
+    let mut m = Map::new();
+    m.insert("id".into(), json!(text(row, "id")));
+    m.insert("sessionId".into(), json!(text(row, "session_id")));
+    m.insert("senderId".into(), json!(text(row, "sender_id")));
+    put_opt(&mut m, "senderName", opt_text(row, "sender_name"));
+    let kind = match row.get_ref("type") {
+        Ok(ValueRef::Text(b)) => String::from_utf8_lossy(b).into_owned(),
+        _ => "USER_TEXT".into(),
+    };
+    m.insert("type".into(), json!(kind));
+    m.insert("content".into(), json!(text(row, "content")));
+    m.insert("attachments".into(), parse_json(row, "attachments_json").unwrap_or(json!([])));
+    put_opt(&mut m, "skillUsed", opt_text(row, "skill_used"));
+    put_opt(&mut m, "planPayload", parse_json(row, "plan_payload_json"));
+    put_opt(&mut m, "linkedThreadId", opt_text(row, "linked_thread_id"));
+    m.insert("timestamp".into(), number(row, "timestamp", 0));
+    Value::Object(m)
+}
+
+pub fn list_messages(conn: &Connection, session_id: &str) -> ApiResult<Vec<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC")?;
+    let rows = stmt.query_map([session_id], |row| Ok(map_message(row)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn get_message(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM messages WHERE id = ?")?;
+    Ok(stmt.query_row([id], |row| Ok(map_message(row))).optional()?)
+}
+
+pub struct NewMessage {
+    pub session_id: String,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub kind: &'static str,
+    pub content: String,
+    pub attachments: Vec<Value>,
+}
+
+pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
+    let id = format!("msg_{}", util::uuid_prefix(10));
+    let timestamp = util::now_ms();
+    let attachments = Value::Array(input.attachments);
+    conn.execute(
+        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
+        params![id, input.session_id, input.sender_id, input.sender_name, input.kind, input.content, attachments.to_string(), timestamp],
+    )?;
+    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![timestamp, input.session_id])?;
+    let mut m = Map::new();
+    m.insert("id".into(), json!(id));
+    m.insert("sessionId".into(), json!(input.session_id));
+    m.insert("senderId".into(), json!(input.sender_id));
+    put_opt(&mut m, "senderName", input.sender_name);
+    m.insert("type".into(), json!(input.kind));
+    m.insert("content".into(), json!(input.content));
+    m.insert("attachments".into(), attachments);
+    m.insert("timestamp".into(), json!(timestamp));
+    Ok(Value::Object(m))
+}
+
+#[derive(Default, Clone)]
+pub struct Cursor {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub end: Option<String>,
+}
+
+const SCOPE: &str =
+    "session_id=? AND type != 'THREAD_CARD' AND CASE WHEN type='SYSTEM_EVENT' THEN NOT af_timeline_noise(content) ELSE 1 END";
+
+/// Version tag of a message as the client sees it: sha256 of its JSON, base64url, 22 characters.
+pub fn message_version(message: &Value) -> String {
+    util::sha256_base64url(message.to_string().as_bytes())[..22].to_string()
+}
+
+/// `timeline()` of queries-timeline.ts: an indexed (timestamp, rowid) seek, one window of
+/// [`TIMELINE_SIZE`] messages, plus pending plan cards outside the window.
+pub fn timeline(conn: &Connection, session_id: &str, cursor: &Cursor) -> ApiResult<Option<Value>> {
+    if get_session(conn, session_id)?.is_none() {
+        return Ok(None);
+    }
+    let key = cursor.before.as_ref().or(cursor.after.as_ref()).or(cursor.end.as_ref());
+    let anchor: Option<(i64, i64)> = match key {
+        Some(key) => conn
+            .query_row("SELECT timestamp, rowid AS pos FROM messages WHERE session_id=? AND id=?", params![session_id, key], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get(1)?))
+            })
+            .optional()?,
+        None => None,
+    };
+    if anchor.is_none() && (cursor.before.is_some() || cursor.after.is_some()) {
+        return Ok(None);
+    }
+    let comparison = if cursor.before.is_some() {
+        "<"
+    } else if cursor.after.is_some() {
+        ">"
+    } else {
+        "<="
+    };
+    let direction = if cursor.after.is_some() { " ASC" } else { " DESC" };
+    let seek = if anchor.is_some() { format!(" AND (timestamp,rowid) {comparison} (?,?)") } else { String::new() };
+    let sql = format!("SELECT rowid AS pos,* FROM messages WHERE {SCOPE}{seek} ORDER BY timestamp{direction}, rowid{direction} LIMIT ?");
+    let mut stmt = conn.prepare(&sql)?;
+    let map = |row: &Row| Ok((int(row, "timestamp", 0), int(row, "pos", 0), text(row, "id"), map_message(row)));
+    let mut rows: Vec<(i64, i64, String, Value)> = match anchor {
+        Some((ts, pos)) => stmt.query_map(params![session_id, ts, pos, TIMELINE_SIZE], map)?.collect::<Result<_, _>>()?,
+        None => stmt.query_map(params![session_id, TIMELINE_SIZE], map)?.collect::<Result<_, _>>()?,
+    };
+    if anchor.is_some() && rows.is_empty() {
+        return if cursor.end.is_some() { timeline(conn, session_id, &Cursor::default()) } else { Ok(None) };
+    }
+    if cursor.after.is_none() {
+        rows.reverse();
+    }
+    let total: i64 = conn.query_row(&format!("SELECT count(*) AS n FROM messages WHERE {SCOPE}"), [session_id], |r| r.get(0))?;
+    let start: i64 = if anchor.is_none() {
+        (total - rows.len() as i64).max(0)
+    } else {
+        conn.query_row(
+            &format!("SELECT count(*) AS n FROM messages WHERE {SCOPE} AND (timestamp,rowid) < (?,?)"),
+            params![session_id, rows[0].0, rows[0].1],
+            |r| r.get(0),
+        )?
+    };
+    if cursor.after.is_some() && (rows.len() as i64) < TIMELINE_SIZE {
+        return timeline(conn, session_id, &Cursor::default());
+    }
+    let ids: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
+    if total > rows.len() as i64 {
+        let mut extra = conn.prepare(
+            "SELECT rowid AS pos,* FROM messages WHERE session_id=? AND type IN ('SUPERVISOR_PLAN','PLAN_APPROVAL_CARD') AND
+             CASE WHEN json_valid(plan_payload_json) THEN json_extract(plan_payload_json,'$.status')='PENDING' ELSE type='SUPERVISOR_PLAN' END",
+        )?;
+        let pending: Vec<(i64, i64, String, Value)> = extra.query_map([session_id], map)?.collect::<Result<_, _>>()?;
+        for row in pending {
+            if !ids.contains(&row.2) {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    let messages: Vec<Value> = rows.into_iter().map(|r| r.3).collect();
+    let mut versions = Map::new();
+    for message in &messages {
+        versions.insert(message["id"].as_str().unwrap_or_default().to_string(), json!(message_version(message)));
+    }
+    Ok(Some(json!({
+        "sessionId": session_id,
+        "messages": messages,
+        "history": { "ids": ids, "start": start, "total": total, "versions": versions },
+    })))
+}
+
+/// `SessionDetail`; with a cursor the messages are one timeline window and `history` is present.
+pub fn session_detail(conn: &Connection, session_id: &str, cursor: Option<&Cursor>) -> ApiResult<Option<Value>> {
+    let Some(session) = get_session(conn, session_id)? else { return Ok(None) };
+    let page = match cursor {
+        Some(cursor) => match timeline(conn, session_id, cursor)? {
+            Some(page) => Some(page),
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    let mut detail = Map::new();
+    detail.insert("session".into(), session);
+    match page {
+        Some(mut page) => {
+            detail.insert("messages".into(), page["messages"].take());
+            detail.insert("history".into(), page["history"].take());
+        }
+        None => {
+            detail.insert("messages".into(), Value::Array(list_messages(conn, session_id)?));
+        }
+    }
+    detail.insert("threads".into(), Value::Array(list_threads(conn, session_id)?));
+    detail.insert("memories".into(), Value::Array(list_memories(conn, Some(&workspace))?));
+    Ok(Some(Value::Object(detail)))
+}
+
+pub fn original_instruction(conn: &Connection, session_id: &str, run_id: &str) -> ApiResult<Option<String>> {
+    let plan: Option<Value> = conn
+        .query_row(
+            "SELECT * FROM messages WHERE session_id=? AND CASE WHEN json_valid(plan_payload_json) THEN json_extract(plan_payload_json,'$.runId')=? ELSE 0 END ORDER BY timestamp,rowid LIMIT 1",
+            params![session_id, run_id],
+            |row| Ok(map_message(row)),
+        )
+        .optional()?
+        .and_then(|m| m.get("planPayload").cloned());
+    let Some(plan) = plan else { return Ok(None) };
+    if let Some(origin) = plan["originMessageId"].as_str().filter(|s| !s.is_empty())
+        && let Some(original) = get_message(conn, origin)?
+        && original["sessionId"] == session_id
+        && original["type"] == "USER_TEXT"
+    {
+        return Ok(original["content"].as_str().map(str::to_string));
+    }
+    Ok(plan["originalGoal"].as_str().map(str::to_string))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Threads (read only in this stage) and managed runs stored in app_settings
+
+pub(crate) fn map_thread(row: &Row) -> Value {
+    let mut t = Map::new();
+    t.insert("id".into(), json!(text(row, "id")));
+    t.insert("sessionId".into(), json!(text(row, "session_id")));
+    t.insert("agentId".into(), json!(text(row, "agent_id")));
+    t.insert("agentName".into(), json!(text(row, "agent_name")));
+    t.insert("title".into(), json!(text(row, "title")));
+    let status = match row.get_ref("status") {
+        Ok(ValueRef::Text(b)) => String::from_utf8_lossy(b).into_owned(),
+        _ => "PENDING".into(),
+    };
+    t.insert("status".into(), json!(status));
+    t.insert("progress".into(), number(row, "progress", 0));
+    t.insert("executionSpec".into(), json!(text(row, "execution_spec")));
+    t.insert("targetFiles".into(), parse_json(row, "target_files_json").unwrap_or(json!([])));
+    t.insert("attachments".into(), parse_json(row, "attachments_json").unwrap_or(json!([])));
+    t.insert("latestLine".into(), json!(text(row, "latest_line")));
+    t.insert("logSnapshot".into(), json!(text(row, "log_snapshot")));
+    put_opt(&mut t, "receipt", parse_json(row, "receipt_json"));
+    t.insert("attempt".into(), number(row, "attempt", 1));
+    t.insert("maxAttempts".into(), number(row, "max_attempts", 3));
+    put_opt(&mut t, "reworkReason", opt_text(row, "rework_reason"));
+    put_opt(&mut t, "worktreePath", opt_text(row, "worktree_path"));
+    t.insert("createdAt".into(), number(row, "created_at", 0));
+    t.insert("updatedAt".into(), number(row, "updated_at", 0));
+    Value::Object(t)
+}
+
+/// Managed runs (`orchestration_run:<id>` rows of app_settings), filtered like `listManagedRuns`.
+pub fn list_managed_runs(conn: &Connection, session_id: Option<&str>) -> ApiResult<Vec<Value>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*' ORDER BY updated_at DESC, key")?;
+    let rows: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut runs = Vec::new();
+    for (key, raw) in rows {
+        let Ok(Value::Object(mut run)) = serde_json::from_str::<Value>(&raw) else { continue };
+        let run_id = key["orchestration_run:".len()..].to_string();
+        let declared = run.get("runId").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let session = run.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        if run_id.is_empty() || declared.is_some_and(|d| d != run_id) || !run.get("threadIds").is_some_and(Value::is_array) {
+            continue;
+        }
+        let Some(session) = session else { continue };
+        if session_id.is_some_and(|wanted| wanted != session) {
+            continue;
+        }
+        run.insert("runId".into(), json!(run_id));
+        runs.push(Value::Object(run));
+    }
+    Ok(runs)
+}
+
+pub fn list_threads(conn: &Connection, session_id: &str) -> ApiResult<Vec<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM thread_nodes WHERE session_id = ? ORDER BY created_at ASC")?;
+    let mut threads: Vec<Value> = stmt.query_map([session_id], |row| Ok(map_thread(row)))?.collect::<Result<_, _>>()?;
+    let recent = threads.len().saturating_sub(8);
+    for (index, thread) in threads.iter_mut().enumerate() {
+        let finished = matches!(thread["status"].as_str(), Some("DONE") | Some("FAILED"));
+        if index < recent
+            && finished
+            && let Some(log) = thread["logSnapshot"].as_str()
+            && log.chars().count() > MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS
+        {
+            thread["logSnapshot"] = json!(util::tail_chars(log, MAX_OLD_THREAD_LOG_SNAPSHOT_CHARS));
+        }
+    }
+    // After a restart the run map is gone; only the display is corrected, as in getSessionDetail.
+    let runs = list_managed_runs(conn, Some(session_id))?;
+    for thread in threads.iter_mut() {
+        let id = thread["id"].as_str().unwrap_or_default().to_string();
+        let Some(run) = runs.iter().find(|r| r["threadIds"].as_array().is_some_and(|ids| ids.iter().any(|t| t == &json!(id)))) else {
+            continue;
+        };
+        thread["runId"] = run["runId"].clone();
+        let latest = thread["latestLine"].as_str().unwrap_or_default();
+        if thread["status"] == "FAILED"
+            && thread["receipt"]["status"] == "PASSED"
+            && ["验收通过，尚未合入", "已回传，本轮未通过或待验收"].contains(&latest)
+        {
+            thread["status"] = json!("DONE");
+            thread["progress"] = json!(100);
+        }
+    }
+    Ok(threads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_compare_like_the_typescript_kernel() {
+        assert_eq!(normalize_endpoint("HTTPS://API.Example.com:443/v1/"), "https://api.example.com/v1");
+        assert_eq!(normalize_endpoint("http://127.0.0.1:8080/v1?x=1"), "http://127.0.0.1:8080/v1?x=1");
+        assert_eq!(normalize_endpoint("not a url/"), "not a url");
+    }
+
+    #[test]
+    fn drafts_are_validated_strictly() {
+        assert!(parse_draft(&json!({"revision": 0, "text": "", "attachmentIds": []})).is_some());
+        for bad in [
+            json!({"revision": -1, "text": "", "attachmentIds": []}),
+            json!({"revision": 1.5, "text": "", "attachmentIds": []}),
+            json!({"revision": 0, "text": 3, "attachmentIds": []}),
+            json!({"revision": 0, "text": "", "attachmentIds": [""]}),
+            json!({"revision": 0, "text": "", "attachmentIds": [], "extra": 1}),
+            json!({"revision": 0, "text": ""}),
+            json!(null),
+        ] {
+            assert!(parse_draft(&bad).is_none(), "{bad}");
+        }
+    }
+}

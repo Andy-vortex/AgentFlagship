@@ -1,6 +1,6 @@
-//! Workspace command consent (P1-13) and the consent-gated local relay scan (P1-9), mirroring the
-//! fork's `db/consent-store.ts`, `consent-routes.ts`, `supervisor/workspace-commands.ts` and the
-//! Claude reader of `scanner/local-relay-scanner.ts`.
+//! Workspace command consent (P1-13), mirroring the fork's `db/consent-store.ts`,
+//! `consent-routes.ts` and `supervisor/workspace-commands.ts`. The consent-gated local relay scan
+//! is in relays/.
 //!
 //! A set of workspace commands is identified by a SHA-256 over the workspace, the source file and
 //! every command's name and exact text. The first time a set is seen it is stored as `pending`;
@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{ApiError, ApiResult};
 use crate::process::{self, Env, Output, Spec};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
-use crate::{repo, util};
+use crate::util;
 
 pub const PACKAGE_SCRIPTS_SOURCE: &str = "package.json";
 pub const PACKAGE_SCRIPTS_ORIGIN: &str = "package.json 里的 scripts";
@@ -260,74 +260,10 @@ fn scratch_dir() -> ApiResult<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Local relays (only the consent-gated Claude reader in this stage)
-
-fn normalize_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// The `cliBindings` of a local relay snapshot. Each tool's config is opened only when its
-/// external source is granted; this stage reads Claude Code's and lists the others unread.
-pub fn cli_bindings(home: &Path, granted: &dyn Fn(&str) -> bool) -> Vec<Value> {
-    let mut claude = json!({ "agentId": "claude", "agentName": "Claude Code" });
-    if granted("claude")
-        && let Ok(text) = std::fs::read_to_string(home.join(".claude").join("settings.json"))
-        && let Ok(parsed) = serde_json::from_str::<Value>(&text)
-    {
-        if let Some(model) = parsed["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
-            claude["currentModel"] = json!(model);
-        }
-        let env = &parsed["env"];
-        let url = env["ANTHROPIC_BASE_URL"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| env["ANTHROPIC_API_URL"].as_str().filter(|s| !s.is_empty()));
-        if let Some(url) = url.and_then(normalize_url) {
-            claude["baseUrl"] = json!(url);
-        }
-    }
-    let mut bindings = vec![claude];
-    for (id, name) in
-        [("codex", "Codex CLI"), ("opencode", "OpenCode"), ("aider", "Aider"), ("antigravity", "Antigravity CLI"), ("grok", "Grok CLI")]
-    {
-        bindings.push(json!({ "agentId": id, "agentName": name }));
-    }
-    bindings
-}
-
-async fn snapshot(state: &Shared) -> ApiResult<Value> {
-    let (grants, overrides) = state
-        .db
-        .call(|conn| {
-            let overrides = repo::read_setting(conn, "cli_model_overrides")?.flatten().filter(Value::is_object);
-            Ok((repo::source_grants(conn)?, overrides.unwrap_or_else(|| json!({}))))
-        })
-        .await?;
-    let home = state.home.clone();
-    let granted = move |id: &str| grants.iter().any(|(g, _)| g == id);
-    let bindings =
-        tokio::task::spawn_blocking(move || cli_bindings(&home, &granted)).await.map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(json!({ "relays": [], "cliBindings": bindings, "cliModelOverrides": overrides, "scannedAt": util::now_ms() }))
-}
-
-async fn local_relays(State(state): State<Shared>) -> ApiResult<Response> {
-    Ok(json_response(StatusCode::OK, snapshot(&state).await?))
-}
-
-async fn scan_local_relays(State(state): State<Shared>) -> ApiResult<Response> {
-    let body = snapshot(&state).await?;
-    state.broadcast_agents().await?;
-    Ok(json_response(StatusCode::OK, body))
-}
-
-// ---------------------------------------------------------------------------------------------
 // Routes
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
-        .route("/api/local-relays", get(local_relays))
-        .route("/api/local-relays/scan", post(scan_local_relays))
         .route("/api/workspace-commands", get(list_commands))
         .route("/api/workspace-commands/{id}", axum::routing::delete(revoke_commands))
         .route("/api/workspace-commands/{id}/decision", post(decide_commands))
@@ -436,24 +372,6 @@ mod tests {
             vec![cmd("test", "node --test"), cmd("lint", "eslint .")]
         );
         assert!(package_script_commands("not json", &["test"]).is_empty());
-    }
-
-    #[test]
-    fn claude_config_is_read_only_with_consent() {
-        let home = util::test_dir("consent-claude");
-        std::fs::create_dir_all(home.join(".claude")).unwrap();
-        std::fs::write(
-            home.join(".claude").join("settings.json"),
-            r#"{"model":" m1 ","env":{"ANTHROPIC_BASE_URL":" http://127.0.0.1:9/x// ","ANTHROPIC_AUTH_TOKEN":"secret-token"}}"#,
-        )
-        .unwrap();
-        let without = cli_bindings(&home, &|_| false);
-        assert_eq!(without[0], json!({ "agentId": "claude", "agentName": "Claude Code" }));
-        assert_eq!(without.len(), 6);
-        let with = cli_bindings(&home, &|id| id == "claude");
-        assert_eq!(with[0]["currentModel"], "m1");
-        assert_eq!(with[0]["baseUrl"], "http://127.0.0.1:9/x");
-        assert!(!Value::Array(with).to_string().contains("secret-token"));
     }
 
     #[tokio::test]

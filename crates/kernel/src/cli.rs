@@ -335,25 +335,6 @@ pub const BUILTIN_CLIS: &[CliDef] = &[
 
 /// Default model names shown when a CLI's own config names none (`DEFAULT_CLI_MODELS`), with the
 /// environment overrides of process.md. Config files are not read in this stage.
-fn default_model(id: &str) -> Option<String> {
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let fixed = match id {
-        "claude" => return env("ANTHROPIC_MODEL").or(Some("claude-sonnet-4-20250514".into())),
-        "codex" => return env("OPENAI_MODEL").or(Some("o4-mini".into())),
-        "antigravity" => return env("ANTIGRAVITY_MODEL").or(Some("gemini-2.5-pro".into())),
-        "grok" => return env("GROK_MODEL").or(Some("grok-4".into())),
-        "kimi" => return env("KIMI_MODEL").or(Some("kimi-k2".into())),
-        "opencode" => "opencode-default",
-        "aider" => "claude-3-7-sonnet",
-        "cursor" | "copilot" => "claude-sonnet-4",
-        "codebuddy" => "deepseek-v3",
-        "gemini" => "gemini-2.5-pro",
-        "qwen" => "qwen3-coder-plus",
-        _ => return None,
-    };
-    Some(fixed.into())
-}
-
 /// `classifyInstallCommand`: only a plain package-manager install may run inside the app.
 pub fn manual_install_reason(command: &str) -> Option<&'static str> {
     let trimmed = command.trim();
@@ -583,13 +564,14 @@ pub async fn scan(home: &Path) -> Vec<Value> {
     items
 }
 
-/// `buildAgentsList`: one agent per CLI plus one per custom API agent. Quota figures are not
-/// produced in this stage (they need the quota tracker and consented config reads).
+/// `buildAgentsList`: one agent per CLI plus one per custom API agent, with the model and usage
+/// view of quota.rs.
 pub fn build_agents(
     cli_store: &[Value],
     custom_agents: &[Value],
     providers_ready: &dyn Fn(&str) -> (bool, Option<String>),
     supervisor: &str,
+    quotas: &crate::quota::Tracker,
 ) -> Vec<Value> {
     let mut agents = Vec::new();
     for cli in cli_store {
@@ -607,8 +589,13 @@ pub fn build_agents(
                 agent.insert(key.into(), v.clone());
             }
         }
-        if let Some(model) = default_model(id) {
+        let quota = quotas.quota(id);
+        let model = quota.as_ref().and_then(|q| q["modelId"].as_str().map(str::to_string)).or_else(|| quotas.model(id));
+        if let Some(model) = model {
             agent.insert("modelId".into(), json!(model));
+        }
+        if let Some(quota) = quota {
+            agent.insert("quota".into(), quota);
         }
         agent.insert("status".into(), json!(if installed { "IDLE" } else { "OFFLINE" }));
         agent.insert("isSupervisor".into(), json!(supervisor == id));
@@ -620,7 +607,9 @@ pub fn build_agents(
     for custom in custom_agents {
         let id = custom["id"].as_str().unwrap_or_default();
         let (ready, selected) = providers_ready(custom["providerId"].as_str().unwrap_or_default());
-        let model = custom["modelId"].as_str().filter(|m| !m.is_empty()).map(str::to_string).or(selected);
+        let quota = quotas.quota(id);
+        let resolved = custom["modelId"].as_str().filter(|m| !m.is_empty()).map(str::to_string).or(selected);
+        let model = quota.as_ref().and_then(|q| q["modelId"].as_str().map(str::to_string)).or(resolved);
         let mut agent = Map::new();
         agent.insert("id".into(), json!(id));
         agent.insert("name".into(), custom["name"].clone());
@@ -630,6 +619,9 @@ pub fn build_agents(
         agent.insert("providerId".into(), custom["providerId"].clone());
         if let Some(model) = model {
             agent.insert("modelId".into(), json!(model));
+        }
+        if let Some(quota) = quota {
+            agent.insert("quota".into(), quota);
         }
         agent.insert("status".into(), json!(if ready { "IDLE" } else { "OFFLINE" }));
         agent.insert("isSupervisor".into(), json!(supervisor == id));

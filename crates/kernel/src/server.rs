@@ -50,6 +50,12 @@ pub struct AppState {
     pub first_installed_cli: String,
     /// Agent overlays and running planners.
     pub orchestrator: crate::orchestrator::Orchestrator,
+    /// Model and usage view of each agent.
+    pub quotas: crate::quota::Tracker,
+    /// The skill library in `<data>/skills`.
+    pub skills: crate::skills::Library,
+    /// The last local relay scan.
+    pub relays: crate::relays::Cache,
 }
 
 pub type Shared = Arc<AppState>;
@@ -66,11 +72,11 @@ impl AppState {
         store
     }
 
-    /// `orchestrator.getAgents(supervisor)` without quota figures.
+    /// `orchestrator.getAgents(supervisor)`.
     pub async fn agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
         let secrets = self.secrets.clone();
         let fallback = self.first_installed_cli.clone();
-        let (custom, ready, supervisor) = self
+        let (custom, ready, supervisor, overrides) = self
             .db
             .call(move |conn| {
                 let supervisor = match supervisor {
@@ -80,11 +86,28 @@ impl AppState {
                         .and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string))
                         .unwrap_or(fallback),
                 };
-                Ok((repo::list_custom_agents(conn)?, repo::provider_readiness(conn, &secrets)?, supervisor))
+                Ok((
+                    repo::list_custom_agents(conn)?,
+                    repo::provider_readiness(conn, &secrets)?,
+                    supervisor,
+                    repo::cli_model_overrides(conn)?,
+                ))
             })
             .await?;
         let lookup = |id: &str| ready.iter().find(|(pid, _, _)| pid == id).map(|(_, r, m)| (*r, m.clone())).unwrap_or((false, None));
-        let mut agents = crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor);
+        let mut agents = crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor, &self.quotas);
+        // A CLI's model chosen in the settings wins over its own config (`getAgents`).
+        for agent in agents.iter_mut().filter(|a| a["kind"] == "cli") {
+            let Some(model) =
+                agent["id"].as_str().and_then(|id| overrides.get(id)).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty())
+            else {
+                continue;
+            };
+            agent["modelId"] = json!(model);
+            if agent.get("quota").is_some_and(Value::is_object) {
+                agent["quota"]["modelId"] = json!(model);
+            }
+        }
         self.orchestrator.apply_overlays(&mut agents);
         Ok(agents)
     }

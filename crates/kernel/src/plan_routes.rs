@@ -3,7 +3,9 @@
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -11,13 +13,15 @@ use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::plan_revise::{self, CardRequest};
-use crate::orchestrator::{plugins, routing, store};
+use crate::orchestrator::{plugins, route_sim, routing, store};
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
         .route("/api/routing-policy", get(get_policy).put(put_policy))
+        .route("/api/routing-policy/simulate", post(simulate))
+        .route("/api/routing-policy/dispatch-logs", get(dispatch_logs).delete(clear_dispatch_logs))
         .route("/api/sessions/{id}/plugins", get(get_plugins).patch(patch_plugins))
         .route("/api/sessions/{id}/plan/revise", post(revise))
         .route("/api/sessions/{id}/plan/cancel", post(cancel))
@@ -34,7 +38,7 @@ fn ok(value: Value) -> ApiResult<Response> {
 }
 
 /// `buildCurrentRoutingPool`; `supervisor` `None` falls back like `getSupervisorIdFallback`.
-async fn routing_state(state: &Shared, supervisor: Option<String>) -> ApiResult<(Value, Value)> {
+pub(crate) async fn routing_state(state: &Shared, supervisor: Option<String>) -> ApiResult<(Value, Value)> {
     let fallback = state.first_installed_cli.clone();
     let secrets = state.secrets.clone();
     let (policy, providers, supervisor) = state
@@ -81,6 +85,49 @@ async fn put_policy(State(state): State<Shared>, headers: HeaderMap, body: Body)
     let (policy, pool) = routing_state(&state, None).await?;
     state.hub.broadcast(&json!({"type": "ROUTING_POLICY_UPDATED", "policy": policy, "pool": pool}));
     ok(json!({"policy": policy, "pool": pool}))
+}
+
+/// Three rehearsals of the worker cascade under the stored policy with the request's overrides.
+async fn simulate(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    let fallback = state.first_installed_cli.clone();
+    let secrets = state.secrets.clone();
+    let (stored, providers, supervisor) = state
+        .db
+        .call(move |conn| {
+            let supervisor =
+                repo::list_sessions(conn)?.first().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string)).unwrap_or(fallback);
+            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor))
+        })
+        .await?;
+    let policy = route_sim::effective_policy(&stored, &body);
+    let agents = state.agents(Some(supervisor.clone())).await?;
+    let pool = routing::pool(&supervisor, &agents, &providers, &policy);
+    let report = route_sim::simulate(&supervisor, &agents, &providers, &policy);
+    ok(json!({"report": report, "policy": policy, "pool": pool}))
+}
+
+/// `Number(query || fallback)`, rounded and clamped to 1..=100.
+fn limit_param(raw: Option<&String>) -> i64 {
+    let n = raw.filter(|r| !r.is_empty()).map_or(30.0, |r| repo::js_string_number(r));
+    if n.is_finite() { routing::js_round(n).clamp(1.0, 100.0) as i64 } else { 30 }
+}
+
+fn session_param(query: &HashMap<String, String>) -> Option<String> {
+    query.get("sessionId").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+async fn dispatch_logs(State(state): State<Shared>, Query(query): Query<HashMap<String, String>>) -> ApiResult<Response> {
+    let limit = limit_param(query.get("limit"));
+    let session = session_param(&query);
+    let logs = state.db.call(move |conn| repo::list_dispatch_transcripts(conn, limit, session.as_deref())).await?;
+    ok(json!({"logs": logs}))
+}
+
+async fn clear_dispatch_logs(State(state): State<Shared>, Query(query): Query<HashMap<String, String>>) -> ApiResult<Response> {
+    let session = session_param(&query);
+    let deleted = state.db.call(move |conn| repo::clear_dispatch_transcripts(conn, session.as_deref())).await?;
+    ok(json!({"ok": true, "deleted": deleted}))
 }
 
 async fn get_plugins(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {

@@ -432,7 +432,13 @@ pub fn best_supervisor(
 }
 
 /// `resolveManualFallbackDecision`.
-fn manual_fallback(policy: &Value, agents: &[Value], providers: &[Value], exhausted: &HashSet<String>, trail: &[String]) -> Option<Value> {
+pub(super) fn manual_fallback(
+    policy: &Value,
+    agents: &[Value],
+    providers: &[Value],
+    exhausted: &HashSet<String>,
+    trail: &[String],
+) -> Option<Value> {
     let fb = &policy["manualFallback"];
     let model = js_trim(non_blank(fb.get("modelId"))?).to_string();
     let label = non_blank(fb.get("label")).map(|l| js_trim(l).to_string());
