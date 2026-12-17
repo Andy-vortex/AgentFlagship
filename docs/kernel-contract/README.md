@@ -56,7 +56,7 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
-Run time on the Linux sandbox (4 cores, shared with other jobs): about 25 seconds for the whole package, most of it kernel start-ups (ten kernel processes and one MCP process).
+Run time on the Linux sandbox (4 cores, shared with other jobs): about 46 seconds for the whole package. `flow-workers.test.ts` alone takes about 35 seconds, 30 of them in the worker time-limit case (the kernel accepts no limit below 30 seconds, open question 12).
 
 ## Coverage
 
