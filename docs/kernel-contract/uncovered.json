@@ -1,0 +1,27 @@
+{
+  "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by packages/kernel/test/kernel-contract-drift.test.ts.",
+  "routes": {
+    "POST /api/sessions/{id}/recoveries/{runId}": "Left out on purpose: a malformed body and an unknown run both come back as 409 RECOVERY_CONFLICT, the second with an internal error text. See open-questions.md before freezing either.",
+    "PATCH /api/sessions/{id}/plugins": "Left out on purpose: a malformed body is answered 409, not 400 (open-questions.md), and a success needs a plugin installed in the project, which needs a plugin fixture the suite does not have yet."
+  },
+  "successNotReached": {
+    "GET /api/sessions/{id}/plan/{planId}/teams": "Needs a pending supervisor plan, which needs a scripted supervisor CLI; only the 409 for an unknown plan is checked.",
+    "POST /api/sessions/{id}/plan/{planId}/teams": "Needs a pending supervisor plan; only the 400 for an invalid template is checked.",
+    "GET /api/sessions/{id}/plan/{planId}/dispatch-preview": "Needs a pending supervisor plan; only the 409 for an unknown plan is checked.",
+    "POST /api/sessions/{id}/plan/approve": "Needs a pending supervisor plan; only 400 and the 404 for an unknown plan are checked.",
+    "POST /api/sessions/{id}/plan/revise": "Needs a pending supervisor plan; only 400 and the 404 for an unknown plan are checked.",
+    "POST /api/sessions/{id}/plan/cancel": "Needs a pending supervisor plan; only 400 and the 404 for an unknown plan are checked.",
+    "POST /api/threads/{id}/intervene": "Needs a running worker thread; only 400 and the 404 for an unknown thread are checked.",
+    "POST /api/sessions/{id}/deliveries/{runId}/check": "Needs a reviewed managed run with a candidate commit; only the 409 DELIVERY_CONFLICT for an unknown run is checked."
+  },
+  "serverEvents": {
+    "THREAD_HANDOFF": "Sent when a managed run hands work from one worker thread to the next; needs a scripted supervisor and worker CLI.",
+    "BATCH_REVIEW_UPDATED": "Sent during the review of a dispatched batch; needs a scripted supervisor and worker CLI and a git project.",
+    "MESSAGE_UPDATED": "Sent when a plan card or feedback card changes; needs a supervisor plan from a scripted CLI.",
+    "MESSAGE_STREAM_DELTA": "Sent while a supervisor CLI streams its answer; the stub CLI does not stream in the CLI's real output format yet.",
+    "THREAD_UPDATED": "Sent when a worker thread changes state; needs a dispatched task.",
+    "PTY_DATA": "Terminal output of a running worker; needs a dispatched task in a pty.",
+    "ERROR": "Sent when background orchestration fails; no failure is deterministic with the stub CLI on all three platforms."
+  },
+  "clientMessages": {}
+}

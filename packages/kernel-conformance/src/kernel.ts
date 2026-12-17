@@ -271,7 +271,7 @@ export class EventSocket {
 export function suiteKernel(options: StartOptions = {}): { readonly kernel: Kernel } {
   const cleanups: Array<() => unknown> = [];
   const ref = {} as { kernel: Kernel };
-  before(async () => { ref.kernel = await startKernel({ after: fn => cleanups.push(fn) }, options); });
+  before(async () => { ref.kernel = await startKernel({ after: (fn: () => unknown) => { cleanups.push(fn); } }, options); });
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
   return ref;
 }

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
+import { operation } from '../src/contract.js';
 import { startKernel } from '../src/kernel.js';
 
 const posix = process.platform !== 'win32';
@@ -104,6 +105,7 @@ describe('static UI', () => {
     writeFileSync(path.join(ui, 'preview-frame.html'), '<!doctype html><html><body></body></html>');
     writeFileSync(path.join(ui, 'app.js'), 'console.log(1);');
     mkdirSync(path.join(ui, 'assets'));
+    assert.deepEqual(operation('GET /{uiPath}').op.security, [], 'the UI is served without the session token');
     const kernel = await startKernel(t, { uiDist: ui });
     const hash = "'sha256-" + createHash('sha256').update(inline, 'utf8').digest('base64') + "'";
 

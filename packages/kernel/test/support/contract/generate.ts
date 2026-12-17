@@ -231,6 +231,9 @@ export function generate(): Generated {
   };
 
   visit(server);
+  // The value is an integer by rule (see PROTOCOL_VERSION); TypeScript only says number.
+  const health = (paths['/api/health'].get as any).responses['200'].content['application/json'].schema;
+  health.properties.protocolVersion = { type: 'integer', minimum: 1 };
 
   const ws = wsSchemas(p, checker);
   const doc = {

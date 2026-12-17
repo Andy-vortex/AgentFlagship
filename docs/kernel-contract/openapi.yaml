@@ -336,7 +336,8 @@ paths:
                   timestamp:
                     type: "number"
                   protocolVersion:
-                    type: "number"
+                    type: "integer"
+                    minimum: 1
                 required:
                   - "ok"
                   - "timestamp"
