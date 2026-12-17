@@ -982,6 +982,57 @@ pub fn forget_draft(conn: &Connection, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Attachments, context packs and plan status
+
+pub fn save_attachment(conn: &Connection, a: &Value) -> ApiResult<()> {
+    conn.execute(
+        "INSERT INTO attachments (id, session_id, filename, original_name, mime_type, size, kind, local_path, url, preview_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            a["id"].as_str(),
+            a["sessionId"].as_str(),
+            a["filename"].as_str(),
+            a["originalName"].as_str(),
+            a["mimeType"].as_str(),
+            a["size"].as_i64(),
+            a["kind"].as_str(),
+            a["localPath"].as_str(),
+            a["url"].as_str(),
+            a["previewText"].as_str(),
+            a["createdAt"].as_i64(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// `listContextPacksBySession`, newest first.
+pub fn list_context_packs(conn: &Connection, session_id: &str, limit: i64) -> ApiResult<Vec<Value>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM context_packs WHERE session_id = ? ORDER BY created_at DESC LIMIT ?")?;
+    let rows = stmt.query_map(params![session_id, limit.clamp(1, 100)], |row| {
+        Ok(json!({
+            "id": text(row, "id"),
+            "sessionId": text(row, "session_id"),
+            "threadId": opt_text(row, "thread_id"),
+            "workspacePath": text(row, "workspace_path"),
+            "taskTitle": text(row, "task_title"),
+            "targetFiles": parse_json(row, "target_files_json").unwrap_or(json!([])),
+            "forbiddenFiles": parse_json(row, "forbidden_files_json").unwrap_or(json!([])),
+            "dependencyFiles": parse_json(row, "dependency_files_json").unwrap_or(json!([])),
+            "packText": text(row, "pack_text"),
+            "estimatedTokens": number(row, "estimated_tokens", 0),
+            "createdAt": number(row, "created_at", 0),
+        }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Sets `plan_status` and `updated_at`; the session as it is afterwards.
+pub fn set_plan_status(conn: &Connection, id: &str, status: &str) -> ApiResult<Option<Value>> {
+    conn.execute("UPDATE sessions SET plan_status = ?, updated_at = ? WHERE id = ?", params![status, util::now_ms(), id])?;
+    get_session(conn, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

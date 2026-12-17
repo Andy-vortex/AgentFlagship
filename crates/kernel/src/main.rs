@@ -12,6 +12,7 @@ mod cli;
 mod db;
 mod error;
 mod fsutil;
+mod history;
 mod logging;
 mod repo;
 mod routes;
@@ -19,6 +20,7 @@ mod secret;
 mod server;
 mod sources;
 mod ui;
+mod uploads;
 mod util;
 
 use std::path::{Path, PathBuf};
