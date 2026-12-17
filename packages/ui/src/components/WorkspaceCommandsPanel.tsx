@@ -12,25 +12,24 @@ const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cl
  * 当前工作区里写好的命令：第一次出现或内容变化时在这里等你确认。
  */
 export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ workspacePath }) => {
-  const [requests, setRequests] = useState<WorkspaceCommandRequest[]>([]);
+  // Remember which workspace a list belongs to, so another workspace never shows it.
+  const [loaded, setLoaded] = useState<{ workspacePath: string; requests: WorkspaceCommandRequest[] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requests = workspacePath && loaded?.workspacePath === workspacePath ? loaded.requests : [];
+
+  const load = useCallback((path: string): Promise<void> => apiClient.listWorkspaceCommands(path).then(
+    ({ requests: next }) => setLoaded({ workspacePath: path, requests: next }),
+    (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+  ), []);
 
   const refresh = useCallback(async () => {
-    if (!workspacePath) {
-      setRequests([]);
-      return;
-    }
-    try {
-      setRequests((await apiClient.listWorkspaceCommands(workspacePath)).requests);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [workspacePath]);
+    if (workspacePath) await load(workspacePath);
+  }, [load, workspacePath]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (workspacePath) void load(workspacePath);
+  }, [load, workspacePath]);
 
   const act = async (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => {
     setBusy(request.id);
