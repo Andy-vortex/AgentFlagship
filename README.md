@@ -1,12 +1,16 @@
 # AgentFlagship · v2.0.0 桌面版
 
+> **这是 AgentFlagship 的维护 fork：`Andy-vortex/AgentFlagship`，维护者 `@Andy-vortex`。** 上游 `19871017/AgentFlagship` 停在 v2.0.0，不再公开维护；本 fork 在它的基础上继续做安全修复和改造，问题请提到本 fork，不要找上游（见 [维护说明](./MAINTAINERS.md)）。
+>
+> 下文的下载链接、CI 徽章和 v2.0.0 安装包都属于上游，**不含本 fork 的修复**。本 fork 目前没有发布安装包，请按下文“快速开始”从源码构建。本 fork 的改动见 [更新日志](./CHANGELOG.md) 的「未发布（fork）」一节。
+
 **成员中途退出，已经写好的代码不用从头再来。** 在交付回执里核对候选提交和实际检查，再决定是换人接力、补环境重验，还是合入。切换项目不必停下手里的任务。
 
 [下载 AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/SHA256SUMS) · [版本说明](./docs/releases/v2.0.0.md) · [English](./README.en.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml)　macOS Apple Silicon · 仅本地 ad hoc 签名，未经 Apple 公证。先核对安装说明和校验值。
 
-**v2.0.0 是最终开源版。** GitHub 保留源码、安装包和历史版本。后续开发仅供作者本地自用，不再公开发布功能或修复。已有 MIT 授权不变。
+**上游声明：v2.0.0 是最终开源版。** 上游仓库保留源码、安装包和历史版本；上游后续开发仅供作者本地自用，不再公开发布功能或修复。已有 MIT 授权不变。本 fork 的维护方式见上方说明。
 
 ### v2.0.0：从工位找到需要你处理的事
 
@@ -101,7 +105,7 @@ pnpm package:mac      # 一键打包 macOS .app 与 .dmg 安装镜像
 - 会话和设置保存在 `~/.agenthub/`。本地调度不等于离线推理：所选 CLI 或 API 可能把提示词、代码和差异发送给服务商并产生费用。请勿公开数据库、凭据、未脱敏日志或私有代码。
 - 每个 Git 标签须对应一个公开 Release；中英文 README 的标题和下载链接须与可下载的版本一致。旧标签的源码归档不代表有对应安装包。发布期间以 [最新正式版](https://github.com/19871017/AgentFlagship/releases/latest) 为准，不混用不同版本的校验文件。
 
-[工作流手册](./docs/WORKFLOWS.md) · [架构边界](./docs/ARCHITECTURE.md) · [调度实验](./scripts/bench/README.md) · [更新日志](./CHANGELOG.md) · [发布清单](./docs/RELEASING.md) · [贡献指南](./CONTRIBUTING.md) · [安全报告](./SECURITY.md)
+[工作流手册](./docs/WORKFLOWS.md) · [运行手册](./docs/OPERATIONS.md) · [架构边界](./docs/ARCHITECTURE.md) · [调度实验](./scripts/bench/README.md) · [更新日志](./CHANGELOG.md) · [发布清单](./docs/RELEASING.md) · [贡献指南](./CONTRIBUTING.md) · [安全报告](./SECURITY.md) · [维护说明](./MAINTAINERS.md)
 
 ## 代码许可与第三方商标
 

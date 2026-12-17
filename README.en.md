@@ -1,12 +1,16 @@
 # AgentFlagship · v2.0.0 desktop
 
+> **This is the maintained fork of AgentFlagship: `Andy-vortex/AgentFlagship`, maintained by `@Andy-vortex`.** Upstream `19871017/AgentFlagship` stopped at v2.0.0 and is no longer maintained in public; this fork continues from it with security fixes and rework. Report fork problems here, not upstream (see [MAINTAINERS](./MAINTAINERS.md)).
+>
+> The download links, CI badge and v2.0.0 installers below belong to upstream and **do not contain this fork's fixes**. This fork has published no installers so far; build from source as described under “Run from source”. The fork's changes are listed in the [changelog](./CHANGELOG.md) under 未发布（fork）.
+
 **Resume work without starting over.** Track the commit a worker delivered, inspect the checks that ran and decide whether to merge. Switch projects without stopping the work in progress.
 
 [Download AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/SHA256SUMS) · [Release notes](./docs/releases/v2.0.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
 
-**v2.0.0 is the final open-source release.** The source, installers and release history remain available on GitHub. Future work is for the maintainer’s local use only. No further public releases or fixes are planned. The existing MIT license remains in effect.
+**Upstream’s statement: v2.0.0 is the final open-source release.** The upstream repository keeps the source, installers and release history; upstream’s future work is for its author’s local use only, with no further public releases or fixes from upstream. The existing MIT license remains in effect. This fork’s maintenance is described above.
 
 ### v2.0.0: from a desk to a decision
 
@@ -75,6 +79,6 @@ For browser development, run `pnpm dev` **instead**. Open http://127.0.0.1:5173 
 
 Worktrees separate checkouts, not OS permissions. Only approve scripts in trusted repositories. The selected provider may receive prompts, source or diffs and may charge for calls. Local history and settings are stored in `~/.agenthub/`. Do not publish the database, unredacted logs or private code.
 
-Every published tag must have a Release; both README headings and installer links must match the downloadable build. Historical source archives are not desktop installers. See the [release checklist](./docs/RELEASING.md), [architecture](./docs/ARCHITECTURE.md), [contribution guide](./CONTRIBUTING.md) and [security policy](./SECURITY.md).
+Every published tag must have a Release; both README headings and installer links must match the downloadable build. Historical source archives are not desktop installers. See the [release checklist](./docs/RELEASING.md), [operations manual (Chinese)](./docs/OPERATIONS.md), [architecture](./docs/ARCHITECTURE.md), [maintainers](./MAINTAINERS.md), [contribution guide](./CONTRIBUTING.md) and [security policy](./SECURITY.md).
 
 Project code is [MIT licensed](./LICENSE), Copyright (c) 2026 19871017. Third-party CLI names, icons, logos and trademarks belong to their respective owners. MIT does not grant trademark rights or imply endorsement. Third-party code and assets retain their licenses: the embedded 3D engine Magpie is [MIT](./packages/ui/src/vendor/MAGPIE-AGENT-OFFICE-LICENSE.txt); the characters and some furniture models in `packages/ui/public/models/` come with a [Kenney CC0 note](./packages/ui/public/models/LICENSE-CC0.txt), while nine furniture models and thirteen reference images have no established origin and are not covered by it. See the [third-party notices](./THIRD-PARTY-NOTICES.md) for the full list and open items.
