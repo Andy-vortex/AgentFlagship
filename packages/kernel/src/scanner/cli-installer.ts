@@ -2,6 +2,9 @@ import os from 'node:os';
 import type { CliInstallProgress, CliStoreItem } from '@agent-office/shared';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { BUILTIN_CLI_LIST, type CliScanner } from './cli-scanner.js';
+import { classifyInstallCommand } from './install-policy.js';
+
+const DEFAULT_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface CliInstallerCallbacks {
   onProgress: (progress: CliInstallProgress) => void;
@@ -13,11 +16,15 @@ export interface CliInstallerCallbacks {
  */
 export class CliInstaller {
   private readonly activeInstalls = new Set<string>();
+  private readonly timeoutMs: number;
 
   constructor(
     private readonly scanner: CliScanner,
-    private readonly ptyManager: PtyManager
-  ) {}
+    private readonly ptyManager: PtyManager,
+    options?: { timeoutMs?: number }
+  ) {
+    this.timeoutMs = options?.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
+  }
 
   isInstalling(cliId: string): boolean {
     return this.activeInstalls.has(cliId);
@@ -39,6 +46,19 @@ export class CliInstaller {
       return;
     }
 
+    // Only commands from the built-in table run here, and only plain package-manager installs.
+    const plan = classifyInstallCommand(def.installCommand);
+    if (plan.mode === 'manual') {
+      callbacks.onProgress({
+        cliId,
+        status: 'FAILED',
+        progress: 0,
+        logLine: `${plan.reason}，应用不会代为执行。请复制安装命令到你自己的终端运行，装好后点「重新检测本机」。`,
+        error: 'Manual install required',
+      });
+      return;
+    }
+
     if (this.activeInstalls.has(cliId)) {
       return;
     }
@@ -52,29 +72,26 @@ export class CliInstaller {
       logLine: `正在准备安装 ${def.displayName} (${def.installCommand})...`,
     });
 
+    // Windows package managers are .cmd shims; the command has no shell syntax (checked above).
     const isWin = process.platform === 'win32';
-    const hasShellSyntax = /[|&;<>()"']/.test(def.installCommand);
-    let cmd: string;
-    let args: string[];
-    if (isWin) {
-      cmd = 'cmd.exe';
-      args = ['/c', def.installCommand];
-    } else if (hasShellSyntax) {
-      cmd = '/bin/bash';
-      args = ['-lc', def.installCommand];
-    } else {
-      const parts = def.installCommand.split(/\s+/);
-      cmd = parts[0];
-      args = parts.slice(1);
-    }
+    const cmd = isWin ? 'cmd.exe' : plan.command;
+    const args = isWin ? ['/c', plan.command, ...plan.args] : plan.args;
 
     let progress = 12;
     let lastErrorLine = '';
 
+    const processId = `install_${cliId}_${Date.now()}`;
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+
     await new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        this.ptyManager.kill(processId);
+      }, this.timeoutMs);
       void this.ptyManager
         .spawnProcess({
-          id: `install_${cliId}_${Date.now()}`,
+          id: processId,
           command: cmd,
           args,
           cwd: os.homedir(),
@@ -100,8 +117,12 @@ export class CliInstaller {
             }
           },
           onExit: async (code) => {
+            clearTimeout(timer);
             this.activeInstalls.delete(cliId);
-            if (code === 0) {
+            if (timedOut) {
+              lastErrorLine = `安装超时（超过 ${Math.max(1, Math.round(this.timeoutMs / 60000))} 分钟），已停止安装进程`;
+            }
+            if (code === 0 && !timedOut) {
               this.scanner.setInstallingProgress(cliId, false, 100);
               const updatedStore = await this.scanner.scanCliTools();
               const matched = updatedStore.find((item) => item.id === cliId);
@@ -130,6 +151,7 @@ export class CliInstaller {
           },
         })
         .catch((err) => {
+          clearTimeout(timer);
           this.activeInstalls.delete(cliId);
           this.scanner.setInstallingProgress(cliId, false, 0);
           const msg = err instanceof Error ? err.message : String(err);

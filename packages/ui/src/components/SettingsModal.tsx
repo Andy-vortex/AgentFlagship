@@ -49,6 +49,7 @@ import {
   fetchBuildInfo,
   normalizeAppVersion,
 } from '../utils/update';
+import { CliInstallButton } from './CliInstallButton';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
@@ -1401,15 +1402,7 @@ const CliStoreTab: React.FC = () => {
                       <span>已就绪</span>
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={Boolean(item.installing)}
-                      onClick={() => void installCli(item.id)}
-                      className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[12.5px] font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>{item.installing ? `${progress}%` : '安装'}</span>
-                    </button>
+                    <CliInstallButton item={item} onInstall={(id) => void installCli(id)} />
                   )}
                 </div>
               </div>

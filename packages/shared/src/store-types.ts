@@ -228,8 +228,12 @@ export interface CliStoreItem {
   displayName: string;
   /** 软件包名称 */
   packageName: string;
-  /** 一键安装命令 */
+  /** 安装命令 */
   installCommand: string;
+  /** in-app：确认后由应用通过包管理器安装；manual：需用户复制命令到自己的终端执行 */
+  installMode?: 'in-app' | 'manual';
+  /** manual 时说明原因 */
+  installNote?: string;
   /** 本地可执行二进制名 */
   binaryName: string;
   /** 工具说明 */
