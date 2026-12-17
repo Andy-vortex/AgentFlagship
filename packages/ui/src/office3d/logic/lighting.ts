@@ -22,15 +22,15 @@ const h = (hours: number, minutes = 0) => hours * 60 + minutes;
 
 /** Keyframes over a day in minutes; values between two keys are interpolated. */
 const KEYS: readonly Key[] = [
-  { at: h(0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
-  { at: h(6, 0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+  { at: h(0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.15, sky: '#d3d8ec', ground: '#c4b4a0', windows: 0 },
+  { at: h(6, 0), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.15, sky: '#d3d8ec', ground: '#c4b4a0', windows: 0 },
   { at: h(7, 30), sun: 1.6, sunColor: '#fff1dc', elevation: 0.8, fill: 1.25, sky: '#f4f7ff', ground: '#e7dccd', windows: 1 },
   { at: h(12), sun: 1.9, sunColor: '#fffaf0', elevation: 1.0, fill: 1.35, sky: '#f7f9ff', ground: '#ebe2d4', windows: 1 },
   { at: h(16, 30), sun: 1.7, sunColor: '#fff0da', elevation: 0.85, fill: 1.3, sky: '#f6f5fb', ground: '#ebdfcd', windows: 1 },
   { at: h(18, 0), sun: 0.9, sunColor: '#ffc690', elevation: 0.55, fill: 1.1, sky: '#f1e2d6', ground: '#e2cbb0', windows: 0.55 },
   { at: h(19, 30), sun: 0.1, sunColor: '#ffb27a', elevation: 0.4, fill: 1.0, sky: '#d9d6e6', ground: '#cdb497', windows: 0.08 },
-  { at: h(22, 30), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
-  { at: h(24), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 0.95, sky: '#c9cfe6', ground: '#b9a58e', windows: 0 },
+  { at: h(22, 30), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.15, sky: '#d3d8ec', ground: '#c4b4a0', windows: 0 },
+  { at: h(24), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.15, sky: '#d3d8ec', ground: '#c4b4a0', windows: 0 },
 ];
 
 /** Minutes since local midnight, in [0, 1440). */

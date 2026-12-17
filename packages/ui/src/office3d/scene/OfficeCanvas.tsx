@@ -1,5 +1,5 @@
 // The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Spot } from '../logic/layout.ts';
@@ -9,7 +9,7 @@ import type { Quality } from '../logic/quality.ts';
 import type { TagInput } from '../logic/tags.ts';
 import { CameraRig } from './CameraRig';
 import { Lights } from './Lights';
-import { ModelCache } from './modelCache';
+import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Room, type DeskView } from './Room';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
@@ -31,6 +31,8 @@ export interface OfficeCanvasProps {
   reducedMotion: boolean;
   selectedId: string | null;
   resetToken: number;
+  /** Width covered by the card or panel on the right, in CSS pixels. */
+  insetRight: number;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
   onPick: (id: string) => void;
@@ -120,18 +122,30 @@ function TagProjector({ onAnchors }: { onAnchors: OfficeCanvasProps['onAnchors']
 
 function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
-  const runtime = useMemo(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion), [props.reducedMotion]);
+  const scene = useThree(s => s.scene);
+  // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
   const peak = useRef({ geometries: 0, textures: 0 });
 
   useEffect(() => {
     return () => {
       recordStats('beforeDispose', gl);
       runtime.models.dispose();
+      // Whatever is still in the scene (clones, shadow maps) is freed here, before the renderer goes.
+      scene.traverse(o => {
+        const light = o as THREE.DirectionalLight;
+        if (light.isLight && light.shadow?.map) {
+          light.shadow.map.dispose();
+          light.shadow.map = null;
+        }
+      });
+      disposeObject(scene);
       recordStats('afterModelDispose', gl);
       // Geometries and materials declared in JSX are disposed by the renderer root right after this.
       window.setTimeout(() => recordStats('afterUnmount', gl), 50);
     };
-  }, [runtime, gl]);
+  }, [runtime, gl, scene]);
 
   useFrame(() => {
     const m = gl.info.memory;
@@ -148,7 +162,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} />
+      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} />
       <TagProjector onAnchors={props.onAnchors} />
     </SceneContext.Provider>

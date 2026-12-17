@@ -60,5 +60,9 @@ test('tag text stays readable over a bright and a dark scene (WCAG AA, 4.5:1)', 
   assert.ok(worstContrast('#0f172a', '#ffffff', 0.88, [...brightScene, ...darkScene]) >= 4.5);
   assert.ok(worstContrast('#334155', '#ffffff', 0.88, [...brightScene, ...darkScene]) >= 4.5, 'secondary text too');
   assert.ok(worstContrast('#f1f5f9', '#161a23', 0.9, [...brightScene, ...darkScene]) >= 4.5);
+  assert.ok(worstContrast('#cbd5e1', '#161a23', 0.9, [...brightScene, ...darkScene]) >= 4.5, 'dark secondary text too');
+  // The "waits for you" line (office3d.css --o3d-wait) in both themes.
+  assert.ok(worstContrast('#92400e', '#ffffff', 0.88, [...brightScene, ...darkScene]) >= 4.5, 'light wait line');
+  assert.ok(worstContrast('#fbbf24', '#161a23', 0.9, [...brightScene, ...darkScene]) >= 4.5, 'dark wait line');
   assert.ok(Math.abs(contrastRatio(hexToRgb('#000000'), hexToRgb('#ffffff')) - 21) < 1e-9);
 });

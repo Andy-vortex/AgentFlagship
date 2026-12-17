@@ -1,7 +1,7 @@
 // The room: a floor slab floating on the page, two low walls, windows, a door with the "waiting for you"
 // board, the desks, the lounge and the coffee bar. Shapes without a licensed model (chairs, bench, walls)
 // are simple geometry drawn here.
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
 import type { LightState } from '../logic/lighting.ts';
@@ -74,6 +74,7 @@ function FloatShadow() {
     t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }, []);
+  useEffect(() => () => texture.dispose(), [texture]);
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0.2, -SLAB_T - 0.35, 0.3]} renderOrder={-1}>
       <planeGeometry args={[ROOM.halfW * 2 + 3, ROOM.halfD * 2 + 3]} />

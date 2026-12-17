@@ -25,6 +25,9 @@ import { DeskInbox } from './ui/DeskInbox';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import './office3d.css';
 
+/** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
+const PANEL_INSET = 324;
+
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
 type Broken = null | 'unsupported' | 'lost' | 'error';
@@ -171,6 +174,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       ref={rootRef}
       className="o3d"
       data-testid="office3d"
+      data-handles-escape={selected || arranging ? '' : undefined}
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
@@ -190,6 +194,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               reducedMotion={reducedMotion}
               selectedId={openId}
               resetToken={resetToken}
+              insetRight={selected || arranging ? PANEL_INSET : 0}
               activityToken={activityToken}
               onPick={id => openCard(id)}
               onAnchors={onAnchors}

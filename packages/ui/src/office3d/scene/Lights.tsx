@@ -42,9 +42,9 @@ export function Lights({ light, shadowMapSize }: { light: LightState; shadowMapS
         shadow-camera-near={0.5}
         shadow-camera-far={20}
       />
-      <pointLight position={[-2.95, 0.85, 2.15]} color={LAMP} intensity={2.2 * light.lamps} distance={3.6} decay={1.4} />
-      <pointLight position={[0.9, 1.9, -0.1]} color={LAMP} intensity={3.4 * light.lamps} distance={6.5} decay={1.2} />
-      <pointLight position={[-2.2, 1.6, -1.6]} color={LAMP} intensity={1.6 * light.lamps} distance={4} decay={1.3} />
+      <pointLight position={[-2.95, 0.85, 2.15]} color={LAMP} intensity={1.4 * light.lamps} distance={3.6} decay={1.4} />
+      <pointLight position={[0.9, 1.9, -0.1]} color={LAMP} intensity={1.8 * light.lamps} distance={6.5} decay={1.2} />
+      <pointLight position={[-2.2, 1.6, -1.6]} color={LAMP} intensity={1.0 * light.lamps} distance={4} decay={1.3} />
     </>
   );
 }

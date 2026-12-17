@@ -212,6 +212,8 @@ export const App: React.FC = () => {
       }
 
       if (e.key !== 'Escape') return;
+      // A card or panel that closes itself on Escape (3D office) keeps the workspace open.
+      if (e.target instanceof Element && e.target.closest('[data-handles-escape]')) return;
       const {
         commandPaletteOpen,
         previewAttachment,

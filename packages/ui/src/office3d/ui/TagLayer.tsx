@@ -23,6 +23,8 @@ interface TagLayerProps {
 
 /** Gap between the head point and the bottom of the tag. */
 const HEAD_GAP = 6;
+/** Band at the top of the view kept free for the toolbar. */
+const TOP_RESERVED = 52;
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
   { members, profiles, connected, selectedId, focusedId, impacted, onOpen }, ref,
@@ -38,9 +40,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       if (!el) continue;
       const width = el.offsetWidth;
       const height = el.offsetHeight;
-      sized.push({ ...a, y: a.y - HEAD_GAP, width, height });
+      sized.push({ ...a, y: a.y - HEAD_GAP - TOP_RESERVED, width, height, visible: a.visible && a.y > TOP_RESERVED });
     }
-    const placements = layoutTags(sized, { viewWidth: view.width, viewHeight: view.height, previous: lifts.current });
+    const placements = layoutTags(sized, { viewWidth: view.width, viewHeight: view.height - TOP_RESERVED, previous: lifts.current });
     const key = placements.map(p => `${p.id}:${p.left}:${p.top}:${p.visible ? 1 : 0}`).join('|');
     if (key === last.current) return;
     last.current = key;
@@ -48,7 +50,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       lifts.current.set(p.id, p.lift);
       const el = nodes.current.get(p.id);
       if (!el) continue;
-      el.style.transform = `translate3d(${p.left}px, ${p.top}px, 0)`;
+      el.style.transform = `translate3d(${p.left}px, ${p.top + TOP_RESERVED}px, 0)`;
+      // A thin stem joins a lifted tag to its person.
+      el.style.setProperty('--o3d-stem', `${Math.max(0, p.lift)}px`);
       if (p.visible) el.removeAttribute('data-hidden');
       else el.setAttribute('data-hidden', '');
     }

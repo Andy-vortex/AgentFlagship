@@ -17,7 +17,11 @@ export class SceneRuntime {
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
 
-  constructor(readonly models: ModelCache, readonly reducedMotion: boolean) {}
+  constructor(readonly models: ModelCache, public reducedMotion: boolean) {}
+
+  setReducedMotion(on: boolean): void {
+    this.reducedMotion = on;
+  }
 
   setAnimate(on: boolean): void {
     this.animate = on;

@@ -18,12 +18,12 @@
   --o3d-space-4: 16px;
   --o3d-radius: 10px;
   --o3d-radius-pill: 999px;
-  /* Frosted tag: the only surface with blur. */
-  --o3d-frost: rgba(255, 255, 255, 0.78);
+  /* Frosted tag: the only surface with blur. Opacity checked for 4.5:1 text contrast in tags.test.ts. */
+  --o3d-frost: rgba(255, 255, 255, 0.88);
   /* Clear glass toolbar: no blur, a thin bright edge. */
   --o3d-clear: rgba(255, 255, 255, 0.55);
   --o3d-edge: rgba(255, 255, 255, 0.9);
-  --o3d-wait: #b45309;
+  --o3d-wait: #92400e;
   --o3d-backdrop: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, #f3f5f8 55%, #e9edf2 100%);
 
   position: relative;
@@ -37,7 +37,7 @@
 }
 
 [data-theme='dark'] .o3d {
-  --o3d-frost: rgba(22, 26, 35, 0.74);
+  --o3d-frost: rgba(22, 26, 35, 0.9);
   --o3d-clear: rgba(22, 26, 35, 0.5);
   --o3d-edge: rgba(255, 255, 255, 0.14);
   --o3d-wait: #fbbf24;
@@ -71,6 +71,8 @@
 .o3d-btn[aria-checked='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); }
 .o3d-btn--primary { border-color: var(--ao-border-accent); color: var(--ao-accent); font-weight: 600; }
 .o3d :focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
+/* The card itself takes focus only to receive keys; its buttons show the ring. */
+.o3d .o3d-card:focus-visible { outline: none; }
 
 /* ---------- toolbar (clear glass) ---------- */
 .o3d-toolbar {
@@ -128,6 +130,16 @@
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 .o3d-tag:hover:not(:disabled) { border-color: var(--ao-border-accent); }
+.o3d-tag::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: var(--o3d-stem, 0px);
+  background: var(--ao-border-strong);
+  pointer-events: none;
+}
 .o3d-tag:disabled { cursor: default; }
 .o3d-tag[data-selected] { border-color: var(--ao-accent); box-shadow: 0 0 0 2px var(--ao-focus-ring); }
 .o3d-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
