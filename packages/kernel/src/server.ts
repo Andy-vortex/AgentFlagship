@@ -57,6 +57,7 @@ import { ModelQuotaTracker } from './scanner/model-quota-tracker.js';
 import { Orchestrator } from './supervisor/orchestrator.js';
 import { SkillManager } from './supervisor/skill-manager.js';
 import { UploadManager } from './uploads/upload-manager.js';
+import { receiveMultipartUploads, UploadRejectedError, type StagedUpload } from './uploads/multipart-stream.js';
 import { appendKernelLog, readRecentKernelLogs } from './utils/logger.js';
 
 interface WsClientContext {
@@ -634,16 +635,13 @@ export async function startKernelServer(options?: {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
     }
 
-    const formData = await c.req.formData().catch(() => null);
-    if (!formData) {
-      return errorJson(c, 400, '无效的 multipart/form-data 请求', 'INVALID_FORM_DATA');
-    }
-
-    const uploadedFiles: File[] = [];
-    for (const [, value] of formData.entries()) {
-      if (value instanceof File) {
-        uploadedFiles.push(value);
-      }
+    // Files are streamed to disk under size and count limits, never buffered whole.
+    let uploadedFiles: StagedUpload[];
+    try {
+      uploadedFiles = await receiveMultipartUploads(c.req.raw, uploadManager.ensureSessionUploadDir(sessionId));
+    } catch (err) {
+      if (err instanceof UploadRejectedError) return c.json({ error: err.message, code: err.code }, err.status);
+      throw err;
     }
 
     if (uploadedFiles.length === 0) {
@@ -651,16 +649,12 @@ export async function startKernelServer(options?: {
     }
 
     const savedAttachments: Attachment[] = [];
-    for (const file of uploadedFiles) {
-      const arrayBuf = await file.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      const saved = await uploadManager.saveUploadedFile({
-        sessionId,
-        originalName: file.name,
-        mimeType: file.type,
-        buffer,
-      });
-      savedAttachments.push(saved);
+    try {
+      for (const file of uploadedFiles) {
+        savedAttachments.push(await uploadManager.saveStagedUpload({ sessionId, ...file }));
+      }
+    } finally {
+      await Promise.all(uploadedFiles.map(file => fs.promises.rm(file.tempPath, { force: true })));
     }
 
     return c.json(
