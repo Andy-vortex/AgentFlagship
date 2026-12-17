@@ -60,10 +60,11 @@ export function ProjectWorkbench() {
     void switchSession(sessionId, run, plan);
   };
   if (!board && !error) return null;
-  return <nav data-testid="project-workbench" aria-label="项目工作台" className="shrink-0 flex items-center gap-2 px-3 py-1 border-b border-ao-hairline bg-ao-surface text-ao-body">
-    <button type="button" data-testid="project-overview" onClick={() => { dialog.current?.showModal(); void updateBoard(); }}
-      className="inline-flex items-center gap-1 rounded-md px-2 py-1 bg-ao-hover text-ao-primary hover:text-sky-600 shrink-0">
-      <LayoutGrid className="w-3 h-3"/>项目总览
+  return <nav data-testid="project-workbench" aria-label="项目" className="min-w-0 flex-1 flex items-center gap-1 text-ao-body">
+    <button type="button" data-testid="project-overview" title="所有项目" aria-label={pending + merges > 0 ? `所有项目，${pending + merges} 件等你处理` : '所有项目'}
+      onClick={() => { dialog.current?.showModal(); void updateBoard(); }}
+      className="h-7 px-2 rounded-md inline-flex items-center gap-1 text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0">
+      <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true"/>
       {(pending + merges > 0 || error) && <span className="font-mono-tabular text-amber-600 dark:text-amber-400">{error ? '!' : pending + merges}</span>}
     </button>
     <div className="min-w-0 flex-1 flex items-center gap-1 overflow-x-auto" aria-label="驻留项目">
@@ -71,14 +72,16 @@ export function ProjectWorkbench() {
         const p = projects.find(item => item.path === path);
         if (!p) return null;
         const selected = active?.workspacePath === path;
-        return <div key={path} className={'flex items-center shrink-0 rounded-md ' + (selected ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'text-ao-secondary hover:bg-ao-hover')}>
+        return <div key={path} className={'group h-7 flex items-center shrink-0 rounded-md transition-colors duration-ao-fast ' + (selected ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:bg-ao-hover hover:text-ao-primary')}>
           <button type="button" title={path} aria-pressed={selected} ref={selected ? current : undefined} data-testid="project-tab"
-            className="flex items-center gap-1 px-2 py-1" onClick={() => { if (!selected) go(p.lastSessionId); }}>
-            {p.activeRuns > 0 ? <span className="text-emerald-600 dark:text-emerald-400">运行 {p.activeRuns}</span> : <FolderGit2 className="w-3 h-3"/>}
+            className="h-7 flex items-center gap-2 px-2 cursor-pointer" onClick={() => { if (!selected) go(p.lastSessionId); }}>
+            {p.activeRuns > 0
+              ? <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-label={`${p.activeRuns} 件事在做`}/>
+              : <FolderGit2 className="w-3.5 h-3.5 opacity-70" aria-hidden="true"/>}
             <span className="max-w-44 truncate">{label(path, paths)}</span>
             {attention(p) > 0 && <span className="text-amber-600 dark:text-amber-400">{attention(p)}</span>}
           </button>
-          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + label(path, paths)} className="p-1 mr-1 rounded-md hover:bg-ao-hairline"
+          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + label(path, paths)} className="h-5 w-5 mr-1 rounded flex items-center justify-center hover:bg-ao-hover cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             onClick={() => void updateBoard({type:'close',path})}><X className="w-3 h-3"/></button>}
         </div>;
       })}

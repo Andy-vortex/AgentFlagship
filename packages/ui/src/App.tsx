@@ -1,4 +1,4 @@
-import { openProject, ProjectWorkbench } from './components/ProjectWorkbench';
+import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, RefreshCw, X } from 'lucide-react';
@@ -14,7 +14,6 @@ import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 
 import { TopBar } from './components/TopBar';
-import { WorkStatusFooter } from './components/WorkStatusFooter';
 import { useOfficeStore } from './store/useOfficeStore';
 import {
   initDesktopEnvironment,
@@ -35,14 +34,12 @@ function OnDemandSettings() {
 }
 
 /**
- * AgentOffice 桌面驾驶舱主布局：
- * - TopBar (40px)：沉浸式桌面标题栏（安全区 + 拖拽区）+ 按需浮窗入口 + 皇冠主控 + ⌘K + 监视栏
- * - 主工作区：
- *   1. LeftRail (52px / 244px)：⌘B 可折叠 IDE 双模式侧栏（会话切换 + 在岗 CLI 原生瓷砖 + 紧凑工具底条）
- *   2. CenterCockpitColumn：纯净全高主聊天窗口（主 Agent 对话与工作任务反馈）
- *   3. DockedTelemetryInspector：按需停靠右侧实时终端与代码监视栏（⌘J，支持调宽）
- * - FloatingWorkspaceWindow：可拖动、随时关闭的工作台与办公室多视图浮窗
- * - WorkStatusFooter (26px)：极简 IDE 底部状态栏（MCP 心跳 + 各 Agent 模型与用量遥测）
+ * 主界面布局：
+ * - TopBar：标题栏，只放项目
+ * - 左侧栏：你的团队（每人一句话说在干什么）+ 对话列表，⌘B 收起
+ * - 中间：和团队的对话（标题、消息、此刻在做的事、输入框）
+ * - 右侧：看过程（终端输出与改动的代码），⌘J 打开；窄窗口时变成抽屉
+ * - 流程、办公室、名单、分屏可以铺在侧边或变成小窗
  */
 const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
 const LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH = 1440;
@@ -273,13 +270,11 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
-      {/* 顶部 52px 精密遥测指挥栏 */}
       <TopBar />
-      {bootstrapped && <ProjectWorkbench />}
 
       {/* 极简系统错误 / 连接提示横幅 */}
       {errorBanner && (
-        <div className="shrink-0 px-4 py-1 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-ao-body text-red-600 dark:text-red-300">
+        <div role="alert" className="shrink-0 min-h-9 px-4 py-1 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-ao-body text-red-700 dark:text-red-300">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-3 h-3 shrink-0" />
             <span className="truncate">{errorBanner}</span>
@@ -292,7 +287,7 @@ export const App: React.FC = () => {
                 className="h-6 px-2 rounded-md bg-red-500/20 hover:bg-red-500/30 text-ao-caption flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className="w-2.5 h-2.5" />
-                <span>重连内核</span>
+                <span>重新连接</span>
               </button>
             )}
             <button
@@ -310,9 +305,9 @@ export const App: React.FC = () => {
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
         <div className="flex-1 flex items-center justify-center ao-canvas">
-          <div className="flex items-center gap-2 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-muted font-mono-tabular shadow-ao-card">
-            <RefreshCw className="w-3 h-3 animate-spin text-emerald-500" />
-            <span>正在连接 AgentFlagship 调度内核并恢复工作现场...</span>
+          <div role="status" className="flex items-center gap-2 text-ao-body text-ao-muted">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <span>正在连上本机内核，马上就好</span>
           </div>
         </div>
       ) : (
@@ -397,9 +392,6 @@ export const App: React.FC = () => {
           )}
         </main>
       )}
-
-      {/* 工作窗口底部：各 Agent 当前使用模型与剩余额度精密状态栏 */}
-      <WorkStatusFooter />
 
       {/* 按需弹出浮窗：2D 拓扑路由 / 3D 办公室 / 完整办公列表 / 分屏协同 */}
       <FloatingWorkspaceWindow />
