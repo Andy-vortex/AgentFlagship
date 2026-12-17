@@ -3,7 +3,7 @@ openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
   version: "1"
-  description: "Generated from packages/kernel/src/server.ts by packages/kernel/test/support/contract/generate.ts. Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
+  description: "Generated from packages/kernel/src/server.ts (and the route modules it registers) by packages/kernel/test/support/contract/generate.ts. Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
     variables:
@@ -317,6 +317,84 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/external-sources":
+    get:
+      operationId: "getApiExternalSources"
+      x-hono-path: "/api/external-sources"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  sources:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ExternalSourceInfo"
+                required:
+                  - "sources"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/external-sources/{id}":
+    put:
+      operationId: "putApiExternalSourcesId"
+      x-hono-path: "/api/external-sources/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SetExternalSourceConsentRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  sources:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/ExternalSourceInfo"
+                required:
+                  - "sources"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_EXTERNAL_SOURCE_CONSENT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "EXTERNAL_SOURCE_NOT_FOUND"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/health":
@@ -3507,6 +3585,134 @@ paths:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/workspace-commands":
+    get:
+      operationId: "getApiWorkspaceCommands"
+      x-hono-path: "/api/workspace-commands"
+      parameters:
+        - name: "workspacePath"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  requests:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/WorkspaceCommandRequest"
+                required:
+                  - "requests"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workspace-commands/{id}":
+    delete:
+      operationId: "deleteApiWorkspaceCommandsId"
+      x-hono-path: "/api/workspace-commands/:id"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_COMMANDS_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/workspace-commands/{id}/decision":
+    post:
+      operationId: "postApiWorkspaceCommandsIdDecision"
+      x-hono-path: "/api/workspace-commands/:id/decision"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/DecideWorkspaceCommandsRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  request:
+                    $ref: "#/components/schemas/WorkspaceCommandRequest"
+                required:
+                  - "request"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_WORKSPACE_COMMAND_DECISION"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_COMMANDS_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKSPACE_COMMANDS_CHANGED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/workspace/asset":
     get:
       operationId: "getApiWorkspaceAsset"
@@ -4179,6 +4385,18 @@ components:
         - "providerId"
         - "modelId"
         - "createdAt"
+    DecideWorkspaceCommandsRequest:
+      type: "object"
+      properties:
+        decision:
+          enum:
+            - "approve"
+            - "refuse"
+        contentHash:
+          type: "string"
+      required:
+        - "decision"
+        - "contentHash"
     DeliveryCheckItem:
       type: "object"
       properties:
@@ -4668,6 +4886,45 @@ components:
         - "summary"
         - "files"
         - "verifiedAt"
+    ExternalSourceInfo:
+      type: "object"
+      properties:
+        id:
+          enum:
+            - "claude"
+            - "codex"
+            - "opencode"
+            - "aider"
+            - "antigravity"
+            - "grok"
+            - "cursor"
+            - "codebuddy"
+            - "gemini"
+            - "qwen"
+            - "copilot"
+            - "kimi"
+            - "cc-switch"
+        name:
+          type: "string"
+        paths:
+          type: "array"
+          items:
+            type: "string"
+        reads:
+          type: "string"
+        includesSecrets:
+          type: "boolean"
+        granted:
+          type: "boolean"
+        grantedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "paths"
+        - "reads"
+        - "includesSecrets"
+        - "granted"
     FileDiffEntry:
       type: "object"
       properties:
@@ -4806,8 +5063,8 @@ components:
           type: "string"
         kind:
           enum:
-            - "magpie"
             - "cc-switch"
+            - "magpie"
             - "generic-local"
         name:
           type: "string"
@@ -6297,6 +6554,13 @@ components:
       required:
         - "agentId"
         - "modelId"
+    SetExternalSourceConsentRequest:
+      type: "object"
+      properties:
+        granted:
+          type: "boolean"
+      required:
+        - "granted"
     SimulateRoutingRequest:
       type: "object"
       properties:
@@ -7049,6 +7313,51 @@ components:
         - "activeSessionId"
         - "tabs"
         - "projects"
+    WorkspaceCommand:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        command:
+          type: "string"
+      required:
+        - "name"
+        - "command"
+    WorkspaceCommandRequest:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        workspaceKey:
+          type: "string"
+        source:
+          type: "string"
+        origin:
+          type: "string"
+        commands:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorkspaceCommand"
+        contentHash:
+          type: "string"
+        status:
+          enum:
+            - "pending"
+            - "approved"
+            - "refused"
+        createdAt:
+          type: "number"
+        decidedAt:
+          type: "number"
+      required:
+        - "id"
+        - "workspaceKey"
+        - "source"
+        - "origin"
+        - "commands"
+        - "contentHash"
+        - "status"
+        - "createdAt"
     WorkspaceTreeNodeDto:
       type: "object"
       properties:

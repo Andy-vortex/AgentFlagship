@@ -7,8 +7,8 @@ import { toYaml } from './yaml.js';
 
 /**
  * Derives the machine-readable kernel contract from the kernel's own source: every route
- * registered in server.ts (method, path, query, headers, request body type, each c.json/errorJson
- * status and type) and the WebSocket message unions in the shared protocol. The prose parts of the
+ * registered in server.ts or in a `register...Routes(app, ...)` module it calls (method, path,
+ * query, headers, request body type, each c.json/error-helper status and type) and the WebSocket message unions in the shared protocol. The prose parts of the
  * contract live in docs/kernel-contract/*.md. Run with --write to refresh the committed files;
  * test/kernel-contract-drift.test.ts fails while they are stale.
  */
@@ -22,6 +22,8 @@ const protocolFile = path.join(repoRoot, 'packages', 'shared', 'src', 'protocol.
 const virtualFile = path.join(here, '__contract_types__.ts');
 
 const METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
+/** Helpers called as helper(c, status, message, code) that answer with an ApiErrorResponse. */
+const ERROR_HELPERS = new Set(['errorJson', 'fail']);
 
 /** Request bodies the handler passes on as `unknown`; each names the type or validator that reads it. */
 const BODY_TYPES: Record<string, string> = {
@@ -126,7 +128,25 @@ export function generate(): Generated {
         : describe(key, honoPath, node.arguments[node.arguments.length - 1]);
       return;
     }
+    const module = routeModule(node);
+    if (module) {
+      visit(module);
+      return;
+    }
     ts.forEachChild(node, visit);
+  };
+
+  /** The body of a `registerXRoutes(app, ...)` function that server.ts calls, if `node` is such a call. */
+  const routeModule = (node: ts.Node): ts.Node | undefined => {
+    if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || !/^register\w*Routes$/.test(node.expression.text)) return undefined;
+    if (!node.arguments[0] || node.arguments[0].getText() !== 'app') return undefined;
+    let symbol = checker.getSymbolAtLocation(node.expression);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    const decl = symbol?.declarations?.find(ts.isFunctionDeclaration);
+    if (!decl?.body) throw new Error('cannot resolve route module ' + node.expression.text);
+    const router = decl.parameters[0]?.name.getText();
+    if (router !== 'app') throw new Error(node.expression.text + ': the router parameter must be named app');
+    return decl.body;
   };
 
   const describe = (key: string, honoPath: string, handler: ts.Node) => {
@@ -154,7 +174,7 @@ export function generate(): Generated {
           successes.set(status, list);
         }
       }
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'errorJson') {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ERROR_HELPERS.has(node.expression.text)) {
         const status = literalStatus(node.arguments[1]);
         const code = node.arguments[3] && ts.isStringLiteral(node.arguments[3]) ? node.arguments[3].text : undefined;
         if (status !== undefined) addError(status, code);
@@ -236,7 +256,7 @@ export function generate(): Generated {
     info: {
       title: 'AgentFlagship kernel HTTP interface',
       version: String(readProtocolVersion()),
-      description: 'Generated from packages/kernel/src/server.ts by packages/kernel/test/support/contract/generate.ts. ' +
+      description: 'Generated from packages/kernel/src/server.ts (and the route modules it registers) by packages/kernel/test/support/contract/generate.ts. ' +
         'Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md.',
     },
     servers: [{ url: 'http://127.0.0.1:{port}', variables: { port: { default: '3001' } } }],

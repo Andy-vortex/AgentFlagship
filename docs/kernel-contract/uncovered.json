@@ -12,7 +12,9 @@
     "POST /api/sessions/{id}/plan/cancel": "Needs a pending supervisor plan; only 400 and the 404 for an unknown plan are checked.",
     "POST /api/threads/{id}/intervene": "Needs a running worker thread; only 400 and the 404 for an unknown thread are checked.",
     "POST /api/sessions/{id}/deliveries/{runId}/check": "Needs a reviewed managed run with a candidate commit; only the 409 DELIVERY_CONFLICT for an unknown run is checked.",
-    "POST /api/sessions/{id}/recoveries/{runId}": "Needs an interrupted managed run; only the 409 RECOVERY_CONFLICT for an unknown run is checked. Malformed bodies are left out (open-questions.md, item 2)."
+    "POST /api/sessions/{id}/recoveries/{runId}": "Needs an interrupted managed run; only the 409 RECOVERY_CONFLICT for an unknown run is checked. Malformed bodies are left out (open-questions.md, item 2).",
+    "POST /api/workspace-commands/{id}/decision": "A record exists only after a managed run reached review with package.json scripts to run, which needs a scripted supervisor and worker CLI; only 400 and the 404 for an unknown record are checked. Approval by content hash and the 409 WORKSPACE_COMMANDS_CHANGED are proven in packages/kernel/test/workspace-command-consent.test.ts.",
+    "DELETE /api/workspace-commands/{id}": "A record exists only after a managed run reached review with package.json scripts to run (see the decision route); only the 404 for an unknown record is checked."
   },
   "serverEvents": {
     "THREAD_HANDOFF": "Sent when a managed run hands work from one worker thread to the next; needs a scripted supervisor and worker CLI.",
