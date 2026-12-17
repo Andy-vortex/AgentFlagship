@@ -3,8 +3,10 @@
 Stage 4 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
 access rules, opens and migrates the same SQLite database as the TypeScript kernel, serves the
 session, message, consent and CLI store part of the HTTP + WebSocket API, runs child
-processes, terminals and git work trees through one process layer, and plans chat messages with
-the supervisor CLI up to the plan approval gate (see "Orchestrator" below). The TypeScript kernel (`packages/kernel`)
+processes, terminals and git work trees through one process layer, plans chat messages with
+the supervisor CLI, and runs approved plans: worker CLIs in their own work trees, receipts, the
+batch review with the approved workspace checks, the merge, and recovery after a restart (see
+"Orchestrator" below). The TypeScript kernel (`packages/kernel`)
 is still the one the desktop app starts. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
 `packages/kernel-conformance` checks it from the outside.
@@ -49,7 +51,8 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `fsutil.rs` | owner-only folders and files, private atomic writes |
 | `util.rs` | ids, time, small text helpers |
 | `plan_routes.rs` | routing policy, plugin catalog, plan revise/cancel routes |
-| `orchestrator/` | planning chat messages and the plan approval gate (table below) |
+| `run_routes.rs` | plan approve, teams, dispatch preview, thread intervention, recoveries, delivery check, project insights, pending deliveries |
+| `orchestrator/` | planning, approval, worker runs, review and recovery (table below) |
 
 ### Orchestrator
 
@@ -67,7 +70,23 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt, local template plan, the tool-free Claude CLI run through `process::spawn` |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
 | `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools (`plugins:v1:<hash>` in `app_settings`) |
-| `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message, proposing, revising and cancelling a plan, and their events |
+| `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message and proposing the plan; a session without plan approval dispatches at once |
+| `plan_revise.rs` | `ops-approval.ts` | revising and cancelling a pending plan |
+| `approve.rs` | `ops-approval.ts` `approvePlan`, `persistPlanMessage` | the card turns `APPROVED` and the run record is written in one transaction, then the run is dispatched |
+| `teams.rs` | `team.ts`, `dispatch-advice.ts` | team templates (catalog, preview, confirm) and the dispatch preview of a pending plan |
+| `managed.rs` | `run-batch.ts`, `execution-slots.ts` | the in-memory run (`Run`, `RunCtl`), the registry of runs, threads, runtimes and slots, snapshots |
+| `runs.rs` | `queries-runs.ts` | threads and managed run rows, the snapshot merge, start-up recovery marking, recovery claims |
+| `dispatch.rs` | `ops-scheduling.ts` `dispatchProposedTasks`, `pumpManagedRun` | threads of a run, the candidate work tree, scheduling by dependencies and free slots |
+| `worker.rs` | `ops-lifecycle.ts` `runThreadLifecycle`, `executeCliWorker` | one attempt in a thread work tree through `pty.rs`: prompt, time limit, progress, receipt, staging into the candidate |
+| `receipt.rs` | `ops-prompts.ts`, `ops-receipts.ts`, `repair.ts` | worker CLI arguments, worker prompt, execution receipt, failure classes, rework reasons |
+| `cleaner.rs` | `cli-output-cleaner.ts` | the answer a receipt keeps: Claude stream-json, Codex final section, the noise filter |
+| `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
+| `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
+| `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
+| `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
+| `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |
+| `delivery.rs` | `delivery.ts`, `quality.ts` | delivery receipts (`projectDelivery`, `liveDelivery`), quality report, project insights |
+| `recovery.rs`, `adjustment.rs`, `recovery_ops.rs` | `run-recovery.ts`, `run-adjustment.ts`, `ops-recovery.ts` | recovery inspection (read-only Git checks), suggestions, recovery actions, landed-result reconciliation, delivery check |
 
 Plan card states (`planPayload.status`, stored in `messages.plan_payload_json`):
 
@@ -75,7 +94,7 @@ Plan card states (`planPayload.status`, stored in `messages.plan_payload_json`):
             propose                     revise                 cancel
  (message) ────────▶ PENDING ──────────────▶ REVISION_REQUESTED   PENDING ──────▶ CANCELLED
                        │  └─ a new card (PENDING, revisionCount + 1) is planned
-                       └─ approve ─▶ APPROVED  (not served yet: 501, needs worker dispatch)
+                       └─ approve ─▶ APPROVED  (the run record is written in the same transaction)
 ```
 
 Session `planStatus` while planning: `IDLE`/… ─message─▶ `PLANNING` (progress 10) ─plan─▶
@@ -87,8 +106,30 @@ revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none.
 Each transition's database steps (card, messages, session status) run in one transaction on the
 database thread; events go out after the commit. A planner run is cancelled by a newer message in
 the same session, stop-all or shutdown; its child process is stopped when the run is dropped.
-Thread states (`PENDING → DISPATCHING → RUNNING → REVIEWING ⇄ REWORKING → COMPLETED/FAILED`)
-belong to worker dispatch and runs, the next stage.
+
+Managed run phases (`managed_runs.state_json.phase`) and how each is written:
+
+| transition | written | |
+|---|---|---|
+| approve ─▶ `PREPARING` | card `APPROVED` + run record | one transaction |
+| `PREPARING` ─▶ `RUNNING` | snapshot after the candidate work tree exists (`creatingCandidate` true before, false after) | snapshot merge; repeatable |
+| thread created | thread row + run snapshot with its id | one transaction |
+| attempt passed ─▶ task `DONE` | thread `DONE` + attempt `after` + run snapshot | one transaction |
+| `RUNNING` ─▶ `REVIEWING` ─▶ `REVIEWED`/`BLOCKED`/`NEEDS_REWORK` | snapshot with review facts | snapshot merge; repeatable |
+| `NEEDS_REWORK` ─▶ `RUNNING` | attempts invalidated, tasks pending again | snapshot merge; repeatable |
+| `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed |
+| finish | feedback message + `feedbackId` + settled | one transaction |
+| start-up: `PREPARING`/`RUNNING`/`REVIEWING`/`PUBLISHING` ─▶ `INTERRUPTED` | runs, their open threads `FAILED`, one system message per run | one transaction |
+| recovery claim (`resume`/`end`/`dismiss`/`reassign`/`publish`) | idempotency key + changed snapshot | one transaction |
+| settle a landed result | feedback message + phase + `settled` | one transaction, guarded by the run's revision |
+
+`cancelled` is never taken back by the snapshot merge.
+
+Thread states: `PENDING` ─slot─▶ `RUNNING` ─exit─▶ `REVIEWING` ─receipt─▶ `DONE`, or
+`REWORKING` ─▶ `RUNNING` again (bounded by the attempt limit), or `FAILED` (exit code, time
+limit, abort, environment failure). A thread that never started ends as `FAILED` with "未启动…"
+or "已由用户取消（未开始）". Pause and resume stop and continue the worker's terminal and log a
+line; the thread status stays as it is, as in the TypeScript kernel.
 
 All SQLite work runs on one dedicated thread (`Db::call` sends a closure and awaits its answer), so
 no query blocks the async runtime.

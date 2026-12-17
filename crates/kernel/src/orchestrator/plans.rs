@@ -1,6 +1,6 @@
 //! The plan approval gate: planning a chat message (`orchestrateUserDirective` up to the
-//! proposal), revising and cancelling a plan (`revisePlan`, `cancelPlan` of ops-approval.ts).
-//! Approving a plan dispatches workers, which this stage does not have yet.
+//! proposal and its approval or dispatch. Revising and cancelling are in plan_revise.rs, approving
+//! a card in approve.rs.
 //!
 //! Every database step of one transition runs in one `Db::call` inside a transaction, so a plan
 //! card, its session status and the messages around it change together or not at all.
@@ -29,7 +29,7 @@ use crate::{repo, util};
 /// What a failed step reports; the routes and the `ERROR` event carry it as the message.
 pub type StepResult<T> = Result<T, String>;
 
-fn msg(error: ApiError) -> String {
+pub(super) fn msg(error: ApiError) -> String {
     error.message
 }
 
@@ -44,7 +44,7 @@ pub struct UserRequest {
 }
 
 /// `emitSupervisorTerminal`.
-fn terminal(state: &Shared, session: &str, data: &str, reset: bool) {
+pub(super) fn terminal(state: &Shared, session: &str, data: &str, reset: bool) {
     if data.is_empty() && !reset {
         return;
     }
@@ -56,13 +56,13 @@ fn terminal(state: &Shared, session: &str, data: &str, reset: bool) {
     state.hub.broadcast(&event);
 }
 
-fn streaming(message: &Value, on: bool) -> Value {
+pub(super) fn streaming(message: &Value, on: bool) -> Value {
     let mut message = message.clone();
     message["streaming"] = json!(on);
     message
 }
 
-fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
+pub(super) fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
     state.hub.broadcast(&json!({"type": kind, key: value}));
 }
 
@@ -73,22 +73,22 @@ pub(crate) async fn agents_updated(state: &Shared, supervisor: &str) {
     }
 }
 
-fn display_name(agents: &[Value], id: &str) -> String {
+pub(super) fn display_name(agents: &[Value], id: &str) -> String {
     find_agent(agents, id).and_then(|a| a["displayName"].as_str()).unwrap_or(id).to_string()
 }
 
-fn str_of(v: &Value, key: &str) -> String {
+pub(super) fn str_of(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 
 /// Routes and inputs shared by planning and revising.
-struct Routing {
-    policy: Value,
-    supervisor_route: Option<Value>,
-    worker_preview: Option<Value>,
+pub(super) struct Routing {
+    pub(super) policy: Value,
+    pub(super) supervisor_route: Option<Value>,
+    pub(super) worker_preview: Option<Value>,
 }
 
-async fn routing_for(state: &Shared, supervisor: &str, agents: &[Value], level: Level) -> StepResult<Routing> {
+pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Value], level: Level) -> StepResult<Routing> {
     let secrets = state.secrets.clone();
     let (policy, providers) =
         state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
@@ -105,7 +105,7 @@ async fn routing_for(state: &Shared, supervisor: &str, agents: &[Value], level: 
 
 /// Forwards a planner's live output: terminal text, and `MESSAGE_STREAM_DELTA` previews of the
 /// plan's markdown on `message`.
-fn forward_stream(state: Shared, session: String, message: Option<String>, mut rx: mpsc::Receiver<Stream>) -> JoinHandle<()> {
+pub(super) fn forward_stream(state: Shared, session: String, message: Option<String>, mut rx: mpsc::Receiver<Stream>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let (mut raw, mut last) = (String::new(), String::new());
         while let Some(item) = rx.recv().await {
@@ -131,7 +131,7 @@ fn forward_stream(state: Shared, session: String, message: Option<String>, mut r
 }
 
 /// `generateExecutionPlanDraft`: `Ok(None)` when the planner was cancelled.
-async fn generate(state: &Shared, session: &str, input: PlanInput, message: Option<String>) -> StepResult<Option<Planned>> {
+pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, message: Option<String>) -> StepResult<Option<Planned>> {
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
     let total = budget.total();
     let (planner_id, mut cancel) = state.orchestrator.start_planner(session);
@@ -157,7 +157,7 @@ async fn generate(state: &Shared, session: &str, input: PlanInput, message: Opti
 }
 
 /// `closeCancelledPlanner`.
-async fn close_cancelled(state: &Shared, message: Option<String>) {
+pub(super) async fn close_cancelled(state: &Shared, message: Option<String>) {
     let Some(id) = message.filter(|_| !state.orchestrator.shutting_down()) else { return };
     let patch = MessagePatch { content: Some("规划已取消，未派发任务。".into()), ..MessagePatch::default() };
     if let Ok(Some(m)) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await {
@@ -165,19 +165,19 @@ async fn close_cancelled(state: &Shared, message: Option<String>) {
     }
 }
 
-fn thinking_reason(a: &Assessment) -> String {
+pub(super) fn thinking_reason(a: &Assessment) -> String {
     format!("{} ({}/100) · {}", a.label(), a.score, a.reasons.join("；"))
 }
 
 /// The fields of a plan payload after `planningInfo` (`PlanPayload` key order).
-fn put_plan_tail(p: &mut Map<String, Value>, planned: &Planned) {
+pub(super) fn put_plan_tail(p: &mut Map<String, Value>, planned: &Planned) {
     p.insert("planningInfo".into(), planned.info.clone());
     if let Some(stages) = &planned.draft.remaining_stages {
         p.insert("remainingStages".into(), json!(stages));
     }
 }
 
-fn put_thinking(p: &mut Map<String, Value>, a: &Assessment, routes: &Routing) {
+pub(super) fn put_thinking(p: &mut Map<String, Value>, a: &Assessment, routes: &Routing) {
     p.insert("thinkingLevel".into(), json!(a.level.as_str()));
     p.insert("thinkingMode".into(), json!(a.mode));
     p.insert("complexityScore".into(), json!(a.score));
@@ -190,11 +190,11 @@ fn put_thinking(p: &mut Map<String, Value>, a: &Assessment, routes: &Routing) {
     }
 }
 
-fn new_plan_id() -> String {
+pub(super) fn new_plan_id() -> String {
     format!("plan_{}", util::uuid_prefix(8))
 }
 
-fn has_active_threads(conn: &Connection, session: &str) -> Result<bool, ApiError> {
+pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<bool, ApiError> {
     Ok(repo::list_threads(conn, session)?.iter().any(|t| ACTIVE_THREAD_STATUSES.contains(&t["status"].as_str().unwrap_or_default())))
 }
 
@@ -534,211 +534,4 @@ pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Ve
         .or_else(|| origin.as_ref().map(|m| str_of(m, "content")))
         .unwrap_or_else(|| str_of(plan, "planMarkdown"));
     Ok((goal, attachments, origin.map(|m| str_of(&m, "id"))))
-}
-
-/// A revise or cancel request (`PlanReviseRequest`, `PlanCancelRequest`).
-pub struct CardRequest {
-    pub plan_id: String,
-    pub message_id: Option<String>,
-    pub text: Option<String>,
-}
-
-/// `revisePlan`: marks the card as revised, records the feedback and plans again.
-pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
-    let raw_feedback = req.text.clone().unwrap_or_default();
-    let feedback = raw_feedback.trim().to_string();
-    let sid = session_id.to_string();
-    let prepared = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            let session = repo::get_session(&tx, &sid)?.ok_or_else(|| ApiError::not_found(format!("Session not found: {sid}"), None))?;
-            let card = store::plan_card(&tx, &sid, &req.plan_id, req.message_id.as_deref())?;
-            if card["planPayload"]["status"] != "PENDING" {
-                return Err(ApiError::conflict("只能修订待确认的方案。", None));
-            }
-            if feedback.is_empty() {
-                return Err(ApiError::conflict("请输入要修改的内容。", None));
-            }
-            let (goal, attachments, origin) = plan_origin(&tx, &card)?;
-            let mut history: Vec<Value> = card["planPayload"]["feedbackHistory"].as_array().cloned().unwrap_or_default();
-            history.push(json!(feedback));
-            history.retain(|f| f.as_str().is_some_and(|s| !s.is_empty()));
-            let mut old = card["planPayload"].clone();
-            old["status"] = json!("REVISION_REQUESTED");
-            old["feedbackHistory"] = json!(history);
-            let patch = MessagePatch { plan_payload: Some(old), ..MessagePatch::default() };
-            let previous = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
-            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &format!("修改意见：{feedback}"))?;
-            let planning = store::set_status(&tx, &sid, "PLANNING", None)?;
-            tx.commit()?;
-            Ok((session, card, goal, attachments, origin, history, previous, note, planning))
-        })
-        .await
-        .map_err(msg)?;
-    let (session, card, goal, attachments, origin, history, previous, note, planning) = prepared;
-    if let Some(m) = previous {
-        emit(state, "MESSAGE_UPDATED", "message", m);
-    }
-    emit(state, "MESSAGE_ADDED", "message", note);
-    if let Some(s) = planning {
-        emit(state, "SESSION_UPDATED", "session", s);
-    }
-    let supervisor = str_of(&session, "supervisorAgentId");
-    state
-        .orchestrator
-        .set_overlay(&supervisor, Some(Overlay { status: "PLANNING", progress: 20, title: Some("正在根据反馈修订执行方案".into()) }));
-    agents_updated(state, &supervisor).await;
-
-    let old_plan = &card["planPayload"];
-    let workspace = str_of(&session, "workspacePath");
-    let ws = workspace.clone();
-    let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
-    let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
-    let text = format!("{goal}\n{raw_feedback}");
-    let assessment = complexity::assess(&complexity::Input {
-        text: &text,
-        attachment_count: attachments.len(),
-        attachment_total_bytes: attachments.iter().filter_map(|a| a["size"].as_i64()).sum(),
-        target_files_count: intent::file_paths(&text).len(),
-        skill_name: old_plan["skillName"].as_str(),
-        mode: Some(old_plan["thinkingMode"].as_str().unwrap_or("auto")),
-    });
-    let routes = routing_for(state, &supervisor, &agents, assessment.level).await?;
-    let name = display_name(&agents, &supervisor);
-    let (sid, sup, sup_name) = (session_id.to_string(), supervisor.clone(), name.clone());
-    let placeholder = state
-        .db
-        .call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "SUPERVISOR_PLAN", "正在根据反馈重新思考并修订技术执行方案..."))
-        .await
-        .map_err(msg)?;
-    emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
-    let placeholder_id = str_of(&placeholder, "id");
-    terminal(state, session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在修订方案...\r\n\r\n"), true);
-    let feedback_list: Vec<String> = history.iter().filter_map(|f| f.as_str().map(str::to_string)).collect();
-    let input = PlanInput {
-        workspace,
-        supervisor_id: supervisor.clone(),
-        goal: goal.clone(),
-        attachments: attachments.clone(),
-        memories,
-        agents,
-        feedback: feedback_list,
-        assessment: assessment.clone(),
-        supervisor_route: routes.supervisor_route.clone(),
-        worker_preview: routes.worker_preview.clone(),
-        policy: routes.policy.clone(),
-    };
-    let planned = generate(state, session_id, input, Some(placeholder_id.clone())).await?;
-    terminal(state, session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
-    let Some(planned) = planned else {
-        close_cancelled(state, Some(placeholder_id)).await;
-        return Ok(());
-    };
-    let revision = old_plan["revisionCount"].as_i64().unwrap_or(0) + 1;
-    let mut payload = Map::new();
-    payload.insert("planId".into(), json!(new_plan_id()));
-    payload.insert("status".into(), json!("PENDING"));
-    if let Some(origin) = origin {
-        payload.insert("originMessageId".into(), json!(origin));
-    }
-    payload.insert("originalGoal".into(), json!(goal));
-    payload.insert("attachmentIds".into(), json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>()));
-    payload.insert("disablePrerequisites".into(), json!(old_plan["disablePrerequisites"] == true));
-    if let Some(version) = planned.draft.graph_version.filter(|v| *v != 0) {
-        payload.insert("graphVersion".into(), json!(version));
-    }
-    put_plan_tail(&mut payload, &planned);
-    if let Some(sha) = old_plan.get("previousStageSha").filter(|v| !v.is_null()) {
-        payload.insert("previousStageSha".into(), sha.clone());
-    }
-    if !planned.diagnostics.is_empty() {
-        payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
-    }
-    let skill = old_plan["skillName"].as_str().map(str::to_string);
-    if let Some(skill) = &skill {
-        payload.insert("skillName".into(), json!(skill));
-    }
-    payload.insert("planMarkdown".into(), json!(planned.draft.plan_markdown));
-    payload.insert("proposedTasks".into(), json!(planned.draft.proposed_tasks));
-    payload.insert("revisionCount".into(), json!(revision));
-    payload.insert("feedbackHistory".into(), json!(history));
-    put_thinking(&mut payload, &assessment, &routes);
-    let sid = session_id.to_string();
-    let content = planned.draft.plan_markdown.clone();
-    let (card, session) = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            let patch = MessagePatch {
-                kind: Some("PLAN_APPROVAL_CARD".into()),
-                content: Some(content),
-                skill_used: skill.map(Some),
-                plan_payload: Some(Value::Object(payload)),
-            };
-            let card = store::update_message(&tx, &placeholder_id, patch)?;
-            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-            tx.commit()?;
-            Ok((card, session))
-        })
-        .await
-        .map_err(msg)?;
-    if let Some(card) = card {
-        emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
-    }
-    if let Some(session) = session {
-        emit(state, "SESSION_UPDATED", "session", session);
-    }
-    let title = format!("方案已修订 (#{revision})，等待确认");
-    state.orchestrator.set_overlay(&supervisor, Some(Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some(title) }));
-    agents_updated(state, &supervisor).await;
-    Ok(())
-}
-
-/// `cancelPlan`.
-pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
-    let sid = session_id.to_string();
-    let done = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            let session = repo::get_session(&tx, &sid)?.ok_or_else(|| ApiError::not_found(format!("Session not found: {sid}"), None))?;
-            let card = store::plan_card(&tx, &sid, &req.plan_id, req.message_id.as_deref())?;
-            match card["planPayload"]["status"].as_str() {
-                Some("CANCELLED") => return Ok(None),
-                Some("PENDING") => {}
-                _ => return Err(ApiError::conflict("只能取消待确认的方案。", None)),
-            }
-            let mut plan = card["planPayload"].clone();
-            plan["status"] = json!("CANCELLED");
-            let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
-            let updated = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
-            let reason = req.text.as_deref().map(str::trim).filter(|r| !r.is_empty());
-            let text = reason.map_or_else(|| "执行方案已取消。".to_string(), |r| format!("方案已取消：{r}"));
-            let note = store::add_message(&tx, &sid, ("system", "系统"), "SYSTEM_EVENT", &text)?;
-            let idle = !has_active_threads(&tx, &sid)?
-                && !store::has_pending_plan(&tx, &sid)?
-                && session["planStatus"] == "AWAITING_PLAN_APPROVAL";
-            // With active threads the TypeScript kernel recomputes the session's completion; the
-            // Rust kernel does not run threads yet and leaves the session as it is.
-            let reset = if idle { store::set_status(&tx, &sid, "IDLE", Some(0.0))? } else { None };
-            tx.commit()?;
-            Ok(Some((session, updated, note, idle, reset)))
-        })
-        .await
-        .map_err(msg)?;
-    let Some((session, updated, note, idle, reset)) = done else { return Ok(()) };
-    if let Some(m) = updated {
-        emit(state, "MESSAGE_UPDATED", "message", m);
-    }
-    emit(state, "MESSAGE_ADDED", "message", note);
-    let supervisor = str_of(&session, "supervisorAgentId");
-    if idle {
-        state.orchestrator.set_overlay(&supervisor, None);
-    }
-    if let Some(s) = reset {
-        emit(state, "SESSION_UPDATED", "session", s);
-    }
-    agents_updated(state, &supervisor).await;
-    Ok(())
 }

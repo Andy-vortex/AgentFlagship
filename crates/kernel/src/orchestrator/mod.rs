@@ -4,10 +4,12 @@
 
 pub mod adjustment;
 pub mod approve;
+pub mod batch_review;
 pub mod budget;
 pub mod claude_stream;
 pub mod cleaner;
 pub mod complexity;
+pub mod control;
 pub mod delivery;
 pub mod dispatch;
 pub mod finish;
@@ -16,6 +18,7 @@ pub mod graph;
 pub mod intent;
 pub mod managed;
 pub mod plan_json;
+pub mod plan_revise;
 pub mod planner;
 pub mod plans;
 pub mod plugins;

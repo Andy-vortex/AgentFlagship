@@ -170,3 +170,121 @@ pub fn suggest(input: Adjust) -> Option<Value> {
     Some(json!({"kind": "dependency", "affected": affected_ids, "preserved": preserved, "alternatives": [],
         "reason": "交付或验收输入已变化，请确认后只重新处理失效任务及其下游。"}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Ported from packages/kernel/test/run-adjustment.test.ts.
+    fn task(id: &str, deps: &[&str]) -> Value {
+        json!({"id": id, "dependsOn": deps, "title": id, "agentId": "original", "executionSpec": "实现接口", "targetFiles": [format!("{id}.ts")]})
+    }
+    fn tasks() -> Vec<Value> {
+        vec![task("A", &[]), task("B", &["A"]), task("C", &["B"]), task("D", &[])]
+    }
+    fn row(id: &str, status: &str, remaining: i64) -> Value {
+        json!({"id": id, "title": id, "status": status, "remaining": remaining, "attempts": 3 - remaining, "reason": "", "files": [], "agentId": "original"})
+    }
+    fn cli(id: &str, extra: Value) -> Value {
+        let mut a = json!({"id": id, "name": id, "displayName": id, "kind": "cli", "installed": true, "executablePath": "/bin/worker",
+            "status": "IDLE", "isSupervisor": false, "progress": 0, "modelId": "test-free"});
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            if v.is_null() {
+                a.as_object_mut().unwrap().remove(&k);
+            } else {
+                a[k] = v;
+            }
+        }
+        a
+    }
+    fn rows() -> Vec<Value> {
+        vec![row("A", "reuse", 2), row("B", "retry", 2), row("C", "waiting", 2), row("D", "reuse", 2)]
+    }
+    fn run(rows: &[Value], locks: Value, agents: &[Value], invalidated: &[&str]) -> Option<Value> {
+        let invalidated: Vec<String> = invalidated.iter().map(|s| s.to_string()).collect();
+        let locks = locks.as_object().cloned().unwrap_or_default();
+        let exits = HashMap::new();
+        let tasks = tasks();
+        suggest(Adjust { tasks: &tasks, rows, locks: &locks, agents, invalidated: &invalidated, failure: None, exit_models: &exits })
+    }
+
+    #[test]
+    fn rework_reaches_every_downstream_task_and_keeps_unknown_targets() {
+        let mut reversed = tasks();
+        reversed.reverse();
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert_eq!(affected(&reversed, &["A".into()]), set(&["A", "B", "C"]));
+        assert_eq!(affected(&tasks(), &["B".into(), "missing".into()]), set(&["B", "C", "missing"]));
+        assert!(affected(&tasks(), &[]).is_empty());
+    }
+
+    #[test]
+    fn an_invalid_delivery_affects_itself_and_its_downstream_only() {
+        let rows = [row("A", "reuse", 2), row("B", "retry", 2), row("C", "reuse", 2), row("D", "reuse", 2)];
+        let result = run(&rows, json!({}), &[cli("worker", json!({}))], &["B"]).unwrap();
+        assert_eq!(result["kind"], "dependency");
+        assert_eq!(result["affected"], json!(["B", "C"]));
+        assert_eq!(result["preserved"], json!(["A", "D"]));
+        assert_eq!(result["alternatives"], json!([]));
+    }
+
+    #[test]
+    fn an_offline_member_gets_only_idle_local_members_that_cost_no_more() {
+        let agents = [
+            cli("original", json!({"status": "OFFLINE", "modelId": "model-mini"})),
+            cli("worker", json!({})),
+            cli("peer", json!({"modelId": "flash"})),
+            cli("costly", json!({"modelId": "opus"})),
+            cli("missing", json!({"installed": false})),
+            cli("no-path", json!({"executablePath": ""})),
+            cli("remote", json!({"kind": "api"})),
+            cli("busy", json!({"status": "RUNNING"})),
+            cli("boss", json!({"isSupervisor": true})),
+            cli("offline", json!({"status": "OFFLINE"})),
+            cli("unknown", json!({"modelId": null})),
+            cli("empty", json!({"quota": {"source": "cli-config", "remainingTokens": 0, "updatedAt": 1, "modelId": "test-free"}})),
+            cli("costly-effective", json!({"quota": {"source": "cli-config", "updatedAt": 1, "modelId": "opus"}})),
+        ];
+        let result = run(&rows(), json!({"B": "original"}), &agents, &[]).unwrap();
+        assert_eq!(result["kind"], "offline");
+        assert_eq!(result["taskId"], "B");
+        assert_eq!(result["affected"], json!(["B", "C"]));
+        assert_eq!(result["preserved"], json!(["A", "D"]));
+        assert_eq!(result["alternatives"], json!([{"id": "worker", "name": "worker"}, {"id": "peer", "name": "peer"}]));
+        let reason = result["reason"].as_str().unwrap();
+        assert!(reason.contains("等待") && reason.contains("确认"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_member_gets_free_alternatives_only_or_a_wait() {
+        let paid = cli("paid", json!({"modelId": "flash"}));
+        let with_free = run(&rows(), json!({"B": "missing"}), &[paid.clone(), cli("worker", json!({}))], &[]).unwrap();
+        assert_eq!(with_free["alternatives"], json!([{"id": "worker", "name": "worker"}]));
+        let none = run(&rows(), json!({"B": "missing"}), &[paid], &[]).unwrap();
+        assert_eq!(none["alternatives"], json!([]));
+        assert!(none["reason"].as_str().unwrap().contains("等待"));
+    }
+
+    #[test]
+    fn no_suggestion_without_a_lock_for_a_busy_member_or_an_unclear_row() {
+        assert!(run(&rows(), json!({}), &[cli("worker", json!({}))], &[]).is_none());
+        assert!(run(&rows(), json!({"B": "busy"}), &[cli("busy", json!({"status": "RUNNING"}))], &[]).is_none());
+        for status in ["reuse", "running", "blocked"] {
+            assert!(run(&[row("B", status, 2)], json!({"B": "missing"}), &[cli("worker", json!({}))], &[]).is_none());
+        }
+    }
+
+    #[test]
+    fn exhausted_attempts_give_an_evidence_suggestion_only() {
+        for target in ["B", "C"] {
+            let rows: Vec<Value> = rows().into_iter().map(|r| if r["id"] == target { row(target, "retry", 0) } else { r }).collect();
+            for (locks, invalidated) in [(json!({}), vec!["B"]), (json!({"B": "missing"}), vec![])] {
+                let result = run(&rows, locks, &[cli("worker", json!({}))], &invalidated).unwrap();
+                assert_eq!(result["kind"], "evidence");
+                assert_eq!(result["alternatives"], json!([]));
+                assert_eq!(result["preserved"], json!(["A", "D"]));
+                assert!(result["reason"].as_str().unwrap().contains("次数"));
+            }
+        }
+    }
+}

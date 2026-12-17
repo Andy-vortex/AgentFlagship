@@ -373,7 +373,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
 
     state.orchestrator.shut_down();
-    orchestrator::worker::shut_down(&state).await;
+    orchestrator::control::shut_down(&state).await;
     state.hub.close_all();
     let _ = shutdown_sender.send(());
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)

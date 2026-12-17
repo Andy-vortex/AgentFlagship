@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::{approve, delivery, recovery, recovery_ops, teams, worker};
+use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, teams};
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
 
@@ -115,7 +115,7 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
     let Some(action) = body["action"].as_str().filter(|a| !a.is_empty()) else {
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
-    let thread = worker::intervene(&state, &id, action, body["input"].as_str()).await.map_err(|m| ApiError::not_found(m, None))?;
+    let thread = control::intervene(&state, &id, action, body["input"].as_str()).await.map_err(|m| ApiError::not_found(m, None))?;
     ok(json!({"ok": true, "thread": thread}))
 }
 

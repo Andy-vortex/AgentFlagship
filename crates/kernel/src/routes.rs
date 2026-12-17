@@ -503,7 +503,7 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
 /// the plan status and announces both.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     state.orchestrator.cancel_planner(&id);
-    crate::orchestrator::worker::stop_session(&state, &id).await;
+    crate::orchestrator::control::stop_session(&state, &id).await;
     let stopped = state
         .db
         .call(move |conn| {

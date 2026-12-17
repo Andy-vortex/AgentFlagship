@@ -1,0 +1,224 @@
+//! Revising and cancelling a pending plan (`revisePlan`, `cancelPlan` of ops-approval.ts). Each
+//! transition's database step runs in one transaction.
+
+use serde_json::{Map, Value, json};
+
+use super::Overlay;
+use super::complexity;
+use super::intent;
+use super::planner::PlanInput;
+use super::plans::{
+    StepResult, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
+    put_plan_tail, put_thinking, routing_for, str_of, streaming, terminal,
+};
+use super::store::{self, MessagePatch};
+use crate::error::ApiError;
+use crate::repo;
+use crate::server::Shared;
+
+/// A revise or cancel request (`PlanReviseRequest`, `PlanCancelRequest`).
+pub struct CardRequest {
+    pub plan_id: String,
+    pub message_id: Option<String>,
+    pub text: Option<String>,
+}
+
+/// `revisePlan`: marks the card as revised, records the feedback and plans again.
+pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
+    let raw_feedback = req.text.clone().unwrap_or_default();
+    let feedback = raw_feedback.trim().to_string();
+    let sid = session_id.to_string();
+    let prepared = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let session = repo::get_session(&tx, &sid)?.ok_or_else(|| ApiError::not_found(format!("Session not found: {sid}"), None))?;
+            let card = store::plan_card(&tx, &sid, &req.plan_id, req.message_id.as_deref())?;
+            if card["planPayload"]["status"] != "PENDING" {
+                return Err(ApiError::conflict("只能修订待确认的方案。", None));
+            }
+            if feedback.is_empty() {
+                return Err(ApiError::conflict("请输入要修改的内容。", None));
+            }
+            let (goal, attachments, origin) = plan_origin(&tx, &card)?;
+            let mut history: Vec<Value> = card["planPayload"]["feedbackHistory"].as_array().cloned().unwrap_or_default();
+            history.push(json!(feedback));
+            history.retain(|f| f.as_str().is_some_and(|s| !s.is_empty()));
+            let mut old = card["planPayload"].clone();
+            old["status"] = json!("REVISION_REQUESTED");
+            old["feedbackHistory"] = json!(history);
+            let patch = MessagePatch { plan_payload: Some(old), ..MessagePatch::default() };
+            let previous = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
+            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &format!("修改意见：{feedback}"))?;
+            let planning = store::set_status(&tx, &sid, "PLANNING", None)?;
+            tx.commit()?;
+            Ok((session, card, goal, attachments, origin, history, previous, note, planning))
+        })
+        .await
+        .map_err(msg)?;
+    let (session, card, goal, attachments, origin, history, previous, note, planning) = prepared;
+    if let Some(m) = previous {
+        emit(state, "MESSAGE_UPDATED", "message", m);
+    }
+    emit(state, "MESSAGE_ADDED", "message", note);
+    if let Some(s) = planning {
+        emit(state, "SESSION_UPDATED", "session", s);
+    }
+    let supervisor = str_of(&session, "supervisorAgentId");
+    state
+        .orchestrator
+        .set_overlay(&supervisor, Some(Overlay { status: "PLANNING", progress: 20, title: Some("正在根据反馈修订执行方案".into()) }));
+    agents_updated(state, &supervisor).await;
+
+    let old_plan = &card["planPayload"];
+    let workspace = str_of(&session, "workspacePath");
+    let ws = workspace.clone();
+    let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
+    let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
+    let text = format!("{goal}\n{raw_feedback}");
+    let assessment = complexity::assess(&complexity::Input {
+        text: &text,
+        attachment_count: attachments.len(),
+        attachment_total_bytes: attachments.iter().filter_map(|a| a["size"].as_i64()).sum(),
+        target_files_count: intent::file_paths(&text).len(),
+        skill_name: old_plan["skillName"].as_str(),
+        mode: Some(old_plan["thinkingMode"].as_str().unwrap_or("auto")),
+    });
+    let routes = routing_for(state, &supervisor, &agents, assessment.level).await?;
+    let name = display_name(&agents, &supervisor);
+    let (sid, sup, sup_name) = (session_id.to_string(), supervisor.clone(), name.clone());
+    let placeholder = state
+        .db
+        .call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "SUPERVISOR_PLAN", "正在根据反馈重新思考并修订技术执行方案..."))
+        .await
+        .map_err(msg)?;
+    emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
+    let placeholder_id = str_of(&placeholder, "id");
+    terminal(state, session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在修订方案...\r\n\r\n"), true);
+    let feedback_list: Vec<String> = history.iter().filter_map(|f| f.as_str().map(str::to_string)).collect();
+    let input = PlanInput {
+        workspace,
+        supervisor_id: supervisor.clone(),
+        goal: goal.clone(),
+        attachments: attachments.clone(),
+        memories,
+        agents,
+        feedback: feedback_list,
+        assessment: assessment.clone(),
+        supervisor_route: routes.supervisor_route.clone(),
+        worker_preview: routes.worker_preview.clone(),
+        policy: routes.policy.clone(),
+    };
+    let planned = generate(state, session_id, input, Some(placeholder_id.clone())).await?;
+    terminal(state, session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
+    let Some(planned) = planned else {
+        close_cancelled(state, Some(placeholder_id)).await;
+        return Ok(());
+    };
+    let revision = old_plan["revisionCount"].as_i64().unwrap_or(0) + 1;
+    let mut payload = Map::new();
+    payload.insert("planId".into(), json!(new_plan_id()));
+    payload.insert("status".into(), json!("PENDING"));
+    if let Some(origin) = origin {
+        payload.insert("originMessageId".into(), json!(origin));
+    }
+    payload.insert("originalGoal".into(), json!(goal));
+    payload.insert("attachmentIds".into(), json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>()));
+    payload.insert("disablePrerequisites".into(), json!(old_plan["disablePrerequisites"] == true));
+    if let Some(version) = planned.draft.graph_version.filter(|v| *v != 0) {
+        payload.insert("graphVersion".into(), json!(version));
+    }
+    put_plan_tail(&mut payload, &planned);
+    if let Some(sha) = old_plan.get("previousStageSha").filter(|v| !v.is_null()) {
+        payload.insert("previousStageSha".into(), sha.clone());
+    }
+    if !planned.diagnostics.is_empty() {
+        payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
+    }
+    let skill = old_plan["skillName"].as_str().map(str::to_string);
+    if let Some(skill) = &skill {
+        payload.insert("skillName".into(), json!(skill));
+    }
+    payload.insert("planMarkdown".into(), json!(planned.draft.plan_markdown));
+    payload.insert("proposedTasks".into(), json!(planned.draft.proposed_tasks));
+    payload.insert("revisionCount".into(), json!(revision));
+    payload.insert("feedbackHistory".into(), json!(history));
+    put_thinking(&mut payload, &assessment, &routes);
+    let sid = session_id.to_string();
+    let content = planned.draft.plan_markdown.clone();
+    let (card, session) = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let patch = MessagePatch {
+                kind: Some("PLAN_APPROVAL_CARD".into()),
+                content: Some(content),
+                skill_used: skill.map(Some),
+                plan_payload: Some(Value::Object(payload)),
+            };
+            let card = store::update_message(&tx, &placeholder_id, patch)?;
+            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+            tx.commit()?;
+            Ok((card, session))
+        })
+        .await
+        .map_err(msg)?;
+    if let Some(card) = card {
+        emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
+    }
+    if let Some(session) = session {
+        emit(state, "SESSION_UPDATED", "session", session);
+    }
+    let title = format!("方案已修订 (#{revision})，等待确认");
+    state.orchestrator.set_overlay(&supervisor, Some(Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some(title) }));
+    agents_updated(state, &supervisor).await;
+    Ok(())
+}
+
+/// `cancelPlan`.
+pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
+    let sid = session_id.to_string();
+    let done = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let session = repo::get_session(&tx, &sid)?.ok_or_else(|| ApiError::not_found(format!("Session not found: {sid}"), None))?;
+            let card = store::plan_card(&tx, &sid, &req.plan_id, req.message_id.as_deref())?;
+            match card["planPayload"]["status"].as_str() {
+                Some("CANCELLED") => return Ok(None),
+                Some("PENDING") => {}
+                _ => return Err(ApiError::conflict("只能取消待确认的方案。", None)),
+            }
+            let mut plan = card["planPayload"].clone();
+            plan["status"] = json!("CANCELLED");
+            let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
+            let updated = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
+            let reason = req.text.as_deref().map(str::trim).filter(|r| !r.is_empty());
+            let text = reason.map_or_else(|| "执行方案已取消。".to_string(), |r| format!("方案已取消：{r}"));
+            let note = store::add_message(&tx, &sid, ("system", "系统"), "SYSTEM_EVENT", &text)?;
+            let idle = !has_active_threads(&tx, &sid)?
+                && !store::has_pending_plan(&tx, &sid)?
+                && session["planStatus"] == "AWAITING_PLAN_APPROVAL";
+            // With active threads the TypeScript kernel recomputes the session's completion; the
+            // Rust kernel does not run threads yet and leaves the session as it is.
+            let reset = if idle { store::set_status(&tx, &sid, "IDLE", Some(0.0))? } else { None };
+            tx.commit()?;
+            Ok(Some((session, updated, note, idle, reset)))
+        })
+        .await
+        .map_err(msg)?;
+    let Some((session, updated, note, idle, reset)) = done else { return Ok(()) };
+    if let Some(m) = updated {
+        emit(state, "MESSAGE_UPDATED", "message", m);
+    }
+    emit(state, "MESSAGE_ADDED", "message", note);
+    let supervisor = str_of(&session, "supervisorAgentId");
+    if idle {
+        state.orchestrator.set_overlay(&supervisor, None);
+    }
+    if let Some(s) = reset {
+        emit(state, "SESSION_UPDATED", "session", s);
+    }
+    agents_updated(state, &supervisor).await;
+    Ok(())
+}

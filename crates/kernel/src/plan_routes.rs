@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::plans::{self, CardRequest};
+use crate::orchestrator::plan_revise::{self, CardRequest};
 use crate::orchestrator::{plugins, routing, store};
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
@@ -114,7 +114,7 @@ async fn revise(State(state): State<Shared>, Path(id): Path<String>, headers: He
     if request.plan_id.is_empty() || request.text.as_deref().is_none_or(|f| f.trim().is_empty()) {
         return Err(ApiError::bad_request("请提供有效的修改意见", "INVALID_REVISE_REQUEST"));
     }
-    plans::revise(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
+    plan_revise::revise(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
     ok(json!({"ok": true}))
 }
 
@@ -124,6 +124,6 @@ async fn cancel(State(state): State<Shared>, Path(id): Path<String>, headers: He
     if request.plan_id.is_empty() {
         return Err(ApiError::bad_request("缺少 planId", "INVALID_CANCEL_REQUEST"));
     }
-    plans::cancel(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
+    plan_revise::cancel(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
     ok(json!({"ok": true}))
 }

@@ -44,8 +44,8 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     let sha_ok = sha.is_some_and(|x| {
         x.is_empty() || ((x.len() == 40 || x.len() == 64) && x.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     });
-    let revision_ok = value["revision"].as_i64().is_some_and(|r| (0..=9_007_199_254_740_991).contains(&r)) && value["revision"].is_i64()
-        || value["revision"].is_u64();
+    // `Number.isSafeInteger(revision) && revision >= 0`.
+    let revision_ok = value["revision"].as_f64().is_some_and(|r| r.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&r));
     if !["end", "prepare", "resume", "publish", "reassign", "dismiss"].contains(&action)
         || !revision_ok
         || !key_ok(&value["idempotencyKey"])
@@ -514,4 +514,35 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
         return Err("核对期间状态变化，请刷新".into());
     }
     Ok(json!({"ok": true, "duplicate": !settled}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recovery_request_carries_only_the_protocol_fields() {
+        let ok = json!({"action": "resume", "revision": 3, "expectedSha": "a".repeat(40), "idempotencyKey": "k1"});
+        assert!(read_request(&ok).is_ok());
+        assert!(read_request(&json!({"action": "end", "revision": 0, "expectedSha": "", "idempotencyKey": "k"})).is_ok());
+        let reassign =
+            json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t", "agentId": "a"});
+        assert!(read_request(&reassign).is_ok());
+        let refused = [
+            json!(null),
+            json!([]),
+            json!({"action": "run", "revision": 1, "expectedSha": "", "idempotencyKey": "k"}),
+            json!({"action": "end", "revision": -1, "expectedSha": "", "idempotencyKey": "k"}),
+            json!({"action": "end", "revision": 1.5, "expectedSha": "", "idempotencyKey": "k"}),
+            json!({"action": "end", "revision": 1, "expectedSha": "ABC", "idempotencyKey": "k"}),
+            json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": " "}),
+            json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k".repeat(161)}),
+            json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "path": "/x"}),
+            json!({"action": "resume", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
+            json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
+        ];
+        for value in refused {
+            assert!(read_request(&value).is_err(), "{value}");
+        }
+    }
 }
