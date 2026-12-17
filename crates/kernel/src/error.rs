@@ -1,0 +1,84 @@
+//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse). Internal failures are
+//! answered with a generic message and `INTERNAL_ERROR`; their details go to the log only.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use crate::logging;
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+    pub code: Option<&'static str>,
+    /// Never sent to the client.
+    detail: Option<String>,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>, code: Option<&'static str>) -> Self {
+        ApiError { status, message: message.into(), code, detail: None }
+    }
+    pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message, Some(code))
+    }
+    pub fn not_found(message: impl Into<String>, code: Option<&'static str>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message, code)
+    }
+    pub fn session_not_found() -> Self {
+        Self::not_found("会话不存在", Some("SESSION_NOT_FOUND"))
+    }
+    pub fn conflict(message: impl Into<String>, code: Option<&'static str>) -> Self {
+        Self::new(StatusCode::CONFLICT, message, code)
+    }
+    pub fn internal(detail: impl Into<String>) -> Self {
+        ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: "内核内部错误".into(), code: Some("INTERNAL_ERROR"), detail: Some(detail.into()) }
+    }
+    pub fn unavailable() -> Self {
+        Self::internal("database thread is not running")
+    }
+    pub fn not_implemented() -> Self {
+        Self::new(StatusCode::NOT_IMPLEMENTED, "Rust 内核暂未实现此接口", Some("NOT_IMPLEMENTED"))
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(error: rusqlite::Error) -> Self {
+        ApiError::internal(format!("sqlite: {error}"))
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(error: std::io::Error) -> Self {
+        ApiError::internal(format!("io: {error}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        if let Some(detail) = &self.detail {
+            logging::error("HTTP", "请求处理异常", json!({ "status": self.status.as_u16(), "detail": detail }));
+        }
+        let body = match self.code {
+            Some(code) => json!({ "error": self.message, "code": code }),
+            None => json!({ "error": self.message }),
+        };
+        (self.status, axum::Json(body)).into_response()
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_errors_hide_their_detail() {
+        let error = ApiError::internal("no such table: secret_path /home/x/.agenthub/history.db");
+        assert_eq!(error.message, "内核内部错误");
+        assert_eq!(error.code, Some("INTERNAL_ERROR"));
+        assert!(!error.message.contains("history.db"));
+    }
+}

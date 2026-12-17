@@ -1,0 +1,25 @@
+[package]
+name = "agentflagship-kernel"
+version = "0.1.0"
+description = "Rust kernel for AgentFlagship (stage 2 skeleton): local HTTP and WebSocket server over the same SQLite database as the TypeScript kernel."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "agentflagship-kernel"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10.3"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "multipart"] }
+base64 = "0.22.1"
+getrandom = "0.3.4"
+hyper = "1.13.1"
+rusqlite = { version = "0.37.0", features = ["bundled", "functions"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.10.9"
+subtle = "2.6.1"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util", "io-std", "process"] }

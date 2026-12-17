@@ -1,0 +1,83 @@
+//! Small helpers shared by every module.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// Milliseconds since the Unix epoch (the unit of every `*_at` column).
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Cryptographically random bytes from the operating system.
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("the operating system random source is unavailable");
+    bytes
+}
+
+pub fn base64url(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
+}
+
+/// The first `len` characters of a random UUID v4 in its usual text form, the way the
+/// TypeScript kernel builds ids (`randomUUID().slice(0, len)`), so both kernels write ids of the
+/// same shape.
+pub fn uuid_prefix(len: usize) -> String {
+    let mut b = random_bytes::<16>();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let text = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
+    text[..len.min(text.len())].to_string()
+}
+
+pub fn sha256_base64url(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    base64url(&Sha256::digest(data))
+}
+
+pub fn sha256_base64(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(data))
+}
+
+/// Last `max` characters of a text (JavaScript `slice(-max)` counts UTF-16 units; this counts
+/// Unicode scalar values, which only differs for characters outside the Basic Multilingual Plane).
+pub fn tail_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max { text.to_string() } else { text.chars().skip(count - max).collect() }
+}
+
+/// A fresh, empty folder under the OS temp folder for unit tests.
+#[cfg(test)]
+pub fn test_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("af-kernel-rs-{label}-{}", uuid_prefix(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuid_prefix_has_the_typescript_shape() {
+        let id = uuid_prefix(10);
+        assert_eq!(id.len(), 10);
+        assert_eq!(&id[8..9], "-");
+        assert!(id[..8].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn tail_keeps_the_end() {
+        assert_eq!(tail_chars("abcdef", 3), "def");
+        assert_eq!(tail_chars("ab", 3), "ab");
+        assert_eq!(tail_chars("一二三四", 2), "三四");
+    }
+}

@@ -1,0 +1,178 @@
+//! Data directory location and owner-only permissions (process.md "Data directory",
+//! platforms.md 6–7). On POSIX the folder is 0700 and its files 0600; on Windows mode bits do
+//! not apply and every helper here leaves the file system as it is (the profile ACL protects it).
+
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub const PRIVATE_DIR_MODE: u32 = 0o700;
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// The user's home folder: `HOME` on macOS and Linux, `USERPROFILE` on Windows (what Node's
+/// `os.homedir()` reads first). Falls back to the other variable, then to the current folder.
+pub fn home_dir() -> PathBuf {
+    let first = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let second = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
+    for name in [first, second] {
+        if let Some(value) = std::env::var_os(name) {
+            if !value.is_empty() {
+                return PathBuf::from(value);
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// `<home>/.agenthub`
+pub fn data_dir(home: &Path) -> PathBuf {
+    home.join(".agenthub")
+}
+
+/// Create the folder (and parents) when missing; the last level is owner-only.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if !dir.exists() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(PRIVATE_DIR_MODE);
+        }
+        builder.create(dir)?;
+    }
+    chmod_if_loose(dir, PRIVATE_DIR_MODE, &mut |_| {});
+    Ok(())
+}
+
+/// New files opened with these options are created 0600 on POSIX.
+pub fn owner_only_create(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    #[cfg(not(unix))]
+    let _ = options;
+}
+
+/// Write a new file that must not exist yet, owner-only from the first byte.
+pub fn write_new_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    owner_only_create(&mut options);
+    let mut file = options.open(path)?;
+    file.write_all(data)?;
+    file.sync_all()
+}
+
+/// Set an existing file to owner read/write only. Missing files are ignored; failures are warned.
+pub fn make_file_private(path: &Path, warn: &mut dyn FnMut(String)) {
+    chmod_if_loose(path, PRIVATE_FILE_MODE, warn);
+}
+
+#[cfg(unix)]
+fn chmod_if_loose(path: &Path, mode: u32, warn: &mut dyn FnMut(String)) {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            warn(format!("无法收紧本地数据权限: {} ({error})", path.display()));
+            return;
+        }
+    };
+    if meta.file_type().is_symlink() || meta.permissions().mode() & 0o777 == mode {
+        return;
+    }
+    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+        warn(format!("无法收紧本地数据权限: {} ({error})", path.display()));
+    }
+}
+
+#[cfg(not(unix))]
+fn chmod_if_loose(_path: &Path, _mode: u32, _warn: &mut dyn FnMut(String)) {}
+
+/// Owner-only for every regular file directly inside `dir`.
+pub fn tighten_files_in(dir: &Path, warn: &mut dyn FnMut(String)) {
+    if cfg!(not(unix)) {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                warn(format!("无法读取本地数据目录: {} ({error})", dir.display()));
+            }
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            chmod_if_loose(&entry.path(), PRIVATE_FILE_MODE, warn);
+        }
+    }
+}
+
+/// On every start: the data folder, its files and the files of `logs`, `uploads` and `mcp`
+/// (each only if it exists) become owner-only. Never fails start-up.
+pub fn tighten_data_dir(dir: &Path, warn: &mut dyn FnMut(String)) {
+    if cfg!(not(unix)) || !dir.exists() {
+        return;
+    }
+    chmod_if_loose(dir, PRIVATE_DIR_MODE, warn);
+    tighten_files_in(dir, warn);
+    for name in ["logs", "uploads", "mcp"] {
+        let sub = dir.join(name);
+        match fs::symlink_metadata(&sub) {
+            Ok(meta) if meta.is_dir() => {
+                chmod_if_loose(&sub, PRIVATE_DIR_MODE, warn);
+                tighten_files_in(&sub, warn);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn tightens_data_folder_and_listed_subfolders_only() {
+        let root = crate::util::test_dir("tighten");
+        let data = root.join(".agenthub");
+        fs::create_dir_all(data.join("logs")).unwrap();
+        fs::create_dir_all(data.join("skills")).unwrap();
+        fs::write(data.join("history.db"), b"").unwrap();
+        fs::write(data.join("logs/kernel.log"), b"").unwrap();
+        fs::write(data.join("skills/a.md"), b"").unwrap();
+        for p in [data.join("history.db"), data.join("logs/kernel.log"), data.join("skills/a.md")] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        tighten_data_dir(&data, &mut |m| panic!("{m}"));
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&data.join("history.db")), 0o600);
+        assert_eq!(mode(&data.join("logs")), 0o700);
+        assert_eq!(mode(&data.join("logs/kernel.log")), 0o600);
+        assert_eq!(mode(&data.join("skills/a.md")), 0o644, "skills are left alone");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn new_private_files_start_owner_only() {
+        let root = crate::util::test_dir("newfile");
+        let file = root.join("x");
+        write_new_private_file(&file, b"1").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert!(write_new_private_file(&file, b"2").is_err(), "never overwrites");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
