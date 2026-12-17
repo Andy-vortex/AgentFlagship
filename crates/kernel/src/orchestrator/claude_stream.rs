@@ -515,9 +515,9 @@ mod tests {
 
     #[test]
     fn only_claude_model_names_are_used_for_planning() {
-        assert_eq!(planning_model(Some(" sonnet ")).as_deref(), Some("sonnet"));
-        assert_eq!(planning_model(Some("claude-opus-4[1m]")).as_deref(), Some("claude-opus-4[1m]"));
-        assert_eq!(planning_model(Some("gpt-5")), None);
+        assert_eq!(planning_model(Some(" claude-x-1 ")).as_deref(), Some("claude-x-1"));
+        assert_eq!(planning_model(Some("claude-x[1m]")).as_deref(), Some("claude-x[1m]"));
+        assert_eq!(planning_model(Some("other-model")), None);
         assert_eq!(planning_model(None), None);
     }
 
