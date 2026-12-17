@@ -108,7 +108,11 @@ describe('workbench, workspace files, code index, plans and plugins', () => {
     const check = await kernel.api('POST /api/sessions/{id}/deliveries/{runId}/check', { params: { id: sessionId, runId: 'no-such-run' }, body: { revision: 1, candidate: 'a'.repeat(40) } });
     assert.equal(check.status, 409);
     assert.equal(check.body.code, 'DELIVERY_CONFLICT');
-    // POST /api/sessions/{id}/recoveries/{runId} is left out on purpose: see docs/kernel-contract/open-questions.md.
+    // Only a well-formed request: malformed bodies are an open question (docs/kernel-contract/open-questions.md).
+    const recovery = await kernel.api('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId: 'no-such-run' },
+      body: { action: 'end', revision: 0, expectedSha: '', idempotencyKey: 'contract-1' } });
+    assert.equal(recovery.status, 409);
+    assert.equal(recovery.body.code, 'RECOVERY_CONFLICT');
   });
 
   it('plugins: catalog for a session; unknown session 404', async () => {

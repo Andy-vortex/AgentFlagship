@@ -1,0 +1,65 @@
+# Kernel WebSocket interface
+
+Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 16 event types) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
+
+Source of the behaviour described here: `packages/kernel/src/server.ts` (connection handling and `broadcast`) and `packages/kernel/src/local-access.ts` (`checkUpgrade`).
+
+## Connecting
+
+- One endpoint: `ws://127.0.0.1:<port>/ws` (or `localhost:<port>`). Any other path is refused with `404`.
+- The upgrade request must have exactly one `Host` header, equal to `127.0.0.1:<port>` or `localhost:<port>`, and an `Origin` header equal to `http://127.0.0.1:<port>` or `http://localhost:<port>`. A missing or foreign `Origin` is refused with `403`. (With `--dev-ui` the Vite origin `http://127.0.0.1:5173` / `http://localhost:5173` is also allowed.)
+- Authentication: browsers cannot send an `Authorization` header on a WebSocket, so the token travels in `Sec-WebSocket-Protocol` as exactly two comma-separated values: `agentflagship.v1, auth.<token>`. Anything else is refused with `401`.
+- On success the kernel answers `101` and echoes only `agentflagship.v1` as the selected sub-protocol, never the `auth.` value.
+- A refused upgrade gets a bare `HTTP/1.1 <status> Rejected` response with `Content-Length: 0`, and the socket is closed.
+- Messages are UTF-8 JSON text frames, one JSON object per frame.
+
+## Client messages
+
+| type | fields | effect |
+|---|---|---|
+| `SUBSCRIBE_SESSION` | `sessionId` (non-empty string), optional `resume: true`, optional `timeline: { end?, known }` | Sets the socket's session filter (see below). With `resume: true`, the first such message on this socket is answered with one `SESSION_RESUMED`. Later `resume` requests on the same socket get no snapshot; the UI sends `SUBSCRIBE_SESSION` again as a cheap heartbeat. |
+| `PTY_INPUT` | `threadId`, `data` | Writes `data` to the terminal of that worker thread. Unknown threads are ignored. |
+| `PTY_RESIZE` | `threadId`, `cols`, `rows` | Resizes that thread's terminal. Unknown threads are ignored. |
+
+Frames that are not JSON, have an unknown `type`, or a `SUBSCRIBE_SESSION` without a usable `sessionId`, are ignored without an answer and without closing the socket. The kernel never sends an error frame for a bad client message.
+
+## Resume snapshot
+
+`SESSION_RESUMED { sessionId, detail, order? }` is sent only to the socket that asked:
+
+- `detail` is the same `SessionDetail` as `GET /api/sessions/{id}`, or `null` when the session does not exist.
+- With `timeline` present, `detail` uses the windowed history (`detail.history`, as with `?timeline=1`), ending at `timeline.end` when that is a string of at most 256 characters. Messages whose `history.versions[id]` equals `timeline.known[id]` are left out of `detail.messages`, because the client already has them. `order` lists the message ids of the window in display order; the client rebuilds this exact order, and an id it holds that is missing from `order` was deleted.
+- Ordering guarantee the UI relies on: the snapshot is written to the socket before any live event that the kernel broadcasts after it handled the `SUBSCRIBE_SESSION`. A client applies live events on top of the snapshot.
+
+## Server events and who receives them
+
+All events are broadcast to every open, authenticated socket, with one filter: `PTY_DATA` and `MESSAGE_STREAM_DELTA` are not sent to a socket that has subscribed to a different session. A socket that never subscribed receives them for all sessions.
+
+Events are sent in the order the kernel produces them; there is no sequence number and no replay. A client that reconnects uses `SUBSCRIBE_SESSION` with `resume: true` to catch up, and the REST routes for everything else.
+
+| event | sent when (from server.ts and the orchestrator) |
+|---|---|
+| `SESSION_RESUMED` | answer to a resume request (above) |
+| `SESSION_UPDATED` | a session was created or changed (`POST`/`PATCH /api/sessions`), and as runs progress |
+| `MESSAGE_ADDED` | a message was stored (the user's message on `POST /api/sessions/{id}/messages`; supervisor and system messages later) |
+| `MESSAGE_UPDATED` | a stored message changed (plan cards, feedback cards) |
+| `MESSAGE_STREAM_DELTA` | streamed text of a supervisor answer in progress |
+| `THREAD_UPDATED` | a worker thread changed state |
+| `THREAD_HANDOFF` | a managed run moved work from one thread to another |
+| `BATCH_REVIEW_UPDATED` | review status of a dispatched batch |
+| `PTY_DATA` | terminal output of a worker thread; `reset: true` means replace the screen buffer |
+| `CLI_INSTALL_PROGRESS` | progress of `POST /api/cli-store/{id}/install` (also `FAILED` at once for an unknown id or a CLI that must be installed by hand) |
+| `AGENTS_UPDATED` | agent list or CLI store changed (scan, quota refresh, provider/custom agent changes, supervisor change, local relay changes, install finished) |
+| `MEMORY_ADDED` | a project memory was created or changed (`POST`/`PATCH /api/memories`) |
+| `SKILLS_UPDATED` | skill library changed |
+| `PROVIDERS_UPDATED` | providers or custom agents changed |
+| `ROUTING_POLICY_UPDATED` | routing policy or the candidate pool changed |
+| `ERROR` | background orchestration failed after an HTTP request had already been answered |
+
+Where one HTTP request causes several events (for example `POST /api/providers` sends `PROVIDERS_UPDATED` then `AGENTS_UPDATED`), they are sent in that order. The kernel queues them before it writes the HTTP response, but they travel on another connection, so a client must not assume it receives them before the response.
+
+Provider objects in events carry masked keys only, never the stored secret.
+
+## What the conformance suite checks
+
+Every event any test sees is validated against the schema; a mismatch fails the test. Observed deterministically: `SESSION_RESUMED`, `SESSION_UPDATED`, `MESSAGE_ADDED`, `AGENTS_UPDATED`, `CLI_INSTALL_PROGRESS`, `SKILLS_UPDATED`, `PROVIDERS_UPDATED`, `ROUTING_POLICY_UPDATED`, `MEMORY_ADDED`. The other seven need a scripted supervisor and worker run; [`uncovered.json`](./uncovered.json) gives the reason for each. All three client messages are sent by the suite.
