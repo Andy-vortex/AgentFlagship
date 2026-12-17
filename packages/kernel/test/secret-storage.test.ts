@@ -49,8 +49,18 @@ test('secret box: round trip, fresh nonce per value, self-describing format, tam
   assert.deepEqual(box.open(a), { ok: true, value: KEY });
   assert.deepEqual(box.open('plain-legacy'), { ok: true, value: 'plain-legacy' });
   assert.equal(box.seal(''), '');
-  const tampered = a.slice(0, -2) + (a.endsWith('A') ? 'B' : 'A') + a.slice(-1);
-  assert.deepEqual(box.open(tampered), { ok: false, reason: 'corrupt' });
+  // Flip one bit in the decoded bytes (nonce, tag, first and last ciphertext byte), so the
+  // stored value always really changes; editing a base64 character could leave it as it was.
+  const raw = Buffer.from(a.slice(SECRET_V1_PREFIX.length), 'base64url');
+  for (const index of [0, 12, 28, raw.length - 1]) {
+    const changed = Buffer.from(raw);
+    changed[index] ^= 0x01;
+    const tampered = SECRET_V1_PREFIX + changed.toString('base64url');
+    assert.notEqual(tampered, a);
+    assert.deepEqual(box.open(tampered), { ok: false, reason: 'corrupt' }, 'byte ' + index);
+  }
+  const truncated = SECRET_V1_PREFIX + raw.subarray(0, raw.length - 1).toString('base64url');
+  assert.deepEqual(box.open(truncated), { ok: false, reason: 'corrupt' });
   assert.deepEqual(new SecretBox(new MemoryKeySource()).open(a), { ok: false, reason: 'no-key' });
   assert.deepEqual(box.open('afsec:v9:abc'), { ok: false, reason: 'unknown-format' });
 });
