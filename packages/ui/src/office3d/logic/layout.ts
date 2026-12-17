@@ -94,7 +94,7 @@ export interface RoomPlan {
   /** Pendant lamps that light up in the evening. */
   lamps: Array<Vec2 & { y: number }>;
   waiting: Spot[];
-  /** Resting places in the order they are taken: sofa, coffee bar, stools. */
+  /** Resting places in the order they are taken: sofa, stools, coffee bar. */
   lounge: Spot[];
   anchors: Record<AnchorName, Placement>;
   /** x of the corridor every walk passes through. */
@@ -145,8 +145,8 @@ export function planRoom(count: number): RoomPlan {
     ...at(x, z), kind: 'waiting' as const, rotationY: FACE_VIEWER, pose: 'stand' as const, way: way([corridor, z]),
   }));
 
-  // Lounge: a sofa facing the viewer with a low table in front of it, then two places standing at the
-  // coffee bar, then stools at the end of the table (and, in a deep room, along its front).
+  // Lounge: a sofa facing the viewer with a low table in front of it, then stools at the end of the
+  // table (and, in a deep room, along its front), then two places standing at the coffee bar.
   const sofaZ = P.loungeZ + 0.34;
   const sofaSeats = 3;
   const sofaX0 = 0.45;
@@ -159,15 +159,16 @@ export function planRoom(count: number): RoomPlan {
     const x = sofaX0 + P.seatPitch * i;
     lounge.push({ ...at(x, sofaZ), kind: 'lounge', rotationY: 0, pose: 'sit', way: way([x, frontPath], [corridor, frontPath]) });
   }
-  for (const [z, r] of [[barZ - 0.24, FACE_VIEWER + 0.5], [barZ + 0.28, FACE_VIEWER + 0.9]] as const) {
-    lounge.push({ ...at(0.64, z), kind: 'coffee', rotationY: r, pose: 'stand', way: way([corridor, z]) });
-  }
   const stools: Vec2[] = [];
   const stoolSpots: Array<[number, number, number]> = [[1.66, tableZ, -FACE_RIGHT]];
   if (depth >= 4.2) stoolSpots.push([0.72, tableZ + 0.44, FACE_WINDOWS], [1.24, tableZ + 0.44, FACE_WINDOWS]);
   for (const [x, z, r] of stoolSpots) {
     stools.push(at(x, z));
     lounge.push({ ...at(x, z), kind: 'lounge', rotationY: r, pose: 'sit', way: way([corridor - 0.1, z], [corridor, z]) });
+  }
+  // Standing at the coffee bar comes last: from the usual view it is behind the sofa.
+  for (const [z, r] of [[barZ - 0.24, FACE_VIEWER + 0.5], [barZ + 0.28, FACE_VIEWER + 0.9]] as const) {
+    lounge.push({ ...at(0.64, z), kind: 'coffee', rotationY: r, pose: 'stand', way: way([corridor, z]) });
   }
 
   const lastAisle = deskZ(rows - 1) + P.seat + P.aisle;
@@ -250,7 +251,7 @@ const SCREEN_PRIORITY: Record<Activity, number> = {
 /**
  * Places members: everyone drawn gets a desk; working, waiting-for-a-colleague and offline people sit
  * at it; people waiting for the user stand by the board; resting people go to the lounge (sofa first,
- * then the coffee bar, then the stools). When a special place is full the person stays at their desk.
+ * then the stools, then the coffee bar). When a special place is full the person stays at their desk.
  * Absent members get nothing.
  */
 export function layoutOffice(members: readonly LayoutMember[]): OfficeLayout {
