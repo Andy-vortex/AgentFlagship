@@ -10,6 +10,7 @@ import type { Duplex } from 'node:stream';
 import { createAdaptorServer } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { localAccess, SOCKET_PROTOCOL } from './local-access.js';
+import { uiContentSecurityPolicies } from './ui-csp.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   DEFAULT_KERNEL_PORT,
@@ -1611,6 +1612,7 @@ export async function startKernelServer(options?: {
     const uiRootDir = path.resolve(resolvedUiDistRaw);
     const indexHtmlPath = path.join(uiRootDir, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
+      const cspFor = uiContentSecurityPolicies(uiRootDir);
       app.get('*', (c) => {
         const reqPath = c.req.path || '/';
         if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/ws' || reqPath.startsWith('/ws/')) {
@@ -1655,6 +1657,7 @@ export async function startKernelServer(options?: {
         return c.body(data, 200, {
           'Content-Type': contentType,
           'Cache-Control': cacheControl,
+          'Content-Security-Policy': cspFor(targetFile),
         });
       });
     }

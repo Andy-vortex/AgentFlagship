@@ -124,4 +124,10 @@ assert.equal(compareAppVersions('1.5.0+1','1.5.0+2'),0);
 assert.ok(compareAppVersions('1.5.0-rc.1','1.5.0-beta.4')>0);
 assert.ok(compareAppVersions('1.5.0-rc.1','1.5.0')<0);
 assert.ok(compareAppVersions('1.5.0-rc.2','1.5.0-rc.10')<0);
-console.log('app-shell verification: 25 assertions passed');
+// The preview host page, the UI's injected meta tag and the kernel header must carry one policy.
+const { PREVIEW_CSP, PREVIEW_FRAME_PATH } = await import('../packages/ui/src/utils/previewCsp.ts');
+const { PREVIEW_DOCUMENT_CSP } = await import('../packages/kernel/src/ui-csp.ts');
+assert.equal(PREVIEW_CSP, PREVIEW_DOCUMENT_CSP);
+assert.ok(read('packages/ui/public' + PREVIEW_FRAME_PATH).includes(`http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"`));
+assert.match(PREVIEW_CSP, /connect-src 'none'/);
+console.log('app-shell verification: 28 assertions passed');
