@@ -92,6 +92,9 @@ export async function receiveMultipartUploads(
   const bodyDelimiter = Buffer.from('\r\n--' + boundary);
   const staged: StagedUpload[] = [];
   let current: (StagedUpload & { stream: fs.WriteStream }) | null = null;
+  // A write stream reports a failed open or write (folder removed, disk full) as an 'error'
+  // event, possibly while nobody waits on it. Keep the first one and fail the upload with it.
+  let streamError: Error | null = null;
   let skipping = false;
   let totalFileBytes = 0;
   let bodyBytes = 0;
@@ -103,6 +106,7 @@ export async function receiveMultipartUploads(
   const write = async (chunk: Buffer) => {
     if (!chunk.length) return;
     if (skipping || !current) return;
+    if (streamError) throw streamError;
     current.size += chunk.length;
     totalFileBytes += chunk.length;
     if (current.size > limits.maxFileBytes) {
@@ -125,8 +129,12 @@ export async function receiveMultipartUploads(
   const closeCurrent = async () => {
     if (!current) return;
     const { stream, ...file } = current;
+    if (streamError) throw streamError;
     current = null;
-    await new Promise<void>((resolve, reject) => stream.end((error?: Error | null) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => stream.end((error?: Error | null) => {
+      const failed = error ?? streamError;
+      if (failed) reject(failed); else resolve();
+    }));
     staged.push(file);
   };
 
@@ -166,6 +174,7 @@ export async function receiveMultipartUploads(
         skipping = false;
         const tempPath = path.join(stagingDir, '.incoming-' + randomUUID());
         const stream = fs.createWriteStream(tempPath, { flags: 'wx', mode: PRIVATE_FILE_MODE });
+        stream.on('error', (error) => { streamError ??= error; });
         current = { originalName: headers.filename, mimeType: headers.mimeType, tempPath, size: 0, stream };
       }
       parser.state = 'body';

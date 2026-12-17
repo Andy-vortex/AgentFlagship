@@ -101,3 +101,18 @@ test('the stream reader enforces the total limit, declared length and body forma
     (e: unknown) => e instanceof UploadRejectedError && e.status === 400);
   assert.deepEqual(readdirSync(dir), [], 'temporary files are removed on every refusal');
 });
+
+test('a staging folder that is gone rejects the upload instead of raising an unhandled stream error', async t => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-multipart-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gone = path.join(dir, 'removed-meanwhile');
+  const part = `--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\n0123456789\r\n`;
+  const unhandled: unknown[] = [];
+  const onUncaught = (error: unknown) => { unhandled.push(error); };
+  process.on('uncaughtException', onUncaught);
+  t.after(() => { process.off('uncaughtException', onUncaught); });
+  await assert.rejects(receiveMultipartUploads(request(part + '--XyZ--\r\n'), gone), (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(readdirSync(dir), []);
+});
