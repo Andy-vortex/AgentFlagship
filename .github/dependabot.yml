@@ -22,3 +22,14 @@ updates:
       actions:
         patterns: ['*']
     labels: [dependencies]
+
+  - package-ecosystem: cargo
+    # Rust kernel (crates/kernel); the workspace lockfile is at the root.
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    labels: [dependencies]

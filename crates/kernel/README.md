@@ -1,8 +1,9 @@
 # agentflagship-kernel (Rust)
 
-Stage 2 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
-access rules, opens and migrates the same SQLite database as the TypeScript kernel, and serves the
-session and message part of the HTTP + WebSocket API. The TypeScript kernel (`packages/kernel`)
+Stage 3 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
+access rules, opens and migrates the same SQLite database as the TypeScript kernel, serves the
+session, message, consent and CLI store part of the HTTP + WebSocket API, and runs child
+processes, terminals and git work trees through one process layer. The TypeScript kernel (`packages/kernel`)
 is still the one the desktop app starts. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
 `packages/kernel-conformance` checks it from the outside.
@@ -37,6 +38,11 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
 | `secret.rs` | `secret.key` and the `afsec:v1:` AES-256-GCM sealing of provider keys; masking |
 | `cli.rs` | scan for AI CLIs on `PATH` and known folders, `--version` probe, the agent list |
+| `process/` | the one place that starts children: program resolution (`resolve.rs`, Windows PATHEXT and npm shims), `cmd.exe` quoting (`windows_cmd.rs`), the worker environment (`env.rs`), process-group signals (`group.rs`), bounded UTF-8 output (`output.rs`), `Spec`/`run`/`spawn`, stop with grace and group kill, the registry stopped on shutdown |
+| `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
+| `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
+| `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
+| `worktree.rs` | git work trees per thread (see below) |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
 | `fsutil.rs` | owner-only folders and files, private atomic writes |
@@ -44,6 +50,32 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 
 All SQLite work runs on one dedicated thread (`Db::call` sends a closure and awaits its answer), so
 no query blocks the async runtime.
+
+## Child processes
+
+Never use `std::process` or `tokio::process` outside `process/`. Build a `process::Spec`
+(program and argv, working folder, `Env::Worker` patch or `Env::Exact`, time limit, output
+capture or stream) and call `process::run` or `process::spawn`; terminals use `pty::PtyManager`.
+The rules (no shell, Windows shims, groups, stop, limits) are platforms.md items 19–25.
+
+## Git work trees
+
+`worktree::Worktrees` keeps one work tree per thread at `<data>/worktrees/<session>/<thread>` on
+branch `agentoffice/<thread>`, mirroring `packages/kernel/src/pty/worktree-manager.ts`:
+
+- `prepare` validates both ids (`[A-Za-z0-9_-]+`), replaces a leftover work tree and branch, adds
+  the work tree from `HEAD` (or from an explicit base commit, checked with
+  `rev-parse --verify --end-of-options <ref>^{commit}`, without shared folders or setup), links
+  shared dependency folders (`node_modules`, `.venv`, … and `worktree.sharedDirs`, never outside
+  the workspace or into `.git`) and hides them in `info/exclude`. Setup commands from
+  `.agentoffice.json` need an approval of their exact text (`consent.rs`); without it the work
+  tree is removed again. Approved ones run without a shell.
+- A folder that is not a git repository with a commit is used as it is.
+- `cleanup`, `cleanup_session` and `prune_stale` remove work trees, branches and stale session
+  folders, and never touch a path outside `<data>/worktrees`. The kernel prunes on start and when
+  a session is deleted.
+- All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
+  and `branch` commands are serialized per common git folder.
 
 ## Adding a route
 
@@ -73,6 +105,8 @@ at 501.
 ## Crates
 
 `tokio`, `axum` (HTTP/1 and WebSocket), `hyper` (the bare "Rejected" upgrade answer),
-`futures-util` (splitting a WebSocket into reader and writer), `rusqlite` (bundled SQLite with
+`futures-util` (splitting a WebSocket into reader and writer), `portable-pty` (terminals, from
+the wezterm project), `nix` (POSIX only: process-group signals; the version `portable-pty` already
+uses), `shell-words` (splitting approved setup commands into argv without a shell), `rusqlite` (bundled SQLite with
 FTS5), `serde`/`serde_json`, `aes-gcm`, `sha2`, `subtle`, `base64`, `getrandom` (secrets and the
 token), `chrono` (local time for history time text and date hints). License: MIT.
