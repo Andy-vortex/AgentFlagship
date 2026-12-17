@@ -13,3 +13,6 @@ overrides:
   'minimatch@>=9.0.0 <11.0.8': ^11.0.8
   # app-builder-lib pins ~7.7.3; the range-parsing fix is in 7.8.6.
   'semver@>=7.0.0 <7.8.6': ^7.8.6
+  # ai 4 pins jsondiffpatch 0.6.0 (only its RSC entry imports it, which the kernel
+  # never loads); no ai 4 release moves past it, and the prototype-pollution fix is in 0.7.6.
+  'jsondiffpatch@<0.7.6': ^0.7.6
