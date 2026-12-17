@@ -29,6 +29,7 @@ jobs:
         os:
           - ubuntu-24.04
           - ${{ inputs.macos || 'macos-15-intel' }}
+          - windows-2025
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
@@ -37,6 +38,11 @@ jobs:
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
     steps:
+      # Runner images default to CRLF checkouts on Windows; the tests compare file
+      # contents and build their own Git repositories, so keep LF everywhere.
+      - name: Keep LF line endings in Git
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -51,22 +57,27 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify native dependencies
         id: native
+        # bash on every runner, so a failing first line fails the step on Windows too.
+        shell: bash
         run: |
           node -e "require('./packages/kernel/node_modules/node-pty')"
           node -e "require('node:fs').accessSync(require('./packages/desktop/node_modules/electron'))"
       - name: Native build diagnostics
         if: failure() && (steps.install.outcome == 'failure' || steps.native.outcome == 'failure')
+        shell: bash
         run: |
           echo 'Check node-pty binaries, Electron download and allowBuilds in pnpm-workspace.yaml.'
           node -p "[process.platform,process.arch,process.version,process.versions.modules]"
           pnpm --version
           pnpm store path
-          python3 --version
-          c++ --version
+          python3 --version || python --version || true
+          c++ --version || true
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # macOS only: it mounts a real disk image with hdiutil. There is no Windows
+      # installer check yet; Windows is covered by lint, typecheck, test and build above.
       - name: Isolated macOS disk image and database upgrade
         if: runner.os == 'macOS'
         run: pnpm --filter @agent-office/desktop test:mac-image
