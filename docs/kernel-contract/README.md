@@ -64,10 +64,10 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 79 | 80 | missing: `PATCH /api/sessions/{id}/plugins` (open question 2, no plugin fixture yet) |
-| HTTP routes with a success case | 70 | 80 | the 10 others are listed under `successNotReached` in `uncovered.json`: plan, team, thread, delivery and recovery routes that need a real supervisor plan or managed run |
+| HTTP routes with at least one conformance case | 80 | 80 | |
+| HTTP routes with a success case | 80 | 80 | plan, team, thread, delivery, recovery and plugin routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`) |
 | `/api` routes refused without token / with a wrong token | 79 | 79 | one generic test walks every operation in `openapi.yaml` |
-| Server events observed (and schema-checked) | 9 | 16 | not observed: `THREAD_HANDOFF`, `BATCH_REVIEW_UPDATED`, `MESSAGE_UPDATED`, `MESSAGE_STREAM_DELTA`, `THREAD_UPDATED`, `PTY_DATA`, `ERROR` (need a scripted supervisor/worker CLI) |
+| Server events observed (and schema-checked) | 16 | 16 | |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
@@ -79,5 +79,5 @@ The generator reports properties whose TypeScript type is `any`/`unknown`. There
 
 ## Next stage candidates
 
-- A scripted supervisor stub that prints a plan in the real CLI output format would reach the 10 routes and 7 events still listed in `uncovered.json`.
+- Add the workspace-command consent routes and the external-source routes to `openapi.yaml`; the flow tests call the consent routes without a schema check because the contract does not have them.
 - Settle the open questions, then add their cases.
