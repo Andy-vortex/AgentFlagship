@@ -29,6 +29,7 @@ import {
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatUsedTokensLabel } from '../utils/modelQuota';
 import { RouteStageBadge } from './ThinkingLevelBadge';
+import { WorkspaceCommandsPanel } from './WorkspaceCommandsPanel';
 
 interface SettingToggleRowProps {
   title: string;
@@ -575,6 +576,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 onChange={event => setCliReview(event.target.checked)} className="mt-0.5 accent-emerald-500" />
               <span>允许 Claude CLI 主控只读复核此工作区。候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。</span>
             </label>
+            <WorkspaceCommandsPanel workspacePath={workspacePath} />
           </div>
 
           {/* 单任务超时保护：直观分段按钮 */}
