@@ -71,11 +71,24 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
-Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX). Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
+Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client resetting the connection during a handshake (the kernel stays up), resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX). Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
 
 ### Members the contract cannot describe
 
 The generator reports properties whose TypeScript type is `any`/`unknown`. There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
+
+## Benchmark
+
+`pnpm --filter @agent-office/kernel-conformance bench --out <path-without-extension>` measures a kernel from the outside, through the same launcher as the suite (so `AO_KERNEL_CMD` picks the kernel), and writes `<out>.json` (raw samples) and `<out>.md` (table). It is not part of `pnpm test`. Per run (default 3 runs):
+
+- cold start: 10 starts, time from just before spawn until the ready file exists (polled every 2 ms), each on a fresh home;
+- resident memory of the started process right after ready, and after the first code index build (Linux: `/proc/<pid>/status`; macOS: `ps`; Windows: `tasklist`; only the Linux branch has been run). With an `AO_KERNEL_CMD` that is a wrapper starting the real kernel as a child, this measures the wrapper;
+- code index: a synthetic TypeScript project generated from a fixed seed (1200 files, 5.86 MiB, 170 389 lines, sha256 starting `a4aacf94b6df6e96`), indexed with `POST /api/repo/index {"force": true}` three times on the same kernel: the first build, then two forced rebuilds of the already indexed project;
+- latency: 20 warm-up and 200 measured requests, one at a time, for `GET /api/health` (no database), `GET /api/sessions` (database) and `GET /api/repo/symbols/search` (full-text search over the code index).
+
+`--render <file.json>` rewrites the Markdown from a stored JSON result. Options: `--runs`, `--starts`, `--requests`, `--warmup`, `--index-repeats`, `--note`.
+
+Baseline of the TypeScript kernel: [`baseline/typescript-kernel-linux-sandbox.md`](./baseline/typescript-kernel-linux-sandbox.md). It was taken on a shared 4-core cloud Linux sandbox, not on a user machine; the load averages are in the file. The TypeScript kernel is started through `tsx`, so its start-up includes transpiling the kernel source. A forced rebuild of an already indexed project took about 20 times as long as the first build (about 90 s against 4.3 s); the likely cause is that deleting a file's old symbols removes their full-text rows one symbol at a time by an unindexed column. This is a measurement of current behaviour, not a target for the next kernel.
 
 ## Next stage candidates
 

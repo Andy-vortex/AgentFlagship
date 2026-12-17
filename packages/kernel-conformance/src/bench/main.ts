@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { repoRoot } from '../contract.js';
@@ -12,7 +12,8 @@ import { DEFAULT_SYNTHETIC_REPO, writeSyntheticRepo, type SyntheticRepoSummary }
  * docs/kernel-contract/README.md) and measures it only from outside: process start to ready file,
  * resident memory, code index build time through POST /api/repo/index, and request latency.
  *
- *   pnpm --filter @agent-office/kernel-conformance bench -- --out <path-without-extension>
+ *   pnpm --filter @agent-office/kernel-conformance bench --out <path-without-extension>
+ *   pnpm --filter @agent-office/kernel-conformance bench --render <file.json>   (rewrite the .md from a JSON result)
  *
  * Writes <out>.json and <out>.md. Not part of `pnpm test`.
  */
@@ -26,6 +27,7 @@ const { values: args } = parseArgs({
     'index-repeats': { type: 'string', default: '3' },
     out: { type: 'string' },
     note: { type: 'string', default: '' },
+    render: { type: 'string' },
   },
 });
 
@@ -159,8 +161,8 @@ function markdown(report: Report): string {
     '|---|---|---|---|---|---|---|',
     row('Cold start: spawn to ready file', s.coldStartMs, 'ms'),
     row('Resident memory right after ready', s.rssAfterReadyMiB, 'MiB'),
-    row('Code index, first forced build (wall)', s.firstIndexWallMs, 'ms'),
-    row('Code index, every forced build (wall)', s.indexWallMs, 'ms'),
+    row('Code index, first build of the synthetic project (wall)', s.firstIndexWallMs, 'ms'),
+    ...(s.reindexWallMs ? [row('Code index, forced rebuild of the same, already indexed project (wall)', s.reindexWallMs, 'ms')] : []),
     row('Resident memory after the first index build', s.rssAfterIndexMiB, 'MiB'),
     ...Object.entries(s.latencyMs).map(([name, x]) => row('Latency ' + name, x, 'ms')),
     '',
@@ -188,13 +190,35 @@ interface Report {
   memoryMethod: string;
   syntheticRepo: SyntheticRepoSummary;
   summary: {
-    coldStartMs: Summary; rssAfterReadyMiB: Summary; firstIndexWallMs: Summary; indexWallMs: Summary;
+    coldStartMs: Summary; rssAfterReadyMiB: Summary; firstIndexWallMs: Summary; reindexWallMs: Summary | null;
     rssAfterIndexMiB: Summary; latencyMs: Record<string, Summary>;
   };
   runs: RunResult[];
 }
 
+function summaryOf(results: RunResult[]): Report['summary'] {
+  const names = Object.keys(results[0].latencyMs);
+  const rebuilds = results.flatMap(r => r.index.slice(1).map(i => i.wallMs));
+  return {
+    coldStartMs: rounded(summarize(results.flatMap(r => r.coldStartMs))),
+    rssAfterReadyMiB: rounded(summarize(results.flatMap(r => r.rssAfterReadyBytes.map(mib))), 1),
+    firstIndexWallMs: rounded(summarize(results.map(r => r.index[0].wallMs)), 0),
+    reindexWallMs: rebuilds.length ? rounded(summarize(rebuilds), 0) : null,
+    rssAfterIndexMiB: rounded(summarize(results.map(r => mib(r.rssAfterIndexBytes))), 1),
+    latencyMs: Object.fromEntries(names.map(n => [n, rounded(summarize(results.flatMap(r => r.latencyMs[n])), 3)])),
+  };
+}
+
 async function main() {
+  if (args.render) {
+    const file = path.resolve(args.render);
+    const report = JSON.parse(readFileSync(file, 'utf8')) as Report;
+    report.summary = summaryOf(report.runs);
+    writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
+    writeFileSync(file.replace(/\.json$/, '') + '.md', markdown(report));
+    console.log(markdown(report));
+    return;
+  }
   const machine = machineInfo();
   const git = gitCommit(repoRoot);
   const results: RunResult[] = [];
@@ -204,7 +228,11 @@ async function main() {
     results.push(one.result);
     repo = one.repo;
   }
-  const names = Object.keys(results[0].latencyMs);
+  // Stored samples are rounded; the summary is computed from what is stored, so --render gives the same table.
+  const stored = results.map(r => ({ ...r,
+    coldStartMs: r.coldStartMs.map(x => Math.round(x * 100) / 100),
+    index: r.index.map(i => ({ ...i, wallMs: Math.round(i.wallMs * 100) / 100 })),
+    latencyMs: Object.fromEntries(Object.entries(r.latencyMs).map(([k, v]) => [k, v.map(x => Math.round(x * 1000) / 1000)])) }));
   const report: Report = {
     note: args.note ?? '',
     machine,
@@ -213,18 +241,8 @@ async function main() {
     settings: { runs, starts, requests, warmup, indexRepeats },
     memoryMethod: residentMethod(),
     syntheticRepo: repo!,
-    summary: {
-      coldStartMs: rounded(summarize(results.flatMap(r => r.coldStartMs))),
-      rssAfterReadyMiB: rounded(summarize(results.flatMap(r => r.rssAfterReadyBytes.map(mib))), 1),
-      firstIndexWallMs: rounded(summarize(results.map(r => r.index[0].wallMs)), 0),
-      indexWallMs: rounded(summarize(results.flatMap(r => r.index.map(i => i.wallMs))), 0),
-      rssAfterIndexMiB: rounded(summarize(results.map(r => mib(r.rssAfterIndexBytes))), 1),
-      latencyMs: Object.fromEntries(names.map(n => [n, rounded(summarize(results.flatMap(r => r.latencyMs[n])), 3)])),
-    },
-    runs: results.map(r => ({ ...r,
-      coldStartMs: r.coldStartMs.map(x => Math.round(x * 100) / 100),
-      index: r.index.map(i => ({ ...i, wallMs: Math.round(i.wallMs * 100) / 100 })),
-      latencyMs: Object.fromEntries(Object.entries(r.latencyMs).map(([k, v]) => [k, v.map(x => Math.round(x * 1000) / 1000)])) })),
+    summary: summaryOf(stored),
+    runs: stored,
   };
   mkdirSync(path.dirname(out), { recursive: true });
   writeFileSync(out + '.json', JSON.stringify(report, null, 2) + '\n');
