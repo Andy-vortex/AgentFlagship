@@ -1,4 +1,5 @@
-//! The orchestrator: planning, plan approval and (later stages) runs. See the module map in
+//! The orchestrator: reading chat messages, planning with the supervisor CLI and the plan approval
+//! gate. Runs, workers and recovery come in a later stage. See the module map in
 //! `crates/kernel/README.md`.
 
 pub mod budget;
@@ -7,5 +8,145 @@ pub mod complexity;
 pub mod graph;
 pub mod intent;
 pub mod plan_json;
+pub mod planner;
+pub mod plugins;
 pub mod routing;
+pub mod store;
 pub mod text;
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
+
+/// Thread id of the supervisor's live terminal (`SUPERVISOR_STREAM_THREAD_ID`).
+pub const SUPERVISOR_STREAM_THREAD_ID: &str = "__supervisor__";
+
+/// Statuses of a thread that still runs (`ACTIVE_THREAD_STATUSES`).
+pub const ACTIVE_THREAD_STATUSES: [&str; 5] = ["PENDING", "DISPATCHING", "RUNNING", "REVIEWING", "REWORKING"];
+
+/// What an agent is doing right now, laid over its listed status (`AgentRuntimeOverlay`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overlay {
+    pub status: &'static str,
+    pub progress: i64,
+    pub title: Option<String>,
+}
+
+/// Orchestrator state kept in memory: agent overlays and the running planner of each session.
+#[derive(Default)]
+pub struct Orchestrator {
+    overlays: Mutex<HashMap<String, Overlay>>,
+    planners: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
+    next_planner: AtomicU64,
+    shutting_down: AtomicBool,
+}
+
+impl Orchestrator {
+    pub fn set_overlay(&self, agent: &str, overlay: Option<Overlay>) {
+        let mut map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        match overlay {
+            Some(o) => map.insert(agent.to_string(), o),
+            None => map.remove(agent),
+        };
+    }
+
+    /// `buildAgentsList`'s use of overlays: status, progress and the task title after progress.
+    pub fn apply_overlays(&self, agents: &mut [Value]) {
+        let map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        for agent in agents.iter_mut() {
+            let Some(overlay) = agent["id"].as_str().and_then(|id| map.get(id)) else { continue };
+            let Value::Object(fields) = agent else { continue };
+            let mut next = Map::new();
+            for (key, value) in std::mem::take(fields) {
+                match key.as_str() {
+                    "status" => {
+                        next.insert(key, json!(overlay.status));
+                    }
+                    "progress" => {
+                        next.insert(key, json!(overlay.progress));
+                        if let Some(title) = &overlay.title {
+                            next.insert("currentTaskTitle".into(), json!(title));
+                        }
+                    }
+                    _ => {
+                        next.insert(key, value);
+                    }
+                }
+            }
+            *fields = next;
+        }
+    }
+
+    /// Registers the planner of a session, cancelling the one it replaces (`planners` map).
+    fn start_planner(&self, session: &str) -> (u64, watch::Receiver<bool>) {
+        let (tx, rx) = watch::channel(false);
+        let id = self.next_planner.fetch_add(1, Ordering::Relaxed);
+        let previous = self.planners.lock().unwrap_or_else(|p| p.into_inner()).insert(session.to_string(), (id, tx));
+        if let Some((_, old)) = previous {
+            let _ = old.send(true);
+        }
+        (id, rx)
+    }
+
+    fn end_planner(&self, session: &str, id: u64) {
+        let mut map = self.planners.lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(session).is_some_and(|(current, _)| *current == id) {
+            map.remove(session);
+        }
+    }
+
+    /// Cancels the planner running for a session, if any (`stopAll`).
+    pub fn cancel_planner(&self, session: &str) {
+        if let Some((_, tx)) = self.planners.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// Cancels every planner on shutdown; cancelled placeholders are then left as they are.
+    pub fn shut_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        for (_, (_, tx)) in self.planners.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            let _ = tx.send(true);
+        }
+    }
+
+    fn shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlays_replace_status_and_progress_and_add_the_title_after_progress() {
+        let o = Orchestrator::default();
+        let mut agents = vec![json!({"id": "claude", "status": "IDLE", "isSupervisor": true, "progress": 0, "roleTag": "x"})];
+        o.set_overlay("claude", Some(Overlay { status: "PLANNING", progress: 15, title: Some("规划中".into()) }));
+        o.apply_overlays(&mut agents);
+        let keys: Vec<&str> = agents[0].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["id", "status", "isSupervisor", "progress", "currentTaskTitle", "roleTag"]);
+        assert_eq!(agents[0]["status"], json!("PLANNING"));
+        o.set_overlay("claude", None);
+        let mut again = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
+        o.apply_overlays(&mut again);
+        assert_eq!(again[0]["status"], json!("IDLE"));
+    }
+
+    #[test]
+    fn a_new_planner_cancels_the_previous_one() {
+        let o = Orchestrator::default();
+        let (first, rx) = o.start_planner("s");
+        let (second, rx2) = o.start_planner("s");
+        assert!(*rx.borrow());
+        o.end_planner("s", first);
+        assert!(!*rx2.borrow());
+        o.cancel_planner("s");
+        assert!(*rx2.borrow());
+        o.end_planner("s", second);
+    }
+}

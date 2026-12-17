@@ -49,7 +49,7 @@ pub struct Budget {
 }
 
 /// What a generator reports besides its text.
-pub trait Probe {
+pub trait Probe: Sync {
     /// The model the attempt is recorded under (it may change while the request runs).
     fn model(&self) -> String;
     /// Why the last request failed, in the planner's words.
