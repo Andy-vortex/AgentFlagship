@@ -3,7 +3,7 @@ import type {DispatchChoice, DispatchPreview, DispatchSelection, PlanPayload} fr
 import {apiClient} from '../api/client';
 import {useOfficeStore} from '../store/useOfficeStore';
 
-const button='rounded border border-ao-hairline bg-ao-surface px-2 py-1 text-ao-primary disabled:opacity-50 hover:bg-ao-hover';
+const button='ao-btn rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
 export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
   sessionId:string; plan:PlanPayload; selection?:DispatchSelection;
   onChange:(s?:DispatchSelection)=>void; disabled:boolean;

@@ -18,6 +18,7 @@ import {
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
+import { MOTION_FAST } from '../utils/motion';
 
 interface PaletteActionItem {
   id: string;
@@ -331,7 +332,7 @@ export const CommandPaletteModal: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          transition={MOTION_FAST}
           onClick={() => setCommandPaletteOpen(false)}
           className="fixed inset-0 z-50 ao-frost-scrim flex items-start justify-center pt-[12vh] px-4"
         >

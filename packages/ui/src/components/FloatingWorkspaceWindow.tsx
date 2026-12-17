@@ -177,7 +177,7 @@ export const DockedWorkspacePanel: React.FC = () => {
       aria-label="侧边停靠工作台"
       style={{ width: `${stageDockedWidthPercent}%` }}
       className={`relative shrink-0 h-full min-h-0 min-w-[340px] max-w-[74%] bg-ao-surface border-l border-ao-hairline flex flex-col overflow-hidden ${
-        resizing ? '' : 'transition-[width] duration-150 ease-out'
+        resizing ? '' : 'transition-[width] duration-ao-fast ease-ao'
       }`}
     >
       {/* 左侧边缘宽度拉动条 */}
@@ -215,7 +215,7 @@ export const DockedWorkspacePanel: React.FC = () => {
             aria-label="弹出为可拉动独立浮窗"
             title="切换为可拖拽与自由缩放的独立浮窗"
             onClick={() => setStageDisplayMode('floating')}
-            className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
             <PictureInPicture2 className="w-3 h-3" />
             <span className="hidden xl:inline">弹出浮窗</span>
@@ -227,7 +227,7 @@ export const DockedWorkspacePanel: React.FC = () => {
             aria-label="关闭工作台浮窗"
             title="收起工作台 (Esc)"
             onClick={closeStageFloat}
-            className="h-6 px-2 rounded-md bg-ao-surface hover:bg-red-500/15 border border-ao-hairline hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer"
+            className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
             <X className="w-3 h-3" />
             <span className="hidden xl:inline">关闭</span>
@@ -412,7 +412,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label="停靠回侧边铺满展示"
               title="收回到侧边自适应铺满展示"
               onClick={() => setStageDisplayMode('docked')}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
               <PanelRight className="w-3 h-3" />
               <span className="hidden sm:inline">停靠侧边</span>
@@ -424,7 +424,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
               title={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
               onClick={toggleStageFloatMaximized}
-              className="h-6 w-6 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
+              className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn"
             >
               {stageFloatMaximized ? (
                 <Minimize2 className="w-3 h-3" />
@@ -439,7 +439,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label="关闭工作台浮窗"
               title="关闭浮窗 (Esc)"
               onClick={closeStageFloat}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-red-500/15 border border-ao-hairline hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
               <X className="w-3 h-3" />
               <span className="hidden sm:inline">关闭</span>

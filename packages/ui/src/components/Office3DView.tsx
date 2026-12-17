@@ -61,7 +61,7 @@ class Office3DErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.props.onFallbackTo2D}
-              className="h-6 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
+              className="h-6 px-3 rounded-md text-ao-body font-medium transition-colors cursor-pointer ao-btn-primary"
             >
               切换回 2D 拓扑流
             </button>
@@ -728,7 +728,7 @@ const Office3DInner: React.FC = () => {
           <button
             type="button"
             onClick={() => setViewMode('2d')}
-            className="h-6 px-3 rounded-md bg-ao-btn text-ao-btn-text text-ao-body font-medium hover:bg-ao-btn-hover transition-colors cursor-pointer"
+            className="h-6 px-3 rounded-md text-ao-body font-medium transition-colors cursor-pointer ao-btn-primary"
           >
             切换回 2D 拓扑流
           </button>
@@ -912,7 +912,7 @@ const Office3DInner: React.FC = () => {
           <span className="font-medium pl-1">{connected ? '本会话待处理 · ' + signals.actions.length : '离线快照 · 重连后可处理'}</span>
           {signals.actions.map(a => (
             <button key={a.key} type="button" data-desk-target={a.type} title={a.detail}
-              className="shrink-0 flex items-center gap-1 rounded-md px-2 py-1 border border-ao-hairline bg-ao-surface hover:bg-ao-active"
+              className="shrink-0 flex items-center gap-1 rounded-md px-2 py-1  ao-btn"
               onClick={() => void openDeskAction(a)}>
               <strong className="text-amber-700 dark:text-amber-300">{a.label}</strong>
               <span className="truncate max-w-[140px]">{a.detail}</span> ↗

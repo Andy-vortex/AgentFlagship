@@ -356,7 +356,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 key={item.shape}
                 type="button"
                 onClick={() => addShape(item.shape, item.label, item.color, 'matte')}
-                className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer ao-btn"
               >
                 <Plus className="w-2.5 h-2.5 text-ao-muted" />
                 <span>{item.label}</span>
@@ -371,7 +371,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
                 key={item.label}
                 type="button"
                 onClick={() => addShape(item.shape, item.label, item.color, item.material, item.glbUrl)}
-                className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-primary flex items-center justify-center gap-1 cursor-pointer ao-btn"
               >
                 <Plus className="w-2.5 h-2.5 text-ao-muted" />
                 <span>{item.label}</span>
@@ -622,7 +622,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
           <button
             type="button"
             onClick={handleExport}
-            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
           >
             <Download className="w-2.5 h-2.5" />
             <span>导出方案</span>
@@ -630,7 +630,7 @@ export const Office3DDiyDrawer: React.FC<Office3DDiyDrawerProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
           >
             <Upload className="w-2.5 h-2.5" />
             <span>导入</span>

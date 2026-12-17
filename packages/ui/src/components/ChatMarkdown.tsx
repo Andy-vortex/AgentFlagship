@@ -138,7 +138,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
             <button
               type="button"
               onClick={() => setTall((v) => !v)}
-              className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
             >
               {tall ? <Minimize2 className="w-2.5 h-2.5" /> : <Maximize2 className="w-2.5 h-2.5" />}
               <span>{tall ? '还原' : '放大'}</span>
@@ -147,7 +147,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleOpenWindow}
-            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
           >
             <ExternalLink className="w-2.5 h-2.5" />
             <span>新窗口</span>
@@ -155,7 +155,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleDownload}
-            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
           >
             <Download className="w-2.5 h-2.5" />
             <span>下载</span>
@@ -163,7 +163,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleCopy}
-            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
           >
             {copied ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Copy className="w-2.5 h-2.5" />}
             <span>{copied ? '已复制' : '复制'}</span>

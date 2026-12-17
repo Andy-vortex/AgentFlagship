@@ -372,7 +372,7 @@ export const RoutingPolicyTab: React.FC = () => {
         <button
           type="button"
           onClick={() => void refreshRoutingPolicy()}
-          className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+          className="h-6 px-2 rounded-md text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn-quiet"
         >
           <RefreshCw className="w-2.5 h-2.5" />
           <span>刷新</span>
@@ -833,7 +833,7 @@ export const RoutingPolicyTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setPreviewOpen((v) => !v)}
-                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <span>{previewOpen ? '收起预览' : '预览派单结构'}</span>
                       <ChevronDown
@@ -846,7 +846,7 @@ export const RoutingPolicyTab: React.FC = () => {
                         setSupervisorSystemPrompt(DEFAULT_SUPERVISOR_SYSTEM_PROMPT);
                         setWorkerDispatchPreface(DEFAULT_WORKER_DISPATCH_PREFACE);
                       }}
-                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <RotateCcw className="w-2.5 h-2.5" />
                       <span>恢复默认</span>
@@ -914,7 +914,7 @@ export const RoutingPolicyTab: React.FC = () => {
             <button
               type="button"
               onClick={() => setSettingsTab('dispatch')}
-              className="h-7 px-2 rounded-md hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-7 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn-quiet"
             >
               <MessageSquareText className="w-3 h-3 text-ao-muted" />
               <span>查看派单记录</span>
@@ -947,7 +947,7 @@ export const RoutingPolicyTab: React.FC = () => {
               data-testid="simulate-routing-btn"
               disabled={simulating}
               onClick={() => void handleRunSimulation()}
-              className="h-7 px-3 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-7 px-3 rounded-md text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
             >
               <Play className={`w-3 h-3 text-emerald-500 ${simulating ? 'animate-pulse' : ''}`} />
               <span>{simulating ? '演练中…' : '演练测试'}</span>
@@ -957,7 +957,7 @@ export const RoutingPolicyTab: React.FC = () => {
               type="submit"
               data-testid="save-routing-policy-btn"
               disabled={saving}
-              className="h-7 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn-primary"
             >
               <Save className="w-3 h-3" />
               <span>{saving ? '保存中…' : '保存设置'}</span>

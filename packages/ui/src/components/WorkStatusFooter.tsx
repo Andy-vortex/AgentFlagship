@@ -166,7 +166,7 @@ export const WorkStatusFooter: React.FC = () => {
             type="button"
             onClick={() => void bootstrap()}
             title="连接已断开，点击重新连接调度内核"
-            className="h-6 px-1 rounded-md hover:bg-ao-hover flex items-center gap-1 text-ao-body font-medium cursor-pointer transition-colors shrink-0"
+            className="h-6 px-1 rounded-md flex items-center gap-1 text-ao-body font-medium cursor-pointer transition-colors shrink-0 ao-btn-quiet"
             style={{ color: syncMeta.color }}
           >
             <span
@@ -241,7 +241,7 @@ export const WorkStatusFooter: React.FC = () => {
               type="button"
               onClick={() => setPopoverOpen((v) => !v)}
               title="点击展开全部 Agent 监控面板"
-              className="h-6 px-1 rounded-md hover:bg-ao-hover flex items-center gap-1 min-w-0 max-w-[280px] text-ao-secondary hover:text-ao-primary cursor-pointer transition-colors"
+              className="h-6 px-1 rounded-md flex items-center gap-1 min-w-0 max-w-[280px] text-ao-secondary hover:text-ao-primary cursor-pointer transition-colors ao-btn-quiet"
             >
               <CliBrandIcon
                 agentIdOrName={primaryIdleItem.agent.id || primaryIdleItem.agent.name}
@@ -318,7 +318,7 @@ export const WorkStatusFooter: React.FC = () => {
           )}
 
           <ChevronUp
-            className={`w-3 h-3 text-ao-muted transition-transform duration-150 ${
+            className={`w-3 h-3 text-ao-muted transition-transform duration-ao-fast ${
               popoverOpen ? 'rotate-180 text-ao-primary' : ''
             }`}
           />
@@ -331,7 +331,7 @@ export const WorkStatusFooter: React.FC = () => {
           title="刷新各 Agent 当前模型与实时 Token 用量"
           disabled={refreshingQuotas}
           onClick={() => void refreshAgentQuotas()}
-          className="h-6 w-6 rounded-md hover:bg-ao-hover text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors disabled:opacity-50 cursor-pointer"
+          className="h-6 w-6 rounded-md text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors disabled:opacity-50 cursor-pointer ao-btn-quiet"
         >
           <RefreshCw className={`w-2.5 h-2.5 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
         </button>
@@ -365,7 +365,7 @@ export const WorkStatusFooter: React.FC = () => {
                 disabled={refreshingQuotas}
                 onClick={() => void refreshAgentQuotas()}
                 title="刷新用量"
-                className="h-6 px-1 rounded-md hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ao-btn-quiet"
               >
                 <RefreshCw className={`w-2.5 h-2.5 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
                 <span>刷新</span>
@@ -374,7 +374,7 @@ export const WorkStatusFooter: React.FC = () => {
                 type="button"
                 aria-label="关闭面板"
                 onClick={() => setPopoverOpen(false)}
-                className="h-6 w-6 rounded-md hover:bg-ao-hover text-ao-muted hover:text-ao-primary flex items-center justify-center cursor-pointer transition-colors"
+                className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center cursor-pointer transition-colors ao-btn-quiet"
               >
                 <X className="w-3 h-3" />
               </button>

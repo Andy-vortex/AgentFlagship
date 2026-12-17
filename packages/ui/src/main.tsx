@@ -1,12 +1,20 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { MotionConfig } from 'framer-motion';
 import { App } from './App';
 import { kernelFetch, setKernelSession } from './api/session';
 import './index.css';
 
 const root = document.getElementById('root')!;
 function mount() {
-  ReactDOM.createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
+  // 系统开启“减少动态效果”时，framer-motion 动画只保留透明度变化
+  ReactDOM.createRoot(root).render(
+    <React.StrictMode>
+      <MotionConfig reducedMotion="user">
+        <App />
+      </MotionConfig>
+    </React.StrictMode>,
+  );
 }
 
 async function start() {

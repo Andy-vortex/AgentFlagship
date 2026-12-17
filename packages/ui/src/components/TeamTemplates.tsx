@@ -4,7 +4,7 @@ import { apiClient } from '../api/client';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
 const checks: CheckName[] = ['test','typecheck','build'];
-const button = 'px-2 py-1 text-ao-body rounded-md border border-ao-hairline hover:bg-ao-hover disabled:opacity-50';
+const button = 'ao-btn px-2 py-1 text-ao-body rounded-md disabled:opacity-50';
 
 function download(template:TeamTemplate) {
   const url=URL.createObjectURL(new Blob([JSON.stringify(template,null,2)+'\n'],{type:'application/json'}));

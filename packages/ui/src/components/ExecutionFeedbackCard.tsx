@@ -207,7 +207,7 @@ export const ExecutionFeedbackCard: React.FC<{
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
             >
               <span>{expanded ? '收起' : '展开全文'}</span>
               <ChevronDown
@@ -219,7 +219,7 @@ export const ExecutionFeedbackCard: React.FC<{
             <button
               type="button"
               onClick={() => setShowProcess((v) => !v)}
-              className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-muted hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
               title="查看执行过程、交付核验与终端入口"
             >
               <span>{showProcess ? '收起过程' : '过程与工具'}</span>
@@ -238,7 +238,7 @@ export const ExecutionFeedbackCard: React.FC<{
             <button
               type="button"
               onClick={() => openStageFloat('2d')}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
             >
               <LayoutGrid className="w-2.5 h-2.5 text-ao-accent" />
               <span>2D 路由</span>
@@ -248,7 +248,7 @@ export const ExecutionFeedbackCard: React.FC<{
                 type="button"
                 data-testid="feedback-open-worktree-btn"
                 onClick={() => selectThread(message.linkedThreadId!, true, true, 'receipt')}
-                className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-emerald-600 dark:text-emerald-400 hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-emerald-600 dark:text-emerald-400 hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
               >
                 <Check className="w-2.5 h-2.5" />
                 <span>代码工作树</span>
@@ -259,7 +259,7 @@ export const ExecutionFeedbackCard: React.FC<{
                 type="button"
                 data-testid="feedback-open-terminal-btn"
                 onClick={() => selectThread(terminalThreadId, true, true, 'terminal')}
-                className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
               >
                 <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                 <span>实时终端</span>
@@ -352,7 +352,7 @@ export const ExecutionFeedbackCard: React.FC<{
                   <button
                     type="button"
                     onClick={() => setShowStreamingRawCode((v) => !v)}
-                    className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary shrink-0 whitespace-nowrap ml-auto cursor-pointer"
+                    className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary shrink-0 whitespace-nowrap ml-auto cursor-pointer ao-btn"
                   >
                     {showStreamingRawCode ? '隐藏源码' : '查看源码'}
                   </button>

@@ -34,7 +34,7 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
           <button
             type="button"
             onClick={() => setShowThinking((v) => !v)}
-            className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
           >
             <span>{showThinking ? '隐藏思考过程' : '查看思考过程'}</span>
             <ChevronDown
@@ -44,7 +44,7 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
           <button
             type="button"
             onClick={() => selectThread(SUPERVISOR_STREAM_THREAD_ID, true, true, 'terminal')}
-            className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 whitespace-nowrap cursor-pointer ao-btn"
           >
             <Terminal className="w-3 h-3 text-ao-accent" />
             <span>实时终端</span>
@@ -436,7 +436,7 @@ export const PlanApprovalCard: React.FC<{
                 type="button"
                 disabled={submitting}
                 onClick={() => setReviseMode(true)}
-                className="h-6 px-3 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-ao-body flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                className="h-6 px-3 rounded-md text-ao-secondary hover:text-ao-primary text-ao-body flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer ao-btn"
               >
                 <Pencil className="w-2.5 h-2.5" />
                 <span>提出修改意见</span>

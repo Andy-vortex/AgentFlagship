@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Copy, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { SPRING_CONFIG, formatBytes } from '../utils/format';
+import { formatBytes } from '../utils/format';
+import { MOTION_BASE } from '../utils/motion';
 
 /**
  * 多模态附件居中预览模态框
@@ -67,7 +68,7 @@ export const AttachmentPreviewModal: React.FC = () => {
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.96, opacity: 0 }}
-            transition={SPRING_CONFIG}
+            transition={MOTION_BASE}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-modal flex flex-col overflow-hidden"
           >
@@ -92,7 +93,7 @@ export const AttachmentPreviewModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleCopyPath()}
-                    className="h-6 px-2 rounded-md bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer"
+                    className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer ao-btn"
                   >
                     {copied ? (
                       <>

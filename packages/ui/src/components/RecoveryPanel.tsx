@@ -14,8 +14,8 @@ const actionLabels = {
 const confirmations = {
   prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
-const button = 'min-h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
-const primary = 'min-h-6 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
+const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
+const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   const exits = tasks.filter(t => t.checkpoint);

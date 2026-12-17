@@ -37,7 +37,6 @@ import {
 import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore } from '../store/useOfficeStore';
 import {
-  SPRING_CONFIG,
   formatDuration,
   getThreadStatusMeta,
 } from '../utils/format';
@@ -56,6 +55,7 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { MOTION_BASE } from '../utils/motion';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -147,7 +147,7 @@ const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> =
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={MOTION_BASE}
             className="border-t border-ao-hairline overflow-x-auto max-h-[280px] overflow-y-auto bg-ao-canvas"
           >
             {diffLines.length === 0 ? (
@@ -461,7 +461,7 @@ const CodeWorktreeView: React.FC<{
             type="button"
             onClick={() => void loadFullTree()}
             title="刷新代码工作树"
-            className="h-6 w-6 rounded-md hover:bg-ao-hover text-ao-muted hover:text-ao-primary flex items-center justify-center shrink-0 cursor-pointer"
+            className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center shrink-0 cursor-pointer ao-btn-quiet"
           >
             <RefreshCw className={`w-2.5 h-2.5 ${loadingTree ? 'animate-spin' : ''}`} />
           </button>
@@ -1061,7 +1061,7 @@ export const InspectorPane: React.FC = () => {
               aria-label="折叠监视停靠栏"
               onClick={() => setInspectorOpen(false)}
               title="折叠监视停靠栏 (Esc)"
-              className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover shrink-0 cursor-pointer"
+              className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary shrink-0 cursor-pointer ao-btn-quiet"
             >
               <PanelRightClose className="w-3.5 h-3.5" />
             </button>
@@ -1138,7 +1138,7 @@ export const InspectorPane: React.FC = () => {
             type="button"
             aria-label="折叠监视停靠栏"
             onClick={() => setInspectorOpen(false)}
-            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary cursor-pointer ao-btn-quiet"
           >
             <PanelRightClose className="w-3.5 h-3.5" />
           </button>
@@ -1262,7 +1262,7 @@ export const InspectorPane: React.FC = () => {
             aria-label="折叠监视停靠栏"
             onClick={() => setInspectorOpen(false)}
             title="折叠监视停靠栏 (Esc)"
-            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover shrink-0 cursor-pointer"
+            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary shrink-0 cursor-pointer ao-btn-quiet"
           >
             <PanelRightClose className="w-3.5 h-3.5" />
           </button>
@@ -1335,7 +1335,7 @@ export const InspectorPane: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void interveneThread(activeThread.id, { action: 'pause' })}
-                className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
               >
                 <Pause className="w-2.5 h-2.5" />
                 <span>暂停</span>
@@ -1348,7 +1348,7 @@ export const InspectorPane: React.FC = () => {
                     ? void interveneThread(activeThread.id, {action:'resume'})
                     : replanFromRun(activeThread.runId, activeThread.title)
                 }
-                className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
               >
                 {activeThread.status === 'PENDING' ? (
                   <>
@@ -1398,7 +1398,7 @@ export const InspectorPane: React.FC = () => {
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={SPRING_CONFIG}
+              transition={MOTION_BASE}
               onSubmit={handleInterveneSubmit}
               className="mt-2 pt-2 border-t border-ao-hairline flex items-center gap-1 overflow-hidden"
             >
@@ -1594,7 +1594,7 @@ export const InspectorPane: React.FC = () => {
                       key={att.id}
                       type="button"
                       onClick={() => setPreviewAttachment(att)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-ao-surface border border-ao-hairline hover:border-ao-strong text-ao-caption text-ao-primary cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-ao-caption text-ao-primary cursor-pointer ao-btn"
                     >
                       {att.kind === 'image' ? (
                         <ImageIcon className="w-3 h-3 text-ao-muted" />

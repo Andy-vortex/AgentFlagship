@@ -54,9 +54,11 @@ export default {
         'ao-heading': 'var(--ao-fs-heading)',
       },
       transitionTimingFunction: {
+        DEFAULT: 'var(--ao-ease)',
         ao: 'var(--ao-ease)',
       },
       transitionDuration: {
+        DEFAULT: 'var(--ao-dur-fast)',
         'ao-fast': 'var(--ao-dur-fast)',
         'ao-base': 'var(--ao-dur-base)',
         'ao-slow': 'var(--ao-dur-slow)',

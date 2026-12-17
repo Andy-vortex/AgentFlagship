@@ -7,7 +7,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 const roles: Record<WorkRole,string> = { design:'设计', implement:'实现', verify:'验证', docs:'文档', other:'未分类' };
 const outcomes = { merged:'已合入', passed:'待合入', blocked:'受阻', rework:'待返工' };
 const card = 'rounded-xl border border-ao-hairline p-3 bg-ao-surface';
-const action = 'inline-flex items-center gap-1 rounded-md border border-ao-hairline px-2 py-1 text-ao-primary hover:bg-ao-hover disabled:opacity-50';
+const action = 'ao-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
 const heading = 'text-ao-title font-semibold text-ao-primary';
 const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1 [&_th]:py-1';
 function time(r: {medianMs:number|null; timed:number}, n:number) {

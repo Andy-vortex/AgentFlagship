@@ -66,8 +66,8 @@ function exportReceipt(d: DeliveryReceipt) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-const button = 'rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2 py-1 min-h-6 disabled:opacity-50';
-const primary = 'rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover px-3 py-1 min-h-6 disabled:opacity-50';
+const button = 'ao-btn rounded-md text-ao-primary px-2 py-1 min-h-6 disabled:opacity-50';
+const primary = 'ao-btn-primary rounded-md px-3 py-1 min-h-6 disabled:opacity-50';
 
 function Evidence({item:d}:{item:DeliveryReceipt}) {
   const focus = useOfficeStore(s=>s.impactFocus);

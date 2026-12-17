@@ -6,10 +6,10 @@ import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared'
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import {
-  SPRING_CONFIG,
   formatRelativeTime,
   getPlanStatusMeta,
 } from '../utils/format';
+import { MOTION_BASE } from '../utils/motion';
 
 const MEMORY_CATEGORY_META: Record<
   ProjectMemoryCategory,
@@ -140,7 +140,7 @@ export const HistoryDrawer: React.FC = () => {
             initial={{ x: -320, opacity: 0.6 }}
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: -320, opacity: 0.6 }}
-            transition={SPRING_CONFIG}
+            transition={MOTION_BASE}
             className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-surface border-r border-ao-hairline shadow-ao-drawer z-40 flex flex-col"
           >
             {/* 抽屉头部 */}
@@ -173,7 +173,7 @@ export const HistoryDrawer: React.FC = () => {
               <button
                 type="submit"
                 disabled={creating}
-                className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer ao-btn"
               >
                 <Plus className="w-3 h-3" />
                 <span>新建</span>
@@ -267,7 +267,7 @@ export const HistoryDrawer: React.FC = () => {
                         disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
                         title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
-                        className="h-6 px-1 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 ao-btn"
                       >
                         {compacting ? (
                           <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -294,7 +294,7 @@ export const HistoryDrawer: React.FC = () => {
                   <button
                     type="button"
                     onClick={openNewMemoryForm}
-                    className="h-6 px-1 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
+                    className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer ao-btn"
                   >
                     <Plus className="w-2.5 h-2.5" />
                     <span>新增</span>
@@ -346,14 +346,14 @@ export const HistoryDrawer: React.FC = () => {
                             setMemoryFormOpen(false);
                             setEditingMemoryId(null);
                           }}
-                          className="h-6 px-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-muted hover:text-ao-primary cursor-pointer"
+                          className="h-6 px-2 rounded-md text-ao-muted hover:text-ao-primary cursor-pointer ao-btn"
                         >
                           取消
                         </button>
                         <button
                           type="submit"
                           disabled={savingMemory || !memoryText.trim()}
-                          className="h-6 px-2 rounded-md bg-ao-btn text-ao-btn-text font-medium disabled:opacity-40 cursor-pointer"
+                          className="h-6 px-2 rounded-md font-medium disabled:opacity-40 cursor-pointer ao-btn-primary"
                         >
                           {savingMemory ? '保存…' : '保存'}
                         </button>

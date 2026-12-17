@@ -220,7 +220,7 @@ export const OfficeDirectoryView: React.FC = () => {
               type="button"
               onClick={() => void scanAgents()}
               disabled={scanningAgents}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
             >
               <RefreshCw className={`w-2.5 h-2.5 ${scanningAgents ? 'animate-spin' : ''}`} />
               <span>扫描</span>
@@ -230,7 +230,7 @@ export const OfficeDirectoryView: React.FC = () => {
               type="button"
               onClick={() => void refreshAgentQuotas()}
               disabled={refreshingQuotas}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
             >
               <Cpu className={`w-2.5 h-2.5 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
               <span>刷新用量</span>
@@ -351,7 +351,7 @@ export const OfficeDirectoryView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleMentionAndReturn(agent.name)}
-                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <AtSign className="w-2.5 h-2.5 text-ao-accent" />
                       <span>点名调用</span>
@@ -361,7 +361,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleSetSupervisor(agent)}
-                        className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                        className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                       >
                         <Crown className="w-2.5 h-2.5 text-ao-muted" />
                         <span>设为主控</span>
@@ -372,7 +372,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openSettings('cli')}
-                        className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-primary cursor-pointer"
+                        className="h-6 px-2 rounded-md text-ao-primary cursor-pointer ao-btn"
                       >
                         去安装 CLI
                       </button>
@@ -385,7 +385,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       onClick={() =>
                         selectThread((activeThread ?? latestThread)!.id, true, true, 'terminal')
                       }
-                      className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                       <span>终端</span>
@@ -537,7 +537,7 @@ export const OfficeDirectoryView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => selectThread(thr.id, true, true, 'terminal')}
-                      className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                       <span>终端</span>
@@ -545,7 +545,7 @@ export const OfficeDirectoryView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => selectThread(thr.id, true, true, 'receipt')}
-                      className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <FileDiff className="w-2.5 h-2.5 text-ao-muted" />
                       <span>Diff</span>
@@ -554,7 +554,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       type="button"
                       aria-label="重试该线程"
                       onClick={() => void interveneThread(thr.id, { action: 'retry' })}
-                      className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <RotateCcw className="w-2.5 h-2.5" />
                       <span>重试</span>

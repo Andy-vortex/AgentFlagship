@@ -36,8 +36,7 @@ import {
   formatTimeHms,
   getAgentStatusMeta,
   getThreadStatusMeta,
-  SPRING_CONFIG,
-} from '../utils/format';
+  } from '../utils/format';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { useComposerDraft } from '../store/composerDraft';
@@ -45,6 +44,7 @@ import { apiClient } from '../api/client';
 import { renderFormattedText } from './ChatStreaming';
 import { ExecutionFeedbackCard } from './ExecutionFeedbackCard';
 import { StreamingPlanCard, PlanApprovalCard } from './PlanCards';
+import { MOTION_BASE } from '../utils/motion';
 
 /**
  * 中间靠下主聊天协作区：
@@ -571,12 +571,12 @@ export const GroupChat: React.FC = () => {
       {/* 主画布中心透明暗标 Logo 水印（空状态清晰低调呈现，对话开始后自动淡隐） */}
       <div
         aria-hidden="true"
-        className="pointer-events-none select-none absolute inset-0 z-0 flex flex-col items-center justify-center pb-25 transition-opacity duration-300"
+        className="pointer-events-none select-none absolute inset-0 z-0 flex flex-col items-center justify-center pb-25 transition-opacity duration-ao-slow"
       >
         <img
           src="/agentflagship-watermark.png"
           alt=""
-          className={`h-auto transition-all duration-300 ${
+          className={`h-auto transition-all duration-ao-slow ${
             isEmptyState
               ? 'w-[220px] sm:w-[250px] opacity-[0.09] saturate-[0.65] dark:opacity-[0.1] dark:brightness-[2.1] dark:saturate-[0.42]'
               : 'w-[190px] sm:w-[210px] opacity-[0.035] saturate-[0.4] dark:opacity-[0.04] dark:brightness-[2.1] dark:saturate-[0.35]'
@@ -763,7 +763,7 @@ export const GroupChat: React.FC = () => {
                                 key={att.id}
                                 type="button"
                                 onClick={() => setPreviewAttachment(att)}
-                                className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary transition-colors cursor-pointer"
+                                className="h-6 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary transition-colors cursor-pointer ao-btn"
                               >
                                 {att.kind === 'image' ? (
                                   <ImageIcon className="w-3 h-3 text-ao-muted" />
@@ -844,7 +844,7 @@ export const GroupChat: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openStageFloat('2d')}
-                        className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                        className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                       >
                         <LayoutGrid className="w-2.5 h-2.5 text-ao-accent" />
                         <span>2D 路由</span>
@@ -852,7 +852,7 @@ export const GroupChat: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openStageFloat('list')}
-                        className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                        className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                       >
                         <Users className="w-2.5 h-2.5 text-ao-muted" />
                         <span>完整列表</span>
@@ -895,14 +895,14 @@ export const GroupChat: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => selectThread(thr.id, true, true, 'receipt')}
-                              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                              className="h-6 px-2 rounded-md text-emerald-600 dark:text-emerald-400 cursor-pointer ao-btn"
                             >
                               代码工作树
                             </button>
                             <button
                               type="button"
                               onClick={() => selectThread(thr.id, true, true, 'terminal')}
-                              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-secondary hover:text-ao-primary cursor-pointer"
+                              className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
                             >
                               终端
                             </button>
@@ -947,7 +947,7 @@ export const GroupChat: React.FC = () => {
                   type="button"
                   data-testid="live-bar-open-2d"
                   onClick={() => openStageFloat('2d')}
-                  className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                 >
                   <LayoutGrid className="w-2.5 h-2.5 text-ao-accent" />
                   <span>2D 路由</span>
@@ -956,7 +956,7 @@ export const GroupChat: React.FC = () => {
                   type="button"
                   data-testid="live-bar-open-3d"
                   onClick={() => openStageFloat('3d')}
-                  className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                 >
                   <Box className="w-2.5 h-2.5 text-ao-accent" />
                   <span>3D 办公室</span>
@@ -965,7 +965,7 @@ export const GroupChat: React.FC = () => {
                   type="button"
                   data-testid="live-bar-open-terminal"
                   onClick={() => selectThread(liveThreads[0].id, true, true, 'terminal')}
-                  className="h-6 px-2 rounded-md bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                 >
                   <Terminal className="w-2.5 h-2.5 text-ao-muted" />
                   <span>右侧终端与代码树</span>
@@ -980,7 +980,7 @@ export const GroupChat: React.FC = () => {
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 6 }}
-                transition={SPRING_CONFIG}
+                transition={MOTION_BASE}
                 className="absolute left-0 right-0 bottom-full mb-2 bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-card overflow-hidden z-30"
               >
                 <div className="px-3 py-1 border-b border-ao-hairline flex items-center justify-between text-ao-caption text-ao-muted">
@@ -1128,7 +1128,7 @@ export const GroupChat: React.FC = () => {
                   data-testid="composer-pill-mention"
                   onClick={() => insertTriggerChar('@')}
                   title="插入 @ 点名直通智能体"
-                  className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn-quiet"
                 >
                   <AtSign className="w-3 h-3 text-ao-muted" />
                   <span>点名</span>
@@ -1140,7 +1140,7 @@ export const GroupChat: React.FC = () => {
                   data-testid="composer-pill-skill"
                   onClick={() => insertTriggerChar('/')}
                   title="选择或挂载 Skill 技能 SOP"
-                  className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn-quiet"
                 >
                   <Puzzle className="w-3 h-3 text-ao-muted" />
                   <span>技能</span>
@@ -1182,7 +1182,7 @@ export const GroupChat: React.FC = () => {
                     data-testid="composer-pill-prerequisites-empty"
                     onClick={() => openSettings('skills')}
                     title="暂无启用中的前置技能，点击前往技能库配置"
-                    className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-body text-ao-muted hover:text-ao-primary flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                    className="h-6 px-2 rounded-md text-ao-body text-ao-muted hover:text-ao-primary flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ao-btn-quiet"
                   >
                     <ShieldCheck className="w-3 h-3 text-ao-muted shrink-0" />
                     <span>前置</span>
@@ -1196,7 +1196,7 @@ export const GroupChat: React.FC = () => {
                   aria-label="上传附件文档或截图"
                   onClick={() => fileInputRef.current?.click()}
                   title="上传开发文档或 UI 截图（支持 ⌘V 直接粘贴截图）"
-                  className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+                  className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn-quiet"
                 >
                   <Paperclip className="w-3 h-3 text-ao-muted" />
                   <span>附件</span>
@@ -1214,7 +1214,7 @@ export const GroupChat: React.FC = () => {
                         ? '自适应思考调度：根据发送内容与附件复杂度自动调节模型推理强度'
                         : `已手动锁定思考档位：${getThinkingLevelMeta(thinkingMode).label}`
                     }
-                    className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                    className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ao-btn-quiet"
                   >
                     {thinkingMode === 'auto' ? (
                       <Sparkles className="w-3 h-3 text-ao-muted shrink-0" />
@@ -1354,7 +1354,7 @@ export const GroupChat: React.FC = () => {
                   (!inputText.trim() && pendingAttachments.length === 0)
                 }
                 onClick={() => void handleSend()}
-                className="h-6 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text font-medium text-ao-body flex items-center gap-1 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="h-6 px-3 rounded-md font-medium text-ao-body flex items-center gap-1 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ao-btn-primary"
               >
                 <Send className="w-2.5 h-2.5" />
                 <span>发送</span>

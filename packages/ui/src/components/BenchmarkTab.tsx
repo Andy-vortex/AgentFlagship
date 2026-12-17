@@ -11,7 +11,7 @@ const groups:Record<Group,string>={ABC:'实现合计',A:'基础',B:'跨层',C:'�
 const stages:Stage[]=['pilot','full'];
 const stageName={pilot:'试跑 · 15 次',full:'正式 · 180 次'};
 const fmt=(n:number|null)=>n===null?'—':n.toLocaleString('zh-CN',{maximumFractionDigits:8});
-const btn='inline-flex items-center justify-center gap-1 border border-ao-hairline rounded-md px-2 py-1 text-ao-body bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50';
+const btn='ao-btn inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-ao-body text-ao-primary disabled:opacity-50';
 const box='border border-ao-hairline rounded-xl bg-ao-surface p-3';
 const metrics=['calls','seconds','cost'] as const;
 const outcome:Record<Outcome,string>={pending:'—',passed:'通过',failed:'失败',aborted:'中止',unknown:'待核对'};
@@ -120,7 +120,7 @@ export function BenchmarkTab(){
         <input hidden type="file" ref={file} accept=".json,application/json" aria-label="选择试验记录" onChange={e=>{
           const f=e.target.files?.[0];e.target.value='';if(f)void load(f);
         }}/>
-        <button className={btn+' !bg-ao-btn !text-ao-btn-text'} disabled={reading} onClick={()=>file.current?.click()}>
+        <button className={btn.replace('ao-btn ','ao-btn-primary ').replace(' text-ao-primary','')} disabled={reading} onClick={()=>file.current?.click()}>
           <FileUp size={13}/>{reading?'读取中…':'导入记录'}</button>
       </div>
     </div>

@@ -34,7 +34,7 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
     <div className="pt-2 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <span>候选 <code>{q.sha.slice(0,12)}</code> · 主控 {q.reviewer}{!conflict && q.state!=='unchecked' && ` · 第 ${q.round} 轮`}</span>
-        {missing>0 && <button type="button" aria-pressed={gaps} className="ml-auto min-h-6 px-2 rounded-md border border-ao-hairline text-ao-primary bg-ao-surface hover:bg-ao-hover" onClick={()=>setGaps(!gaps)}>
+        {missing>0 && <button type="button" aria-pressed={gaps} className="ml-auto min-h-6 px-2 rounded-md text-ao-primary  ao-btn" onClick={()=>setGaps(!gaps)}>
           {gaps?'显示全部':`只看缺口 (${missing})`}
         </button>}
       </div>

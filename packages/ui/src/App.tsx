@@ -21,6 +21,7 @@ import {
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
+import { MOTION_BASE } from './utils/motion';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
@@ -345,7 +346,7 @@ export const App: React.FC = () => {
                 data-mode="docked"
                 style={{ width: `${inspectorWidthPx}px` }}
                 className={`relative shrink-0 h-full bg-ao-surface border-l border-ao-hairline flex flex-col min-h-0 ${
-                  resizingInspector ? '' : 'transition-[width] duration-200 ease-out'
+                  resizingInspector ? '' : 'transition-[width] duration-ao-base ease-ao'
                 }`}
               >
                 {/* 左侧宽度拖拽条 */}
@@ -371,7 +372,7 @@ export const App: React.FC = () => {
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    transition={{ duration: 0.16 }}
+                    transition={MOTION_BASE}
                     onClick={() => setInspectorOpen(false)}
                     className="absolute inset-0 z-30 ao-dim"
                   />
@@ -382,7 +383,7 @@ export const App: React.FC = () => {
                     initial={{ x: 540, opacity: 0.6 }}
                     animate={{ x: 0, opacity: 1 }}
                     exit={{ x: 540, opacity: 0 }}
-                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                    transition={MOTION_BASE}
                     style={{
                       width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px`,
                     }}

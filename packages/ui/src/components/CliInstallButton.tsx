@@ -31,7 +31,7 @@ export const CliInstallButton: React.FC<{
         aria-expanded={open}
         disabled={Boolean(item.installing)}
         onClick={() => setOpen((v) => !v)}
-        className="h-6 px-2 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+        className="h-6 px-2 rounded-md text-ao-body font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer ao-btn"
       >
         {manual ? <Terminal className="w-2.5 h-2.5" /> : <Download className="w-2.5 h-2.5" />}
         <span>{item.installing ? `${progress}%` : manual ? '手动安装' : '安装'}</span>
@@ -69,7 +69,7 @@ export const CliInstallButton: React.FC<{
               type="button"
               data-testid="cli-install-cancel"
               onClick={() => setOpen(false)}
-              className="h-6 px-2 rounded-md hover:bg-ao-hover text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn-quiet"
             >
               {manual ? '知道了' : '取消'}
             </button>
@@ -81,7 +81,7 @@ export const CliInstallButton: React.FC<{
                   setOpen(false);
                   onInstall(item.id);
                 }}
-                className="h-6 px-2 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-body font-medium cursor-pointer ao-btn-primary"
               >
                 确认安装
               </button>

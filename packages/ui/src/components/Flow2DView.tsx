@@ -281,7 +281,7 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
 
             <div
               data-testid={`rework-popover-${threadId}`}
-              className="pointer-events-none opacity-0 translate-y-1 group-hover/rework:opacity-100 group-hover/rework:translate-y-0 group-focus-within/rework:opacity-100 transition-all duration-150 absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-[236px] p-2 rounded-lg bg-ao-elevated border border-red-500/50 shadow-ao-card text-left"
+              className="pointer-events-none opacity-0 translate-y-1 group-hover/rework:opacity-100 group-hover/rework:translate-y-0 group-focus-within/rework:opacity-100 transition-all duration-ao-fast absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-[236px] p-2 rounded-lg bg-ao-elevated border border-red-500/50 shadow-ao-card text-left"
             >
               <div className="text-ao-caption font-mono-tabular font-bold text-red-500 dark:text-amber-400 uppercase tracking-wider mb-1">
                 REWORK · #{Math.max(1, attempt)}

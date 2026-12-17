@@ -98,7 +98,7 @@ export const LeftRail: React.FC = () => {
       aria-expanded={leftRailExpanded}
       onClick={toggleLeftRail}
       title={leftRailExpanded ? '折叠左侧栏 (⌘B)' : '展开左侧栏 (⌘B)'}
-      className="h-7 w-7 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer shrink-0"
+      className="h-7 w-7 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer shrink-0 ao-btn-quiet"
     >
       {leftRailExpanded ? (
         <PanelLeftClose className="w-3.5 h-3.5" />
@@ -119,7 +119,7 @@ export const LeftRail: React.FC = () => {
       data-testid="left-space-rail"
       data-expanded={leftRailExpanded ? 'true' : 'false'}
       aria-label="左侧空间工作导轨"
-      className={`shrink-0 bg-ao-rail border-r border-ao-hairline py-2 flex flex-col justify-between gap-2 select-none transition-[width] duration-200 ease-out ${
+      className={`shrink-0 bg-ao-rail border-r border-ao-hairline py-2 flex flex-col justify-between gap-2 select-none transition-[width] duration-ao-base ease-ao ${
         leftRailExpanded
           ? 'w-[260px] max-w-[82vw] items-stretch px-2 overflow-hidden relative z-30 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:shadow-ao-drawer'
           : 'w-[52px] items-center px-0 overflow-visible relative z-30'
@@ -136,7 +136,7 @@ export const LeftRail: React.FC = () => {
               type="button"
               onClick={() => void createSession()}
               title="新建工作会话 (⌘⇧N)"
-              className="h-7 flex-1 min-w-0 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer"
+              className="h-7 flex-1 min-w-0 px-2 rounded-md text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1 transition-colors cursor-pointer ao-btn"
             >
               <Plus className="w-3.5 h-3.5 text-ao-accent shrink-0" />
               <span className="truncate">新建会话</span>
@@ -382,7 +382,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开本地中转网关配置"
               onClick={() => openSettings('relays')}
               title="本地中转网关 (Magpie / CC Switch)"
-              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Network className="w-3 h-3" />
             </button>
@@ -393,7 +393,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开 Skill 技能库管理"
               onClick={() => openSettings('skills')}
               title="Skill 技能库管理"
-              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Puzzle className="w-3 h-3" />
             </button>
@@ -404,7 +404,7 @@ export const LeftRail: React.FC = () => {
               aria-label="切换外观主题亮度"
               onClick={() => setThemeMode(NEXT_THEME[themeMode])}
               title={`${themeLabel} (${THEME_SHORT_LABEL[themeMode]})`}
-              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <ThemeIcon className="w-3 h-3" />
             </button>
@@ -415,7 +415,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开系统设置"
               onClick={() => openSettings('cli')}
               title="系统设置 (⌘,)"
-              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Settings className="w-3 h-3" />
             </button>
@@ -433,7 +433,7 @@ export const LeftRail: React.FC = () => {
               onClick={() => void createSession()}
               title="新建会话 (⌘⇧N)"
               aria-label="新建会话"
-              className="w-7 h-7 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-primary flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="w-7 h-7 rounded-md text-ao-primary flex items-center justify-center transition-colors cursor-pointer shrink-0 ao-btn"
             >
               <Plus className="w-3.5 h-3.5 text-ao-accent" />
             </button>
@@ -491,7 +491,7 @@ export const LeftRail: React.FC = () => {
                       data-testid={`rail-cli-slot-${agent.id}`}
                       aria-label={`点击插入 @${agent.name}`}
                       onClick={() => requestInsertMention(agent.name)}
-                      className={`relative w-7 h-7 rounded-md flex items-center justify-center transition-all duration-150 cursor-pointer hover:-translate-y-[1px] ${
+                      className={`relative w-7 h-7 rounded-md flex items-center justify-center transition-all duration-ao-fast cursor-pointer hover:-translate-y-[1px] ${
                         !agent.installed ? 'opacity-45' : ''
                       }`}
                       style={getCliTileStyle(cliTheme, {
@@ -528,7 +528,7 @@ export const LeftRail: React.FC = () => {
                     {/* Hover 右侧悬浮名片 */}
                     <div
                       role="tooltip"
-                      className="pointer-events-none opacity-0 translate-x-1 group-hover/slot:opacity-100 group-hover/slot:translate-x-0 transition-all duration-150 absolute left-[46px] top-1/2 -translate-y-1/2 z-50 w-max max-w-[250px] px-3 py-2 rounded-lg bg-ao-surface border border-ao-strong shadow-ao-modal"
+                      className="pointer-events-none opacity-0 translate-x-1 group-hover/slot:opacity-100 group-hover/slot:translate-x-0 transition-all duration-ao-fast absolute left-[46px] top-1/2 -translate-y-1/2 z-50 w-max max-w-[250px] px-3 py-2 rounded-lg bg-ao-surface border border-ao-strong shadow-ao-modal"
                     >
                       <div className="flex items-center gap-1">
                         <span className="text-ao-title font-semibold text-ao-primary whitespace-nowrap">
@@ -594,7 +594,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开本地中转网关配置"
               onClick={() => openSettings('relays')}
               title="本地中转网关 (Magpie / CC Switch)"
-              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Network className="w-3.5 h-3.5" />
             </button>
@@ -605,7 +605,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开 Skill 技能库管理"
               onClick={() => openSettings('skills')}
               title="Skill 技能库管理"
-              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Puzzle className="w-3.5 h-3.5" />
             </button>
@@ -616,7 +616,7 @@ export const LeftRail: React.FC = () => {
               aria-label="切换外观主题亮度"
               onClick={() => setThemeMode(NEXT_THEME[themeMode])}
               title={themeLabel}
-              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <ThemeIcon className="w-3.5 h-3.5" />
             </button>
@@ -627,7 +627,7 @@ export const LeftRail: React.FC = () => {
               aria-label="打开系统设置"
               onClick={() => openSettings('cli')}
               title="系统设置 (⌘,)"
-              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors cursor-pointer"
+              className="w-7 h-7 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn-quiet"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>

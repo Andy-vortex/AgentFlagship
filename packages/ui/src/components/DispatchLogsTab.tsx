@@ -136,7 +136,7 @@ export const DispatchLogsTab: React.FC = () => {
             type="button"
             disabled={loading}
             onClick={() => void loadLogs()}
-            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
           >
             <RefreshCw className={`w-2.5 h-2.5 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
@@ -146,7 +146,7 @@ export const DispatchLogsTab: React.FC = () => {
             disabled={clearing || logs.length === 0}
             onClick={() => void handleClear()}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-red-500/10 border border-ao-hairline hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40 ao-btn"
           >
             <Trash2 className="w-2.5 h-2.5" />
             <span>{clearing ? '清空中…' : '清空记录'}</span>
@@ -368,7 +368,7 @@ export const DispatchLogsTab: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleCopyPrompt(log.id, log.dispatchedPrompt)}
-                          className="h-6 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                          className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                         >
                           {copiedId === log.id ? (
                             <>

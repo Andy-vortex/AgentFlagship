@@ -152,7 +152,7 @@ export const LocalRelaysTab: React.FC = () => {
           data-testid="local-relays-rescan-btn"
           disabled={scanning}
           onClick={() => void refreshLocalRelays(true)}
-          className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-canvas hover:bg-ao-hover text-ao-caption text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          className="h-6 px-2 rounded-md text-ao-caption text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
         >
           <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
           <span>{scanning ? '扫描中…' : '重新扫描'}</span>
@@ -320,7 +320,7 @@ export const LocalRelaysTab: React.FC = () => {
                       type="button"
                       disabled={Boolean(busyKey)}
                       onClick={() => void handleImportRelay(relay, true)}
-                      className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
                     >
                       导入并设为兜底
                     </button>
@@ -391,7 +391,7 @@ export const LocalRelaysTab: React.FC = () => {
                                   type="button"
                                   disabled={Boolean(busyKey)}
                                   onClick={() => void handleOverrideChange(cliId, m.modelId)}
-                                  className="px-1 py-0.5 rounded-md border border-ao-hairline bg-ao-canvas hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer"
+                                  className="px-1 py-0.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
                                 >
                                   指派给 {cliId}
                                 </button>
@@ -484,7 +484,7 @@ export const LocalRelaysTab: React.FC = () => {
                             data-testid={`relay-channel-import-${ch.id}`}
                             disabled={Boolean(busyKey)}
                             onClick={() => void handleImportChannel(relay.id, ch.id, ch.name)}
-                            className="h-6 px-2 rounded-md border border-ao-hairline bg-ao-canvas hover:bg-ao-hover text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 shrink-0"
+                            className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 shrink-0 ao-btn"
                           >
                             导入为服务商
                           </button>

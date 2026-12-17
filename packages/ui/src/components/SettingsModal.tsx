@@ -53,6 +53,7 @@ import { CliInstallButton } from './CliInstallButton';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
+import { MOTION_FAST, MOTION_BASE } from '../utils/motion';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -374,7 +375,7 @@ const ProvidersTab: React.FC = () => {
             <button
               type="button"
               onClick={openNewProviderForm}
-              className="h-6 px-2 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-body font-medium flex items-center gap-1 transition-colors shrink-0 cursor-pointer ao-btn-primary"
             >
               <Plus className="w-3 h-3" />
               <span>自定义添加</span>
@@ -392,7 +393,7 @@ const ProvidersTab: React.FC = () => {
                 key={preset.id}
                 type="button"
                 onClick={() => applyPreset(preset)}
-                className="h-6 pl-1 pr-2 rounded-md bg-ao-canvas hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-body text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+                className="h-6 pl-1 pr-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 transition-colors cursor-pointer ao-btn"
               >
                 <span
                   className="w-3.5 h-3.5 rounded flex items-center justify-center shrink-0"
@@ -472,7 +473,7 @@ const ProvidersTab: React.FC = () => {
                         e.stopPropagation();
                         selectProviderForEdit(p.id);
                       }}
-                      className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+                      className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-ao-primary cursor-pointer ao-btn-quiet"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -506,7 +507,7 @@ const ProvidersTab: React.FC = () => {
               <button
                 type="button"
                 onClick={openNewProviderForm}
-                className="mt-1 h-6 px-3 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer"
+                className="mt-1 h-6 px-3 rounded-md text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
               >
                 <Plus className="w-3 h-3 text-ao-accent" />
                 <span>添加第一个服务商</span>
@@ -522,7 +523,7 @@ const ProvidersTab: React.FC = () => {
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.14 }}
+              transition={MOTION_FAST}
               onSubmit={handleSaveProvider}
               className="p-4 rounded-xl bg-ao-canvas border border-ao-strong space-y-3"
             >
@@ -626,7 +627,7 @@ const ProvidersTab: React.FC = () => {
                     type="button"
                     disabled={testing || !provBaseUrl.trim()}
                     onClick={() => void handleTestProvider()}
-                    className="h-7 px-2 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    className="h-7 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn"
                   >
                     <Wifi className={`w-3 h-3 ${testing ? 'animate-pulse text-amber-500' : ''}`} />
                     <span>{testing ? '测速中…' : '测试并拉取模型'}</span>
@@ -635,7 +636,7 @@ const ProvidersTab: React.FC = () => {
                   <button
                     type="submit"
                     disabled={savingProv}
-                    className="h-7 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
                   >
                     <Save className="w-3 h-3" />
                     <span>{editingProviderId ? '保存修改' : '保存'}</span>
@@ -707,7 +708,7 @@ const ProvidersTab: React.FC = () => {
                 setAgentFormOpen(true);
               }}
               title={providers.length === 0 ? '请先添加上方 API 服务商' : '新建虚拟成员'}
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
+              className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0 ao-btn"
             >
               <Plus className="w-3 h-3 text-ao-accent" />
               <span>新建成员</span>
@@ -795,7 +796,7 @@ const ProvidersTab: React.FC = () => {
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.14 }}
+              transition={MOTION_FAST}
               onSubmit={handleCreateCustomAgent}
               className="p-4 rounded-xl bg-ao-canvas border border-ao-strong space-y-3"
             >
@@ -911,7 +912,7 @@ const ProvidersTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingAgent || providers.length === 0}
-                  className="h-7 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
                 >
                   <Plus className="w-3 h-3" />
                   <span>创建虚拟成员</span>
@@ -1065,7 +1066,7 @@ const SkillLibrary: React.FC = () => {
             <button
               type="button"
               onClick={() => loadSkillIntoEditor(null)}
-              className="flex-1 h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+              className="flex-1 h-6 px-2 rounded-md text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1 cursor-pointer ao-btn"
             >
               <Plus className="w-2.5 h-2.5 text-ao-accent" />
               <span>新建技能</span>
@@ -1086,7 +1087,7 @@ const SkillLibrary: React.FC = () => {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               title="导入本地 .md 技能文件"
-              className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-secondary flex items-center gap-1 cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-body text-ao-secondary flex items-center gap-1 cursor-pointer ao-btn"
             >
               <FileUp className="w-2.5 h-2.5" />
               <span>导入</span>
@@ -1273,7 +1274,7 @@ const SkillLibrary: React.FC = () => {
           <button
             type="submit"
             disabled={saving}
-            className="h-7 px-3 rounded-md bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+            className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
           >
             <Save className="w-3 h-3" />
             <span>{saving ? '保存中…' : '保存技能'}</span>
@@ -1346,7 +1347,7 @@ const CliStoreTab: React.FC = () => {
           type="button"
           onClick={() => void scanAgents()}
           disabled={scanningAgents}
-          className="h-6 px-2 rounded-md bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
         >
           <RefreshCw className={`w-3 h-3 ${scanningAgents ? 'animate-spin text-emerald-500' : ''}`} />
           <span>重新检测本机</span>
@@ -1424,7 +1425,7 @@ const CliStoreTab: React.FC = () => {
                 <div className="space-y-1">
                   <div className="w-full h-1 bg-ao-active rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-amber-500 transition-all duration-200"
+                      className="h-full bg-amber-500 transition-all duration-ao-base"
                       style={{ width: `${Math.min(100, Math.max(4, progress))}%` }}
                     />
                   </div>
@@ -1600,7 +1601,7 @@ const UpdateTab: React.FC = () => {
             data-testid="update-check-button"
             onClick={() => void runCheck()}
             disabled={checking}
-            className="h-7 px-3 rounded-md border border-ao-hairline bg-ao-surface hover:border-ao-strong hover:bg-ao-hover text-ao-body text-ao-primary flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
+            className="h-7 px-3 rounded-md text-ao-body text-ao-primary flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default ao-btn"
           >
             <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} />
             {checking ? '检查中' : '检查更新'}
@@ -1714,7 +1715,7 @@ export const SettingsModal: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
+          transition={MOTION_FAST}
           onClick={closeSettings}
           className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-4 sm:p-5"
         >
@@ -1722,7 +1723,7 @@ export const SettingsModal: React.FC = () => {
             initial={{ scale: 0.98, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.98, opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={MOTION_BASE}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
           >
@@ -1817,7 +1818,7 @@ export const SettingsModal: React.FC = () => {
                   type="button"
                   aria-label="关闭设置中心"
                   onClick={closeSettings}
-                  className="w-6 h-6 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                  className="w-6 h-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors shrink-0 cursor-pointer ao-btn-quiet"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>

@@ -19,10 +19,11 @@ import {
   Users,
 } from 'lucide-react';
 import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
-import { SPRING_CONFIG, formatWorkspaceSegments, getAgentStatusMeta } from '../utils/format';
+import { formatWorkspaceSegments, getAgentStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { MOTION_FAST, MOTION_BASE } from '../utils/motion';
 
 const VIEW_MODE_TABS: ReadonlyArray<{
   key: ViewMode;
@@ -191,7 +192,7 @@ export const TopBar: React.FC = () => {
               aria-label="打开本地项目目录"
               onClick={() => void handlePickWorkspace()}
               title="打开本地项目目录 (⌘O)"
-              className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover transition-colors shrink-0 cursor-pointer"
+              className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-md text-ao-muted hover:text-ao-primary transition-colors shrink-0 cursor-pointer ao-btn-quiet"
             >
               <FolderOpen className="w-3 h-3" />
             </button>
@@ -204,7 +205,7 @@ export const TopBar: React.FC = () => {
           onClick={() => void scanAgents()}
           disabled={scanningAgents}
           title="重新扫描本地 CLI 智能体"
-          className="ao-no-drag h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover transition-colors disabled:opacity-50 cursor-pointer"
+          className="ao-no-drag h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary transition-colors disabled:opacity-50 cursor-pointer ao-btn-quiet"
         >
           <RefreshCw
             className={`w-3 h-3 ${scanningAgents ? 'animate-spin text-emerald-500' : ''}`}
@@ -245,7 +246,7 @@ export const TopBar: React.FC = () => {
                 {active && (
                   <motion.span
                     layoutId="view-mode-pill"
-                    transition={SPRING_CONFIG}
+                    transition={MOTION_BASE}
                     className="absolute inset-0 bg-ao-surface border border-ao-hairline rounded -z-10"
                   />
                 )}
@@ -274,10 +275,8 @@ export const TopBar: React.FC = () => {
             aria-expanded={paletteOpen}
             onClick={() => setPaletteOpen((v) => !v)}
             title="切换皇冠主控大脑 (MCP)"
-            className={`h-7 px-2 rounded-md border flex items-center gap-1 text-ao-body transition-colors cursor-pointer ${
-              paletteOpen
-                ? 'bg-ao-active border-ao-strong text-ao-primary'
-                : 'bg-ao-surface border-ao-hairline hover:border-ao-strong text-ao-primary'
+            className={`ao-btn h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-primary cursor-pointer ${
+              paletteOpen ? '!bg-ao-active' : ''
             }`}
           >
             <Crown className="w-3 h-3 text-ao-muted shrink-0" />
@@ -299,7 +298,7 @@ export const TopBar: React.FC = () => {
                 initial={{ opacity: 0, y: -4, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                transition={{ duration: 0.14 }}
+                transition={MOTION_FAST}
                 role="menu"
                 aria-label="选择皇冠主控大脑"
                 className="absolute right-0 top-[34px] w-[304px] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal overflow-hidden z-50"
@@ -378,7 +377,7 @@ export const TopBar: React.FC = () => {
           aria-pressed={requireApproval}
           onClick={() => void updateActiveSession({ requirePlanApproval: !requireApproval })}
           title="切换主控规划后是否暂停等待人工确认"
-          className="h-7 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline flex items-center gap-1 text-ao-body transition-colors shrink-0 cursor-pointer"
+          className="h-7 px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors shrink-0 cursor-pointer ao-btn"
         >
           <ShieldCheck className="w-3 h-3 shrink-0 text-ao-muted" />
           <span className="text-ao-muted hidden xl:inline">确认</span>
@@ -402,7 +401,7 @@ export const TopBar: React.FC = () => {
                 style={{ backgroundColor: 'var(--ao-accent)' }}
                 initial={false}
                 animate={{ width: `${Math.min(100, Math.max(0, globalProgress))}%` }}
-                transition={SPRING_CONFIG}
+                transition={MOTION_BASE}
               />
             </div>
             <span className="text-ao-caption text-ao-secondary font-mono-tabular whitespace-nowrap">
@@ -437,7 +436,7 @@ export const TopBar: React.FC = () => {
           aria-label="打开全局快捷指令面板 (⌘K)"
           onClick={toggleCommandPalette}
           title="全局快捷指令面板 (⌘K)"
-          className="hidden sm:flex h-7 px-2 rounded-md hover:bg-ao-hover border border-transparent hover:border-ao-hairline text-ao-body text-ao-muted hover:text-ao-primary items-center gap-1 font-mono-tabular transition-colors shrink-0 cursor-pointer"
+          className="hidden sm:flex h-7 px-2 rounded-md text-ao-body text-ao-muted hover:text-ao-primary items-center gap-1 font-mono-tabular transition-colors shrink-0 cursor-pointer ao-btn-quiet"
         >
           <Command className="w-3 h-3" />
           <span>⌘K</span>
@@ -455,10 +454,8 @@ export const TopBar: React.FC = () => {
               ? '收起终端与监视栏 (⌘J)'
               : '展开终端与监视栏 (⌘J)'
           }
-          className={`h-7 px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors border cursor-pointer shrink-0 ${
-            inspectorOpen
-              ? 'bg-ao-active border-ao-hairline text-ao-primary'
-              : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary hover:border-ao-strong'
+          className={`ao-btn h-7 px-2 rounded-md flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ${
+            inspectorOpen ? '!bg-ao-active text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
           }`}
         >
           {runningThreads > 0 && (

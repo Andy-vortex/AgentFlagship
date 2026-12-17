@@ -93,7 +93,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       data-testid={`agent-task-node-${thread.id}`}
       data-impacted={impacted || undefined}
       title={impacted ? '受影响 · '+hoverTitle : hoverTitle}
-      className="group relative w-[206px] min-h-[96px] rounded-xl bg-ao-surface border transition-all duration-150 hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2 flex flex-col justify-between gap-2"
+      className="group relative w-[206px] min-h-[96px] rounded-xl bg-ao-surface border transition-all duration-ao-fast hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2 flex flex-col justify-between gap-2"
       style={
         impacted ? { borderColor: '#f59e0b', boxShadow: 'var(--ao-card-shadow)' } : selected
           ? { borderColor: cliTheme.brandColor, boxShadow: 'var(--ao-card-shadow)' }
@@ -120,7 +120,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       {/* 悬停右上角快捷操作坞 */}
       <div
         data-testid={`node-quick-actions-${thread.id}`}
-        className="nodrag nopan absolute -top-7 right-1 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-150 flex items-center gap-0.5 p-0.5 rounded-md bg-ao-surface border border-ao-hairline shadow-ao-card"
+        className="nodrag nopan absolute -top-7 right-1 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-ao-fast flex items-center gap-0.5 p-0.5 rounded-md bg-ao-surface border border-ao-hairline shadow-ao-card"
       >
         <button
           type="button"
@@ -229,7 +229,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       <div className="flex items-center gap-2">
         <div className="flex-1 h-[4px] rounded-full bg-ao-elevated overflow-hidden">
           <div
-            className="h-full rounded-full transition-[width] duration-300 ease-out"
+            className="h-full rounded-full transition-[width] duration-ao-slow ease-ao"
             style={{
               width: `${progress}%`,
               backgroundColor: progressBarColor,

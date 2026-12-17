@@ -5,6 +5,42 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer components {
+  /* 三种按钮共用一套处理：细亮边 + 内高光；悬停只换底色，不加投影 */
+  .ao-btn,
+  .ao-btn-primary,
+  .ao-btn-quiet {
+    border-width: 1px;
+    border-style: solid;
+  }
+  .ao-btn {
+    background-color: var(--ao-bg-surface);
+    border-color: var(--ao-btn-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
+  }
+  .ao-btn:hover:not(:disabled) {
+    background-color: var(--ao-bg-elevated);
+  }
+  .ao-btn-primary {
+    background-color: var(--ao-btn-bg);
+    color: var(--ao-btn-text);
+    border-color: var(--ao-btn-primary-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-primary-highlight);
+  }
+  .ao-btn-primary:hover:not(:disabled) {
+    background-color: var(--ao-btn-bg-hover);
+  }
+  .ao-btn-quiet {
+    background-color: transparent;
+    border-color: transparent;
+  }
+  .ao-btn-quiet:hover:not(:disabled) {
+    background-color: var(--ao-bg-hover);
+    border-color: var(--ao-btn-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
+  }
+}
+
 @layer utilities {
   .bg-ao-canvas {
     background-color: var(--ao-bg-canvas);
@@ -202,6 +238,13 @@
   --ao-frost-blur: 14px;
   --ao-dim: rgba(15, 23, 42, 0.18);
 
+  /* 按钮细亮边：1px 细边 + 顶部一道内高光，取代粗边框与重投影 */
+  --ao-btn-edge: rgba(15, 23, 42, 0.12);
+  --ao-btn-highlight: rgba(255, 255, 255, 0.9);
+  --ao-btn-primary-edge: rgba(15, 23, 42, 0.9);
+  --ao-btn-primary-highlight: rgba(255, 255, 255, 0.16);
+  --ao-press-dim: 0.94;
+
   /* 画布淡柔光：两处大范围低透明度的静态光晕 */
   --ao-canvas-light:
     radial-gradient(1100px 720px at 8% -12%, rgba(2, 132, 199, 0.045), rgba(2, 132, 199, 0) 70%),
@@ -246,6 +289,12 @@
   --ao-frost-scrim: rgba(0, 0, 0, 0.48);
   --ao-frost-blur: 14px;
   --ao-dim: rgba(0, 0, 0, 0.36);
+
+  --ao-btn-edge: rgba(255, 255, 255, 0.1);
+  --ao-btn-highlight: rgba(255, 255, 255, 0.07);
+  --ao-btn-primary-edge: rgba(255, 255, 255, 0.7);
+  --ao-btn-primary-highlight: rgba(255, 255, 255, 0.9);
+  --ao-press-dim: 0.86;
 
   --ao-canvas-light:
     radial-gradient(1100px 720px at 8% -12%, rgba(56, 189, 248, 0.05), rgba(56, 189, 248, 0) 70%),
@@ -296,11 +345,60 @@ body,
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
   transition:
-    background-color 180ms ease,
-    color 180ms ease;
+    background-color var(--ao-dur-base) var(--ao-ease),
+    color var(--ao-dur-base) var(--ao-ease);
 }
 
+/* 点击手感：按下即时变暗并轻微缩小，松开按动效令牌平滑回弹；不改变布局 */
+button,
+[role='button'],
+summary {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform, filter;
+  transition-duration: var(--ao-dur-fast);
+  transition-timing-function: var(--ao-ease);
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled):active,
+[role='button']:not([aria-disabled='true']):active,
+summary:active {
+  filter: brightness(var(--ao-press-dim));
+  transition-duration: 0ms;
+}
+.ao-btn:not(:disabled):active,
+.ao-btn-primary:not(:disabled):active,
+.ao-btn-quiet:not(:disabled):active,
+button.h-6:not(:disabled):active,
+button.h-7:not(:disabled):active,
+button.w-7:not(:disabled):active {
+  transform: scale(0.97);
+}
+button:disabled,
+[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+button:disabled {
+  opacity: 0.5;
+}
+/* 紧凑按钮（24px）向外扩出 2px 的点击区域，命中区不小于 28px */
+button.h-6:not(.absolute):not(.fixed) {
+  position: relative;
+}
+button.h-6::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
+/* 键盘焦点：统一的清晰焦点环 */
 button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[role='button']:focus-visible,
+[role='tab']:focus-visible,
+[tabindex]:not([tabindex='-1']):focus-visible {
+  outline: 2px solid var(--ao-focus-ring) !important;
+  outline-offset: 2px;
+}
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
