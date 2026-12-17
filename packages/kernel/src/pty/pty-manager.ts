@@ -48,6 +48,36 @@ interface InternalProcessRecord {
   onData: (data: string) => void;
   onExit: (code: number, signal?: number | string) => void;
   exited: boolean;
+  /** 已请求停止，等待系统回报真实退出。 */
+  stopping?: boolean;
+  killTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** SIGTERM 之后等待多久再对整个进程组发送 SIGKILL。 */
+export const KILL_GRACE_MS = 1500;
+
+export interface PtyManagerOptions {
+  killGraceMs?: number;
+  /** 仅供测试：false 时跳过 node-pty，直接使用 child_process。 */
+  usePty?: boolean;
+}
+
+const posix = process.platform !== 'win32';
+
+/** 向以 pid 为组长的进程组发信号；不存在进程组时退回到单个进程。 */
+function signalGroup(pid: number, signal: NodeJS.Signals, fallback: boolean): void {
+  try {
+    process.kill(-pid, signal);
+    return;
+  } catch {
+    // 进程组已不存在
+  }
+  if (!fallback) return;
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // 进程已退出
+  }
 }
 
 /**
@@ -56,6 +86,13 @@ interface InternalProcessRecord {
 export class PtyManager {
   private readonly processes = new Map<string, InternalProcessRecord>();
   private ptyModulePromise: Promise<typeof import('node-pty') | null> | null = null;
+  private readonly killGraceMs: number;
+  private readonly usePty: boolean;
+
+  constructor(options: PtyManagerOptions = {}) {
+    this.killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
+    this.usePty = options.usePty ?? true;
+  }
 
   private ensureNodePtySpawnHelperExecutable(): void {
     if (process.platform !== 'darwin') return;
@@ -97,7 +134,7 @@ export class PtyManager {
       env.TERM = 'xterm-256color';
     }
 
-    const nodePty = await this.loadNodePty();
+    const nodePty = this.usePty ? await this.loadNodePty() : null;
     options.signal?.throwIfAborted();
     if (nodePty) {
       try {
@@ -128,10 +165,11 @@ export class PtyManager {
         });
 
         ptyProc.onExit(({ exitCode, signal }) => {
+          this.reap(record);
           options.onClosed?.(signal ? 1 : exitCode);
           if (record.exited) return;
           record.exited = true;
-          this.processes.delete(id);
+          if (this.processes.get(id) === record) this.processes.delete(id);
           record.onExit(signal ? 1 : exitCode, signal);
         });
 
@@ -157,6 +195,8 @@ export class PtyManager {
       env,
       stdio: [options.closeStdin ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       shell: process.platform === 'win32',
+      // 独立进程组，停止时可连同孙进程一起结束。
+      detached: posix,
     });
 
     const record: InternalProcessRecord = {
@@ -183,17 +223,19 @@ export class PtyManager {
     child.on('error', (err) => {
       record.onData(`\r\n[进程启动错误] ${err.message}\r\n`);
       if (!record.exited) {
+        this.reap(record);
         record.exited = true;
-        this.processes.delete(id);
+        if (this.processes.get(id) === record) this.processes.delete(id);
         record.onExit(1);
       }
     });
 
     child.on('close', (code, signal) => {
+      this.reap(record);
       options.onClosed?.(code ?? 1);
       if (record.exited) return;
       record.exited = true;
-      this.processes.delete(id);
+      if (this.processes.get(id) === record) this.processes.delete(id);
       record.onExit(code ?? 1, signal ?? undefined);
     });
 
@@ -287,34 +329,39 @@ export class PtyManager {
   }
 
   /**
-   * 强制终止终端进程
+   * 请求终止终端进程：POSIX 上先向整个进程组发 SIGTERM，宽限期后仍未退出则发 SIGKILL。
+   * 进程在系统回报退出前仍留在池中，退出回调照常触发。
    */
   kill(id: string): boolean {
     const record = this.processes.get(id);
-    if (!record) return false;
-    record.exited = true;
-    this.processes.delete(id);
+    if (!record || record.exited) return false;
+    if (record.stopping) return true;
+    record.stopping = true;
+    const pid = record.handle.pid;
 
-    if (record.ptyProcess) {
+    if (!posix || !pid) {
       try {
-        record.ptyProcess.kill();
+        if (record.ptyProcess) record.ptyProcess.kill();
+        else record.childProcess?.kill('SIGTERM');
       } catch {
         // ignore
       }
       return true;
     }
-    if (record.childProcess) {
-      try {
-        if (process.platform !== 'win32' && record.handle.paused && record.handle.pid) {
-          process.kill(record.handle.pid, 'SIGCONT');
-        }
-        record.childProcess.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      return true;
-    }
-    return false;
+    if (record.handle.paused) signalGroup(pid, 'SIGCONT', true);
+    signalGroup(pid, 'SIGTERM', true);
+    record.killTimer = setTimeout(() => {
+      if (!record.exited) signalGroup(pid, 'SIGKILL', true);
+    }, this.killGraceMs);
+    return true;
+  }
+
+  /** 已请求停止的进程退出后，清理仍留在同一进程组里的孙进程。 */
+  private reap(record: InternalProcessRecord): void {
+    if (record.killTimer) clearTimeout(record.killTimer);
+    record.killTimer = undefined;
+    // 组长已退出，只按进程组发送，避免误伤复用同一 PID 的无关进程。
+    if (record.stopping && posix && record.handle.pid) signalGroup(record.handle.pid, 'SIGKILL', false);
   }
 
   has(id: string): boolean {
