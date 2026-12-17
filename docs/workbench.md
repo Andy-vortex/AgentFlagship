@@ -10,7 +10,7 @@
 
 - 升级前退出所有窗口及内核，另存整个 ~/.agenthub/ 目录（含上传文件、SQLite 文件及其 WAL/SHM）、旧版应用，并单独保护工作项目与未提交改动。保留原件，不直接改动原件。
 - 历史库存在时，首次启动在迁移和清理前用 SQLite VACUUM INTO 生成同目录 history.db.pre-1.7.0.bak，检查 quick_check 后发布，不覆盖原快照。首次创建备份失败即停止。须预留数据库副本的磁盘空间。这个数据库快照不含上传文件或 Git 项目，不能替代完整备份。
-- 本版不加表，不搬历史，不变更 schema 5。仅在已有 app_settings 中增加 workbench:v1 与按会话的 workbench:draft:v1: 前缀记录，v1.6.6 不读取这些键。
+- v1.7.0 不加表，不搬历史，不变更 schema 5。当前数据库结构已是版本 6，降级到更早的程序前请先看 [运行手册](./OPERATIONS.md#升级自动备份与回退)。仅在已有 app_settings 中增加 workbench:v1 与按会话的 workbench:draft:v1: 前缀记录，v1.6.6 不读取这些键。
 - 保守回退：退出并另存当前完整数据目录，恢复升级前完整副本和 v1.6.6 应用，离线核对会话数、附件与项目 HEAD 后再使用。若只能找回自动快照，在空白测试目录复制为 history.db，配合同期 uploads；不要和不同快照的 WAL/SHM 混用。回退到快照会暂时看不到之后的新记录，务必留存新版目录。不要自动回滚 Git 或覆盖草稿。
 
 ## 自测复现
@@ -21,4 +21,4 @@
 
 Open folders from the top bar; reopening a path selects its last conversation. Use New Session for another conversation in that project. Hide an inactive tab with × without stopping workers. The overview includes hidden projects. A pending item navigates to a plan or receipt; it never approves or merges. Check the path and candidate SHA. Workers and concurrency slots are shared; usage is grouped by session and exact project path, not basename. Do not run the same repository under different aliases. Missing or estimated tokens and unpriced calls are not exact charges.
 
-Quit and copy the entire ~/.agenthub/ folder, the previous app and project files before upgrading. The first launch with existing history creates history.db.pre-1.7.0.bak before maintenance, including committed WAL data but not uploads. Schema 5 is unchanged. Tab order, recent conversations and saved drafts use additional app_settings keys. Drafts are plaintext. Do not enter secrets. Uploads in progress and unsaved keystrokes may be lost; interrupted workers require review, not automatic replay. To downgrade, quit, preserve the new data separately and restore the complete previous backup with v1.6.6. Never pair an older database with newer WAL/SHM files. Check history, uploads and project HEAD before resuming.
+Quit and copy the entire ~/.agenthub/ folder, the previous app and project files before upgrading. The first launch with existing history creates history.db.pre-1.7.0.bak before maintenance, including committed WAL data but not uploads. v1.7.0 left schema 5 unchanged; the current schema is 6, see [Operations](./OPERATIONS.md#english) before downgrading. Tab order, recent conversations and saved drafts use additional app_settings keys. Drafts are plaintext. Do not enter secrets. Uploads in progress and unsaved keystrokes may be lost; interrupted workers require review, not automatic replay. To downgrade, quit, preserve the new data separately and restore the complete previous backup with v1.6.6. Never pair an older database with newer WAL/SHM files. Check history, uploads and project HEAD before resuming.

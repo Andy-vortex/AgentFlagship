@@ -21,7 +21,7 @@
 
 项目总览显示插件累计调用、失败、拒绝、耗时和输出字节。调用包含执行失败，不含拒绝。Skill 加载及 MCP 调用分别记录，嵌套读取不等于两次模型调用。插件面板刷新可查看本项目最近 100 条记录，含时间、结果和会话编号；不存请求参数和返回正文。它不是费用或 token 估算，也不是每次推理的完整审计。项目采用目录路径作为边界，同项目不同会话共享授权；项目移动后需要重新确认。
 
-没有数据库结构变更，沿用 schema 5 的 app_settings。升级前退出应用并另存整份 ~/.agenthub/、原应用和项目。降级必须先保留新版数据，再恢复 v1.8.0 及配套旧数据；旧版不识别项目授权，务必先检查旧版规范与 MCP 配置。不要混用不同时间的 WAL/SHM；详见 [回退说明](./workbench.md)。
+v1.9.0 引入这项功能时没有数据库结构变更，沿用当时 schema 5 的 app_settings；当前数据库结构已是版本 6，降级到更早的程序前请先看 [运行手册](./OPERATIONS.md#升级自动备份与回退)。升级前退出应用并另存整份 ~/.agenthub/、原应用和项目。降级必须先保留新版数据，再恢复 v1.8.0 及配套旧数据；旧版不识别项目授权，务必先检查旧版规范与 MCP 配置。不要混用不同时间的 WAL/SHM；详见 [回退说明](./workbench.md)。
 
 ## 复验
 
@@ -33,4 +33,4 @@
 
 Settings → Skill / MCP lists local Markdown skills and 11 built-in supervisor tools. Access starts off for every project, including on upgrade. Review and explicitly confirm each permission. Editing a skill or changing its automatic scope invalidates approval. Disabling a capability blocks new invocations on existing connections, not work already started. All tool requests now require session_id. Projects use the saved directory as their boundary. This controls the built-in server only, not third-party servers or independent CLI extensions.
 
-The project overview counts plugin calls, failures, denials, latency and output bytes separately from model usage. The last 100 receipts per project omit arguments and output text. Schema 5 is unchanged. Before downgrading, preserve new data and restore the matching v1.8.0 app and complete backup. Older versions do not enforce these grants.
+The project overview counts plugin calls, failures, denials, latency and output bytes separately from model usage. The last 100 receipts per project omit arguments and output text. v1.9.0 left schema 5 unchanged; the current schema is 6, see [Operations](./OPERATIONS.md#english) before downgrading. Before downgrading, preserve new data and restore the matching v1.8.0 app and complete backup. Older versions do not enforce these grants.
