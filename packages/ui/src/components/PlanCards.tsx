@@ -27,7 +27,7 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
           <span className="font-medium text-ao-primary truncate">
-            {message.senderName || '皇冠主控'} · 正在思考并拆解当前任务...
+            {message.senderName || '主控'} · 正在思考并拆解当前任务...
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1 shrink-0 ml-auto">

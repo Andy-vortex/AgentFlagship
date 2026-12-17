@@ -1019,7 +1019,7 @@ export const InspectorPane: React.FC = () => {
 
   if (isSupervisorStreamSelected) {
     const supLines = supervisorBuffer ? supervisorBuffer.split(/\r?\n/).filter(Boolean).length : 0;
-    const supName = supervisorAgent?.displayName || '皇冠主控';
+    const supName = supervisorAgent?.displayName || '主控';
     return (
       <div className="h-full flex flex-col overflow-hidden">
         <div className="shrink-0 border-b border-ao-hairline px-4 py-2">
@@ -1241,7 +1241,7 @@ export const InspectorPane: React.FC = () => {
               >
                 {hasSupervisorStream && (
                   <option value={SUPERVISOR_STREAM_THREAD_ID} className="bg-ao-surface text-ao-primary">
-                    👑 {supervisorAgent?.displayName || '皇冠主控'} · 实时输出流
+                    👑 {supervisorAgent?.displayName || '主控'} · 实时输出流
                   </option>
                 )}
                 {threads.map((t) => (

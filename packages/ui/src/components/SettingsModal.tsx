@@ -308,7 +308,7 @@ const ProvidersTab: React.FC = () => {
               modelId: chosenModel,
               roleTag: presetSnapshot?.roleTag,
             });
-            extraMemberMsg = `，并已作为 @${slug} 工位成员入驻左侧栏`;
+            extraMemberMsg = `，已作为成员 @${slug} 加入左侧栏`;
           }
         }
       }
@@ -652,7 +652,7 @@ const ProvidersTab: React.FC = () => {
                     onChange={(e) => setAutoCreateMember(e.target.checked)}
                     className="w-3 h-3 rounded accent-sky-500 cursor-pointer"
                   />
-                  <span>保存后自动创建为左侧栏独立工位成员（支持直接 @点名 协作）</span>
+                  <span>保存后会作为成员出现在左侧栏，可以直接 @ 它协作</span>
                 </label>
               )}
 
@@ -696,7 +696,7 @@ const ProvidersTab: React.FC = () => {
               <span>自定义 API 虚拟成员</span>
             </h3>
             <p className="text-ao-body text-ao-muted mt-0.5">
-              把第三方 API 模型包装为独立工位成员，支持选为皇冠主控或在对话中 @点名
+              把第三方 API 模型添加为成员，可以设为主控，也可以在对话里 @ 它
             </p>
           </div>
           {!agentFormOpen && (
@@ -1233,7 +1233,7 @@ const SkillLibrary: React.FC = () => {
               className="h-6 px-2 rounded-md bg-ao-elevated border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary cursor-pointer"
             >
               <option value="both">全链路（主控+执行）</option>
-              <option value="supervisor">仅皇冠主控</option>
+              <option value="supervisor">仅主控</option>
               <option value="worker">仅执行子Agent</option>
             </select>
           )}
@@ -1462,7 +1462,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'cli', label: 'CLI 工具', icon: <Download className="w-3 h-3" /> },
       { key: 'providers', label: '模型与 API', icon: <Cpu className="w-3 h-3" /> },
-      { key: 'routing', label: '调度与省流', icon: <Route className="w-3 h-3" /> },
+      { key: 'routing', label: '模型调度', icon: <Route className="w-3 h-3" /> },
     ],
   },
   {
@@ -1477,7 +1477,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'insights', label: '项目实绩', icon: <BarChart3 className="w-3 h-3" /> },
       { key: 'bench', label: '评测工作台', icon: <FlaskConical className="w-3 h-3" /> },
-      { key: 'dispatch', label: '派单与能耗', icon: <MessageSquareText className="w-3 h-3" /> },
+      { key: 'dispatch', label: '派单与用量', icon: <MessageSquareText className="w-3 h-3" /> },
       { key: 'update', label: '关于与更新', icon: <RefreshCw className="w-3 h-3" /> },
     ],
   },
@@ -1486,15 +1486,15 @@ const NAV_GROUPS: NavGroup[] = [
 const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> = {
   cli: {
     title: '本机 CLI 工具',
-    subtitle: '管理已自动扫描到的 AI 编程助手，一键安装缺失工具即可入驻办公工位',
+    subtitle: '本机检测到的 AI 编程助手，装好后就能加入团队',
   },
   providers: {
     title: '模型与 API 服务商',
-    subtitle: '接入第三方模型接口或自定义虚拟成员，用于补充调度池与 @点名协作',
+    subtitle: '接入第三方模型接口，添加为可调度、可 @ 的成员',
   },
   routing: {
-    title: '智能调度与省流',
-    subtitle: '让主控用最强模型规划拆解，子任务自动优先走免费与经济模型',
+    title: '模型调度',
+    subtitle: '主控用最强的模型拆解任务，子任务优先用免费或便宜的模型',
   },
   skills: {
     title: 'Skill / MCP 插件',
@@ -1513,8 +1513,8 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
     subtitle: '离线核对三组试验 · 不上传记录，不启动模型，不改派成员',
   },
   dispatch: {
-    title: '派单与省流统计',
-    subtitle: '查看主控派单历史上下文、Token 节省比例与代码索引诊断收益',
+    title: '派单与用量',
+    subtitle: '主控派过的任务、省下的 Token 和代码索引的效果',
   },
   update: {
     title: '关于与更新',

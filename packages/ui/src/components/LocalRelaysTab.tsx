@@ -28,7 +28,7 @@ const TIER_BADGE: Record<ModelTier, { label: string; cls: string }> = {
     cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   flagship: {
-    label: '旗舰',
+    label: '高配',
     cls: 'bg-ao-hover text-ao-secondary border-transparent',
   },
 };
@@ -83,7 +83,7 @@ export const LocalRelaysTab: React.FC = () => {
       });
       showNotice(
         setAsFallback
-          ? `已将「${relay.name}」导入服务商并设为 Tier 3 手工兜底`
+          ? `已将「${relay.name}」导入服务商并设为第 3 级备用模型`
           : `已将「${relay.name}」导入至服务商列表`,
       );
     } finally {
@@ -322,7 +322,7 @@ export const LocalRelaysTab: React.FC = () => {
                       onClick={() => void handleImportRelay(relay, true)}
                       className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
                     >
-                      导入并设为兜底
+                      导入并设为备用
                     </button>
                   </div>
                 )}

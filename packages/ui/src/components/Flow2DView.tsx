@@ -441,7 +441,7 @@ const Flow2DInner: React.FC = () => {
       data: {
         agentId: supervisor?.id ?? '',
         agentKind: supervisor?.kind,
-        displayName: supervisor?.displayName ?? '皇冠主控',
+        displayName: supervisor?.displayName ?? '主控',
         modelName: formatShortModelName(supervisorQuota?.modelId ?? supervisor?.modelId ?? 'default'),
         usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '累计含估算' : '估算'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,

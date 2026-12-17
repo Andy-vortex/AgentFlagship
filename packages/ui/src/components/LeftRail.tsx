@@ -268,7 +268,7 @@ export const LeftRail: React.FC = () => {
                     onClick={() => openSettings('cli')}
                     className="w-full p-3 rounded-md border border-dashed border-ao-hairline hover:border-ao-strong text-left text-ao-body text-ao-muted hover:text-ao-primary transition-colors cursor-pointer space-y-1"
                   >
-                    <div className="font-medium text-ao-secondary">暂无已就绪工位</div>
+                    <div className="font-medium text-ao-secondary">暂无可用成员</div>
                     <div>点击前往安装 CLI 或配置 DeepSeek 等 API 成员 →</div>
                   </button>
                 ) : (

@@ -252,7 +252,7 @@ function buildMagpieSceneData(
       },
       status: magpieStatus,
       isSupervisor: isSup,
-      title: isSup ? '皇冠主控' : agent.roleTag || '待命工位',
+      title: isSup ? '主控' : agent.roleTag || '待命成员',
       project: workspacePath,
       idle: magpieStatus === 'idle',
     });

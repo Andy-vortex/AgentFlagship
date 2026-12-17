@@ -323,7 +323,7 @@ export const RoutingPolicyTab: React.FC = () => {
     setSaveError(null);
     try {
       await updateRoutingPolicy(buildDraftPatch(false));
-      setSavedNotice('调度与兜底策略已保存');
+      setSavedNotice('调度设置已保存');
     } catch (err) {
       setSaveError(describeSaveFailure(err));
     } finally {
@@ -339,7 +339,7 @@ export const RoutingPolicyTab: React.FC = () => {
     setSaveError(null);
     try {
       await updateRoutingPolicy(buildDraftPatch(true));
-      setSavedNotice('已清空兜底模型');
+      setSavedNotice('已清除备用模型');
     } catch (err) {
       setSaveError(describeSaveFailure(err));
     } finally {
@@ -383,7 +383,7 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="p-2 rounded-xl bg-ao-canvas border border-ao-hairline">
           <div className="flex items-center gap-1 text-ao-caption text-ao-muted">
             <Crown className="w-3 h-3 text-ao-muted shrink-0" />
-            <span>主控旗舰</span>
+            <span>主控模型</span>
           </div>
           <div
             title={
@@ -401,7 +401,7 @@ export const RoutingPolicyTab: React.FC = () => {
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
             <span className="flex items-center gap-1">
               <Leaf className="w-3 h-3 text-ao-muted shrink-0" />
-              <span>免费模型池</span>
+              <span>免费模型</span>
             </span>
             <span className="font-mono-tabular text-ao-secondary">
               {freeAvail}/{livePool.freeCandidates.length}
@@ -422,7 +422,7 @@ export const RoutingPolicyTab: React.FC = () => {
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
             <span className="flex items-center gap-1">
               <Coins className="w-3 h-3 text-ao-muted shrink-0" />
-              <span>经济模型池</span>
+              <span>便宜模型</span>
             </span>
             <span className="font-mono-tabular text-ao-secondary">
               {cheapAvail}/{livePool.cheapCandidates.length}
@@ -439,7 +439,7 @@ export const RoutingPolicyTab: React.FC = () => {
           <div className="flex items-center justify-between gap-1 text-ao-caption text-ao-muted">
             <span className="flex items-center gap-1">
               <ShieldAlert className="w-3 h-3 text-ao-muted shrink-0" />
-              <span>兜底模型</span>
+              <span>备用模型</span>
             </span>
             <span
               className={`text-ao-caption font-medium ${
@@ -467,15 +467,15 @@ export const RoutingPolicyTab: React.FC = () => {
         <div className="rounded-xl bg-ao-canvas border border-ao-hairline divide-y divide-ao-hairline overflow-hidden">
           <SettingToggleRow
             testId="routing-enabled-checkbox"
-            title="智能分层调度"
-            description="根据任务复杂度自动在旗舰规划模型与低成本执行模型间切换"
+            title="按难度分配模型"
+            description="难的交给最强模型规划，简单的交给便宜模型执行"
             checked={enabled}
             onChange={setEnabled}
           />
 
           <SettingToggleRow
-            title="主控旗舰深度规划"
-            description="复杂研发先由主控用最强模型拆解方案，简单问答自动快速直答"
+            title="复杂任务先让主控规划"
+            description="复杂任务先由主控用最强模型拆解，简单问题直接回答"
             checked={supervisorUseBestThinking}
             onChange={setSupervisorUseBestThinking}
           />
@@ -483,9 +483,9 @@ export const RoutingPolicyTab: React.FC = () => {
           {/* 合并关联省流选项为清晰子行 */}
           <div className="px-4 py-3 space-y-2">
             <div>
-              <div className="text-ao-body font-medium text-ao-primary">子任务省流策略</div>
+              <div className="text-ao-body font-medium text-ao-primary">子任务怎么选模型</div>
               <div className="text-ao-caption text-ao-muted mt-0.5">
-                为子 Agent 依次挑选最经济的执行模型，并在失败或限流时自动降级
+                子 Agent 优先用便宜的模型，失败或被限流时自动换下一个
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-4 pt-0.5">
@@ -613,7 +613,7 @@ export const RoutingPolicyTab: React.FC = () => {
             <div>
               <div className="text-ao-body font-medium text-ao-primary flex items-center gap-1">
                 <ShieldAlert className="w-3 h-3 text-amber-500" />
-                <span>兜底模型（免费与经济模型均不可用时接管）</span>
+                <span>备用模型（免费和便宜模型都用不了时接手）</span>
               </div>
             </div>
             {fbModelId && (
@@ -630,7 +630,7 @@ export const RoutingPolicyTab: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
-              <label className="block text-ao-caption text-ao-secondary mb-1">兜底方式</label>
+              <label className="block text-ao-caption text-ao-secondary mb-1">备用方式</label>
               <select
                 data-testid="fallback-target-kind"
                 value={fbKind}
@@ -699,7 +699,7 @@ export const RoutingPolicyTab: React.FC = () => {
             )}
 
             <div>
-              <label className="block text-ao-caption text-ao-secondary mb-1">兜底模型 ID</label>
+              <label className="block text-ao-caption text-ao-secondary mb-1">备用模型 ID</label>
               {fbKind === 'api' && selectedProvider && selectedProvider.models.length > 0 ? (
                 <select
                   data-testid="fallback-model-input"
@@ -863,7 +863,7 @@ export const RoutingPolicyTab: React.FC = () => {
                       rows={3}
                       value={supervisorSystemPrompt}
                       onChange={(e) => setSupervisorSystemPrompt(e.target.value)}
-                      placeholder="定义皇冠主控的架构统筹风格与任务拆解原则..."
+                      placeholder="定义主控的架构统筹风格与任务拆解原则..."
                       className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
                     />
                   </div>
@@ -974,11 +974,11 @@ export const RoutingPolicyTab: React.FC = () => {
         >
           <div className="flex items-center justify-between border-b border-ao-hairline pb-2">
             <span className="text-ao-body font-medium text-ao-primary">
-              三级降级仿真演练报告
+              三级备用演练结果
             </span>
             {simulationReport.supervisor && (
               <span className="text-ao-caption font-mono-tabular text-ao-secondary">
-                主控旗舰：{simulationReport.supervisor.agentName} ·{' '}
+                主控模型：{simulationReport.supervisor.agentName} ·{' '}
                 {simulationReport.supervisor.modelId}
               </span>
             )}

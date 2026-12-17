@@ -70,16 +70,16 @@ export const CommandPaletteModal: React.FC = () => {
     const list: PaletteActionItem[] = [];
     const currentSup = activeSession?.supervisorAgentId;
 
-    // 1. 切换皇冠主控大脑 (MCP)
+    // 1. 切换主控
     for (const agent of agents.filter((a) => a.installed)) {
       const cliTheme = getCliTheme(agent.id || agent.name, agent.kind);
       const isCurrent = agent.id === currentSup;
       list.push({
         id: `sup-${agent.id}`,
-        group: '切换皇冠主控大脑 (MCP)',
+        group: '切换主控',
         title: isCurrent
           ? `当前主控：${agent.displayName}`
-          : `切换主控大脑 → ${agent.displayName}`,
+          : `切换主控 → ${agent.displayName}`,
         subtitle: `@${agent.name}`,
         hint: isCurrent ? 'ACTIVE' : 'MCP ↵',
         hintColor: cliTheme.brandColor,
@@ -351,7 +351,7 @@ export const CommandPaletteModal: React.FC = () => {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="切换皇冠主控 / 跳转代码 Diff / 挂载 Skill / 切换 2D·3D·分屏..."
+                placeholder="切换主控、查看代码改动、挂载 Skill、切换视图……"
                 className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
               />
               <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">

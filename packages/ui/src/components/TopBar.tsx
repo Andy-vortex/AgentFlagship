@@ -271,10 +271,10 @@ export const TopBar: React.FC = () => {
           <button
             type="button"
             data-testid="topbar-supervisor-trigger"
-            aria-label="切换皇冠主控大脑"
+            aria-label="切换主控"
             aria-expanded={paletteOpen}
             onClick={() => setPaletteOpen((v) => !v)}
-            title="切换皇冠主控大脑 (MCP)"
+            title="切换主控"
             className={`ao-btn h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-primary cursor-pointer ${
               paletteOpen ? '!bg-ao-active' : ''
             }`}
@@ -300,11 +300,11 @@ export const TopBar: React.FC = () => {
                 exit={{ opacity: 0, y: -4, scale: 0.98 }}
                 transition={MOTION_FAST}
                 role="menu"
-                aria-label="选择皇冠主控大脑"
+                aria-label="选择主控"
                 className="absolute right-0 top-[34px] w-[304px] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal overflow-hidden z-50"
               >
                 <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between text-ao-body text-ao-muted">
-                  <span>皇冠主控大脑 (MCP 编排核心)</span>
+                  <span>主控（负责规划和分派任务）</span>
                   <span className="font-mono-tabular">↑↓ ⏎</span>
                 </div>
 

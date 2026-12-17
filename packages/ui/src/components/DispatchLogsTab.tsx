@@ -191,7 +191,7 @@ export const DispatchLogsTab: React.FC = () => {
           </div>
 
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <div className="text-ao-caption text-ao-muted">返工占比 & 诊断省流</div>
+            <div className="text-ao-caption text-ao-muted">返工占比与诊断节省</div>
             <div
               className={`text-ao-body font-semibold font-mono-tabular mt-0.5 ${
                 efficiency.reworkWasteRatio > 0.25 ? 'text-amber-500' : 'text-ao-primary'

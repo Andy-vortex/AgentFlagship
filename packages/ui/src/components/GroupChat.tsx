@@ -1335,7 +1335,7 @@ export const GroupChat: React.FC = () => {
                           }}
                           className="w-full px-2 py-1 rounded-md text-left text-ao-caption text-ao-secondary hover:text-ao-primary hover:bg-ao-hover flex items-center justify-between cursor-pointer"
                         >
-                          <span>配置免费优先与手工兜底模型</span>
+                          <span>设置免费优先和备用模型</span>
                           <ArrowUpRight className="w-2.5 h-2.5 text-ao-muted" />
                         </button>
                       </div>
