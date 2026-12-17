@@ -14,6 +14,9 @@ mod error;
 mod fsutil;
 mod history;
 mod logging;
+// Parts of the process API are only used by later kernel stages (workers, runs).
+#[allow(dead_code)]
+mod process;
 mod repo;
 mod routes;
 mod secret;

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+/// Output kept from a `--version`, `where` or `which` probe.
+const PROBE_OUTPUT_BYTES: usize = 64 * 1024;
+
 pub struct CliDef {
     pub id: &'static str,
     pub name: &'static str,
@@ -439,17 +442,19 @@ fn is_executable_file(path: &Path) -> bool {
     true
 }
 
+/// Runs `program args` through the process layer (no shell, worker environment, own process
+/// group, hard time limit) and returns the first line of its output when it exits 0.
 async fn first_line_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
-    let mut command = tokio::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let output = tokio::time::timeout(limit, command.output()).await.ok()?.ok()?;
-    if !output.status.success() {
+    let spec = crate::process::Spec::new(program, args.iter().copied())
+        .time_limit(limit)
+        .grace(Duration::from_millis(500))
+        .output(crate::process::Output::Capture(PROBE_OUTPUT_BYTES));
+    let finished = crate::process::run(spec).await.ok()?;
+    if !finished.success() {
         return None;
     }
-    let text = if output.stdout.iter().any(|b| !b.is_ascii_whitespace()) { output.stdout } else { output.stderr };
-    String::from_utf8_lossy(&text).trim().lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
+    let text = if finished.stdout.chars().any(|c| !c.is_whitespace()) { &finished.stdout } else { &finished.stderr };
+    text.trim().lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
 }
 
 async fn find_binary(name: &str, home: &Path) -> Option<PathBuf> {
