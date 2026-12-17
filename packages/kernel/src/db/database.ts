@@ -2,9 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { appendKernelLog } from '../utils/logger.js';
-import { ensurePrivateDir, makeFilePrivate, tightenDataDir } from '../utils/private-files.js';
-import { FileKeySource, MemoryKeySource, SecretBox, keyFileFor, registerSecretBox, sealLegacyProviderKeys } from './secret-box.js';
 
 export const LATEST_SCHEMA_VERSION = 5;
 
@@ -454,14 +451,9 @@ export function getHistoryDbPath(): string {
  * 初始化并打开本地 SQLite 数据库连接，执行版本化增量迁移及轻量维护
  */
 export function initDatabase(dbPath: string = getHistoryDbPath()): DatabaseSync {
-  const inMemory = dbPath === ':memory:';
-  const warn = (message: string, detail?: unknown) => appendKernelLog('WARN', 'DB', message, detail);
-  if (!inMemory) {
-    const dir = path.dirname(dbPath);
-    ensurePrivateDir(dir, warn);
-    tightenDataDir(dir, ['logs', 'uploads', 'mcp'], warn);
-    // Create the file owner-only before SQLite opens it; -wal and -shm inherit its mode.
-    if (!fs.existsSync(dbPath)) fs.writeFileSync(dbPath, '', { mode: 0o600, flag: 'wx' });
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 
   const db = new DatabaseSync(dbPath, {
@@ -478,18 +470,6 @@ export function initDatabase(dbPath: string = getHistoryDbPath()): DatabaseSync 
 
   // 按 PRAGMA user_version 顺序执行增量迁移
   runSchemaMigrations(db);
-
-  if (!inMemory) {
-    for (const file of [dbPath, dbPath + '-wal', dbPath + '-shm']) makeFilePrivate(file, warn);
-  }
-  // Not a schema version: a data pass that runs on every start, so plaintext written by an
-  // older build after a downgrade is encrypted again. See docs/SECRETS.md.
-  const secrets = registerSecretBox(db, new SecretBox(inMemory ? new MemoryKeySource() : new FileKeySource(keyFileFor(dbPath))));
-  try {
-    sealLegacyProviderKeys(db, secrets);
-  } catch (error) {
-    appendKernelLog('ERROR', 'SECRETS', '加密旧版明文 API Key 失败，本次启动保持原样', error);
-  }
 
   // 启动轻量存量瘦身：裁剪超长历史终端日志快照，避免数据库无界膨胀
   try {

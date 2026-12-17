@@ -5,11 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initDatabase } from '../src/db/database.js';
+import { openKernelDatabase } from '../src/db/kernel-database.js';
 import { KernelRepository } from '../src/db/repository.js';
 import { ProviderKeyRequiredError } from '../src/db/queries-settings.js';
 import { snapshotBeforeWorkbench } from '../src/db/workbench-backup.js';
 import { FileKeySource, KEY_FILE_NAME, MemoryKeySource, SECRET_V1_PREFIX, SecretBox } from '../src/db/secret-box.js';
 import { appendKernelLog, getKernelLogFilePath } from '../src/utils/logger.js';
+import { startKernelServer } from '../src/server.js';
+import { CliScanner } from '../src/scanner/cli-scanner.js';
+import { ModelQuotaTracker } from '../src/scanner/model-quota-tracker.js';
 
 const KEY = 'sk-test-0123456789abcdefPLAINTEXTMARKER';
 const posix = process.platform !== 'win32';
@@ -54,7 +58,7 @@ test('secret box: round trip, fresh nonce per value, self-describing format, tam
 test('saved keys are encrypted in the column and readable through the repository; in-memory databases work', t => {
   const { dbPath, keyFile } = fixture(t);
   for (const file of [':memory:', dbPath]) {
-    const db = initDatabase(file);
+    const db = openKernelDatabase(file);
     const repo = new KernelRepository(db);
     const saved = repo.upsertProvider({ name: 'p', type: 'openai-compatible', baseUrl: 'https://api.example.invalid/v1', apiKey: KEY });
     assert.ok(saved.apiKey.includes('****'));
@@ -75,7 +79,7 @@ test('saved keys are encrypted in the column and readable through the repository
 
 test('moving a saved key to another Base URL requires typing the key again', t => {
   fixture(t);
-  const db = initDatabase(':memory:');
+  const db = openKernelDatabase(':memory:');
   t.after(() => db.close());
   const repo = new KernelRepository(db);
   const saved = repo.upsertProvider({ name: 'p', type: 'openai-compatible', baseUrl: 'https://api.example.invalid/v1', apiKey: KEY });
@@ -89,20 +93,20 @@ test('moving a saved key to another Base URL requires typing the key again', t =
 
 test('legacy plaintext rows are encrypted on start, idempotently, and leave no plaintext in the file or a later backup', async t => {
   const { dbPath } = fixture(t);
-  const first = initDatabase(dbPath);
+  const first = openKernelDatabase(dbPath);
   insertPlain(first, 'prov_legacy');
   insertPlain(first, 'prov_empty', '');
   first.close();
   assert.ok(contains(dbPath) || contains(dbPath + '-wal'));
 
-  const db = initDatabase(dbPath);
+  const db = openKernelDatabase(dbPath);
   const sealed = stored(db, 'prov_legacy');
   assert.ok(sealed.startsWith(SECRET_V1_PREFIX));
   assert.equal(stored(db, 'prov_empty'), '');
   assert.equal(new KernelRepository(db).getProviderRawById('prov_legacy')?.apiKey, KEY);
   db.close();
 
-  const again = initDatabase(dbPath);
+  const again = openKernelDatabase(dbPath);
   assert.equal(stored(again, 'prov_legacy'), sealed, 'a second start does not re-encrypt');
   again.close();
   assert.ok(!contains(dbPath), 'no plaintext left in the database file');
@@ -118,12 +122,12 @@ test('legacy plaintext rows are encrypted on start, idempotently, and leave no p
 
 test('a missing or wrong key file yields an absent key, not a crash or garbage', t => {
   const { dbPath, keyFile } = fixture(t);
-  const db = initDatabase(dbPath);
+  const db = openKernelDatabase(dbPath);
   const id = new KernelRepository(db).upsertProvider({ name: 'p', type: 'openai-compatible', baseUrl: 'https://api.example.invalid/v1', apiKey: KEY }).id;
   db.close();
 
   rmSync(keyFile);
-  let reopened = initDatabase(dbPath);
+  let reopened = openKernelDatabase(dbPath);
   let repo = new KernelRepository(reopened);
   assert.equal(repo.getProviderRawById(id)?.apiKey, '');
   assert.equal(repo.listProviders(true)[0].apiKey, '');
@@ -131,7 +135,7 @@ test('a missing or wrong key file yields an absent key, not a crash or garbage',
   reopened.close();
 
   writeFileSync(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
-  reopened = initDatabase(dbPath);
+  reopened = openKernelDatabase(dbPath);
   repo = new KernelRepository(reopened);
   assert.equal(repo.getProviderRawById(id)?.apiKey, '');
   // Typing the key again stores it under the current key.
@@ -155,7 +159,7 @@ test('data directory, database, WAL, backup, key and log files are owner-only on
   chmodSync(dataDir, 0o755);
   writeFileSync(join(dataDir, 'quota-usage.json'), '{}', { mode: 0o644 });
   chmodSync(join(dataDir, 'quota-usage.json'), 0o644);
-  const db = initDatabase(dbPath);
+  const db = openKernelDatabase(dbPath);
   new KernelRepository(db).upsertProvider({ name: 'p', type: 'openai-compatible', baseUrl: 'https://api.example.invalid/v1', apiKey: KEY });
   assert.equal(mode(dataDir), 0o700);
   for (const file of [dbPath, dbPath + '-wal', dbPath + '-shm', keyFile, join(dataDir, 'quota-usage.json')]) {
@@ -168,11 +172,37 @@ test('data directory, database, WAL, backup, key and log files are owner-only on
   // Files left loose by an older build are tightened on the next start.
   chmodSync(dataDir, 0o755);
   chmodSync(dbPath + '.pre-1.7.0.bak', 0o644);
-  initDatabase(dbPath).close();
+  openKernelDatabase(dbPath).close();
   assert.equal(mode(dataDir), 0o700);
   assert.equal(mode(dbPath + '.pre-1.7.0.bak'), 0o600);
 
   appendKernelLog('INFO', 'TEST', 'line');
   assert.equal(mode(join(getKernelLogFilePath(), '..')), 0o700);
   assert.equal(mode(getKernelLogFilePath()), 0o600);
+});
+
+test('a real kernel start applies the protection: owner-only files and legacy keys sealed', async t => {
+  const { root, dataDir, dbPath, keyFile } = fixture(t);
+  // An older build left a plaintext key behind.
+  const old = initDatabase(dbPath);
+  insertPlain(old, 'prov_legacy');
+  old.close();
+  if (posix) chmodSync(dataDir, 0o755);
+  t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);
+  t.mock.method(ModelQuotaTracker.prototype, 'refreshAll', async () => {});
+  const workspace = join(root, 'project');
+  mkdirSync(workspace);
+  const kernel = await startKernelServer({ port: 0, workspacePath: workspace, dbPath });
+  assert.equal(kernel.repo.getProviderRawById('prov_legacy')?.apiKey, KEY);
+  await kernel.close();
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.ok(stored(db, 'prov_legacy').startsWith(SECRET_V1_PREFIX));
+  } finally { db.close(); }
+  assert.ok(!contains(dbPath));
+  assert.equal(readFileSync(keyFile).length, 32);
+  if (posix) {
+    assert.equal(mode(dataDir), 0o700);
+    for (const file of [dbPath, keyFile]) assert.equal(mode(file), 0o600, file);
+  }
 });

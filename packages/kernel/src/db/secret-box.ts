@@ -152,7 +152,7 @@ export function registerSecretBox(db: DatabaseSync, box: SecretBox): SecretBox {
   return box;
 }
 
-/** The box registered by initDatabase; a database opened another way gets a process-local key. */
+/** The box registered by openKernelDatabase; a database opened another way gets a process-local key. */
 export function secretBoxFor(db: DatabaseSync): SecretBox {
   let box = boxes.get(db);
   if (!box) {

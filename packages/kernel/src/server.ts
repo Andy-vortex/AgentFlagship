@@ -45,7 +45,8 @@ import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
 import { ProviderKeyRequiredError } from './db/queries-settings.js';
 import { planProviderTest } from './providers/provider-test-request.js';
 import { isKnownWorkspace, resolvesOutside } from './utils/workspace-boundary.js';
-import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
+import { getAgentHubRootDir, getHistoryDbPath } from './db/database.js';
+import { openKernelDatabase } from './db/kernel-database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
@@ -213,7 +214,7 @@ export async function startKernelServer(options?: {
   const defaultWorkspacePath = options?.workspacePath ?? process.cwd();
 
   await snapshotBeforeWorkbench(options?.dbPath ?? getHistoryDbPath());
-  const db = initDatabase(options?.dbPath);
+  const db = openKernelDatabase(options?.dbPath);
   const repo = new KernelRepository(db);
   const workbench = new ProjectWorkbench(db, repo);
   const uploadManager = new UploadManager(repo);
