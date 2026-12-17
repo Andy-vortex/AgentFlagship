@@ -60,6 +60,11 @@ pub fn tail_chars(text: &str, max: usize) -> String {
 }
 
 /// A fresh, empty folder under the OS temp folder for unit tests.
+/// An approximation of `localeCompare` for file names: case-insensitive first, then exact.
+pub fn locale_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
+}
+
 #[cfg(test)]
 pub fn test_dir(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("af-kernel-rs-{label}-{}", uuid_prefix(8)));

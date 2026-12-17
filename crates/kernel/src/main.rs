@@ -44,6 +44,8 @@ mod sources;
 mod ui;
 mod uploads;
 mod util;
+mod workbench;
+mod workspace_files;
 // Work trees are prepared by worker runs, a later kernel stage.
 #[allow(dead_code)]
 mod worktree;

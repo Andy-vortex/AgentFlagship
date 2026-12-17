@@ -25,21 +25,22 @@ pub fn write_setting(conn: &Connection, key: &str, value: &Value) -> ApiResult<(
     Ok(())
 }
 
-const LAYOUT_KEY: &str = "workbench:v1";
+pub const LAYOUT_KEY: &str = "workbench:v1";
 
 fn draft_key(id: &str) -> String {
     format!("workbench:draft:v1:{id}")
 }
 
-struct Layout {
-    active: Option<Value>,
-    tabs: Vec<String>,
-    last: Vec<(String, String)>,
+pub struct Layout {
+    pub active: Option<Value>,
+    pub tabs: Vec<String>,
+    /// Project path and the last session shown in it, in first-seen order.
+    pub last: Vec<(String, String)>,
 }
 
 /// `ProjectWorkbench.resolve()`: the active session and open project tabs, checked against the
 /// live session list.
-fn resolve_layout(conn: &Connection) -> ApiResult<Layout> {
+pub fn workbench_layout(conn: &Connection) -> ApiResult<Layout> {
     let sessions = list_sessions(conn)?;
     let by_id = |id: &str| sessions.iter().find(|s| s["id"] == id).cloned();
     let mut last: Vec<(String, String)> = Vec::new();
@@ -87,7 +88,7 @@ fn resolve_layout(conn: &Connection) -> ApiResult<Layout> {
 }
 
 pub fn active_session(conn: &Connection) -> ApiResult<Option<Value>> {
-    Ok(resolve_layout(conn)?.active)
+    Ok(workbench_layout(conn)?.active)
 }
 
 /// Pins the first displayed session before anything can reorder history (`initialize()`).
@@ -95,7 +96,7 @@ pub fn initialize_layout(conn: &Connection) -> ApiResult<()> {
     if read_setting(conn, LAYOUT_KEY)?.is_some() {
         return Ok(());
     }
-    let layout = resolve_layout(conn)?;
+    let layout = workbench_layout(conn)?;
     if let Some(active) = layout.active {
         let last: Vec<String> = layout.last.into_iter().map(|(_, id)| id).collect();
         write_setting(conn, LAYOUT_KEY, &json!({ "active": active["id"], "tabs": layout.tabs, "last": last }))?;

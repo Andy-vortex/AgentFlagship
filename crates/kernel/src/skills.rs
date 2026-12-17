@@ -228,11 +228,6 @@ fn utf16_key(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// An approximation of `localeCompare` for file names: case-insensitive first, then exact.
-fn locale_order(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
-}
-
 fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
     meta.modified()
         .ok()
@@ -386,7 +381,7 @@ impl Library {
             }
         }
         let mut items: Vec<Skill> = order.into_iter().filter_map(|k| merged.remove(&k)).collect();
-        items.sort_by(|a, b| b.is_prerequisite.cmp(&a.is_prerequisite).then_with(|| locale_order(&a.filename, &b.filename)));
+        items.sort_by(|a, b| b.is_prerequisite.cmp(&a.is_prerequisite).then_with(|| crate::util::locale_order(&a.filename, &b.filename)));
         items
     }
 

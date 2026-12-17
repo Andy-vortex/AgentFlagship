@@ -51,6 +51,19 @@ fn usage_defaults() -> Value {
     json!({"calls": 0, "denied": 0, "failures": 0, "elapsedMs": 0, "outputBytes": 0})
 }
 
+/// `usage(workspace)`: the plugin usage counters of a project, summed over its plugins.
+pub fn usage(conn: &Connection, workspace: &str) -> ApiResult<Value> {
+    let state = load(conn, workspace)?;
+    let mut totals = usage_defaults();
+    for usage in state["usage"].as_object().into_iter().flat_map(|m| m.values()) {
+        for key in ["calls", "denied", "failures", "elapsedMs", "outputBytes"] {
+            let sum = totals[key].as_f64().unwrap_or(0.0) + usage[key].as_f64().unwrap_or(f64::NAN);
+            totals[key] = super::routing::js_number(sum);
+        }
+    }
+    Ok(totals)
+}
+
 fn workspace_of(conn: &Connection, session_id: &str) -> ApiResult<String> {
     let session = repo::get_session(conn, session_id)?.ok_or_else(|| ApiError::conflict("请提供有效会话", None))?;
     Ok(session["workspacePath"].as_str().unwrap_or_default().to_string())
