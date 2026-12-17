@@ -96,7 +96,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
 
   return (
     <div className="my-2.5 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden">
-      <div className="px-3 py-1.5 border-b border-ao-hairline bg-ao-rail flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div className="px-3 py-1.5 border-b border-ao-hairline bg-ao-rail flex flex-wrap items-center justify-between gap-2 text-ao-caption">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium text-ao-primary">
             <Eye className="w-3.5 h-3.5 text-ao-muted" />
@@ -113,7 +113,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
               setHasRun(true);
               setViewMode('preview');
             }}
-            className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
+            className={`h-6 px-2 rounded border text-ao-caption flex items-center gap-1 cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
@@ -125,7 +125,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={() => setViewMode('code')}
-            className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
+            className={`h-6 px-2 rounded border text-ao-caption flex items-center gap-1 cursor-pointer ${
               viewMode === 'code'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
@@ -138,7 +138,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
             <button
               type="button"
               onClick={() => setTall((v) => !v)}
-              className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+              className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
             >
               {tall ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
               <span>{tall ? '还原' : '放大'}</span>
@@ -147,7 +147,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleOpenWindow}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
             <ExternalLink className="w-3 h-3" />
             <span>新窗口</span>
@@ -155,7 +155,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleDownload}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
             <Download className="w-3 h-3" />
             <span>下载</span>
@@ -163,7 +163,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           <button
             type="button"
             onClick={handleCopy}
-            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
             <span>{copied ? '已复制' : '复制'}</span>
@@ -185,7 +185,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
           className="w-full bg-white border-0 block"
         />
       ) : (
-        <pre className="p-3 text-[11.5px] leading-relaxed font-mono-tabular text-ao-secondary overflow-x-auto max-h-[380px] overflow-y-auto m-0">
+        <pre className="p-3 text-ao-caption leading-relaxed font-mono-tabular text-ao-secondary overflow-x-auto max-h-[380px] overflow-y-auto m-0">
           <code>{code}</code>
         </pre>
       )}
@@ -204,7 +204,7 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
   };
   return (
     <div className="my-2 rounded-md border border-ao-hairline bg-ao-canvas overflow-hidden">
-      <div className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between text-[10.5px] text-ao-muted font-mono-tabular">
+      <div className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
         <span>{lang || 'code'}</span>
         <button
           type="button"
@@ -215,7 +215,7 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="p-2.5 text-[11.5px] leading-relaxed font-mono-tabular text-ao-primary overflow-x-auto m-0">
+      <pre className="p-2.5 text-ao-caption leading-relaxed font-mono-tabular text-ao-primary overflow-x-auto m-0">
         <code>{code}</code>
       </pre>
     </div>
@@ -269,11 +269,11 @@ const MarkdownImageCard: React.FC<{
   const imageSrc = usePreviewImage(isRemote ? null : resolvedSrc);
   if (!resolvedSrc || !imageSrc || failed) {
     return (
-      <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-md border border-ao-hairline bg-ao-canvas text-[11.5px] text-ao-secondary">
+      <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-md border border-ao-hairline bg-ao-canvas text-ao-caption text-ao-secondary">
         <ImageIcon className="w-3.5 h-3.5 text-ao-muted shrink-0" />
         <span>{alt || '图片产物'}</span>
         {src && (
-          <code className="text-[10.5px] text-ao-muted font-mono-tabular break-all">{src}</code>
+          <code className="text-ao-caption text-ao-muted font-mono-tabular break-all">{src}</code>
         )}
       </span>
     );
@@ -281,7 +281,7 @@ const MarkdownImageCard: React.FC<{
 
   return (
     <span className="block my-2 rounded-lg border border-ao-hairline bg-ao-canvas overflow-hidden max-w-full">
-      <span className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between gap-2 text-[10.5px] text-ao-muted">
+      <span className="px-2.5 py-1 border-b border-ao-hairline bg-ao-rail flex items-center justify-between gap-2 text-ao-caption text-ao-muted">
         <span className="flex items-center gap-1.5 truncate">
           <ImageIcon className="w-3 h-3 text-ao-muted shrink-0" />
           <span className="truncate">{alt || '图片预览'}</span>

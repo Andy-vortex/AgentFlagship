@@ -29,6 +29,13 @@ export default {
           error: '#EF4444',
         },
       },
+      // 字号只分 4 级：说明 / 正文 / 标题 / 大标题；更多层级只靠字重与颜色区分
+      fontSize: {
+        'ao-caption': 'var(--ao-fs-caption)',
+        'ao-body': 'var(--ao-fs-body)',
+        'ao-title': 'var(--ao-fs-title)',
+        'ao-heading': 'var(--ao-fs-heading)',
+      },
       transitionTimingFunction: {
         ao: 'var(--ao-ease)',
       },

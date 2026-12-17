@@ -157,7 +157,7 @@ export const WorkStatusFooter: React.FC = () => {
   return (
     <footer
       data-testid="work-status-footer"
-      className="h-[30px] shrink-0 bg-ao-rail border-t border-ao-hairline px-3 flex items-center justify-between gap-2 text-[12px] select-none z-20"
+      className="h-[30px] shrink-0 bg-ao-rail border-t border-ao-hairline px-3 flex items-center justify-between gap-2 text-ao-body select-none z-20"
     >
       {/* 左侧：MCP 连接态 + 活跃冒泡（空闲时仅显示主指挥极简摘要） */}
       <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -166,7 +166,7 @@ export const WorkStatusFooter: React.FC = () => {
             type="button"
             onClick={() => void bootstrap()}
             title="连接已断开，点击重新连接调度内核"
-            className="h-[22px] px-1.5 rounded hover:bg-ao-hover flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+            className="h-[22px] px-1.5 rounded hover:bg-ao-hover flex items-center gap-1.5 text-ao-body font-medium cursor-pointer transition-colors shrink-0"
             style={{ color: syncMeta.color }}
           >
             <span
@@ -177,7 +177,7 @@ export const WorkStatusFooter: React.FC = () => {
           </button>
         ) : (
           <div
-            className="flex items-center gap-1.5 text-[12px] text-ao-secondary font-medium shrink-0"
+            className="flex items-center gap-1.5 text-ao-body text-ao-secondary font-medium shrink-0"
             title={`调度内核状态: ${syncMeta.text}`}
           >
             <span
@@ -216,11 +216,11 @@ export const WorkStatusFooter: React.FC = () => {
                       className="w-3 h-3 animate-spin shrink-0"
                       style={{ color: theme.brandColor }}
                     />
-                    <span className="text-[12px] font-medium text-ao-primary truncate">
+                    <span className="text-ao-body font-medium text-ao-primary truncate">
                       {agent.displayName}
                     </span>
-                    <span className="text-ao-muted text-[11px] shrink-0">·</span>
-                    <span className="text-[11.5px] font-mono-tabular text-ao-secondary truncate">
+                    <span className="text-ao-muted text-ao-caption shrink-0">·</span>
+                    <span className="text-ao-caption font-mono-tabular text-ao-secondary truncate">
                       {formatShortModelName(quota.modelId)}
                     </span>
                   </button>
@@ -230,7 +230,7 @@ export const WorkStatusFooter: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setPopoverOpen((v) => !v)}
-                  className="h-[22px] px-1.5 rounded bg-ao-elevated hover:bg-ao-hover text-[11px] font-mono-tabular text-ao-secondary shrink-0 cursor-pointer transition-colors"
+                  className="h-[22px] px-1.5 rounded bg-ao-elevated hover:bg-ao-hover text-ao-caption font-mono-tabular text-ao-secondary shrink-0 cursor-pointer transition-colors"
                 >
                   +{busyCount - MAX_INLINE_BUSY_CHIPS} 运行中
                 </button>
@@ -254,13 +254,13 @@ export const WorkStatusFooter: React.FC = () => {
                   <Crown className="w-3 h-3 text-ao-muted shrink-0" />
                 )}
               </span>
-              <span className="text-ao-muted text-[11px] shrink-0">·</span>
-              <span className="text-[11.5px] font-mono-tabular text-ao-muted truncate">
+              <span className="text-ao-muted text-ao-caption shrink-0">·</span>
+              <span className="text-ao-caption font-mono-tabular text-ao-muted truncate">
                 {formatShortModelName(primaryIdleItem.quota.modelId)}
               </span>
             </button>
           ) : (
-            <button type="button" onClick={() => openSettings('providers')} className="text-[12px] hover:underline text-ao-secondary truncate">
+            <button type="button" onClick={() => openSettings('providers')} className="text-ao-body hover:underline text-ao-secondary truncate">
               暂无可用成员 · 配置模型
             </button>
           )}
@@ -276,7 +276,7 @@ export const WorkStatusFooter: React.FC = () => {
           aria-expanded={popoverOpen}
           onClick={() => setPopoverOpen((v) => !v)}
           title="展开/收起全部 Agent 运行与用量面板"
-          className={`h-[22px] px-2 rounded flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${
+          className={`h-[22px] px-2 rounded flex items-center gap-1.5 text-ao-body transition-colors cursor-pointer ${
             popoverOpen
               ? 'bg-ao-hover text-ao-primary'
               : 'hover:bg-ao-hover text-ao-secondary hover:text-ao-primary'
@@ -310,7 +310,7 @@ export const WorkStatusFooter: React.FC = () => {
 
           {totalUsedTokens > 0 && (
             <>
-              <span className="text-ao-muted text-[11px] hidden sm:inline">·</span>
+              <span className="text-ao-muted text-ao-caption hidden sm:inline">·</span>
               <span className="hidden sm:inline font-mono-tabular text-ao-muted">
                 {formatUsedTokensLabel(totalUsedTokens)}
               </span>
@@ -347,14 +347,14 @@ export const WorkStatusFooter: React.FC = () => {
           {/* 面板顶栏 */}
           <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between gap-2 ">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[12.5px] font-semibold text-ao-primary">
+              <span className="text-ao-body font-semibold text-ao-primary">
                 Agent 运行与用量
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-[10.5px] font-mono-tabular text-ao-secondary">
+              <span className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-secondary">
                 {readyCount ? `运行 ${busyCount}/${readyCount}` : '暂无可用成员'}
               </span>
               {totalUsedTokens > 0 && (
-                <span className="text-[11px] font-mono-tabular text-ao-muted truncate">
+                <span className="text-ao-caption font-mono-tabular text-ao-muted truncate">
                   共 {formatUsedTokensLabel(totalUsedTokens)}
                 </span>
               )}
@@ -365,7 +365,7 @@ export const WorkStatusFooter: React.FC = () => {
                 disabled={refreshingQuotas}
                 onClick={() => void refreshAgentQuotas()}
                 title="刷新用量"
-                className="h-6 px-1.5 rounded hover:bg-ao-hover text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                className="h-6 px-1.5 rounded hover:bg-ao-hover text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
                 <span>刷新</span>
@@ -384,7 +384,7 @@ export const WorkStatusFooter: React.FC = () => {
           {/* 面板列表 */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-ao-hairline">
             {items.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[12px] text-ao-muted">
+              <div className="px-4 py-6 text-center text-ao-body text-ao-muted">
                 暂无已注册的 Agent 成员
               </div>
             ) : (
@@ -422,7 +422,7 @@ export const WorkStatusFooter: React.FC = () => {
                           kind={agent.kind}
                           size={14}
                         />
-                        <span className="text-[12.5px] font-semibold text-ao-primary truncate">
+                        <span className="text-ao-body font-semibold text-ao-primary truncate">
                           {agent.displayName}
                         </span>
                         {agent.isSupervisor && (
@@ -430,14 +430,14 @@ export const WorkStatusFooter: React.FC = () => {
                         )}
                         {isBusy ? (
                           <span
-                            className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-[10px] font-medium shrink-0"
+                            className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-ao-caption font-medium shrink-0"
                             style={{ color: theme.brandColor }}
                           >
                             <Loader2 className="w-2.5 h-2.5 animate-spin" />
                             使用中
                           </span>
                         ) : !agent.installed ? (
-                          <span className="px-1.5 py-[1px] rounded bg-ao-elevated text-[10px] text-ao-muted shrink-0">
+                          <span className="px-1.5 py-[1px] rounded bg-ao-elevated text-ao-caption text-ao-muted shrink-0">
                             未安装
                           </span>
                         ) : null}
@@ -445,7 +445,7 @@ export const WorkStatusFooter: React.FC = () => {
 
                       <span
                         data-testid={`footer-agent-usage-${agent.id}`}
-                        className="text-[12px] font-mono-tabular font-semibold shrink-0"
+                        className="text-ao-body font-mono-tabular font-semibold shrink-0"
                         style={{ color: tone.color }}
                       >
                         {usedLabel}
@@ -457,7 +457,7 @@ export const WorkStatusFooter: React.FC = () => {
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           data-testid={`footer-agent-model-${agent.id}`}
-                          className="text-[11.5px] font-mono-tabular text-ao-secondary truncate"
+                          className="text-ao-caption font-mono-tabular text-ao-secondary truncate"
                           title={quota.modelId}
                         >
                           {formatShortModelName(quota.modelId)}
@@ -472,7 +472,7 @@ export const WorkStatusFooter: React.FC = () => {
                         )}
                       </div>
 
-                      <span className="text-[10.5px] font-mono-tabular text-ao-muted shrink-0">
+                      <span className="text-ao-caption font-mono-tabular text-ao-muted shrink-0">
                         {quota.promptTokens !== undefined || quota.completionTokens !== undefined
                           ? `入 ${formatTokenCount(quota.promptTokens ?? 0)} / 出 ${formatTokenCount(quota.completionTokens ?? 0)}`
                           : resetLabel ?? getQuotaSourceLabel(quota.source)}
@@ -485,7 +485,7 @@ export const WorkStatusFooter: React.FC = () => {
           </div>
 
           {/* 面板底栏提示 */}
-          <div className="px-3.5 py-2 border-t border-ao-hairline  text-[11px] text-ao-muted flex items-center justify-between">
+          <div className="px-3.5 py-2 border-t border-ao-hairline  text-ao-caption text-ao-muted flex items-center justify-between">
             <span>点击任意 Agent 定位终端或插入 @点名</span>
             <span className="font-mono-tabular">ESC 关闭</span>
           </div>

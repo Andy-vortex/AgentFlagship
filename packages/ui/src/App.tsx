@@ -278,7 +278,7 @@ export const App: React.FC = () => {
 
       {/* 极简系统错误 / 连接提示横幅 */}
       {errorBanner && (
-        <div className="shrink-0 px-4 py-1.5 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-[12px] text-red-600 dark:text-red-300">
+        <div className="shrink-0 px-4 py-1.5 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-ao-body text-red-600 dark:text-red-300">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{errorBanner}</span>
@@ -288,7 +288,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void bootstrap()}
-                className="h-5 px-2 rounded bg-red-500/20 hover:bg-red-500/30 text-[11px] flex items-center gap-1 cursor-pointer"
+                className="h-5 px-2 rounded bg-red-500/20 hover:bg-red-500/30 text-ao-caption flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>重连内核</span>
@@ -309,7 +309,7 @@ export const App: React.FC = () => {
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
         <div className="flex-1 flex items-center justify-center ao-canvas">
-          <div className="flex items-center gap-2.5 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-[12px] text-ao-muted font-mono-tabular shadow-ao-card">
+          <div className="flex items-center gap-2.5 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-muted font-mono-tabular shadow-ao-card">
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
             <span>正在连接 AgentFlagship 调度内核并恢复工作现场...</span>
           </div>

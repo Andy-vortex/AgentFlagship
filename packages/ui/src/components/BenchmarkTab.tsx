@@ -11,7 +11,7 @@ const groups:Record<Group,string>={ABC:'实现合计',A:'基础',B:'跨层',C:'�
 const stages:Stage[]=['pilot','full'];
 const stageName={pilot:'试跑 · 15 次',full:'正式 · 180 次'};
 const fmt=(n:number|null)=>n===null?'—':n.toLocaleString('zh-CN',{maximumFractionDigits:8});
-const btn='inline-flex items-center justify-center gap-1.5 border border-ao-hairline rounded-md px-2.5 py-1.5 text-xs bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50';
+const btn='inline-flex items-center justify-center gap-1.5 border border-ao-hairline rounded-md px-2.5 py-1.5 text-ao-body bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50';
 const box='border border-ao-hairline rounded-xl bg-ao-surface p-3.5';
 const metrics=['calls','seconds','cost'] as const;
 const outcome:Record<Outcome,string>={pending:'—',passed:'通过',failed:'失败',aborted:'中止',unknown:'待核对'};
@@ -108,7 +108,7 @@ export function BenchmarkTab(){
   const next=v.next;
   const reason=next.hold ? v.issues.join('；')||v.reason :
     '下一条：'+next.id+' · '+label[next.arm]+' · 第 '+next.repeat+' 轮。仅提示顺序，实际执行须另行授权。';
-  return <section className="space-y-3 text-xs leading-5 text-ao-secondary" data-testid="bench-desk">
+  return <section className="space-y-3 text-ao-body leading-5 text-ao-secondary" data-testid="bench-desk">
     <div className="flex gap-2 flex-wrap justify-between items-center">
       <div className="rounded-lg p-0.5 bg-ao-subtle">
         {stages.map(stage=><button key={stage} className={choice(v.stage===stage)} disabled={reading||imported}
@@ -127,7 +127,7 @@ export function BenchmarkTab(){
     {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
     <div className={box}>
       <div className="flex justify-between items-center gap-2">
-        <strong className="text-ao-primary text-sm">{imported?(v.legacy?'Beta 1 · 只读归档':'已导入 · 本机视图'):'未启动 · 空白计划'}</strong>
+        <strong className="text-ao-primary text-ao-title">{imported?(v.legacy?'Beta 1 · 只读归档':'已导入 · 本机视图'):'未启动 · 空白计划'}</strong>
         <span className="font-mono-tabular">{v.attempted} / {v.expected} 已记录</span>
       </div>
       <div role="progressbar" aria-label="记录进度" aria-valuenow={v.attempted} aria-valuemax={v.expected} className="my-3 h-1.5 rounded-full bg-ao-subtle overflow-hidden">

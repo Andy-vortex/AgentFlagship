@@ -79,10 +79,10 @@ export const AttachmentPreviewModal: React.FC = () => {
                 ) : (
                   <FileText className="w-4 h-4 text-ao-muted shrink-0" />
                 )}
-                <span className="text-[13px] font-medium text-ao-primary truncate">
+                <span className="text-ao-body font-medium text-ao-primary truncate">
                   {attachment.originalName}
                 </span>
-                <span className="text-[11px] text-ao-muted font-mono-tabular shrink-0">
+                <span className="text-ao-caption text-ao-muted font-mono-tabular shrink-0">
                   {formatBytes(attachment.size)}
                 </span>
               </div>
@@ -92,7 +92,7 @@ export const AttachmentPreviewModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleCopyPath()}
-                    className="h-7 px-2.5 rounded-md bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer"
+                    className="h-7 px-2.5 rounded-md bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer"
                   >
                     {copied ? (
                       <>
@@ -120,7 +120,7 @@ export const AttachmentPreviewModal: React.FC = () => {
 
             {/* 本机绝对路径展示条 */}
             {attachment.localPath && (
-              <div className="px-4 py-1.5 bg-ao-canvas border-b border-ao-hairline text-[11px] text-ao-muted font-mono-tabular truncate">
+              <div className="px-4 py-1.5 bg-ao-canvas border-b border-ao-hairline text-ao-caption text-ao-muted font-mono-tabular truncate">
                 {attachment.localPath}
               </div>
             )}
@@ -134,11 +134,11 @@ export const AttachmentPreviewModal: React.FC = () => {
                   className="max-w-full max-h-[65vh] object-contain rounded border border-ao-hairline"
                 />
               ) : loadingText ? (
-                <div className="text-[12px] text-ao-muted font-mono-tabular py-12">
+                <div className="text-ao-body text-ao-muted font-mono-tabular py-12">
                   正在读取文档内容...
                 </div>
               ) : (
-                <pre className="w-full h-full max-h-[65vh] overflow-auto text-[12px] leading-relaxed text-ao-secondary font-mono-tabular whitespace-pre-wrap break-words bg-ao-surface p-4 rounded-md border border-ao-hairline">
+                <pre className="w-full h-full max-h-[65vh] overflow-auto text-ao-body leading-relaxed text-ao-secondary font-mono-tabular whitespace-pre-wrap break-words bg-ao-surface p-4 rounded-md border border-ao-hairline">
                   {fetchedText || '无可用预览内容'}
                 </pre>
               )}

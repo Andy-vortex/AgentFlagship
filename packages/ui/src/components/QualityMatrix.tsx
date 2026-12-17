@@ -67,7 +67,7 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
                 return <li key={r.id} className="py-1.5 flex items-start gap-2">
                   <span className={`flex items-center gap-1 shrink-0 ${ok?positive:r.status==='cited'?muted:warning}`}><Icon size={13}/>{statusLabel[r.status]}</span>
                   <div className="min-w-0"><p className="text-ao-primary">{r.label}</p>
-                    <p className="text-[11px]">{r.id} · {r.diff?'已引差异':'未引差异'}{r.checks.length?' · 已引 '+r.checks.join('、'):''}
+                    <p className="text-ao-caption">{r.id} · {r.diff?'已引差异':'未引差异'}{r.checks.length?' · 已引 '+r.checks.join('、'):''}
                       {absent.length>0 && ' · 缺 '+absent.join('、')}</p>
                   </div>
                 </li>;
@@ -76,7 +76,7 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
           </section>;
         })}
       </div>
-      <p className="text-[11px]">下游按任务依赖推算。检查在整个候选上执行，引用不代表单条测试覆盖。</p>
+      <p className="text-ao-caption">下游按任务依赖推算。检查在整个候选上执行，引用不代表单条测试覆盖。</p>
     </div>
   </details>;
 }

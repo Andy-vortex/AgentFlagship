@@ -4,7 +4,7 @@ import { apiClient } from '../api/client';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
 const checks: CheckName[] = ['test','typecheck','build'];
-const button = 'px-2 py-1 text-xs rounded-md border border-ao-hairline hover:bg-ao-hover disabled:opacity-50';
+const button = 'px-2 py-1 text-ao-body rounded-md border border-ao-hairline hover:bg-ao-hover disabled:opacity-50';
 
 function download(template:TeamTemplate) {
   const url=URL.createObjectURL(new Blob([JSON.stringify(template,null,2)+'\n'],{type:'application/json'}));
@@ -47,7 +47,7 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
     const preview=await apiClient.teamPreview(sessionId,planId,value);
     setDraft(preview.template); onChange(preview); onEditing(false);
   });
-  return <details data-testid="team-templates" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-xs leading-5 text-ao-secondary"
+  return <details data-testid="team-templates" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-ao-body leading-5 text-ao-secondary"
     onToggle={e=>{if(e.currentTarget.open && !catalog && !busy)void load();}}>
     <summary className="cursor-pointer text-ao-primary font-medium">团队模板 · {selected?.template.name ?? '可选'}</summary>
     <fieldset disabled={busy || disabled} className="min-w-0 space-y-2 mt-2">

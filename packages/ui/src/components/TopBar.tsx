@@ -170,7 +170,7 @@ export const TopBar: React.FC = () => {
             alt="AgentFlagship"
             className="w-[21px] h-[21px] rounded-[5px] object-cover shrink-0"
           />
-          <span className="text-[14px] font-semibold tracking-tight text-ao-primary shrink-0 hidden sm:inline">
+          <span className="text-ao-title font-semibold tracking-tight text-ao-primary shrink-0 hidden sm:inline">
             AgentFlagship
           </span>
 
@@ -178,7 +178,7 @@ export const TopBar: React.FC = () => {
             type="button"
             onClick={() => setHistoryDrawerOpen(true)}
             title={`${fullPath}（点击查看会话与项目记忆）`}
-            className="hidden md:inline-flex items-center gap-1.5 h-[28px] px-2.5 ml-0.5 rounded-md  hover:bg-ao-hover border border-ao-hairline text-[12.5px] text-ao-secondary hover:text-ao-primary font-mono-tabular transition-colors min-w-0 max-w-[200px] xl:max-w-[240px] cursor-pointer"
+            className="hidden md:inline-flex items-center gap-1.5 h-[28px] px-2.5 ml-0.5 rounded-md  hover:bg-ao-hover border border-ao-hairline text-ao-body text-ao-secondary hover:text-ao-primary font-mono-tabular transition-colors min-w-0 max-w-[200px] xl:max-w-[240px] cursor-pointer"
           >
             <FolderGit2 className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span className="truncate">{shortWorkspace}</span>
@@ -238,7 +238,7 @@ export const TopBar: React.FC = () => {
                 type="button"
                 title={titleText}
                 onClick={() => toggleStageFloat(item.key)}
-                className={`relative px-2.5 h-full rounded-[5px] text-[12.5px] font-medium transition-colors z-10 cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                className={`relative px-2.5 h-full rounded-[5px] text-ao-body font-medium transition-colors z-10 cursor-pointer whitespace-nowrap flex items-center gap-1 ${
                   active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
                 }`}
               >
@@ -274,7 +274,7 @@ export const TopBar: React.FC = () => {
             aria-expanded={paletteOpen}
             onClick={() => setPaletteOpen((v) => !v)}
             title="切换皇冠主控大脑 (MCP)"
-            className={`h-[28px] px-2.5 rounded-md border flex items-center gap-1.5 text-[12.5px] transition-colors cursor-pointer ${
+            className={`h-[28px] px-2.5 rounded-md border flex items-center gap-1.5 text-ao-body transition-colors cursor-pointer ${
               paletteOpen
                 ? 'bg-ao-active border-ao-strong text-ao-primary'
                 : 'bg-ao-surface border-ao-hairline hover:border-ao-strong text-ao-primary'
@@ -304,14 +304,14 @@ export const TopBar: React.FC = () => {
                 aria-label="选择皇冠主控大脑"
                 className="absolute right-0 top-[34px] w-[304px] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal overflow-hidden z-50"
               >
-                <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between text-[12px] text-ao-muted">
+                <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between text-ao-body text-ao-muted">
                   <span>皇冠主控大脑 (MCP 编排核心)</span>
                   <span className="font-mono-tabular">↑↓ ⏎</span>
                 </div>
 
                 <div className="max-h-[280px] overflow-y-auto py-1">
                   {sortedAgents.length === 0 ? (
-                    <div className="px-3 py-4 text-center text-[13px] text-ao-muted">
+                    <div className="px-3 py-4 text-center text-ao-body text-ao-muted">
                       未检测到可用 CLI 工具
                     </div>
                   ) : (
@@ -329,7 +329,7 @@ export const TopBar: React.FC = () => {
                           disabled={!agent.installed}
                           onMouseEnter={() => setPaletteHighlight(idx)}
                           onClick={() => void handleSelectSupervisor(agent.id)}
-                          className={`w-full px-3 py-2 flex items-center justify-between text-left text-[13px] transition-colors ${
+                          className={`w-full px-3 py-2 flex items-center justify-between text-left text-ao-body transition-colors ${
                             isHighlighted ? 'bg-ao-active' : 'hover:bg-ao-hover'
                           } ${!agent.installed ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
                         >
@@ -357,7 +357,7 @@ export const TopBar: React.FC = () => {
                               style={{ backgroundColor: statusMeta.color }}
                             />
                             {!agent.installed && (
-                              <span className="text-[10px] text-ao-muted">未安装</span>
+                              <span className="text-ao-caption text-ao-muted">未安装</span>
                             )}
                           </div>
                         </button>
@@ -378,7 +378,7 @@ export const TopBar: React.FC = () => {
           aria-pressed={requireApproval}
           onClick={() => void updateActiveSession({ requirePlanApproval: !requireApproval })}
           title="切换主控规划后是否暂停等待人工确认"
-          className="h-[28px] px-2.5 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline flex items-center gap-1 text-[12.5px] transition-colors shrink-0 cursor-pointer"
+          className="h-[28px] px-2.5 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline flex items-center gap-1 text-ao-body transition-colors shrink-0 cursor-pointer"
         >
           <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-ao-muted" />
           <span className="text-ao-muted hidden xl:inline">确认</span>
@@ -405,7 +405,7 @@ export const TopBar: React.FC = () => {
                 transition={SPRING_CONFIG}
               />
             </div>
-            <span className="text-[11.5px] text-ao-secondary font-mono-tabular whitespace-nowrap">
+            <span className="text-ao-caption text-ao-secondary font-mono-tabular whitespace-nowrap">
               {receipt?.attention
                 ? (receipt.integration === 'pending' ? '待合入' : '等我处理')
                 : receipt?.review === 'waiting' && receipt.execution === 'returned' ? '待验收' : `${globalProgress}%`}
@@ -437,7 +437,7 @@ export const TopBar: React.FC = () => {
           aria-label="打开全局快捷指令面板 (⌘K)"
           onClick={toggleCommandPalette}
           title="全局快捷指令面板 (⌘K)"
-          className="hidden sm:flex h-[28px] px-2 rounded-md hover:bg-ao-hover border border-transparent hover:border-ao-hairline text-[12px] text-ao-muted hover:text-ao-primary items-center gap-1 font-mono-tabular transition-colors shrink-0 cursor-pointer"
+          className="hidden sm:flex h-[28px] px-2 rounded-md hover:bg-ao-hover border border-transparent hover:border-ao-hairline text-ao-body text-ao-muted hover:text-ao-primary items-center gap-1 font-mono-tabular transition-colors shrink-0 cursor-pointer"
         >
           <Command className="w-3.5 h-3.5" />
           <span>⌘K</span>
@@ -455,7 +455,7 @@ export const TopBar: React.FC = () => {
               ? '收起终端与监视栏 (⌘J)'
               : '展开终端与监视栏 (⌘J)'
           }
-          className={`h-[28px] px-2 rounded-md flex items-center gap-1 text-[12px] transition-colors border cursor-pointer shrink-0 ${
+          className={`h-[28px] px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors border cursor-pointer shrink-0 ${
             inspectorOpen
               ? 'bg-ao-active border-ao-hairline text-ao-primary'
               : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary hover:border-ao-strong'
@@ -470,7 +470,7 @@ export const TopBar: React.FC = () => {
             <PanelRightOpen className="w-3.5 h-3.5 text-ao-muted" />
           )}
           {totalThreads > 0 && (
-            <span className="text-[11px] font-mono-tabular text-ao-muted">
+            <span className="text-ao-caption font-mono-tabular text-ao-muted">
               {totalThreads}
             </span>
           )}

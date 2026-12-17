@@ -252,8 +252,13 @@
     radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.022), rgba(255, 255, 255, 0) 72%);
 }
 
-/* 动效：一条缓动曲线 + 三档时长，不回弹、不过冲 */
+/* 字号 4 级与动效：一条缓动曲线 + 三档时长，不回弹、不过冲 */
 :root {
+  --ao-fs-caption: 11px;
+  --ao-fs-body: 12.5px;
+  --ao-fs-title: 14px;
+  --ao-fs-heading: 16px;
+
   --ao-ease: cubic-bezier(0.2, 0, 0, 1);
   --ao-dur-fast: 120ms;
   --ao-dur-base: 180ms;
@@ -277,7 +282,7 @@ body,
   padding: 0;
   background-color: var(--ao-bg-canvas);
   color: var(--ao-text-primary);
-  font-size: 14px;
+  font-size: var(--ao-fs-title);
   line-height: 1.55;
   font-family:
     'Inter',
@@ -387,7 +392,7 @@ select:focus-visible {
 
 /* 方案确认单 Markdown 精密排版 */
 .ao-markdown {
-  font-size: 14.5px;
+  font-size: var(--ao-fs-title);
   line-height: 1.72;
   color: var(--ao-text-secondary);
 }
@@ -403,20 +408,14 @@ select:focus-visible {
   letter-spacing: -0.015em;
 }
 
-.ao-markdown h1 {
-  font-size: 17.5px;
-}
-
+.ao-markdown h1,
 .ao-markdown h2 {
-  font-size: 16px;
+  font-size: var(--ao-fs-heading);
 }
 
-.ao-markdown h3 {
-  font-size: 15px;
-}
-
+.ao-markdown h3,
 .ao-markdown h4 {
-  font-size: 14.5px;
+  font-size: var(--ao-fs-title);
 }
 
 .ao-markdown p {
@@ -435,7 +434,7 @@ select:focus-visible {
 
 .ao-markdown code {
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
-  font-size: 13px;
+  font-size: var(--ao-fs-body);
   background: var(--ao-bg-elevated);
   border: 1px solid var(--ao-border-hairline);
   border-radius: 4px;
@@ -462,7 +461,7 @@ select:focus-visible {
   width: 100%;
   border-collapse: collapse;
   margin: 0.65em 0;
-  font-size: 13.5px;
+  font-size: var(--ao-fs-body);
 }
 
 .ao-markdown th,

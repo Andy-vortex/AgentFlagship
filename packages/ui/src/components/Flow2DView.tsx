@@ -84,7 +84,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex items-center justify-between gap-1.5">
-          <span className="text-[13px] font-semibold font-mono-tabular text-ao-primary truncate">
+          <span className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate">
             {data.modelName}
           </span>
           <span
@@ -94,7 +94,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
           />
         </div>
         <div
-          className="text-[12px] font-mono-tabular font-medium truncate"
+          className="text-ao-body font-mono-tabular font-medium truncate"
           style={{ color: data.usageColor }}
         >
           {data.usedTokensText}
@@ -245,7 +245,7 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               pointerEvents: 'auto',
             }}
             title={flowLabel}
-            className="z-10 max-w-[190px] truncate px-2 py-0.5 rounded-full ao-glass text-[11px] font-medium text-ao-secondary"
+            className="z-10 max-w-[190px] truncate px-2 py-0.5 rounded-full ao-glass text-ao-caption font-medium text-ao-secondary"
           >
             {flowLabel}
           </div>
@@ -272,7 +272,7 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
                   selectThread(threadId, true, true, 'spec');
                 }
               }}
-              className="px-2 py-0.5 rounded-full bg-ao-surface hover:bg-ao-elevated border border-red-500/55 text-red-600 dark:text-amber-400 text-[11px] font-medium shadow-sm flex items-center gap-1 transition-colors cursor-pointer"
+              className="px-2 py-0.5 rounded-full bg-ao-surface hover:bg-ao-elevated border border-red-500/55 text-red-600 dark:text-amber-400 text-ao-caption font-medium shadow-sm flex items-center gap-1 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-2.5 h-2.5 shrink-0" />
               <span>返工</span>
@@ -283,10 +283,10 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               data-testid={`rework-popover-${threadId}`}
               className="pointer-events-none opacity-0 translate-y-1 group-hover/rework:opacity-100 group-hover/rework:translate-y-0 group-focus-within/rework:opacity-100 transition-all duration-150 absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-[236px] p-2.5 rounded-lg bg-ao-elevated border border-red-500/50 shadow-ao-card text-left"
             >
-              <div className="text-[10.5px] font-mono-tabular font-bold text-red-500 dark:text-amber-400 uppercase tracking-wider mb-1">
+              <div className="text-ao-caption font-mono-tabular font-bold text-red-500 dark:text-amber-400 uppercase tracking-wider mb-1">
                 REWORK · #{Math.max(1, attempt)}
               </div>
-              <div className="text-[12px] text-ao-secondary leading-snug line-clamp-3">
+              <div className="text-ao-body text-ao-secondary leading-snug line-clamp-3">
                 {reworkReason || '主控验收未通过，点击查看说明'}
               </div>
             </div>
@@ -561,7 +561,7 @@ const Flow2DInner: React.FC = () => {
       {runBatches.length > 1 && (
         <div
           data-testid="flow-run-selector"
-          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1.5 text-[11.5px] font-mono-tabular text-ao-secondary"
+          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1.5 text-ao-caption font-mono-tabular text-ao-secondary"
         >
           <button
             type="button"
@@ -585,7 +585,7 @@ const Flow2DInner: React.FC = () => {
             onChange={(e) => {
               if (e.target.value) setSelectedRunId(e.target.value);
             }}
-            className="h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-[11px] text-ao-secondary outline-none cursor-pointer max-w-[130px]"
+            className="h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary outline-none cursor-pointer max-w-[130px]"
           >
             <option value="" disabled>
               历史轮次 ({runBatches.length})
@@ -613,7 +613,7 @@ const Flow2DInner: React.FC = () => {
       )}
 
       {visibleThreads.length > 0 && (
-        <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-[11px] text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
+        <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-ao-caption text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
           <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
@@ -634,7 +634,7 @@ const Flow2DInner: React.FC = () => {
         data-testid="flow-fit-view-button"
         onClick={() => void fitView({ padding: 0.26, duration: 280, maxZoom: 1.15 })}
         title="自动居中对齐拓扑图"
-        className="absolute right-12 top-3 z-10 h-7 px-2 rounded-md ao-glass hover:bg-ao-surface text-[11.5px] font-mono-tabular text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
+        className="absolute right-12 top-3 z-10 h-7 px-2 rounded-md ao-glass hover:bg-ao-surface text-ao-caption font-mono-tabular text-ao-secondary hover:text-ao-primary flex items-center gap-1 transition-colors cursor-pointer"
       >
         <Maximize2 className="w-3 h-3" />
         <span className="hidden sm:inline">居中</span>

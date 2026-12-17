@@ -44,7 +44,7 @@ export function RoutePreview({plan,budget,setBudget,locks}:{locks:Record<string,
   const advice=advisePlan(plan.proposedTasks,agents,limit,locks,budget===''?undefined:Number(budget));
   const label={ask:'需人工决定',pair:'可双成员并行',single:'建议单成员'};
   const names=advice.ids.map(id=>agents.find(a=>a.id===id)?.displayName ?? id);
-  return <details className="mt-2 px-2.5 py-2 text-xs leading-5 text-ao-secondary rounded-lg border border-ao-hairline space-y-1" data-testid="route-preview">
+  return <details className="mt-2 px-2.5 py-2 text-ao-body leading-5 text-ao-secondary rounded-lg border border-ao-hairline space-y-1" data-testid="route-preview">
     <summary className="cursor-pointer font-medium text-ao-primary">派工预览 · {label[advice.mode]}</summary>
     {names.length>0 && <div className="flex flex-wrap gap-1 py-1.5">{names.map(n=>
       <span className="bg-ao-subtle rounded-md text-ao-primary font-medium py-1 px-2" key={n}>{n}</span>)}</div>}

@@ -114,7 +114,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
               }
       }
     >
-      {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1.5 text-[11px]">受影响 · {thread.title.slice(0,10)}</span>}
+      {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1.5 text-ao-caption">受影响 · {thread.title.slice(0,10)}</span>}
       <Handle type="target" position={Position.Top} />
 
       {/* 悬停右上角快捷操作坞 */}
@@ -131,7 +131,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             e.stopPropagation();
             selectThread(thread.id, true, true, 'terminal');
           }}
-          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-[11px] transition-colors cursor-pointer"
+          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-ao-caption transition-colors cursor-pointer"
         >
           <Terminal className="w-3 h-3 text-ao-accent" />
           <span>终端</span>
@@ -146,7 +146,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             e.stopPropagation();
             selectThread(thread.id, true, true, 'receipt');
           }}
-          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-[11px] transition-colors cursor-pointer"
+          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-ao-caption transition-colors cursor-pointer"
         >
           <FileDiff className="w-3 h-3 text-ao-muted" />
           <span>Diff</span>
@@ -203,12 +203,12 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
         </div>
 
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-[13px] font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
+          <div className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
             {thread.status === 'PENDING' ? thread.agentName : formatShortModelName(thread.modelId ?? quota.modelId)}
           </div>
           <div
             data-testid={`node-model-quota-${thread.id}`}
-            className="text-[12px] font-mono-tabular font-medium truncate"
+            className="text-ao-body font-mono-tabular font-medium truncate"
             style={{ color: usageTone.color }}
           >
             {waitingForMember ? (
@@ -236,7 +236,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             }}
           />
         </div>
-        <span className="text-[12px] font-mono-tabular font-medium text-ao-secondary shrink-0">
+        <span className="text-ao-body font-mono-tabular font-medium text-ao-secondary shrink-0">
           {progress}%
         </span>
       </div>

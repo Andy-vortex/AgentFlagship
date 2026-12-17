@@ -136,7 +136,7 @@ export const LeftRail: React.FC = () => {
               type="button"
               onClick={() => void createSession()}
               title="新建工作会话 (⌘⇧N)"
-              className="h-9 flex-1 min-w-0 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-[13.5px] font-medium text-ao-primary flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+              className="h-9 flex-1 min-w-0 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4 text-ao-accent shrink-0" />
               <span className="truncate">新建会话</span>
@@ -156,7 +156,7 @@ export const LeftRail: React.FC = () => {
               }`}
             >
               <Brain className="w-4 h-4 text-ao-muted shrink-0" />
-              <span className="text-[12px] font-mono-tabular">{memories.length}</span>
+              <span className="text-ao-body font-mono-tabular">{memories.length}</span>
             </button>
           </div>
 
@@ -164,12 +164,12 @@ export const LeftRail: React.FC = () => {
           <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
             {/* 区块 1：最近会话 */}
             <section className="flex flex-col min-h-0 shrink-0">
-              <div className="px-1.5 pb-1 flex items-center justify-between text-[12px] font-medium text-ao-muted">
+              <div className="px-1.5 pb-1 flex items-center justify-between text-ao-body font-medium text-ao-muted">
                 <span>本项目最近会话</span>
                 <button
                   type="button"
                   onClick={() => setHistoryDrawerOpen(true)}
-                  className="text-[11.5px] text-ao-muted hover:text-ao-primary font-mono-tabular transition-colors cursor-pointer"
+                  className="text-ao-caption text-ao-muted hover:text-ao-primary font-mono-tabular transition-colors cursor-pointer"
                 >
                   全部 ({sessions.length})
                 </button>
@@ -209,13 +209,13 @@ export const LeftRail: React.FC = () => {
                           }`}
                         />
                         <span
-                          className={`text-[13.5px] truncate flex-1 ${
+                          className={`text-ao-title truncate flex-1 ${
                             isActive ? 'font-semibold text-ao-primary' : 'font-normal'
                           }`}
                         >
                           {s.title || '未命名会话'}
                         </span>
-                        <span className="text-[11px] font-mono-tabular text-ao-muted shrink-0 group-hover:hidden">
+                        <span className="text-ao-caption font-mono-tabular text-ao-muted shrink-0 group-hover:hidden">
                           {formatRelativeTime(s.updatedAt)}
                         </span>
                       </button>
@@ -242,19 +242,19 @@ export const LeftRail: React.FC = () => {
 
             {/* 区块 2：在岗智能体（默认仅展示已安装与已配置成员） */}
             <section className="flex flex-col flex-1 min-h-0">
-              <div className="px-1.5 pb-1 flex items-center justify-between text-[12px] font-medium text-ao-muted shrink-0">
+              <div className="px-1.5 pb-1 flex items-center justify-between text-ao-body font-medium text-ao-muted shrink-0">
                 <span>在岗智能体 ({visibleAgents.length})</span>
                 {uninstalledCliCount > 0 ? (
                   <button
                     type="button"
                     onClick={() => openSettings('cli')}
                     title={`另有 ${uninstalledCliCount} 款主流 CLI 可在设置中一键安装`}
-                    className="text-[11.5px] text-ao-muted hover:text-ao-primary font-mono-tabular transition-colors cursor-pointer"
+                    className="text-ao-caption text-ao-muted hover:text-ao-primary font-mono-tabular transition-colors cursor-pointer"
                   >
                     + 更多 ({uninstalledCliCount})
                   </button>
                 ) : (
-                  <span className="text-[11px] text-ao-muted font-mono-tabular">点击 @点名</span>
+                  <span className="text-ao-caption text-ao-muted font-mono-tabular">点击 @点名</span>
                 )}
               </div>
 
@@ -266,7 +266,7 @@ export const LeftRail: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openSettings('cli')}
-                    className="w-full p-3 rounded-lg border border-dashed border-ao-hairline hover:border-ao-strong text-left text-[12.5px] text-ao-muted hover:text-ao-primary transition-colors cursor-pointer space-y-1"
+                    className="w-full p-3 rounded-lg border border-dashed border-ao-hairline hover:border-ao-strong text-left text-ao-body text-ao-muted hover:text-ao-primary transition-colors cursor-pointer space-y-1"
                   >
                     <div className="font-medium text-ao-secondary">暂无已就绪工位</div>
                     <div>点击前往安装 CLI 或配置 DeepSeek 等 API 成员 →</div>
@@ -333,7 +333,7 @@ export const LeftRail: React.FC = () => {
                       <div className="min-w-0 flex-1 leading-tight">
                         <div className="flex items-center justify-between gap-1">
                           <span className="flex items-center gap-1 min-w-0">
-                            <span className="text-[13.5px] font-medium text-ao-primary truncate">
+                            <span className="text-ao-title font-medium text-ao-primary truncate">
                               {agent.displayName}
                             </span>
                             {isSupervisor && (
@@ -341,13 +341,13 @@ export const LeftRail: React.FC = () => {
                             )}
                           </span>
                           <span
-                            className="text-[11px] font-medium whitespace-nowrap shrink-0"
+                            className="text-ao-caption font-medium whitespace-nowrap shrink-0"
                             style={{ color: agent.installed ? statusMeta.color : '#64748B' }}
                           >
                             {agent.installed ? statusMeta.label : '未安装'}
                           </span>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[11.5px] font-mono-tabular text-ao-muted">
+                        <div className="mt-0.5 flex items-center justify-between gap-1 text-ao-caption font-mono-tabular text-ao-muted">
                           <span className="truncate">{shortModel}</span>
                           <span className="whitespace-nowrap shrink-0">{usedTokLabel}</span>
                         </div>
@@ -456,7 +456,7 @@ export const LeftRail: React.FC = () => {
 
             <div className="h-[1px] bg-ao-hairline shrink-0 w-6 my-0.5" />
 
-            <span className="text-[9.5px] font-medium text-ao-muted tracking-wide shrink-0">
+            <span className="text-ao-caption font-medium text-ao-muted tracking-wide shrink-0">
               在岗
             </span>
 
@@ -531,15 +531,15 @@ export const LeftRail: React.FC = () => {
                       className="pointer-events-none opacity-0 translate-x-1 group-hover/slot:opacity-100 group-hover/slot:translate-x-0 transition-all duration-150 absolute left-[46px] top-1/2 -translate-y-1/2 z-50 w-max max-w-[250px] px-3 py-2 rounded-lg bg-ao-surface border border-ao-strong shadow-ao-modal"
                     >
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[13.5px] font-semibold text-ao-primary whitespace-nowrap">
+                        <span className="text-ao-title font-semibold text-ao-primary whitespace-nowrap">
                           {agent.displayName}
                         </span>
                         {isSupervisor && <Crown className="w-3.5 h-3.5 text-ao-muted shrink-0" />}
-                        <span className="text-[10.5px] px-1 py-0.2 rounded font-mono-tabular uppercase bg-ao-hover text-ao-muted">
+                        <span className="text-ao-caption px-1 py-0.2 rounded font-mono-tabular uppercase bg-ao-hover text-ao-muted">
                           {cliTheme.badgeLabel}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center gap-2 text-[12px] text-ao-muted whitespace-nowrap">
+                      <div className="mt-1 flex items-center gap-2 text-ao-body text-ao-muted whitespace-nowrap">
                         <span style={{ color: statusMeta.color }} className="font-medium">
                           ● {agent.installed ? statusMeta.label : '未安装'}
                         </span>
@@ -548,7 +548,7 @@ export const LeftRail: React.FC = () => {
                         <span>·</span>
                         <span className="font-mono-tabular">已用 {usedTokLabel}</span>
                       </div>
-                      <div className="mt-0.5 text-[11.5px] text-ao-muted font-mono-tabular">
+                      <div className="mt-0.5 text-ao-caption text-ao-muted font-mono-tabular">
                         点击插入 @{agent.name}
                       </div>
                     </div>
@@ -585,7 +585,7 @@ export const LeftRail: React.FC = () => {
               }`}
             >
               <Command className="w-3.5 h-3.5" />
-              <span className="text-[8px] font-mono-tabular leading-none mt-0.5">⌘K</span>
+              <span className="text-ao-caption font-mono-tabular leading-none mt-0.5">⌘K</span>
             </button>
 
             <button

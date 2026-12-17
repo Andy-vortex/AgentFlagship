@@ -133,15 +133,15 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   ];
   return (
     <article tabIndex={-1} data-delivery-run={d.runId} data-testid="delivery-card" data-reason={d.reason}
-      className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2.5 text-[12px] leading-5 [overflow-wrap:anywhere]">
+      className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2.5 text-ao-body leading-5 [overflow-wrap:anywhere]">
       <header className="flex items-center flex-wrap gap-x-2">
         <GitBranch size={14} className={d.attention?'text-amber-600':'text-ao-secondary'}/>
-        <h3 className="font-semibold text-[13px] text-ao-primary">{title}</h3>
-        <code className="ml-auto text-[11px] select-text">{d.candidate?.slice(0,12) || d.runId}</code>
+        <h3 className="font-semibold text-ao-body text-ao-primary">{title}</h3>
+        <code className="ml-auto text-ao-caption select-text">{d.candidate?.slice(0,12) || d.runId}</code>
       </header>
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
-          <div key={label} className="px-2.5"><div className="text-[11px] flex items-center gap-1.5">
+          <div key={label} className="px-2.5"><div className="text-ao-caption flex items-center gap-1.5">
             <span className="font-mono-tabular text-ao-muted">0{i+1}</span>{label}</div>
             <span className="font-medium text-ao-primary">{value}</span>
             {label==='执行' && d.total>0 && <span> {d.completed}/{d.total}</span>}
@@ -185,7 +185,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
   const first = rows.find(row=>row.runId===focus && row.attention) ?? rows[0];
   const rest = rows.filter(row=>row!==first);
   return <section aria-label="交付回执" className="space-y-2">
-    <div className="flex items-center gap-1.5 text-[12px] text-ao-secondary">
+    <div className="flex items-center gap-1.5 text-ao-body text-ao-secondary">
       <Inbox size={14}/>交付回执
       <button type="button" onClick={()=>openHistory(true)} className="ml-auto rounded-md px-2 py-0.5 hover:bg-ao-hover hover:underline">
         等我处理 {waiting.length} ↗
@@ -193,7 +193,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
     </div>
     <DeliveryCard key={first.runId} item={first}/>
     {rest.length>0 && <details className="space-y-2">
-      <summary className="cursor-pointer text-[12px] text-ao-secondary">其他批次 · {rest.length}</summary>
+      <summary className="cursor-pointer text-ao-body text-ao-secondary">其他批次 · {rest.length}</summary>
       {rest.map(item=><DeliveryCard key={item.runId} item={item}/>)}
     </details>}
   </section>;
@@ -211,9 +211,9 @@ export function PendingList() {
       .catch(()=>{if(current)setFailed(true);});
     return ()=>{current=false;};
   },[deliveries]);
-  if (failed) return <p className="p-3 text-xs text-ao-muted">暂时无法读取待办，请重新打开历史。</p>;
+  if (failed) return <p className="p-3 text-ao-body text-ao-muted">暂时无法读取待办，请重新打开历史。</p>;
   if (!pending.length) return null;
-  return <section className="p-3 space-y-2 text-[12px] text-ao-secondary">
+  return <section className="p-3 space-y-2 text-ao-body text-ao-secondary">
     <h3 className="font-semibold text-ao-primary">等我处理 · {pending.length}</h3>
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>

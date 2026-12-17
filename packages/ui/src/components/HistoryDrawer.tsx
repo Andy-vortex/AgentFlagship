@@ -145,7 +145,7 @@ export const HistoryDrawer: React.FC = () => {
           >
             {/* 抽屉头部 */}
             <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between">
-              <span className="text-[12px] font-medium text-ao-primary tracking-wide">
+              <span className="text-ao-body font-medium text-ao-primary tracking-wide">
                 工作记录与项目记忆
               </span>
               <button
@@ -168,12 +168,12 @@ export const HistoryDrawer: React.FC = () => {
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="输入新会话名称（可选）"
-                className="flex-1 h-7 px-2.5 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-[12px] text-ao-primary placeholder:text-ao-muted"
+                className="flex-1 h-7 px-2.5 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
               />
               <button
                 type="submit"
                 disabled={creating}
-                className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[12px] text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
+                className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>新建</span>
@@ -184,7 +184,7 @@ export const HistoryDrawer: React.FC = () => {
             <div className="flex-1 overflow-y-auto divide-y divide-ao-hairline">
               {open && <PendingList />}
               <div className="p-3">
-                <div className="text-[11px] font-medium text-ao-muted mb-2 flex items-center justify-between">
+                <div className="text-ao-caption font-medium text-ao-muted mb-2 flex items-center justify-between">
                   <span>历史会话</span>
                   <span className="font-mono-tabular">{sessions.length}</span>
                 </div>
@@ -208,11 +208,11 @@ export const HistoryDrawer: React.FC = () => {
                               className="w-1.5 h-1.5 rounded-full shrink-0"
                               style={{ backgroundColor: meta.color }}
                             />
-                            <span className="text-[12px] font-medium text-ao-primary truncate">
+                            <span className="text-ao-body font-medium text-ao-primary truncate">
                               {s.title || '未命名会话'}
                             </span>
                           </div>
-                          <div className="mt-1 flex items-center gap-2 text-[10.5px] text-ao-muted font-mono-tabular">
+                          <div className="mt-1 flex items-center gap-2 text-ao-caption text-ao-muted font-mono-tabular">
                             <span>{Math.round(s.progress)}%</span>
                             <span>·</span>
                             <span>{meta.label}</span>
@@ -243,7 +243,7 @@ export const HistoryDrawer: React.FC = () => {
               <div className="p-3 space-y-2">
                 {activeSession && (
                   <div className="rounded-md bg-ao-canvas border border-ao-hairline overflow-hidden">
-                    <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-ao-secondary">
+                    <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-ao-caption text-ao-secondary">
                       <button
                         type="button"
                         onClick={() => activeSession.rollingSummary && setSummaryExpanded((v) => !v)}
@@ -267,7 +267,7 @@ export const HistoryDrawer: React.FC = () => {
                         disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
                         title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
-                        className="h-5 px-1.5 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        className="h-5 px-1.5 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
                       >
                         {compacting ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -278,14 +278,14 @@ export const HistoryDrawer: React.FC = () => {
                       </button>
                     </div>
                     {activeSession.rollingSummary && summaryExpanded && (
-                      <div className="px-2.5 pb-2 pt-1.5 border-t border-ao-hairline text-[11px] text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
+                      <div className="px-2.5 pb-2 pt-1.5 border-t border-ao-hairline text-ao-caption text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
                         {activeSession.rollingSummary}
                       </div>
                     )}
                   </div>
                 )}
 
-                <div className="text-[11px] font-medium text-ao-muted flex items-center justify-between">
+                <div className="text-ao-caption font-medium text-ao-muted flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Brain className="w-3.5 h-3.5 text-ao-secondary" />
                     项目长期记忆
@@ -294,7 +294,7 @@ export const HistoryDrawer: React.FC = () => {
                   <button
                     type="button"
                     onClick={openNewMemoryForm}
-                    className="h-5 px-1.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
+                    className="h-5 px-1.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>新增</span>
@@ -312,9 +312,9 @@ export const HistoryDrawer: React.FC = () => {
                       value={memoryText}
                       onChange={(e) => setMemoryText(e.target.value)}
                       placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
-                      className="w-full p-1.5 rounded bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[11.5px] text-ao-primary resize-none"
+                      className="w-full p-1.5 rounded bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
-                    <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-1.5 text-ao-caption">
                       <div className="flex items-center gap-1.5">
                         <select
                           aria-label="记忆分类"
@@ -363,7 +363,7 @@ export const HistoryDrawer: React.FC = () => {
                 )}
 
                 {memories.length === 0 ? (
-                  <div className="text-[11.5px] text-ao-muted py-3 border border-dashed border-ao-hairline rounded-md text-center">
+                  <div className="text-ao-caption text-ao-muted py-3 border border-dashed border-ao-hairline rounded-md text-center">
                     任务验收通过后将自动提炼，也可点击上方手动新增
                   </div>
                 ) : (
@@ -380,21 +380,21 @@ export const HistoryDrawer: React.FC = () => {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 mb-1">
                               <span
-                                className={`px-1.5 py-0.2 rounded text-[9.5px] font-medium border leading-tight ${catMeta.className}`}
+                                className={`px-1.5 py-0.2 rounded text-ao-caption font-medium border leading-tight ${catMeta.className}`}
                               >
                                 {catMeta.label}
                               </span>
                               {mem.pinned && (
-                                <span className="inline-flex items-center gap-0.5 text-[9.5px] text-amber-600 dark:text-amber-300">
+                                <span className="inline-flex items-center gap-0.5 text-ao-caption text-amber-600 dark:text-amber-300">
                                   <Pin className="w-2.5 h-2.5" />
                                   置顶
                                 </span>
                               )}
-                              <span className="text-[10px] text-ao-muted font-mono-tabular ml-auto">
+                              <span className="text-ao-caption text-ao-muted font-mono-tabular ml-auto">
                                 {formatRelativeTime(mem.updatedAt)}
                               </span>
                             </div>
-                            <p className="text-[11.5px] text-ao-secondary leading-relaxed break-words">
+                            <p className="text-ao-caption text-ao-secondary leading-relaxed break-words">
                               {mem.ruleSummary}
                             </p>
                           </div>

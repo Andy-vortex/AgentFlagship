@@ -45,7 +45,7 @@ export const ThinkingLevelBadge: React.FC<ThinkingLevelBadgeProps> = ({
       data-thinking-level={level}
       title={reason ? `${meta.label} · ${reason}` : `${meta.label} · ${meta.description}`}
       className={`inline-flex items-center gap-1 rounded border font-medium whitespace-nowrap shrink-0 ${
-        compact ? 'px-1 py-[1px] text-[9.5px] leading-none' : 'px-1.5 py-0.5 text-[10.5px]'
+        compact ? 'px-1 py-[1px] text-ao-caption leading-none' : 'px-1.5 py-0.5 text-ao-caption'
       } ${className}`}
       style={{
         color: meta.color,
@@ -108,7 +108,7 @@ export const RouteStageBadge: React.FC<RouteStageBadgeProps> = ({
       data-route-stage={stage}
       title={tooltipLines.join('\n')}
       className={`inline-flex items-center gap-1 rounded border font-medium whitespace-nowrap shrink-0 ${
-        compact ? 'px-1 py-[1px] text-[9.5px] leading-none' : 'px-1.5 py-0.5 text-[10.5px]'
+        compact ? 'px-1 py-[1px] text-ao-caption leading-none' : 'px-1.5 py-0.5 text-ao-caption'
       } ${className}`}
       style={{
         color: meta.color,

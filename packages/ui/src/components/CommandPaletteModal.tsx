@@ -351,9 +351,9 @@ export const CommandPaletteModal: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="切换皇冠主控 / 跳转代码 Diff / 挂载 Skill / 切换 2D·3D·分屏..."
-                className="flex-1 bg-transparent text-[13px] text-ao-primary placeholder:text-ao-muted outline-none"
+                className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
               />
-              <kbd className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-[10px] font-mono-tabular text-ao-muted shrink-0">
+              <kbd className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">
                 ESC
               </kbd>
             </div>
@@ -361,7 +361,7 @@ export const CommandPaletteModal: React.FC = () => {
             {/* 动作列表 */}
             <div className="max-h-[340px] overflow-y-auto p-1.5 space-y-0.5">
               {filtered.length === 0 ? (
-                <div className="py-10 text-center text-[12px] text-ao-muted">
+                <div className="py-10 text-center text-ao-body text-ao-muted">
                   未匹配到相关指令，尝试输入 Agent 名称、Skill 或视图关键词
                 </div>
               ) : (
@@ -383,18 +383,18 @@ export const CommandPaletteModal: React.FC = () => {
                           {item.icon}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-[12.5px] font-medium text-ao-primary truncate">
+                          <div className="text-ao-body font-medium text-ao-primary truncate">
                             {item.title}
                           </div>
                           {item.subtitle && (
-                            <div className="text-[10.5px] text-ao-muted font-mono-tabular truncate">
+                            <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
                               {item.subtitle}
                             </div>
                           )}
                         </div>
                       </div>
                       <span
-                        className="text-[10px] font-mono-tabular font-semibold shrink-0 px-1.5 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
+                        className="text-ao-caption font-mono-tabular font-semibold shrink-0 px-1.5 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
                         style={{ color: item.hintColor || 'var(--ao-text-muted)' }}
                       >
                         {item.hint}
@@ -406,7 +406,7 @@ export const CommandPaletteModal: React.FC = () => {
             </div>
 
             {/* 底部提示栏 */}
-            <div className="px-3.5 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-[10.5px] text-ao-muted font-mono-tabular">
+            <div className="px-3.5 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
               <span className="flex items-center gap-1.5">
                 <Command className="w-3 h-3 text-ao-accent" />
                 <span>全局指挥棒控制中心</span>

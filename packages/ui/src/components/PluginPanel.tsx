@@ -29,8 +29,8 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
     finally {setBusy(false);setPending(undefined);}
   }
   const rows=(catalog?.items??[]).filter(i=>i.kind===kind && (i.label+' '+i.permission).toLowerCase().includes(query.trim().toLowerCase()));
-  const btn='rounded-md px-2 py-1 border border-ao-hairline hover:bg-ao-hover disabled:opacity-50 text-xs';
-  return <section data-testid="plugin-panel" className="min-w-0 space-y-3 text-xs text-ao-secondary">
+  const btn='rounded-md px-2 py-1 border border-ao-hairline hover:bg-ao-hover disabled:opacity-50 text-ao-body';
+  return <section data-testid="plugin-panel" className="min-w-0 space-y-3 text-ao-body text-ao-secondary">
     <p className="break-all text-ao-primary">当前项目：{catalog?.workspace ?? '读取中…'}</p>
     <p>默认关闭。权限只对这个项目生效。关闭后拒绝新的调用，不会终止已启动的任务。修改规范正文或作用范围后须重新确认。</p>
     <div className="flex flex-wrap gap-2 items-center">

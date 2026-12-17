@@ -8,7 +8,7 @@ const roles: Record<WorkRole,string> = { design:'设计', implement:'实现', ve
 const outcomes = { merged:'已合入', passed:'待合入', blocked:'受阻', rework:'待返工' };
 const card = 'rounded-xl border border-ao-hairline p-3 bg-ao-surface';
 const action = 'inline-flex items-center gap-1 rounded-md border border-ao-hairline px-2 py-1 text-ao-primary hover:bg-ao-hover disabled:opacity-50';
-const heading = 'text-sm font-semibold text-ao-primary';
+const heading = 'text-ao-title font-semibold text-ao-primary';
 const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1.5 [&_th]:py-1';
 function time(r: {medianMs:number|null; timed:number}, n:number) {
   const t = r.medianMs;
@@ -68,7 +68,7 @@ function Report({data}:{data:ProjectInsights}) {
     <div className="grid grid-cols-3 gap-2">{[
       ['纳入批次',n],['验收通过',single.passed+team.passed],['已合入',single.merged+team.merged],
     ].map(([name,value]) => <div key={name} className={card}>{name}
-      <div className="text-xl font-semibold tabular-nums text-ao-primary">{n ? value : '—'}</div></div>)}</div>
+      <div className="text-ao-heading font-semibold tabular-nums text-ao-primary">{n ? value : '—'}</div></div>)}</div>
     {data.decisions && <div className={card} data-testid="decision-totals">
       <h3 className={heading}>派工选择 · 按已确认任务</h3>
       <p>采纳 {data.decisions.accepted} · 改选 {data.decisions.changed} · 不采纳 {data.decisions.declined}</p>
@@ -123,7 +123,7 @@ function SessionReport({id,workspace}:{id:string;workspace:string}) {
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   },[id,cycle]);
-  return <section data-testid="project-insights" className="space-y-3 text-xs leading-5 text-ao-secondary">
+  return <section data-testid="project-insights" className="space-y-3 text-ao-body leading-5 text-ao-secondary">
     <div className="flex justify-between items-center gap-2 flex-wrap"><strong>本机历史 · 只读</strong><div className="flex gap-2">
       <button className={action} disabled={!data && !error} onClick={()=>{setData(undefined);setError(false);refresh(c=>c+1);}}><RefreshCw size={13}/>刷新</button>
       <button className={action} disabled={!data || !data.profiles.length} onClick={()=>data && save(data)}><Download size={13}/>导出实绩摘要</button>

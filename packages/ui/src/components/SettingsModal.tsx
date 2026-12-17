@@ -357,7 +357,7 @@ const ProvidersTab: React.FC = () => {
   };
 
   const inputClass =
-    'w-full h-8 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[13.5px] text-ao-primary placeholder:text-ao-muted transition-colors';
+    'w-full h-8 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted transition-colors';
 
   return (
     <div className="space-y-6">
@@ -365,8 +365,8 @@ const ProvidersTab: React.FC = () => {
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-[14.5px] font-semibold text-ao-primary">第三方 API 服务商</h3>
-            <p className="text-[13px] text-ao-muted mt-0.5">
+            <h3 className="text-ao-title font-semibold text-ao-primary">第三方 API 服务商</h3>
+            <p className="text-ao-body text-ao-muted mt-0.5">
               接入 OpenAI、Anthropic、DeepSeek 或任意兼容接口，供调度与虚拟成员使用
             </p>
           </div>
@@ -374,7 +374,7 @@ const ProvidersTab: React.FC = () => {
             <button
               type="button"
               onClick={openNewProviderForm}
-              className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[13px] font-medium flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+              className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>自定义添加</span>
@@ -384,7 +384,7 @@ const ProvidersTab: React.FC = () => {
 
         {/* 大厂模型一键预设条（DeepSeek / Kimi / 通义千问 / 智谱 / OpenRouter） */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[12.5px] text-ao-muted mr-0.5">大厂一键接入:</span>
+          <span className="text-ao-body text-ao-muted mr-0.5">大厂一键接入:</span>
           {PROVIDER_PRESETS.map((preset) => {
             const theme = getCliTheme(preset.iconHint, 'api');
             return (
@@ -392,7 +392,7 @@ const ProvidersTab: React.FC = () => {
                 key={preset.id}
                 type="button"
                 onClick={() => applyPreset(preset)}
-                className="h-7 pl-1.5 pr-2.5 rounded-lg bg-ao-canvas hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-[13px] text-ao-primary flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-7 pl-1.5 pr-2.5 rounded-lg bg-ao-canvas hover:bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-ao-body text-ao-primary flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <span
                   className="w-4 h-4 rounded-[4px] flex items-center justify-center shrink-0"
@@ -407,7 +407,7 @@ const ProvidersTab: React.FC = () => {
         </div>
 
         {provNotice && (
-          <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[13px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-ao-body text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{provNotice}</span>
@@ -451,14 +451,14 @@ const ProvidersTab: React.FC = () => {
                           className="w-1.5 h-1.5 rounded-full shrink-0"
                           style={{ backgroundColor: p.isVerified ? '#10B981' : '#71717A' }}
                         />
-                        <span className="text-[14px] font-medium text-ao-primary truncate">
+                        <span className="text-ao-title font-medium text-ao-primary truncate">
                           {p.name}
                         </span>
-                        <span className="text-[11.5px] px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-muted font-mono-tabular shrink-0">
+                        <span className="text-ao-caption px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-muted font-mono-tabular shrink-0">
                           {p.type === 'anthropic' ? 'Anthropic' : 'OpenAI'}
                         </span>
                       </div>
-                      <div className="mt-0.5 text-[12.5px] text-ao-muted font-mono-tabular truncate">
+                      <div className="mt-0.5 text-ao-body text-ao-muted font-mono-tabular truncate">
                         {p.selectedModel || p.models[0] || p.baseUrl}
                       </div>
                     </div>
@@ -499,14 +499,14 @@ const ProvidersTab: React.FC = () => {
         ) : (
           !providerFormOpen && (
             <div className="p-5 rounded-xl bg-ao-canvas border border-dashed border-ao-hairline flex flex-col items-center justify-center text-center gap-2">
-              <div className="text-[14px] font-medium text-ao-primary">尚未添加第三方 API 服务商</div>
-              <p className="text-[13px] text-ao-muted max-w-[380px]">
+              <div className="text-ao-title font-medium text-ao-primary">尚未添加第三方 API 服务商</div>
+              <p className="text-ao-body text-ao-muted max-w-[380px]">
                 如果仅使用本机已登录的 Claude / Codex / Antigravity 等 CLI 工具，无需额外配置这里
               </p>
               <button
                 type="button"
                 onClick={openNewProviderForm}
-                className="mt-1 h-7 px-3 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-[13px] text-ao-primary flex items-center gap-1.5 cursor-pointer"
+                className="mt-1 h-7 px-3 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-ao-accent" />
                 <span>添加第一个服务商</span>
@@ -527,7 +527,7 @@ const ProvidersTab: React.FC = () => {
               className="p-4 rounded-xl bg-ao-canvas border border-ao-strong space-y-3"
             >
               <div className="flex items-center justify-between pb-2 border-b border-ao-hairline">
-                <span className="text-[13.5px] font-semibold text-ao-primary">
+                <span className="text-ao-title font-semibold text-ao-primary">
                   {editingProviderId ? `编辑服务商：${provName}` : '新增 API 服务商'}
                 </span>
                 <button
@@ -536,7 +536,7 @@ const ProvidersTab: React.FC = () => {
                     resetProviderForm();
                     setProviderFormOpen(false);
                   }}
-                  className="text-[12.5px] text-ao-muted hover:text-ao-primary cursor-pointer"
+                  className="text-ao-body text-ao-muted hover:text-ao-primary cursor-pointer"
                 >
                   取消
                 </button>
@@ -544,7 +544,7 @@ const ProvidersTab: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">服务商名称</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">服务商名称</label>
                   <input
                     type="text"
                     required
@@ -556,7 +556,7 @@ const ProvidersTab: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">协议类型</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">协议类型</label>
                   <select
                     value={provType}
                     onChange={(e) => setProvType(e.target.value as ProviderType)}
@@ -570,7 +570,7 @@ const ProvidersTab: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">Base URL</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">Base URL</label>
                   <input
                     type="url"
                     required
@@ -582,7 +582,7 @@ const ProvidersTab: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">
+                  <label className="block text-ao-body text-ao-secondary mb-1">
                     API Key {editingProviderId ? '（留空保持原密钥）' : ''}
                   </label>
                   <input
@@ -597,7 +597,7 @@ const ProvidersTab: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">默认模型 ID</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">默认模型 ID</label>
                   {provModels.length > 0 ? (
                     <select
                       value={provSelectedModel}
@@ -626,7 +626,7 @@ const ProvidersTab: React.FC = () => {
                     type="button"
                     disabled={testing || !provBaseUrl.trim()}
                     onClick={() => void handleTestProvider()}
-                    className="h-8 px-2.5 rounded-lg bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[13px] text-ao-primary flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                    className="h-8 px-2.5 rounded-lg bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
                   >
                     <Wifi className={`w-3.5 h-3.5 ${testing ? 'animate-pulse text-amber-500' : ''}`} />
                     <span>{testing ? '测速中…' : '测试并拉取模型'}</span>
@@ -635,7 +635,7 @@ const ProvidersTab: React.FC = () => {
                   <button
                     type="submit"
                     disabled={savingProv}
-                    className="h-8 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[13px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{editingProviderId ? '保存修改' : '保存'}</span>
@@ -644,7 +644,7 @@ const ProvidersTab: React.FC = () => {
               </div>
 
               {!editingProviderId && (
-                <label className="flex items-center gap-2 text-[13px] text-ao-secondary cursor-pointer select-none pt-0.5">
+                <label className="flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer select-none pt-0.5">
                   <input
                     type="checkbox"
                     checked={autoCreateMember}
@@ -657,7 +657,7 @@ const ProvidersTab: React.FC = () => {
 
               {testResult && (
                 <div
-                  className={`px-3 py-2 rounded-lg border text-[13px] flex items-center justify-between gap-2 ${
+                  className={`px-3 py-2 rounded-lg border text-ao-body flex items-center justify-between gap-2 ${
                     testResult.ok
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
                       : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
@@ -675,7 +675,7 @@ const ProvidersTab: React.FC = () => {
                     </span>
                   </div>
                   {testResult.latencyMs !== undefined && (
-                    <span className="font-mono-tabular text-[12px] shrink-0">
+                    <span className="font-mono-tabular text-ao-body shrink-0">
                       {testResult.latencyMs}ms · {testResult.models?.length ?? 0} 模型
                     </span>
                   )}
@@ -690,11 +690,11 @@ const ProvidersTab: React.FC = () => {
       <section className="pt-5 border-t border-ao-hairline space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-[14.5px] font-semibold text-ao-primary flex items-center gap-1.5">
+            <h3 className="text-ao-title font-semibold text-ao-primary flex items-center gap-1.5">
               <Bot className="w-4 h-4 text-ao-muted" />
               <span>自定义 API 虚拟成员</span>
             </h3>
-            <p className="text-[13px] text-ao-muted mt-0.5">
+            <p className="text-ao-body text-ao-muted mt-0.5">
               把第三方 API 模型包装为独立工位成员，支持选为皇冠主控或在对话中 @点名
             </p>
           </div>
@@ -707,7 +707,7 @@ const ProvidersTab: React.FC = () => {
                 setAgentFormOpen(true);
               }}
               title={providers.length === 0 ? '请先添加上方 API 服务商' : '新建虚拟成员'}
-              className="h-7 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-[13px] text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
+              className="h-7 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5 text-ao-accent" />
               <span>新建成员</span>
@@ -716,7 +716,7 @@ const ProvidersTab: React.FC = () => {
         </div>
 
         {agentNotice && (
-          <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[13px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-ao-body text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{agentNotice}</span>
@@ -750,20 +750,20 @@ const ProvidersTab: React.FC = () => {
                       <CliBrandIcon agentIdOrName={hint} kind="api" size={17} onTile />
                     </span>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[13.5px]">
+                      <div className="flex items-center gap-1.5 text-ao-body">
                         <span className="font-medium text-ao-primary truncate">
                           {ca.displayName}
                         </span>
-                        <span className="text-ao-muted font-mono-tabular text-[12px]">
+                        <span className="text-ao-muted font-mono-tabular text-ao-body">
                           @{ca.name}
                         </span>
                         {ca.roleTag && (
-                          <span className="px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-[11.5px] text-ao-secondary shrink-0">
+                          <span className="px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-secondary shrink-0">
                             {ca.roleTag}
                           </span>
                         )}
                       </div>
-                      <div className="text-[12px] text-ao-muted font-mono-tabular mt-0.5 truncate">
+                      <div className="text-ao-body text-ao-muted font-mono-tabular mt-0.5 truncate">
                         {prov?.name ?? ca.providerId} · {ca.modelId}
                       </div>
                     </div>
@@ -782,7 +782,7 @@ const ProvidersTab: React.FC = () => {
           </div>
         ) : (
           !agentFormOpen && (
-            <div className="px-4 py-3 rounded-xl bg-ao-canvas border border-ao-hairline text-[13px] text-ao-muted">
+            <div className="px-4 py-3 rounded-xl bg-ao-canvas border border-ao-hairline text-ao-body text-ao-muted">
               暂无自定义 API 虚拟成员{providers.length > 0 ? '，可点击右上角「新建成员」按需创建。' : '。'}
             </div>
           )
@@ -800,11 +800,11 @@ const ProvidersTab: React.FC = () => {
               className="p-4 rounded-xl bg-ao-canvas border border-ao-strong space-y-3"
             >
               <div className="flex items-center justify-between pb-2 border-b border-ao-hairline">
-                <span className="text-[13.5px] font-semibold text-ao-primary">新建 API 虚拟成员</span>
+                <span className="text-ao-title font-semibold text-ao-primary">新建 API 虚拟成员</span>
                 <button
                   type="button"
                   onClick={() => setAgentFormOpen(false)}
-                  className="text-[12.5px] text-ao-muted hover:text-ao-primary cursor-pointer"
+                  className="text-ao-body text-ao-muted hover:text-ao-primary cursor-pointer"
                 >
                   取消
                 </button>
@@ -812,7 +812,7 @@ const ProvidersTab: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">成员展示名</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">成员展示名</label>
                   <input
                     type="text"
                     required
@@ -823,7 +823,7 @@ const ProvidersTab: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">@内部代号</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">@内部代号</label>
                   <input
                     type="text"
                     required
@@ -834,7 +834,7 @@ const ProvidersTab: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">职责标签（可选）</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">职责标签（可选）</label>
                   <input
                     type="text"
                     value={agentRoleTag}
@@ -847,7 +847,7 @@ const ProvidersTab: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">绑定服务商</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">绑定服务商</label>
                   <select
                     value={agentProviderId}
                     onChange={(e) => {
@@ -868,7 +868,7 @@ const ProvidersTab: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12.5px] text-ao-secondary mb-1">绑定模型 ID</label>
+                  <label className="block text-ao-body text-ao-secondary mb-1">绑定模型 ID</label>
                   {selectedProviderForAgent && selectedProviderForAgent.models.length > 0 ? (
                     <select
                       value={agentModelId}
@@ -895,7 +895,7 @@ const ProvidersTab: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-[12.5px] text-ao-secondary mb-1">
+                <label className="block text-ao-body text-ao-secondary mb-1">
                   角色提示词（可选 System Prompt）
                 </label>
                 <textarea
@@ -903,7 +903,7 @@ const ProvidersTab: React.FC = () => {
                   value={agentPrompt}
                   onChange={(e) => setAgentPrompt(e.target.value)}
                   placeholder="定义该虚拟成员的专长领域、代码审查标准或输出偏好..."
-                  className="w-full p-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[13.5px] text-ao-primary resize-none"
+                  className="w-full p-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary resize-none"
                 />
               </div>
 
@@ -911,7 +911,7 @@ const ProvidersTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingAgent || providers.length === 0}
-                  className="h-8 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[13px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  className="h-8 px-3 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>创建虚拟成员</span>
@@ -933,7 +933,7 @@ const SkillsTab: React.FC = () => {
   const id=useOfficeStore(s=>s.activeSession?.id);
   const [library,setLibrary]=useState(false);
   return <div className="flex flex-col gap-3 h-full min-w-0">
-    <div className="flex gap-2 text-xs shrink-0">
+    <div className="flex gap-2 text-ao-body shrink-0">
       <button type="button" className="rounded-lg border border-ao-hairline px-3 py-2" aria-pressed={!library} onClick={()=>setLibrary(false)}>项目插件权限</button>
       <button type="button" className="rounded-lg border border-ao-hairline px-3 py-2" aria-pressed={library} onClick={()=>setLibrary(true)}>编辑规范库</button>
     </div>
@@ -1055,7 +1055,7 @@ const SkillLibrary: React.FC = () => {
   };
 
   const inputClass =
-    'w-full h-8 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[13.5px] text-ao-primary transition-colors';
+    'w-full h-8 px-2.5 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary transition-colors';
 
   return (
     <div className="h-full flex flex-col sm:flex-row gap-3.5 min-h-[430px]">
@@ -1065,7 +1065,7 @@ const SkillLibrary: React.FC = () => {
             <button
               type="button"
               onClick={() => loadSkillIntoEditor(null)}
-              className="flex-1 h-7 px-2 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-[12.5px] font-medium text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
+              className="flex-1 h-7 px-2 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body font-medium text-ao-primary flex items-center justify-center gap-1 cursor-pointer"
             >
               <Plus className="w-3 h-3 text-ao-accent" />
               <span>新建技能</span>
@@ -1086,7 +1086,7 @@ const SkillLibrary: React.FC = () => {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               title="导入本地 .md 技能文件"
-              className="h-7 px-2 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-[12.5px] text-ao-secondary flex items-center gap-1 cursor-pointer"
+              className="h-7 px-2 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-secondary flex items-center gap-1 cursor-pointer"
             >
               <FileUp className="w-3 h-3" />
               <span>导入</span>
@@ -1100,14 +1100,14 @@ const SkillLibrary: React.FC = () => {
               value={skillQuery}
               onChange={(e) => setSkillQuery(e.target.value)}
               placeholder="筛选技能名称或关键词..."
-              className="w-full h-7 pl-7 pr-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[12.5px] text-ao-primary placeholder:text-ao-muted"
+              className="w-full h-7 pl-7 pr-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
           {filteredSkills.length === 0 ? (
-            <div className="text-[12.5px] text-ao-muted text-center py-6">
+            <div className="text-ao-body text-ao-muted text-center py-6">
               {skills.length === 0 ? '暂无本地技能' : '无匹配技能'}
             </div>
           ) : (
@@ -1125,11 +1125,11 @@ const SkillLibrary: React.FC = () => {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[13.5px] text-ao-primary font-medium truncate">
+                      <span className="text-ao-title text-ao-primary font-medium truncate">
                         {sk.name}
                       </span>
                       {sk.isPrerequisite && (
-                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-medium bg-amber-500/15 text-amber-600 dark:text-amber-300 leading-none">
+                        <span className="shrink-0 px-1.5 py-0.5 rounded text-ao-caption font-medium bg-amber-500/15 text-amber-600 dark:text-amber-300 leading-none">
                           {sk.prerequisiteScope === 'supervisor'
                             ? '前置·主控'
                             : sk.prerequisiteScope === 'worker'
@@ -1138,7 +1138,7 @@ const SkillLibrary: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <div className="text-[11.5px] text-ao-muted font-mono-tabular truncate mt-0.5">
+                    <div className="text-ao-caption text-ao-muted font-mono-tabular truncate mt-0.5">
                       {sk.filename}
                     </div>
                   </div>
@@ -1173,7 +1173,7 @@ const SkillLibrary: React.FC = () => {
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-[12.5px] text-ao-secondary mb-1">技能名称</label>
+            <label className="block text-ao-body text-ao-secondary mb-1">技能名称</label>
             <input
               type="text"
               required
@@ -1184,7 +1184,7 @@ const SkillLibrary: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-[12.5px] text-ao-secondary mb-1">
+            <label className="block text-ao-body text-ao-secondary mb-1">
               触发关键词（逗号分隔）
             </label>
             <input
@@ -1198,7 +1198,7 @@ const SkillLibrary: React.FC = () => {
         </div>
 
         <div>
-          <label className="block text-[12.5px] text-ao-secondary mb-1">适用场景说明</label>
+          <label className="block text-ao-body text-ao-secondary mb-1">适用场景说明</label>
           <input
             type="text"
             value={description}
@@ -1216,7 +1216,7 @@ const SkillLibrary: React.FC = () => {
               onChange={(e) => setIsPrerequisite(e.target.checked)}
               className="w-3.5 h-3.5 rounded accent-amber-500 cursor-pointer"
             />
-            <span className="text-[13px] text-ao-primary font-medium">
+            <span className="text-ao-body text-ao-primary font-medium">
               设为前置技能
               <span className="text-ao-muted font-normal ml-1.5">
                 （每次执行工程任务自动注入）
@@ -1229,7 +1229,7 @@ const SkillLibrary: React.FC = () => {
               aria-label="前置技能作用域"
               value={prerequisiteScope}
               onChange={(e) => setPrerequisiteScope(e.target.value as PrerequisiteScope)}
-              className="h-6 px-2 rounded-md bg-ao-elevated border border-ao-hairline focus:border-ao-strong outline-none text-[12.5px] text-ao-primary cursor-pointer"
+              className="h-6 px-2 rounded-md bg-ao-elevated border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary cursor-pointer"
             >
               <option value="both">全链路（主控+执行）</option>
               <option value="supervisor">仅皇冠主控</option>
@@ -1240,8 +1240,8 @@ const SkillLibrary: React.FC = () => {
 
         <div className="flex-1 flex flex-col min-h-[190px]">
           <div className="flex items-center justify-between mb-1">
-            <label className="text-[12.5px] text-ao-secondary">SKILL.md 正文</label>
-            <span className="text-[12px] text-ao-muted font-mono-tabular">
+            <label className="text-ao-body text-ao-secondary">SKILL.md 正文</label>
+            <span className="text-ao-body text-ao-muted font-mono-tabular">
               {content.length} 字符
             </span>
           </div>
@@ -1249,7 +1249,7 @@ const SkillLibrary: React.FC = () => {
             required
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            className="flex-1 w-full p-3 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[13.5px] leading-relaxed text-ao-primary font-mono-tabular resize-none"
+            className="flex-1 w-full p-3 rounded-lg bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body leading-relaxed text-ao-primary font-mono-tabular resize-none"
           />
         </div>
 
@@ -1262,7 +1262,7 @@ const SkillLibrary: React.FC = () => {
                   await deleteSkill(selectedId);
                   loadSkillIntoEditor(null);
                 }}
-                className="h-7 px-2.5 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 text-[13px] flex items-center gap-1 cursor-pointer"
+                className="h-7 px-2.5 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 text-ao-body flex items-center gap-1 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>删除技能</span>
@@ -1273,7 +1273,7 @@ const SkillLibrary: React.FC = () => {
           <button
             type="submit"
             disabled={saving}
-            className="h-8 px-3.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[13.5px] font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+            className="h-8 px-3.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{saving ? '保存中…' : '保存技能'}</span>
@@ -1330,7 +1330,7 @@ const CliStoreTab: React.FC = () => {
                   key={tab.key}
                   type="button"
                   onClick={() => setCliFilter(tab.key)}
-                  className={`h-6 px-2.5 rounded-[5px] text-[12.5px] transition-colors cursor-pointer ${
+                  className={`h-6 px-2.5 rounded-[5px] text-ao-body transition-colors cursor-pointer ${
                     active
                       ? 'bg-ao-surface text-ao-primary font-medium shadow-sm'
                       : 'text-ao-muted hover:text-ao-primary'
@@ -1346,7 +1346,7 @@ const CliStoreTab: React.FC = () => {
           type="button"
           onClick={() => void scanAgents()}
           disabled={scanningAgents}
-          className="h-7 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-[13px] text-ao-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          className="h-7 px-2.5 rounded-lg bg-ao-surface hover:bg-ao-elevated border border-ao-hairline text-ao-body text-ao-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${scanningAgents ? 'animate-spin text-emerald-500' : ''}`} />
           <span>重新检测本机</span>
@@ -1380,16 +1380,16 @@ const CliStoreTab: React.FC = () => {
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[14.5px] font-semibold text-ao-primary">
+                      <span className="text-ao-title font-semibold text-ao-primary">
                         {item.displayName}
                       </span>
                       {item.version && (
-                        <span className="text-[12px] text-emerald-600 dark:text-emerald-400 font-mono-tabular">
+                        <span className="text-ao-body text-emerald-600 dark:text-emerald-400 font-mono-tabular">
                           v{item.version.replace(/^v/, '')}
                         </span>
                       )}
                     </div>
-                    <p className="text-[13px] text-ao-secondary mt-0.5 line-clamp-2">
+                    <p className="text-ao-body text-ao-secondary mt-0.5 line-clamp-2">
                       {item.description}
                     </p>
                   </div>
@@ -1397,7 +1397,7 @@ const CliStoreTab: React.FC = () => {
 
                 <div className="shrink-0">
                   {item.installed ? (
-                    <span className="h-6 px-2 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1">
+                    <span className="h-6 px-2 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-ao-body font-medium inline-flex items-center gap-1">
                       <CheckCircle2 className="w-3 h-3" />
                       <span>已就绪</span>
                     </span>
@@ -1413,7 +1413,7 @@ const CliStoreTab: React.FC = () => {
                     ? item.executablePath
                     : item.installCommand
                 }
-                className="text-[12px] text-ao-muted font-mono-tabular truncate pt-2 border-t border-ao-hairline"
+                className="text-ao-body text-ao-muted font-mono-tabular truncate pt-2 border-t border-ao-hairline"
               >
                 {item.installed && item.executablePath
                   ? item.executablePath
@@ -1429,7 +1429,7 @@ const CliStoreTab: React.FC = () => {
                     />
                   </div>
                   {logLine && (
-                    <div className="text-[11.5px] text-ao-muted font-mono-tabular truncate">
+                    <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
                       {logLine}
                     </div>
                   )}
@@ -1583,14 +1583,14 @@ const UpdateTab: React.FC = () => {
       <section className="rounded-xl border border-ao-hairline  p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="text-[12px] text-ao-muted">当前安装版本</div>
-            <div className="mt-1 text-[28px] font-semibold tracking-tight font-mono-tabular text-ao-primary">
+            <div className="text-ao-body text-ao-muted">当前安装版本</div>
+            <div className="mt-1 text-ao-heading font-semibold tracking-tight font-mono-tabular text-ao-primary">
               v{currentVersion}
             </div>
-            <div className="mt-1 text-[12.5px] text-ao-muted">
+            <div className="mt-1 text-ao-body text-ao-muted">
               AgentFlagship · {getDesktopPlatform()} · GitHub 正式发布通道
             </div>
-            <div className="mt-2 text-[12px] text-ao-muted font-mono-tabular">
+            <div className="mt-2 text-ao-body text-ao-muted font-mono-tabular">
               构建：{buildInfo?.buildTime ? new Date(buildInfo.buildTime).toLocaleString('zh-CN') : '开发模式'} ·
               Commit：{buildInfo?.gitCommit ?? 'dev'} · 通道：{buildInfo?.channel ?? 'dev'}
             </div>
@@ -1600,15 +1600,15 @@ const UpdateTab: React.FC = () => {
             data-testid="update-check-button"
             onClick={() => void runCheck()}
             disabled={checking}
-            className="h-9 px-3 rounded-lg border border-ao-hairline bg-ao-surface hover:border-ao-strong hover:bg-ao-hover text-[13px] text-ao-primary flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
+            className="h-9 px-3 rounded-lg border border-ao-hairline bg-ao-surface hover:border-ao-strong hover:bg-ao-hover text-ao-body text-ao-primary flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
             {checking ? '检查中' : '检查更新'}
           </button>
         </div>
-        <div className="mt-3 text-[13px] text-ao-secondary">检查结果：{statusLabel}</div>
+        <div className="mt-3 text-ao-body text-ao-secondary">检查结果：{statusLabel}</div>
         {checkResult.error && (
-          <div className="mt-2 text-[12.5px] text-red-500">{checkResult.error}</div>
+          <div className="mt-2 text-ao-body text-red-500">{checkResult.error}</div>
         )}
       </section>
 
@@ -1616,10 +1616,10 @@ const UpdateTab: React.FC = () => {
         <section className="rounded-xl border border-emerald-500/40 bg-emerald-500/[0.06] p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-[14px] font-semibold text-ao-primary">
+              <div className="text-ao-title font-semibold text-ao-primary">
                 最新版本 v{checkResult.latest.version}
               </div>
-              <div className="text-[12.5px] text-ao-muted mt-0.5">
+              <div className="text-ao-body text-ao-muted mt-0.5">
                 {checkResult.latest.releaseName}
               </div>
             </div>
@@ -1627,20 +1627,20 @@ const UpdateTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void openExternalUrl(checkResult.latest!.downloadUrl!)}
-                className="h-8 px-3 rounded-lg bg-ao-accent text-white hover:opacity-90 text-[12.5px] flex items-center gap-1.5 cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-ao-accent text-white hover:opacity-90 text-ao-body flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 下载安装包
               </button>
             )}
           </div>
-          <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-ao-secondary font-mono-tabular">
+          <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap text-ao-body leading-relaxed text-ao-secondary font-mono-tabular">
             {checkResult.latest.notes}
           </pre>
           <button
             type="button"
             onClick={() => void openExternalUrl(checkResult.latest!.releaseUrl)}
-            className="text-[12.5px] text-ao-accent hover:underline cursor-pointer"
+            className="text-ao-body text-ao-accent hover:underline cursor-pointer"
           >
             查看完整 Release 说明 →
           </button>
@@ -1648,18 +1648,18 @@ const UpdateTab: React.FC = () => {
       )}
 
       {checkResult.status === 'ahead' && checkResult.latest && (
-        <p className="text-[13px] text-ao-secondary">
+        <p className="text-ao-body text-ao-secondary">
           当前 v{currentVersion}，GitHub 最新正式版 v{checkResult.latest.version}。无需降级。
         </p>
       )}
       {checkResult.status === 'up-to-date' && checkResult.latest && (
-        <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 flex items-center gap-2 text-[13px] text-ao-secondary">
+        <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 flex items-center gap-2 text-ao-body text-ao-secondary">
           <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           当前 v{currentVersion} 未发现更高版本的正式发布。
         </section>
       )}
 
-      <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 text-[12.5px] leading-relaxed text-ao-muted space-y-2">
+      <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 text-ao-body leading-relaxed text-ao-muted space-y-2">
         <div className="flex items-center gap-2 text-ao-secondary font-medium">
           <RefreshCw className="w-4 h-4 text-ao-accent" />
           升级方式
@@ -1730,15 +1730,15 @@ export const SettingsModal: React.FC = () => {
             <nav className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
               <div className="space-y-3.5 overflow-x-auto sm:overflow-y-auto flex sm:block gap-3">
                 <div className="hidden sm:flex items-center justify-between px-2 pt-0.5">
-                  <span className="text-[14px] font-semibold tracking-tight text-ao-primary">
+                  <span className="text-ao-title font-semibold tracking-tight text-ao-primary">
                     设置中心
                   </span>
-                  <span className="text-[11.5px] font-mono-tabular text-ao-muted">⌘,</span>
+                  <span className="text-ao-caption font-mono-tabular text-ao-muted">⌘,</span>
                 </div>
 
                 {NAV_GROUPS.map((group) => (
                   <div key={group.groupLabel} className="space-y-0.5 shrink-0">
-                    <div className="hidden sm:block px-2 pb-1 text-[11.5px] font-medium text-ao-muted tracking-wide">
+                    <div className="hidden sm:block px-2 pb-1 text-ao-caption font-medium text-ao-muted tracking-wide">
                       {group.groupLabel}
                     </div>
                     <div className="flex sm:flex-col gap-0.5">
@@ -1751,7 +1751,7 @@ export const SettingsModal: React.FC = () => {
                             type="button"
                             data-testid={`settings-tab-${item.key}`}
                             onClick={() => setSettingsTab(item.key)}
-                            className={`px-2.5 py-1.5 rounded-lg text-[13.5px] flex items-center justify-between gap-2 transition-colors text-left cursor-pointer whitespace-nowrap ${
+                            className={`px-2.5 py-1.5 rounded-lg text-ao-title flex items-center justify-between gap-2 transition-colors text-left cursor-pointer whitespace-nowrap ${
                               active
                                 ? 'bg-ao-surface text-ao-primary font-medium border border-ao-hairline'
                                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover border border-transparent'
@@ -1764,7 +1764,7 @@ export const SettingsModal: React.FC = () => {
                               <span className="truncate">{item.label}</span>
                             </span>
                             {countBadge && (
-                              <span className="text-[11.5px] font-mono-tabular text-ao-muted shrink-0">
+                              <span className="text-ao-caption font-mono-tabular text-ao-muted shrink-0">
                                 {countBadge}
                               </span>
                             )}
@@ -1778,7 +1778,7 @@ export const SettingsModal: React.FC = () => {
 
               {/* 界面亮度模式（跟随系统 / 浅色 / 深色） */}
               <div className="hidden sm:block pt-2.5 border-t border-ao-hairline">
-                <div className="px-1 mb-1.5 text-[12px] font-medium text-ao-muted">
+                <div className="px-1 mb-1.5 text-ao-body font-medium text-ao-muted">
                   外观主题
                 </div>
                 <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-ao-canvas border border-ao-hairline">
@@ -1789,7 +1789,7 @@ export const SettingsModal: React.FC = () => {
                         key={tb.mode}
                         type="button"
                         onClick={() => setThemeMode(tb.mode)}
-                        className={`h-6 rounded-[5px] flex items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                        className={`h-6 rounded-[5px] flex items-center justify-center gap-1 text-ao-body font-medium transition-colors cursor-pointer ${
                           active
                             ? 'bg-ao-surface text-ao-primary shadow-sm'
                             : 'text-ao-muted hover:text-ao-primary'
@@ -1808,10 +1808,10 @@ export const SettingsModal: React.FC = () => {
             <div className="flex-1 min-w-0 flex flex-col bg-ao-surface">
               <div className="shrink-0 px-6 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <h2 className="text-[16.5px] font-semibold tracking-tight text-ao-primary">
+                  <h2 className="text-ao-heading font-semibold tracking-tight text-ao-primary">
                     {headerMeta.title}
                   </h2>
-                  <p className="text-[13.5px] text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
+                  <p className="text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
                 </div>
                 <button
                   type="button"

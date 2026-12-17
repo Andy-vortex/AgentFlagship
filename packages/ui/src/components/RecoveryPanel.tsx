@@ -50,7 +50,7 @@ function TaskEvidence({ task }: { task: RecoveryTask }) {
           <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
           {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
           {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
-          {task.diff && <pre className="mt-1 max-h-56 overflow-auto p-2 rounded bg-ao-subtle select-text text-[11px]">{task.diff}</pre>}
+          {task.diff && <pre className="mt-1 max-h-56 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
         </details>
       )}
     </li>
@@ -128,11 +128,11 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   });
   const reviewOnly = tasks.length > 0 && tasks.every(task => task.status === 'reuse');
   return (
-    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-[12px] leading-5 text-ao-secondary [overflow-wrap:anywhere]">
+    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-ao-body leading-5 text-ao-secondary [overflow-wrap:anywhere]">
       <header className="flex items-start gap-2">
         <History className="mt-0.5 w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
         <div className="min-w-0 flex-1">
-          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          <h3 className="font-semibold text-ao-body text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
           {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
         </div>
         <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
@@ -190,7 +190,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const content = (
     <div className="space-y-2">
       {error && (
-        <div role="alert" className="bg-ao-surface rounded-md p-2 text-[12px] text-ao-primary break-words">
+        <div role="alert" className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}
@@ -201,7 +201,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   if (!flow) return content;
   return (
     <details className="absolute top-14 right-12 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
-      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
+      <summary className="cursor-pointer px-2 py-1 text-ao-body text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
       {content}
     </details>
   );

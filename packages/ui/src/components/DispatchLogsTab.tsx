@@ -117,15 +117,15 @@ export const DispatchLogsTab: React.FC = () => {
       {/* 标题与持久化说明 */}
       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-ao-hairline">
         <div className="space-y-1">
-          <h3 className="text-[13px] font-medium text-ao-primary flex items-center gap-1.5">
+          <h3 className="text-ao-body font-medium text-ao-primary flex items-center gap-1.5">
             <MessageSquareText className="w-4 h-4 text-ao-muted shrink-0" />
             <span>主控派单对话记录</span>
-            <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.2 rounded-full bg-ao-elevated border border-ao-hairline text-ao-secondary">
+            <span className="text-ao-caption font-mono-tabular px-1.5 py-0.2 rounded-full bg-ao-elevated border border-ao-hairline text-ao-secondary">
               {filteredLogs.length}
               {filteredLogs.length !== logs.length ? ` / ${logs.length}` : ''} 条
             </span>
           </h3>
-          <p className="text-[11px] text-ao-muted flex items-center gap-1">
+          <p className="text-ao-caption text-ao-muted flex items-center gap-1">
             <Database className="w-3 h-3 text-ao-muted shrink-0" />
             <span>已持久化至本地 SQLite，服务重启不丢失，并自动兼容回填历史派单任务。</span>
           </p>
@@ -136,7 +136,7 @@ export const DispatchLogsTab: React.FC = () => {
             type="button"
             disabled={loading}
             onClick={() => void loadLogs()}
-            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
@@ -146,7 +146,7 @@ export const DispatchLogsTab: React.FC = () => {
             disabled={clearing || logs.length === 0}
             onClick={() => void handleClear()}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-red-500/10 border border-ao-hairline hover:border-red-500/30 text-[11px] text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-red-500/10 border border-ao-hairline hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40"
           >
             <Trash2 className="w-3 h-3" />
             <span>{clearing ? '清空中…' : '清空记录'}</span>
@@ -161,45 +161,45 @@ export const DispatchLogsTab: React.FC = () => {
           className="grid grid-cols-2 sm:grid-cols-4 gap-2"
         >
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <div className="text-[10.5px] text-ao-muted">总消耗 ({efficiency.totalCalls} 次)</div>
-            <div className="text-[13px] font-semibold font-mono-tabular text-ao-primary mt-0.5">
+            <div className="text-ao-caption text-ao-muted">总消耗 ({efficiency.totalCalls} 次)</div>
+            <div className="text-ao-body font-semibold font-mono-tabular text-ao-primary mt-0.5">
               {efficiency.totalTokens.toLocaleString()} tok
             </div>
-            <div className="text-[10px] text-ao-muted mt-0.5 truncate">
+            <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               规划 {efficiency.planningTokens.toLocaleString()} · 执行 {efficiency.workerTokens.toLocaleString()}
             </div>
           </div>
 
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <div className="text-[10.5px] text-ao-muted">静态前缀 & 缓存复用</div>
-            <div className="text-[13px] font-semibold font-mono-tabular text-emerald-500 mt-0.5">
+            <div className="text-ao-caption text-ao-muted">静态前缀 & 缓存复用</div>
+            <div className="text-ao-body font-semibold font-mono-tabular text-emerald-500 mt-0.5">
               {Math.round(efficiency.cacheablePrefixRatio * 100)}% 前缀
             </div>
-            <div className="text-[10px] text-ao-muted mt-0.5 truncate">
+            <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               命中 {efficiency.cachedPromptTokens.toLocaleString()} tok · 复用 {efficiency.prefixRepeatHits} 次
             </div>
           </div>
 
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <div className="text-[10.5px] text-ao-muted">精准 Context Pack 均值</div>
-            <div className="text-[13px] font-semibold font-mono-tabular text-sky-500 mt-0.5">
+            <div className="text-ao-caption text-ao-muted">精准 Context Pack 均值</div>
+            <div className="text-ao-body font-semibold font-mono-tabular text-sky-500 mt-0.5">
               {efficiency.avgContextPackTokens.toLocaleString()} tok
             </div>
-            <div className="text-[10px] text-ao-muted mt-0.5 truncate">
+            <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               仅注入目标骨架 + 1-Hop 契约
             </div>
           </div>
 
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <div className="text-[10.5px] text-ao-muted">返工占比 & 诊断省流</div>
+            <div className="text-ao-caption text-ao-muted">返工占比 & 诊断省流</div>
             <div
-              className={`text-[13px] font-semibold font-mono-tabular mt-0.5 ${
+              className={`text-ao-body font-semibold font-mono-tabular mt-0.5 ${
                 efficiency.reworkWasteRatio > 0.25 ? 'text-amber-500' : 'text-ao-primary'
               }`}
             >
               {Math.round(efficiency.reworkWasteRatio * 100)}% 返工
             </div>
-            <div className="text-[10px] text-ao-muted mt-0.5 truncate">
+            <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               日志压缩省 {efficiency.totalSavedDiagChars.toLocaleString()} 字符
             </div>
           </div>
@@ -213,7 +213,7 @@ export const DispatchLogsTab: React.FC = () => {
           <button
             type="button"
             onClick={() => setScopeFilter('all')}
-            className={`h-6 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer ${
               scopeFilter === 'all'
                 ? 'bg-ao-surface text-ao-primary shadow-sm'
                 : 'text-ao-muted hover:text-ao-primary'
@@ -225,7 +225,7 @@ export const DispatchLogsTab: React.FC = () => {
             type="button"
             disabled={!activeSession?.id}
             onClick={() => setScopeFilter('session')}
-            className={`h-6 px-2 rounded text-[11px] transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer disabled:opacity-40 ${
               scopeFilter === 'session'
                 ? 'bg-ao-surface text-ao-primary shadow-sm'
                 : 'text-ao-muted hover:text-ao-primary'
@@ -248,7 +248,7 @@ export const DispatchLogsTab: React.FC = () => {
               key={tab.key}
               type="button"
               onClick={() => setTypeFilter(tab.key)}
-              className={`h-6 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+              className={`h-6 px-2 rounded text-ao-caption transition-colors cursor-pointer ${
                 typeFilter === tab.key
                   ? 'bg-ao-surface text-ao-primary shadow-sm'
                   : 'text-ao-muted hover:text-ao-primary'
@@ -267,7 +267,7 @@ export const DispatchLogsTab: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索任务标题、执行成员、模型或 Prompt 内容…"
-            className="w-full h-7 pl-7 pr-2.5 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[11.5px] text-ao-primary placeholder:text-ao-muted"
+            className="w-full h-7 pl-7 pr-2.5 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
           />
         </div>
       </div>
@@ -275,12 +275,12 @@ export const DispatchLogsTab: React.FC = () => {
       {/* 派单记录列表 */}
       {filteredLogs.length === 0 ? (
         <div className="p-6 rounded-lg bg-ao-canvas border border-ao-hairline text-center space-y-1">
-          <div className="text-[12px] text-ao-secondary">
+          <div className="text-ao-body text-ao-secondary">
             {logs.length === 0
               ? '暂无派单对话记录'
               : '当前筛选条件下没有匹配的派单记录'}
           </div>
-          <div className="text-[11px] text-ao-muted">
+          <div className="text-ao-caption text-ao-muted">
             {logs.length === 0
               ? '在群聊中由主控拆解派发任务或 @指定成员执行后，这里将持久化记录每次下发的完整 Prompt。'
               : '可尝试切换「全部会话 / 全部类型」或清空搜索关键词。'}
@@ -301,12 +301,12 @@ export const DispatchLogsTab: React.FC = () => {
                   onClick={() => setExpandedLogId(isOpen ? null : log.id)}
                   className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-ao-hover transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[11.5px]">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-ao-caption">
                     <span className="font-medium text-ao-primary shrink-0">
                       {log.isDirectMention ? '@直通派单' : log.supervisorName} →{' '}
                       {log.workerAgentName}
                     </span>
-                    <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-secondary shrink-0">
+                    <span className="text-ao-caption font-mono-tabular px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-secondary shrink-0">
                       {log.modelId}
                     </span>
                     {log.routeStage && <RouteStageBadge stage={log.routeStage} compact />}
@@ -315,16 +315,16 @@ export const DispatchLogsTab: React.FC = () => {
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {isLegacy && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-muted">
+                      <span className="text-ao-caption px-1.5 py-0.2 rounded bg-ao-elevated border border-ao-hairline text-ao-muted">
                         历史回填
                       </span>
                     )}
                     {log.prerequisiteSkills.length > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300">
+                      <span className="text-ao-caption px-1.5 py-0.2 rounded bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300">
                         前置 {log.prerequisiteSkills.length}
                       </span>
                     )}
-                    <span className="text-[10.5px] text-ao-muted font-mono-tabular">
+                    <span className="text-ao-caption text-ao-muted font-mono-tabular">
                       {formatTimeHms(log.timestamp)}
                     </span>
                     <ChevronDown
@@ -336,9 +336,9 @@ export const DispatchLogsTab: React.FC = () => {
                 </button>
 
                 {isOpen && (
-                  <div className="px-3 py-2.5 border-t border-ao-hairline  space-y-2.5 text-[11px]">
+                  <div className="px-3 py-2.5 border-t border-ao-hairline  space-y-2.5 text-ao-caption">
                     {log.prerequisiteSkills.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-ao-muted">
+                      <div className="flex flex-wrap items-center gap-1 text-ao-caption text-ao-muted">
                         <span>注入前置技能：</span>
                         {log.prerequisiteSkills.map((skill) => (
                           <span
@@ -353,7 +353,7 @@ export const DispatchLogsTab: React.FC = () => {
 
                     {log.systemPrompt && (
                       <div>
-                        <div className="text-[10.5px] text-ao-muted mb-1">System Prompt</div>
+                        <div className="text-ao-caption text-ao-muted mb-1">System Prompt</div>
                         <pre className="p-2.5 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-secondary whitespace-pre-wrap break-words max-h-[160px] overflow-y-auto">
                           {log.systemPrompt}
                         </pre>
@@ -362,13 +362,13 @@ export const DispatchLogsTab: React.FC = () => {
 
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="text-[10.5px] text-ao-muted">
+                        <span className="text-ao-caption text-ao-muted">
                           实际下发给 {log.workerAgentName} 的完整 Prompt
                         </span>
                         <button
                           type="button"
                           onClick={() => void handleCopyPrompt(log.id, log.dispatchedPrompt)}
-                          className="h-5 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                          className="h-5 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
                         >
                           {copiedId === log.id ? (
                             <>

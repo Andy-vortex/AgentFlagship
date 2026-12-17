@@ -31,7 +31,7 @@ export const CliInstallButton: React.FC<{
         aria-expanded={open}
         disabled={Boolean(item.installing)}
         onClick={() => setOpen((v) => !v)}
-        className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[12.5px] font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+        className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
       >
         {manual ? <Terminal className="w-3 h-3" /> : <Download className="w-3 h-3" />}
         <span>{item.installing ? `${progress}%` : manual ? '手动安装' : '安装'}</span>
@@ -43,7 +43,7 @@ export const CliInstallButton: React.FC<{
           role="dialog"
           aria-label={`安装 ${item.displayName}`}
           onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
-          className="absolute right-0 top-full mt-1.5 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card space-y-2 text-[12.5px] text-ao-secondary"
+          className="absolute right-0 top-full mt-1.5 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card space-y-2 text-ao-body text-ao-secondary"
         >
           <p className="leading-relaxed">
             {manual
@@ -51,14 +51,14 @@ export const CliInstallButton: React.FC<{
               : '确认后，应用会在本机运行下面这条命令来安装（最长等待 10 分钟）：'}
           </p>
           <div className="flex items-start gap-1.5 p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
-            <code className="flex-1 min-w-0 break-all text-[12px] font-mono-tabular text-ao-primary select-all">
+            <code className="flex-1 min-w-0 break-all text-ao-body font-mono-tabular text-ao-primary select-all">
               {item.installCommand}
             </code>
             <button
               type="button"
               data-testid="cli-install-copy"
               onClick={handleCopy}
-              className="shrink-0 inline-flex items-center gap-1 text-[11.5px] text-ao-secondary hover:text-ao-primary cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer"
             >
               {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
               <span>{copied ? '已复制' : '复制'}</span>
@@ -69,7 +69,7 @@ export const CliInstallButton: React.FC<{
               type="button"
               data-testid="cli-install-cancel"
               onClick={() => setOpen(false)}
-              className="h-7 px-2.5 rounded-lg hover:bg-ao-hover text-[12.5px] text-ao-secondary hover:text-ao-primary cursor-pointer"
+              className="h-7 px-2.5 rounded-lg hover:bg-ao-hover text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer"
             >
               {manual ? '知道了' : '取消'}
             </button>
@@ -81,7 +81,7 @@ export const CliInstallButton: React.FC<{
                   setOpen(false);
                   onInstall(item.id);
                 }}
-                className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-[12.5px] font-medium cursor-pointer"
+                className="h-7 px-2.5 rounded-lg bg-ao-btn hover:bg-ao-btn-hover text-ao-btn-text text-ao-body font-medium cursor-pointer"
               >
                 确认安装
               </button>

@@ -41,7 +41,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
     else if (value) choices.push({taskId,action:'change',member:value});
     onChange(choices.length ? {stamp:preview.stamp,choices} : undefined);
   }
-  return <details data-testid="dispatch-advice" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-xs leading-5 text-ao-secondary"
+  return <details data-testid="dispatch-advice" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-ao-body leading-5 text-ao-secondary"
     onToggle={e=>{if(e.currentTarget.open && !preview && status==='idle') void load();}}>
     <summary className="cursor-pointer text-ao-primary font-medium">按项目实绩选人 · {selection ? '已选择 '+selection.choices.length+' 项' : '可选'}</summary>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
