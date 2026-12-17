@@ -18,6 +18,9 @@ mod fsutil;
 mod history;
 mod install;
 mod logging;
+// Parts of the orchestrator are added module by module; the allowance goes once all are wired.
+#[allow(dead_code)]
+mod orchestrator;
 // Parts of the process API are only used by later kernel stages (workers, runs).
 #[allow(dead_code)]
 mod process;
