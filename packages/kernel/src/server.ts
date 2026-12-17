@@ -42,6 +42,7 @@ import {
 } from '@agent-office/shared';
 import { ProjectWorkbench, actionSchema } from './db/workbench.js';
 import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
+import { ProviderKeyRequiredError } from './db/queries-settings.js';
 import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
@@ -903,7 +904,13 @@ export async function startKernelServer(options?: {
     if (!body?.name?.trim() || !body.baseUrl?.trim()) {
       return errorJson(c, 400, '服务商名称与 Base URL 不能为空', 'INVALID_PROVIDER');
     }
-    const provider = repo.upsertProvider(body);
+    let provider;
+    try {
+      provider = repo.upsertProvider(body);
+    } catch (err) {
+      if (err instanceof ProviderKeyRequiredError) return errorJson(c, 400, err.message, 'API_KEY_REQUIRED');
+      throw err;
+    }
     const providers = repo.listProviders(true);
     const customAgents = repo.listCustomAgents();
     await quotaTracker.refreshProviders(repo.listProviders(false), customAgents);
