@@ -13,6 +13,7 @@ import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
 import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberMessage, messageAction } from './MemberMessage';
+import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
 export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message }) => {
@@ -84,21 +85,7 @@ export const PlanApprovalCard: React.FC<{
 
   const isPending = plan.status === 'PENDING';
   const count = plan.proposedTasks.length;
-  const stage =
-    plan.planningInfo && plan.planningInfo.stageCount > 1
-      ? `（第 ${plan.planningInfo.stage} 步，共 ${plan.planningInfo.stageCount} 步）`
-      : '';
-  const skill = plan.skillName ? `，按技能「${plan.skillName}」来` : '';
-  const lead =
-    plan.status === 'APPROVED'
-      ? `我把这件事拆成 ${count} 件${skill}，你同意了。${stage}`
-      : plan.status === 'REVISION_REQUESTED'
-        ? '你提了修改意见，我在按意见改方案。'
-        : plan.status === 'CANCELLED'
-          ? '这份方案取消了。'
-          : count
-            ? `我把这件事拆成 ${count} 件${skill}，你看行不行。${stage}`
-            : '这次没能拆出可以动手的事，原因在下面。你可以让我重新想一次。';
+  const lead = planLead(plan, hasDetails);
   const statusWord = isPending ? (
     <span className="text-ao-caption text-amber-700 dark:text-amber-300">{count ? '等你点头' : '没拆出来'}</span>
   ) : null;

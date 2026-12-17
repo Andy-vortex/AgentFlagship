@@ -14,10 +14,14 @@ import type {
 export type MemberTone = 'working' | 'waiting' | 'failed' | 'done' | 'idle' | 'absent';
 
 export interface MemberPresence {
-  /** 用大白话说这位成员在团队里做什么 */
+  /** 用大白话说这位成员在团队里做什么，最多两个词，放得进名单的一行 */
   role: string;
-  /** 第一人称的一句当前状态 */
+  /** 完整的分工，用于悬停提示 */
+  roleFull: string;
+  /** 第一人称的一句当前状态，任务名完整 */
   sentence: string;
+  /** 同一句话，任务名过长时缩短，名单里最多两行放得下 */
+  brief: string;
   tone: MemberTone;
   /** 这句话对应的线程，可用于打开它的过程 */
   threadId?: string;
@@ -31,9 +35,34 @@ export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
 const ROLE_WORDS: Record<string, string> = {
   design: '理思路',
   implement: '写代码',
-  verify: '检查和测试',
+  verify: '验证',
   docs: '写文档',
 };
+
+/** 显示宽度：中文等全角字符算 2，其余算 1 */
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += /[\u1100-\uffff]/.test(ch) ? 2 : 1;
+  return width;
+}
+
+/** 按显示宽度截短，超出时以「…」结尾 */
+export function clipText(text: string, maxWidth: number): string {
+  if (displayWidth(text) <= maxWidth) return text;
+  let out = '';
+  let width = 0;
+  for (const ch of text) {
+    const w = displayWidth(ch);
+    if (width + w > maxWidth - 2) break;
+    out += ch;
+    width += w;
+  }
+  return out.trimEnd() + '…';
+}
+
+/** 名单里的任务名最多占这么宽（约 10 个汉字），整句才放得进两行 */
+const BRIEF_TITLE_WIDTH = 20;
+const BRIEF_REASON_WIDTH = 30;
 
 /** 最近一份有任务拆解的方案（待确认或已确认） */
 export function latestPlan(messages: ChatMessage[]): PlanPayload | undefined {
@@ -44,8 +73,9 @@ export function latestPlan(messages: ChatMessage[]): PlanPayload | undefined {
   return undefined;
 }
 
-export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPayload): string {
-  if (isLeader) return '带队拆任务';
+/** 这位成员的分工词，按方案里出现的顺序 */
+export function memberRoleWords(agent: AgentInfo, isLeader: boolean, plan?: PlanPayload): string[] {
+  if (isLeader) return ['带队拆任务'];
   const words: string[] = [];
   for (const task of plan?.proposedTasks ?? []) {
     if (task.agentId !== agent.id || !task.role) continue;
@@ -53,8 +83,14 @@ export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPaylo
     if (word && !words.includes(word)) words.push(word);
   }
   if (plan?.team?.reviewer === agent.id && !words.includes('验收')) words.push('验收');
-  if (words.length > 0) return words.join('、');
-  return agent.kind === 'api' ? '在线模型' : '本机编程工具';
+  if (words.length > 0) return words;
+  return [agent.kind === 'api' ? '在线模型' : '本机编程工具'];
+}
+
+/** 名单一行放得下的分工：最多两个词，多出来的用「等」带过，不在词中间截断 */
+export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPayload): string {
+  const words = memberRoleWords(agent, isLeader, plan);
+  return words.length > 2 ? words.slice(0, 2).join('、') + '等' : words.join('、');
 }
 
 function pickThread(own: ThreadNode[]): ThreadNode | undefined {
@@ -72,21 +108,22 @@ function shortReason(text: string | undefined): string {
   return line.length > 40 ? line.slice(0, 39) + '…' : line;
 }
 
-function threadSentence(t: ThreadNode, queued: number): Pick<MemberPresence, 'sentence' | 'tone'> {
+function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidth?: number): Pick<MemberPresence, 'sentence' | 'tone'> {
   const more = queued > 0 ? `，后面还有 ${queued} 件` : '';
   switch (t.status) {
     case 'RUNNING':
-      return { sentence: `我在做「${t.title}」${more}`, tone: 'working' };
+      return { sentence: `我在做「${title}」${more}`, tone: 'working' };
     case 'DISPATCHING':
-      return { sentence: `轮到我了，正在准备「${t.title}」`, tone: 'working' };
+      return { sentence: `轮到我了，正在准备「${title}」`, tone: 'working' };
     case 'REWORKING':
-      return { sentence: `我在重做「${t.title}」，这是第 ${t.attempt} 次`, tone: 'working' };
+      return { sentence: `我在重做「${title}」，这是第 ${t.attempt} 次`, tone: 'working' };
     case 'REVIEWING':
       return { sentence: '我做完了，在等验收', tone: 'waiting' };
     case 'PENDING':
-      return { sentence: `排着队，还没开始「${t.title}」`, tone: 'waiting' };
+      return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
     case 'FAILED': {
-      const reason = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
+      const full = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
+      const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return { sentence: reason ? `我这步没做成：${reason}` : '我这步没做成', tone: 'failed' };
     }
     case 'DONE':
@@ -109,29 +146,36 @@ export function memberPresence(params: {
   plan?: PlanPayload;
 }): MemberPresence {
   const { agent, isLeader, latestThreads, plan } = params;
-  const role = memberRole(agent, isLeader, plan);
+  const words = memberRoleWords(agent, isLeader, plan);
+  const base = { role: memberRole(agent, isLeader, plan), roleFull: words.join('、') };
+  const say = (tone: MemberTone, sentence: string, brief: string = sentence): MemberPresence => ({ ...base, tone, sentence, brief });
   if (!agent.installed) {
-    return { role, tone: 'absent', sentence: agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我' };
+    return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
   }
   if (isLeader) {
-    if (agent.status === 'PLANNING') return { role, tone: 'working', sentence: '我在想怎么拆这件事' };
-    if (agent.status === 'AWAITING_PLAN_APPROVAL') return { role, tone: 'waiting', sentence: '方案写好了，等你点头' };
+    if (agent.status === 'PLANNING') return say('working', '我在想怎么拆这件事');
+    if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
     const others = latestThreads.filter((t) => t.agentId !== agent.id && isLiveThread(t));
     if (others.length > 0 && !latestThreads.some((t) => t.agentId === agent.id && isLiveThread(t))) {
-      return { role, tone: 'working', sentence: '活分下去了，我在等大家交差' };
+      return say('working', '活分下去了，我在等大家交差');
     }
   }
   const own = latestThreads.filter((t) => t.agentId === agent.id);
   const picked = pickThread(own);
   if (picked) {
     const queued = picked.status === 'PENDING' ? 0 : own.filter((t) => t.id !== picked.id && t.status === 'PENDING').length;
-    return { role, threadId: picked.id, ...threadSentence(picked, queued) };
+    const full = threadSentence(picked, queued, picked.title);
+    const brief = threadSentence(picked, queued, clipText(picked.title, BRIEF_TITLE_WIDTH), BRIEF_REASON_WIDTH);
+    return { ...say(full.tone, full.sentence, brief.sentence), threadId: picked.id };
   }
   if (agent.status === 'RUNNING' || agent.status === 'REWORKING' || agent.status === 'PLANNING') {
-    return { role, tone: 'working', sentence: agent.currentTaskTitle ? `我在忙「${agent.currentTaskTitle}」` : '我在忙' };
+    const title = agent.currentTaskTitle;
+    return title
+      ? say('working', `我在忙「${title}」`, `我在忙「${clipText(title, BRIEF_TITLE_WIDTH)}」`)
+      : say('working', '我在忙');
   }
-  if (agent.status === 'OFFLINE') return { role, tone: 'absent', sentence: '暂时联系不上我' };
-  return { role, tone: 'idle', sentence: '空着，可以叫我' };
+  if (agent.status === 'OFFLINE') return say('absent', '暂时联系不上我');
+  return say('idle', '空着，可以叫我');
 }
 
 /** 人类习惯的时间：刚刚 / 5 分钟前 / 下午 3:05 / 昨天 上午 9:12 / 3月2日 */
@@ -162,27 +206,33 @@ export function fullTime(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** 进行中的一句话：谁在做什么，以及做到哪了 */
+/** 进行中的一句话：谁在做什么，以及做到哪了。交了等验收的不算「在做」，排队的不说什么时候开始。 */
 export function workLine(threads: ThreadNode[], plan?: PlanPayload): { who: string; progress: string } | null {
-  const active = threads.filter((t) => ACTIVE.has(t.status));
+  const working = threads.filter((t) => t.status === 'RUNNING' || t.status === 'DISPATCHING' || t.status === 'REWORKING');
+  const reviewing = threads.filter((t) => t.status === 'REVIEWING');
   const pending = threads.filter((t) => t.status === 'PENDING');
-  if (active.length === 0 && pending.length === 0) return null;
+  if (working.length === 0 && reviewing.length === 0 && pending.length === 0) return null;
   const done = threads.filter((t) => t.status === 'DONE').length;
   let who: string;
-  if (active.length === 1) {
-    const t = active[0];
+  if (working.length === 1) {
+    const t = working[0];
     who =
-      t.status === 'REVIEWING'
-        ? `${t.agentName} 交了「${t.title}」，在等验收`
+      t.status === 'DISPATCHING'
+        ? `${t.agentName} 正要开始「${t.title}」`
         : t.status === 'REWORKING'
           ? `${t.agentName} 在重做「${t.title}」`
           : `${t.agentName} 在做「${t.title}」`;
-  } else if (active.length > 1) {
-    const names = [...new Set(active.map((t) => t.agentName))];
-    who = `${names.join('、')} 在同时做 ${active.length} 件事`;
+  } else if (working.length > 1) {
+    const names = [...new Set(working.map((t) => t.agentName))];
+    who = `${names.join('、')} 在同时做 ${working.length} 件事`;
+  } else if (reviewing.length === 1) {
+    who = `${reviewing[0].agentName} 交了「${reviewing[0].title}」，在等验收`;
+  } else if (reviewing.length > 1) {
+    who = `交了 ${reviewing.length} 件，在等验收`;
   } else {
-    who = '大家排着队，马上开始';
+    who = pending.length === 1 ? `「${pending[0].title}」排着队，还没开始` : `${pending.length} 件事排着队，还没开始`;
   }
+  if (working.length > 0 && reviewing.length > 0) who += `，另有 ${reviewing.length} 件在等验收`;
   const parts: string[] = [];
   const info = plan?.planningInfo;
   if (info && info.stageCount > 1) parts.push(`第 ${info.stage} 步，共 ${info.stageCount} 步`);
@@ -201,15 +251,43 @@ export function threadEvent(t: ThreadNode): { text: string; state: string } {
     DONE: '做完了',
     FAILED: '没做成',
   };
-  return { text: `${t.agentName} 接手了「${t.title}」`, state: state[t.status] };
+  // 还在排队、刚要开始或没做成的，不一定真的接手过，只说这件事归谁
+  const picked = t.status !== 'PENDING' && t.status !== 'DISPATCHING' && t.status !== 'FAILED';
+  return { text: picked ? `${t.agentName} 接手了「${t.title}」` : `${t.agentName} 负责「${t.title}」`, state: state[t.status] };
 }
 
 /** 输入框下方的一句提示：说清楚发出去之后会发生什么 */
 export function sendHint(leaderName: string | undefined, requireApproval: boolean): string {
   if (!leaderName) return '还没有能带队的成员，先去添加一位';
   return requireApproval
-    ? `${leaderName} 会先拿出方案，你点头后大家再动手`
-    : `${leaderName} 会直接分派，不先给你看方案`;
+    ? `要动手时，${leaderName} 会先拿出方案，你点头后大家再动手`
+    : `要动手时，${leaderName} 会直接分派，不先给你看方案`;
+}
+
+/**
+ * 方案卡片开头的一句话。方案里看不出是你点的头还是会话设成了不用确认，
+ * 所以只有带着你的派工选择或团队模板时才说「你同意了」。
+ */
+export function planLead(plan: PlanPayload, hasDetails: boolean): string {
+  const count = plan.proposedTasks.length;
+  const info = plan.planningInfo;
+  const stage = info && info.stageCount > 1 ? `（第 ${info.stage} 步，共 ${info.stageCount} 步）` : '';
+  const skill = plan.skillName ? `，按技能「${plan.skillName}」来` : '';
+  switch (plan.status) {
+    case 'APPROVED': {
+      const byYou = plan.team !== undefined || plan.dispatchDecisions !== undefined;
+      return `我把这件事拆成 ${count} 件${skill}，${byYou ? '你同意了' : '方案定了'}。${stage}`;
+    }
+    case 'REVISION_REQUESTED':
+      return '你对这份方案提了修改意见。';
+    case 'CANCELLED':
+      return '这份方案取消了。';
+    default:
+      if (count) return `我把这件事拆成 ${count} 件${skill}，你看行不行。${stage}`;
+      return hasDetails || (plan.planningInfo && plan.planningDiagnostics?.length)
+        ? '这次没能拆出可以动手的事，原因在下面。你可以让我重新想一次。'
+        : '这次没能拆出可以动手的事。你可以让我重新想一次。';
+  }
 }
 
 const SYSTEM_LINES: Record<string, string> = {

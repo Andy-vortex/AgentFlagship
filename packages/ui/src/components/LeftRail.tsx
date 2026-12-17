@@ -124,28 +124,35 @@ const MemberRow: React.FC<{ member: TeamMember }> = ({ member }) => {
   const { agent, isLeader, presence } = member;
   const absent = presence.tone === 'absent';
   const canWatch = presence.threadId && presence.tone !== 'idle';
+  const detailId = `rail-member-detail-${agent.id}`;
   return (
     <li className="group relative">
       <button
         type="button"
         data-testid={`rail-cli-slot-${agent.id}`}
         aria-label={`点击插入 @${agent.name}`}
-        title={`在输入框里叫 ${agent.displayName}`}
+        aria-describedby={detailId}
+        title={`${agent.displayName} · ${presence.roleFull}\n${presence.sentence}\n点一下，在输入框里 @${agent.name}`}
         onClick={() => requestInsertMention(agent.name)}
         className="w-full px-2 py-2 rounded-lg flex items-start gap-3 text-left hover:bg-ao-hover transition-colors duration-ao-fast cursor-pointer"
       >
         <MemberAvatar agent={agent} size="lg" tone={presence.tone} />
         <span className={`flex-1 min-w-0 ${isLeader ? 'pr-10' : canWatch ? 'pr-6' : ''}`}>
-          <span className="flex items-baseline gap-2 min-w-0">
-            <span className={`text-ao-body font-medium shrink-0 max-w-[132px] truncate ${absent ? 'text-ao-muted' : 'text-ao-primary'}`}>{agent.displayName}</span>
-            <span className="min-w-0 text-ao-caption text-ao-muted truncate">{presence.role}</span>
+          {/* 名字和分工占一行；分工放不下时整段换到被裁掉的第二行，不会在词中间截断 */}
+          <span className="h-5 flex flex-wrap items-baseline content-start gap-x-2 overflow-hidden">
+            <span className={`text-ao-body font-medium leading-5 max-w-full truncate ${absent ? 'text-ao-muted' : 'text-ao-primary'}`}>{agent.displayName}</span>
+            <span className="text-ao-caption leading-5 text-ao-muted whitespace-nowrap">{presence.role}</span>
           </span>
           <span
-            className={`mt-0.5 text-ao-caption leading-snug line-clamp-2 ${
+            aria-hidden="true"
+            className={`mt-0.5 text-ao-caption leading-snug line-clamp-2 break-words ${
               presence.tone === 'failed' ? 'text-red-600 dark:text-red-400' : absent ? 'text-ao-muted' : 'text-ao-secondary'
             }`}
           >
-            {presence.sentence}
+            {presence.brief}
+          </span>
+          <span id={detailId} className="sr-only">
+            {presence.roleFull}。{presence.sentence}
           </span>
         </span>
       </button>
@@ -380,7 +387,7 @@ export const LeftRail: React.FC = () => {
                   type="button"
                   data-testid={`rail-cli-slot-${agent.id}`}
                   aria-label={`点击插入 @${agent.name}`}
-                  title={`${agent.displayName} · ${presence.role}\n${presence.sentence}`}
+                  title={`${agent.displayName} · ${presence.roleFull}\n${presence.sentence}`}
                   onClick={() => requestInsertMention(agent.name)}
                   className="rounded-full cursor-pointer block"
                 >

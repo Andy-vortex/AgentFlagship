@@ -303,7 +303,7 @@ export const ExecutionFeedbackCard: React.FC<{
                 components={markdownComponents}
               >
                 {streamSplit.prose ||
-                  '做完了。改了什么、过程怎样，可以点右上角的「过程」看。'}
+                  (hasProcessDrawer ? '这次没有写说明。想知道做了什么，可以点「看过程」。' : '这次没有写说明。')}
               </ReactMarkdown>
             )}
             {streamSplit.openFence && (

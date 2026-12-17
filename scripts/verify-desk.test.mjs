@@ -49,7 +49,7 @@ test('desk: latest plan card and highest receipt revision supersede stale action
 });
 
 // ---- team voice: the main screen's plain-language projection of real state ----
-import { humanTime, memberPresence, memberRole, workLine, sendHint, systemEventText, latestPlan } from '../packages/ui/src/utils/teamVoice.ts';
+import { humanTime, memberPresence, memberRole, workLine, sendHint, systemEventText, latestPlan, threadEvent, planLead, clipText } from '../packages/ui/src/utils/teamVoice.ts';
 const agent=(over={})=>({id:'codex',name:'codex',displayName:'Codex CLI',kind:'cli',installed:true,modelId:'',status:'IDLE',isSupervisor:false,progress:0,roleTag:'',...over});
 const th=(over={})=>({id:'w1',sessionId:'s',agentId:'codex',agentName:'Codex CLI',title:'改登录页',status:'RUNNING',progress:0,targetFiles:[],latestLine:'',attempt:1,maxAttempts:3,createdAt:1,updatedAt:1,...over});
 const presence=(a,threads=[],extra={})=>memberPresence({agent:a,isLeader:false,latestThreads:threads,...extra});
@@ -92,7 +92,10 @@ test('voice: the leader speaks about planning and waiting on you',()=>{
 });
 test('voice: roles are plain words from the plan, never a marketing tag',()=>{
   const plan={status:'APPROVED',proposedTasks:[{agentId:'codex',role:'implement'},{agentId:'codex',role:'verify'},{agentId:'gemini',role:'design'}],team:{reviewer:'gemini'}};
-  assert.equal(memberRole(agent({roleTag:'全栈架构师'}),false,plan),'写代码、检查和测试');
+  assert.equal(memberRole(agent({roleTag:'全栈架构师'}),false,plan),'写代码、验证');
+  const busy={...plan,proposedTasks:[...plan.proposedTasks,{agentId:'codex',role:'docs'}]};
+  assert.equal(memberRole(agent(),false,busy),'写代码、验证等');
+  assert.equal(presence(agent(),[],{plan:busy}).roleFull,'写代码、验证、写文档');
   assert.equal(memberRole(agent({id:'gemini'}),false,plan),'理思路、验收');
   assert.equal(memberRole(agent({roleTag:'全栈架构师'}),false),'本机编程工具');
   assert.equal(memberRole(agent({kind:'api'}),false),'在线模型');
@@ -103,13 +106,50 @@ test('voice: running line, send hint and system events are plain sentences',()=>
   assert.equal(line.who,'Codex CLI 在做「改登录页」');
   assert.equal(line.progress,'第 1 步，共 3 步 · 3 件事做完 1 件');
   assert.equal(workLine([th({status:'DONE'})]),null);
-  assert.equal(workLine([th({status:'PENDING'})]).who,'大家排着队，马上开始');
-  assert.equal(sendHint('Claude Code',true),'Claude Code 会先拿出方案，你点头后大家再动手');
-  assert.equal(sendHint('Claude Code',false),'Claude Code 会直接分派，不先给你看方案');
+  assert.equal(workLine([th({status:'PENDING'})]).who,'「改登录页」排着队，还没开始');
+  assert.equal(workLine([th({status:'PENDING'}),th({id:'w2',status:'PENDING'})]).who,'2 件事排着队，还没开始');
+  assert.equal(workLine([th({status:'DISPATCHING'})]).who,'Codex CLI 正要开始「改登录页」');
+  assert.equal(workLine([th({status:'REVIEWING'})]).who,'Codex CLI 交了「改登录页」，在等验收');
+  assert.equal(workLine([th({status:'REVIEWING'}),th({id:'w2',status:'REVIEWING'})]).who,'交了 2 件，在等验收');
+  assert.equal(workLine([th(),th({id:'w2',status:'REVIEWING',agentName:'Gemini CLI'})]).who,'Codex CLI 在做「改登录页」，另有 1 件在等验收');
+  assert.equal(workLine([th(),th({id:'w2',agentName:'Gemini CLI'}),th({id:'w3',status:'REVIEWING'})]).who,'Codex CLI、Gemini CLI 在同时做 2 件事，另有 1 件在等验收');
+  assert.equal(sendHint('Claude Code',true),'要动手时，Claude Code 会先拿出方案，你点头后大家再动手');
+  assert.equal(sendHint('Claude Code',false),'要动手时，Claude Code 会直接分派，不先给你看方案');
   assert.equal(systemEventText('已紧急终止当前会话全部活跃执行线程。'),'你让大家停下了，正在做的事都已中止。');
   assert.equal(systemEventText('方案已取消：不需要了'),'这份方案取消了：不需要了');
   assert.equal(systemEventText('恢复了 2 个任务'),'恢复了 2 个任务');
   for (const s of [presence(agent()).sentence,sendHint('A',true),line.who]) assert.doesNotMatch(s,/[!！]|智能|旗舰|赋能|一键/);
+  for (const t of [th({status:'PENDING'}),th({status:'DISPATCHING'})]) assert.doesNotMatch(workLine([t]).who,/马上|很快|立刻/);
+});
+test('voice: a queued or failed thread is assigned, not claimed as picked up',()=>{
+  assert.deepEqual(threadEvent(th({status:'PENDING'})),{text:'Codex CLI 负责「改登录页」',state:'排队中'});
+  assert.deepEqual(threadEvent(th({status:'DISPATCHING'})),{text:'Codex CLI 负责「改登录页」',state:'准备中'});
+  assert.deepEqual(threadEvent(th({status:'FAILED'})),{text:'Codex CLI 负责「改登录页」',state:'没做成'});
+  for (const status of ['RUNNING','REVIEWING','REWORKING','DONE']) assert.equal(threadEvent(th({status})).text,'Codex CLI 接手了「改登录页」',status);
+});
+test('voice: a plan only says you agreed when the plan carries your choices',()=>{
+  const plan=(over={})=>({planId:'p',status:'APPROVED',planMarkdown:'',proposedTasks:[{id:'a'},{id:'b'}],revisionCount:0,...over});
+  assert.equal(planLead(plan(),false),'我把这件事拆成 2 件，方案定了。');
+  assert.equal(planLead(plan({dispatchDecisions:[]}),false),'我把这件事拆成 2 件，你同意了。');
+  assert.equal(planLead(plan({team:{template:{name:'t'}}}),false),'我把这件事拆成 2 件，你同意了。');
+  assert.equal(planLead(plan({planningInfo:{stage:1,stageCount:2},skillName:'接口'}),false),'我把这件事拆成 2 件，按技能「接口」来，方案定了。（第 1 步，共 2 步）');
+  assert.equal(planLead(plan({status:'PENDING'}),false),'我把这件事拆成 2 件，你看行不行。');
+  assert.equal(planLead(plan({status:'REVISION_REQUESTED'}),false),'你对这份方案提了修改意见。');
+  assert.equal(planLead(plan({status:'CANCELLED'}),false),'这份方案取消了。');
+  assert.equal(planLead(plan({status:'PENDING',proposedTasks:[]}),true),'这次没能拆出可以动手的事，原因在下面。你可以让我重新想一次。');
+  assert.equal(planLead(plan({status:'PENDING',proposedTasks:[]}),false),'这次没能拆出可以动手的事。你可以让我重新想一次。');
+});
+test('voice: the roster shortens a long task title before the sentence, the full sentence stays',()=>{
+  assert.equal(clipText('改登录页',20),'改登录页');
+  assert.equal(clipText('把登录表单改成手机号验证码登录',20),'把登录表单改成手机…');
+  assert.equal(clipText('fix the login page for phone sign-in',20),'fix the login page…');
+  const long=th({title:'把登录表单改成手机号验证码登录'});
+  const p=presence(agent(),[long,th({id:'w2',status:'PENDING',title:'补测试'})]);
+  assert.equal(p.sentence,'我在做「把登录表单改成手机号验证码登录」，后面还有 1 件');
+  assert.equal(p.brief,'我在做「把登录表单改成手机…」，后面还有 1 件');
+  assert.equal(presence(agent()).brief,'空着，可以叫我');
+  const failed=presence(agent(),[th({status:'FAILED',reworkReason:'单元测试没有通过，登录接口返回了五百错误，需要先修复后端'})]);
+  assert.ok(failed.sentence.length>failed.brief.length && failed.brief.endsWith('…'));
 });
 
 // ---- browser scripts: every hook the Playwright checks rely on must exist in the UI source ----

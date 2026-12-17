@@ -37,7 +37,8 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
     const first = live.find((t) => ACTIVE.has(t.status)) ?? live[0];
     content = { key: 'work', who: first?.agentId, text: line.who, sub: line.progress, tone: 'work' };
   } else if (session?.planStatus === 'EXECUTING') {
-    content = { key: 'wrap', who: leader?.id, text: `${leaderName} 在收尾`, tone: 'work' };
+    // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
+    content = { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事', tone: 'work' };
   } else if (leader?.status === 'PLANNING' || session?.planStatus === 'PLANNING') {
     content = { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事`, tone: 'work' };
   } else if (session?.planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') {
