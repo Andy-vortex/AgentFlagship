@@ -1,0 +1,464 @@
+//! Team templates and dispatch advice for a pending plan (team.ts, dispatch-advice.ts,
+//! `teamContext` and `dispatchPreview` of orchestrator.ts). A preview is bound to the exact card,
+//! members and rules it showed by a SHA-256 stamp; approval recomputes it and refuses a change.
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use super::graph::{self, GraphOptions};
+use super::managed::supports_workspace_role;
+use crate::server::Shared;
+use crate::{repo, util};
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+fn stamp(value: &Value) -> String {
+    util::hex(&Sha256::digest(value.to_string().as_bytes()))
+}
+
+/// `TeamContext`.
+pub struct Context {
+    pub dispatch: Value,
+    pub tasks: Vec<Value>,
+    pub checks: Vec<String>,
+    pub reviewer: String,
+    pub review_ready: bool,
+    pub concurrency: i64,
+}
+
+/// `previewDispatch` (profiles come from project insights, which the Rust kernel keeps empty).
+pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], profiles: &[Value]) -> Value {
+    let mut candidates: Vec<String> = agents
+        .iter()
+        .filter(|a| {
+            a["isSupervisor"] != true
+                && a["installed"] == true
+                && a["kind"] == "cli"
+                && a["status"] == "IDLE"
+                && a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
+                && supports_workspace_role(s(a, "id"))
+                && a["quota"]["remainingTokens"].as_f64().unwrap_or(1.0) > 0.0
+                && a["quota"]["remainingPercent"].as_f64().unwrap_or(1.0) > 0.0
+        })
+        .map(|a| s(a, "id").to_string())
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    let hints: Vec<Value> = tasks
+        .iter()
+        .map(|task| {
+            let mut samples: Vec<&Value> =
+                profiles.iter().filter(|p| p["role"] == task["role"] && candidates.iter().any(|c| p["member"] == c.as_str())).collect();
+            let rate = |p: &Value| p["first"].as_f64().unwrap_or(0.0) / p["tasks"].as_f64().unwrap_or(1.0);
+            samples.sort_by(|a, b| {
+                rate(b)
+                    .partial_cmp(&rate(a))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(b["tasks"].as_i64().cmp(&a["tasks"].as_i64()))
+                    .then(s(a, "member").cmp(s(b, "member")))
+            });
+            let mut row = Map::new();
+            row.insert("taskId".into(), task["id"].clone());
+            row.insert("candidates".into(), json!(candidates));
+            row.insert("samples".into(), json!(samples));
+            let reason = |mut row: Map<String, Value>, r: &str| {
+                row.insert("reason".into(), json!(r));
+                Value::Object(row)
+            };
+            if task["role"].as_str().is_none_or(str::is_empty) {
+                return reason(row, "任务未标注角色，不跨角色推断。");
+            }
+            if candidates.is_empty() {
+                return reason(row, "没有空闲且额度可用的工作区 CLI。");
+            }
+            let enough: Vec<&&Value> = samples.iter().filter(|p| p["tasks"].as_i64().unwrap_or(0) >= 5).collect();
+            let Some(best) = enough.first() else { return reason(row, "样本不足：没有可用成员达到同角色 5 项任务。") };
+            let n = |p: &Value, k: &str| p[k].as_i64().unwrap_or(0);
+            if n(best, "first") * 5 < n(best, "tasks") * 4 {
+                return reason(row, "一次回传率未达到 80%，不推荐。");
+            }
+            if let Some(second) = enough.get(1)
+                && 10 * (n(best, "first") * n(second, "tasks") - n(second, "first") * n(best, "tasks"))
+                    < n(best, "tasks") * n(second, "tasks")
+            {
+                return reason(row, "前两名一次回传率差距不足 10 个百分点，不区分优先级。");
+            }
+            row.insert("suggested".into(), best["member"].clone());
+            reason(
+                row,
+                if enough.len() > 1 {
+                    "一次回传率领先至少 10 个百分点。"
+                } else {
+                    "只有该成员达到样本门槛，不能据此认定最优。"
+                },
+            )
+        })
+        .collect();
+    let stamp = stamp(&json!([context, tasks, hints]));
+    json!({"stamp": stamp, "hints": hints})
+}
+
+/// `resolveDispatch`.
+pub fn resolve(preview: &Value, request: &Value) -> Result<Vec<Value>, String> {
+    let hints = preview["hints"].as_array().cloned().unwrap_or_default();
+    let choices = request["choices"].as_array().cloned().unwrap_or_default();
+    if request["stamp"] != preview["stamp"] || !request["choices"].is_array() || choices.is_empty() || choices.len() > hints.len() {
+        return Err("派工建议已变化或选择无效，请刷新建议后再确认。".into());
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for choice in choices {
+        let row = hints.iter().find(|h| h["taskId"] == choice["taskId"] && !choice["taskId"].is_null());
+        let Some(row) = row.filter(|r| r["suggested"].is_string() && !seen.contains(&r["taskId"])) else {
+            return Err("任务重复或没有可采纳的建议。".into());
+        };
+        seen.push(row["taskId"].clone());
+        let (action, member, suggested) = (s(&choice, "action"), choice.get("member").filter(|m| !m.is_null()), &row["suggested"]);
+        let candidates = row["candidates"].as_array().cloned().unwrap_or_default();
+        let valid = match action {
+            "change" => member.is_some_and(|m| m.is_string() && candidates.contains(m) && m != suggested),
+            "accept" => member == Some(suggested),
+            "decline" => member.is_none(),
+            _ => false,
+        };
+        if !valid {
+            return Err("派工选择无效，请重新选择成员。".into());
+        }
+        let sample = row["samples"].as_array().and_then(|s| s.iter().find(|x| x["member"] == *suggested)).cloned().unwrap_or(Value::Null);
+        let mut d =
+            json!({"taskId": row["taskId"], "action": action, "suggested": suggested, "first": sample["first"], "tasks": sample["tasks"]});
+        let chosen = if action == "accept" { Some(suggested.clone()) } else { member.cloned() };
+        if let Some(m) = chosen {
+            d["member"] = m;
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// `dispatchPreview` of orchestrator.ts.
+pub async fn preview(state: &Shared, session_id: &str, plan_id: &str) -> Result<Value, String> {
+    let (sid, pid) = (session_id.to_string(), plan_id.to_string());
+    let (session, card, sessions, runs) = state
+        .db
+        .call(move |conn| {
+            let session = repo::get_session(conn, &sid)?;
+            let card = super::store::plan_card(conn, &sid, &pid, None)?;
+            Ok((session, card, repo::list_sessions(conn)?, repo::list_managed_runs(conn, None)?))
+        })
+        .await
+        .map_err(|e| e.message)?;
+    let plan = &card["planPayload"];
+    let Some(session) = session.filter(|_| plan["status"] == "PENDING") else { return Err("方案不再待确认。".into()) };
+    let tasks = graph::validate(
+        plan["proposedTasks"].as_array().unwrap_or(&vec![]),
+        GraphOptions { strict: plan["graphVersion"] == 1, full_plan: false },
+    )?;
+    let workspace = s(&session, "workspacePath");
+    let profiles = super::delivery::insights(workspace, &sessions, &runs)["profiles"].as_array().cloned().unwrap_or_default();
+    let supervisor = s(&session, "supervisorAgentId").to_string();
+    let registry = state.orchestrator.registry();
+    let agents: Vec<Value> = state
+        .agents(Some(supervisor.clone()))
+        .await
+        .map_err(|e| e.message)?
+        .into_iter()
+        .filter(|a| a["id"] != supervisor.as_str() && !registry.busy(s(a, "id")))
+        .collect();
+    let revision = match &plan["revisionCount"] {
+        Value::Number(n) => n.to_string(),
+        Value::Null => "undefined".into(),
+        other => other.as_str().map(str::to_string).unwrap_or_else(|| other.to_string()),
+    };
+    let context =
+        vec![session_id.to_string(), workspace.to_string(), s(&card, "id").to_string(), plan_id.to_string(), revision, supervisor];
+    Ok(preview_dispatch(&context, &tasks, &agents, &profiles))
+}
+
+/// `teamContext`.
+pub async fn context(state: &Shared, session_id: &str, plan_id: &str) -> Result<Context, String> {
+    let dispatch = preview(state, session_id, plan_id).await?;
+    let (sid, pid) = (session_id.to_string(), plan_id.to_string());
+    let (session, card, policy) = state
+        .db
+        .call(move |conn| {
+            Ok((repo::get_session(conn, &sid)?, super::store::plan_card(conn, &sid, &pid, None)?, super::store::read_policy(conn)?))
+        })
+        .await
+        .map_err(|e| e.message)?;
+    let session = session.ok_or("方案不再待确认。")?;
+    if card["senderId"] != session["supervisorAgentId"] {
+        return Err("方案主控已变化，请重新规划".into());
+    }
+    let reviewer = s(&session, "supervisorAgentId").to_string();
+    let workspace = s(&session, "workspacePath");
+    let agents = state.agents(Some(reviewer.clone())).await.map_err(|e| e.message)?;
+    let owner = agents.iter().find(|a| a["id"] == reviewer.as_str());
+    // API reviewers need the provider router of stage 5, which the Rust kernel does not have.
+    let review_ready = owner.is_some_and(|o| {
+        o["kind"] != "api"
+            && reviewer == "claude"
+            && o["installed"] == true
+            && o["executablePath"].as_str().is_some_and(|p| !p.is_empty())
+            && policy["cliReviewByWorkspace"][workspace] == true
+    });
+    let plan = &card["planPayload"];
+    let tasks = graph::validate(
+        plan["proposedTasks"].as_array().unwrap_or(&vec![]),
+        GraphOptions { strict: plan["graphVersion"] == 1, full_plan: false },
+    )?;
+    Ok(Context {
+        dispatch,
+        tasks,
+        checks: policy["approvedVerificationChecksByWorkspace"][workspace]
+            .as_array()
+            .map(|c| c.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        reviewer,
+        review_ready,
+        concurrency: policy["workerConcurrency"].as_i64().unwrap_or(3),
+    })
+}
+
+const ROLES: [&str; 5] = ["implement", "docs", "design", "verify", "other"];
+
+/// `teamCatalog`.
+pub fn catalog(ctx: &Context) -> Value {
+    let candidates: Vec<Value> = ctx.dispatch["hints"][0]["candidates"].as_array().cloned().unwrap_or_default();
+    let builtins: Vec<Value> = [("solo", "单人快速修复"), ("pair", "双成员评审"), ("parallel", "多成员并行开发")]
+        .iter()
+        .map(|(mode, name)| {
+            let parallel = *mode == "parallel";
+            if candidates.is_empty() || (parallel && candidates.len() < 2) {
+                return json!({"name": name, "reason": if parallel { "至少需要两名空闲执行成员" } else { "缺少空闲执行成员" }});
+            }
+            let size = if parallel { candidates.len().min(3) } else { 1 };
+            let checks = match *mode {
+                "solo" => json!(["test"]),
+                "pair" => json!(["test", "typecheck"]),
+                _ => json!(["test", "build"]),
+            };
+            let members: Vec<Value> = candidates.iter().take(size).map(|id| json!({"id": id, "roles": ROLES})).collect();
+            let template = json!({"schema": "agentflagship-team-v1", "name": name, "mode": mode, "members": members,
+                "routing": if parallel { "balanced" } else { "by-role" }, "acceptance": {"independent": true, "checks": checks}});
+            json!({"name": name, "template": template})
+        })
+        .collect();
+    json!({"builtins": builtins, "candidates": candidates, "checks": ctx.checks, "reviewer": ctx.reviewer})
+}
+
+fn invalid(path: &str) -> String {
+    format!("模板无效：{} 格式、版本或字段不受支持。仅接受 v1、固定角色和独立验收规则。", if path.is_empty() { "根对象" } else { path })
+}
+
+fn only(v: &Value, keys: &[&str], path: &str) -> Result<(), String> {
+    let o = v.as_object().ok_or_else(|| invalid(path))?;
+    if let Some(extra) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+        return Err(invalid(if path.is_empty() { extra.clone() } else { format!("{path}.{extra}") }.as_str()));
+    }
+    Ok(())
+}
+
+fn unique(items: &[&str]) -> bool {
+    let mut seen = items.to_vec();
+    seen.sort();
+    seen.dedup();
+    seen.len() == items.len()
+}
+
+/// `parseTeam`: the template in schema order, with the name trimmed.
+pub fn parse(value: &Value) -> Result<Value, String> {
+    only(value, &["schema", "name", "mode", "members", "routing", "acceptance"], "")?;
+    if value["schema"] != "agentflagship-team-v1" {
+        return Err(invalid("schema"));
+    }
+    let name = value["name"].as_str().map(str::trim).unwrap_or_default();
+    let name_ok = regex::Regex::new(r"^[\p{L}\p{N} _.·-]+$").expect("valid").is_match(name);
+    if name.is_empty() || name.chars().count() > 48 || !name_ok {
+        return Err(invalid("name"));
+    }
+    let mode = value["mode"].as_str().filter(|m| ["solo", "pair", "parallel"].contains(m)).ok_or_else(|| invalid("mode"))?;
+    let members = value["members"].as_array().filter(|m| (1..=6).contains(&m.len())).ok_or_else(|| invalid("members"))?;
+    let mut parsed_members = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        let path = format!("members.{i}");
+        only(m, &["id", "roles"], &path)?;
+        let id = m["id"].as_str().filter(|id| !id.is_empty() && id.chars().count() <= 48).ok_or_else(|| invalid(&format!("{path}.id")))?;
+        let roles = m["roles"].as_array().filter(|r| (1..=5).contains(&r.len())).ok_or_else(|| invalid(&format!("{path}.roles")))?;
+        for (j, r) in roles.iter().enumerate() {
+            if !r.as_str().is_some_and(|r| ["design", "implement", "verify", "docs", "other"].contains(&r)) {
+                return Err(invalid(&format!("{path}.roles.{j}")));
+            }
+        }
+        if m.get("id").is_none() || m.get("roles").is_none() {
+            return Err(invalid(&path));
+        }
+        parsed_members.push(json!({"id": id, "roles": roles}));
+    }
+    let routing = value["routing"].as_str().filter(|r| ["by-role", "balanced"].contains(r)).ok_or_else(|| invalid("routing"))?;
+    let acceptance = &value["acceptance"];
+    only(acceptance, &["independent", "checks"], "acceptance")?;
+    if acceptance["independent"] != true {
+        return Err(invalid("acceptance.independent"));
+    }
+    let checks = acceptance["checks"].as_array().filter(|c| (1..=3).contains(&c.len())).ok_or_else(|| invalid("acceptance.checks"))?;
+    for (j, c) in checks.iter().enumerate() {
+        if !c.as_str().is_some_and(|c| ["test", "typecheck", "build"].contains(&c)) {
+            return Err(invalid(&format!("acceptance.checks.{j}")));
+        }
+    }
+    let ids: Vec<&str> = parsed_members.iter().map(|m| s(m, "id")).collect();
+    if !unique(&ids) {
+        return Err("模板成员不能重复".into());
+    }
+    if ids.iter().any(|id| !supports_workspace_role(id)) {
+        return Err("存在没有工作区适配的成员".into());
+    }
+    let check_names: Vec<&str> = checks.iter().filter_map(Value::as_str).collect();
+    let roles_unique = parsed_members
+        .iter()
+        .all(|m| unique(&m["roles"].as_array().unwrap_or(&vec![]).iter().filter_map(Value::as_str).collect::<Vec<_>>()));
+    if !unique(&check_names) || !roles_unique {
+        return Err("验收检查或角色重复".into());
+    }
+    if (mode == "parallel") != (parsed_members.len() >= 2) {
+        return Err("单人/双成员模式需一名执行成员，多成员并行需至少两名执行成员".into());
+    }
+    Ok(json!({"schema": "agentflagship-team-v1", "name": name, "mode": mode, "members": parsed_members, "routing": routing,
+        "acceptance": {"independent": true, "checks": checks}}))
+}
+
+/// `previewTeam`.
+pub fn preview_team(ctx: &Context, value: &Value) -> Result<Value, String> {
+    let template = parse(value)?;
+    let members = template["members"].as_array().cloned().unwrap_or_default();
+    if members.iter().any(|m| m["id"] == ctx.reviewer.as_str()) {
+        return Err("复核人不得参与交付".into());
+    }
+    if !ctx.review_ready {
+        return Err("独立主控复核不可用，请核对当前主控及项目授权。模板不会自动授权。".into());
+    }
+    let missing: Vec<&str> = template["acceptance"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|c| !ctx.checks.iter().any(|x| x == c))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("本项目尚未授权验收检查：{}。请先在路由设置核对，模板不会自动授权。", missing.join("、")));
+    }
+    let hints = ctx.dispatch["hints"].as_array().cloned().unwrap_or_default();
+    let unavailable: Vec<&str> = members
+        .iter()
+        .filter(|m| !hints.iter().all(|h| h["candidates"].as_array().is_some_and(|c| c.contains(&m["id"]))))
+        .map(|m| s(m, "id"))
+        .collect();
+    if !unavailable.is_empty() {
+        return Err(format!("成员未就绪或额度不足：{}", unavailable.join("、")));
+    }
+    let mut used: Vec<(String, i64)> = Vec::new();
+    let count = |used: &Vec<(String, i64)>, id: &str| used.iter().find(|(m, _)| m == id).map_or(0, |(_, n)| *n);
+    let mut assignments = Vec::new();
+    for task in &ctx.tasks {
+        let hint = hints.iter().find(|h| h["taskId"] == task["id"]);
+        let role = task["role"].as_str().filter(|r| !r.is_empty()).unwrap_or("other");
+        let mut matching: Vec<&Value> =
+            members.iter().filter(|m| m["roles"].as_array().is_some_and(|r| r.iter().any(|x| x == role))).collect();
+        let Some(hint) = hint.filter(|_| !matching.is_empty()) else {
+            return Err(format!("任务 {} 缺少匹配角色：{role}", s(task, "id")));
+        };
+        if template["routing"] == "balanced" {
+            matching.sort_by_key(|m| count(&used, s(m, "id")));
+        }
+        let member = s(matching[0], "id").to_string();
+        let n = count(&used, &member);
+        used.retain(|(m, _)| *m != member);
+        used.push((member.clone(), n + 1));
+        let sample =
+            hint["samples"].as_array().and_then(|x| x.iter().find(|p| p["member"] == member.as_str() && p["role"] == role)).cloned();
+        let recommended = sample.as_ref().is_some_and(|p| p["tasks"].as_i64().unwrap_or(0) >= 5) && hint["suggested"] == member.as_str();
+        assignments.push(json!({"taskId": task["id"], "member": member, "role": role,
+            "first": sample.as_ref().map_or(json!(0), |p| p["first"].clone()), "tasks": sample.as_ref().map_or(json!(0), |p| p["tasks"].clone()), "recommended": recommended}));
+    }
+    let mut warnings = Vec::new();
+    if template["mode"] == "parallel" {
+        if ctx.concurrency < 2 {
+            warnings.push("项目并发上限为 1，实际串行。");
+        }
+        let mut starters: Vec<&str> = assignments
+            .iter()
+            .zip(&ctx.tasks)
+            .filter(|(_, t)| t["dependsOn"].as_array().is_none_or(Vec::is_empty))
+            .map(|(a, _)| s(a, "member"))
+            .collect();
+        starters.sort();
+        starters.dedup();
+        if starters.len() < 2 {
+            warnings.push("当前依赖和角色不足以同时起跑两名成员，按任务图排队。");
+        }
+    }
+    let required = ctx.checks.clone();
+    let stamp = stamp(&json!([ctx.dispatch["stamp"], ctx.reviewer, template, assignments, required, ctx.concurrency]));
+    Ok(
+        json!({"template": template, "stamp": stamp, "reviewer": ctx.reviewer, "assignments": assignments, "required": required, "warnings": warnings}),
+    )
+}
+
+/// `confirmTeam`.
+pub fn confirm(ctx: &Context, value: &Value) -> Result<Value, String> {
+    let valid = value.as_object().is_some_and(|o| o.len() == 2 && o.contains_key("template"))
+        && value["stamp"].as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    if !valid {
+        return Err("团队模板确认缺少有效预览".into());
+    }
+    let preview = preview_team(ctx, &value["template"])?;
+    if value["stamp"] != preview["stamp"] {
+        return Err("方案、成员、项目历史或验收规则已变化，请重新预览模板".into());
+    }
+    Ok(preview)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> Context {
+        let tasks = vec![json!({"id": "core", "role": "implement"}), json!({"id": "docs", "role": "docs", "dependsOn": ["core"]})];
+        let agents = vec![json!({"id": "codex", "installed": true, "kind": "cli", "status": "IDLE", "executablePath": "/bin/codex"})];
+        let dispatch = preview_dispatch(&["s".into()], &tasks, &agents, &[]);
+        Context { dispatch, tasks, checks: vec!["test".into()], reviewer: "claude".into(), review_ready: true, concurrency: 3 }
+    }
+
+    #[test]
+    fn a_solo_template_assigns_every_task_and_is_confirmed_by_its_stamp() {
+        let ctx = ctx();
+        assert_eq!(ctx.dispatch["hints"][0]["reason"], "样本不足：没有可用成员达到同角色 5 项任务。");
+        let template = json!({"schema": "agentflagship-team-v1", "name": " 单人 ", "mode": "solo", "members": [{"id": "codex", "roles": ["implement", "docs"]}],
+            "routing": "by-role", "acceptance": {"independent": true, "checks": ["test"]}});
+        let preview = preview_team(&ctx, &template).unwrap();
+        assert_eq!(preview["template"]["name"], "单人");
+        assert_eq!(preview["assignments"].as_array().unwrap().len(), 2);
+        assert!(confirm(&ctx, &json!({"template": template, "stamp": preview["stamp"]})).is_ok());
+        let stale = json!({"template": template, "stamp": "0".repeat(64)});
+        assert_eq!(confirm(&ctx, &stale).unwrap_err(), "方案、成员、项目历史或验收规则已变化，请重新预览模板");
+        assert_eq!(catalog(&ctx)["builtins"][0]["template"]["mode"], "solo");
+    }
+
+    #[test]
+    fn templates_are_checked_strictly() {
+        let ctx = ctx();
+        let err = parse(&json!({"schema": "agentflagship-team-v2"})).unwrap_err();
+        assert!(err.starts_with("模板无效："));
+        let mut t = json!({"schema": "agentflagship-team-v1", "name": "x", "mode": "solo", "members": [{"id": "claude", "roles": ["implement"]}],
+            "routing": "by-role", "acceptance": {"independent": true, "checks": ["test"]}});
+        assert_eq!(preview_team(&ctx, &t).unwrap_err(), "复核人不得参与交付");
+        t["members"][0]["id"] = json!("goose");
+        assert_eq!(preview_team(&ctx, &t).unwrap_err(), "存在没有工作区适配的成员");
+        t["members"][0]["id"] = json!("codex");
+        t["acceptance"]["checks"] = json!(["build"]);
+        assert!(preview_team(&ctx, &t).unwrap_err().starts_with("本项目尚未授权验收检查：build"));
+    }
+}

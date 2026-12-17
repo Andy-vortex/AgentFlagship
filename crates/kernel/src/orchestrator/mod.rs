@@ -2,18 +2,33 @@
 //! gate. Runs, workers and recovery come in a later stage. See the module map in
 //! `crates/kernel/README.md`.
 
+pub mod adjustment;
+pub mod approve;
 pub mod budget;
 pub mod claude_stream;
+pub mod cleaner;
 pub mod complexity;
+pub mod delivery;
+pub mod dispatch;
+pub mod finish;
+pub mod git_run;
 pub mod graph;
 pub mod intent;
+pub mod managed;
 pub mod plan_json;
 pub mod planner;
 pub mod plans;
 pub mod plugins;
+pub mod receipt;
+pub mod recovery;
+pub mod recovery_ops;
+pub mod review;
 pub mod routing;
+pub mod runs;
 pub mod store;
+pub mod teams;
 pub mod text;
+pub mod worker;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -43,6 +58,7 @@ pub struct Orchestrator {
     planners: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     next_planner: AtomicU64,
     shutting_down: AtomicBool,
+    registry: std::sync::Arc<managed::Registry>,
 }
 
 impl Orchestrator {
@@ -114,7 +130,12 @@ impl Orchestrator {
         }
     }
 
-    fn shutting_down(&self) -> bool {
+    /// Managed runs, worker threads and execution slots.
+    pub fn registry(&self) -> std::sync::Arc<managed::Registry> {
+        self.registry.clone()
+    }
+
+    pub(crate) fn shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::SeqCst)
     }
 }

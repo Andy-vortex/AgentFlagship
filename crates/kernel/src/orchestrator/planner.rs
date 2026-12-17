@@ -299,12 +299,14 @@ struct Cli<'a> {
     cwd: &'a str,
     level: &'a str,
     model: Option<&'a str>,
+    /// `--system-prompt` (the batch review); the prompt then goes through standard input.
+    system: Option<&'a str>,
 }
 
 /// One tool-free Claude CLI planning request. `Err` holds the reason in the planner's words.
 async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sender<Stream>, probe: &CliProbe) -> Result<String, String> {
-    let Cli { executable, cwd, level, model } = cli;
-    let via_stdin = prompt.starts_with('-') || prompt.len() > 16_384;
+    let Cli { executable, cwd, level, model, system } = cli;
+    let via_stdin = system.is_some() || prompt.starts_with('-') || prompt.len() > 16_384;
     let mut args: Vec<String> = vec!["-p".into()];
     if !via_stdin {
         args.push(prompt.into());
@@ -312,6 +314,9 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
     args.extend(["--effort", level, "--output-format", "stream-json", "--verbose", "--include-partial-messages"].map(String::from));
     if let Some(model) = model {
         args.extend(["--model".to_string(), model.to_string()]);
+    }
+    if let Some(system) = system {
+        args.extend(["--system-prompt".to_string(), system.to_string()]);
     }
     args.extend(
         [
@@ -406,6 +411,24 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
     }
 }
 
+/// The batch review through the tool-free Claude CLI (`getBatchReviewModel`): the system prompt
+/// as an argument, the review input on standard input, an empty scratch folder as working folder
+/// so neither the candidate nor project instructions become context.
+pub async fn review_call(executable: &str, model: Option<&str>, system: &str, prompt: &str, limit: Duration) -> Result<String, String> {
+    let cwd = std::env::temp_dir().join(format!("agentflagship-review-{}", crate::util::uuid_prefix(12)));
+    std::fs::create_dir(&cwd).map_err(|_| "无法创建复核临时目录".to_string())?;
+    let (out, mut rx) = mpsc::channel(64);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let probe = CliProbe::default();
+    let model = planning_model(model);
+    let cli = Cli { executable, cwd: &cwd.to_string_lossy(), level: "high", model: model.as_deref(), system: Some(system) };
+    let result = run_claude(cli, prompt, limit, &out, &probe).await;
+    drop(out);
+    let _ = drain.await;
+    let _ = std::fs::remove_dir_all(&cwd);
+    result
+}
+
 /// Why no plan came out of `build_draft`.
 #[derive(Debug, PartialEq)]
 pub enum DraftError {
@@ -474,7 +497,15 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
         let (probe, executable, model, out) = (probe.clone(), executable.clone(), model.clone(), out.clone());
         let (cwd, level) = (input.workspace.clone(), level.as_str());
         async move {
-            match run_claude(Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref() }, &text, limit, &out, &probe).await {
+            match run_claude(
+                Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref(), system: None },
+                &text,
+                limit,
+                &out,
+                &probe,
+            )
+            .await
+            {
                 Ok(text) => Some(text),
                 Err(reason) => {
                     *probe.failure.lock().unwrap_or_else(|p| p.into_inner()) = reason;
@@ -574,7 +605,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1024);
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let probe = CliProbe { model: Mutex::new(String::new()), failure: Mutex::new(String::new()) };
-        let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None };
+        let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
         let result = run_claude(cli, "goal", Duration::from_secs(60), &tx, &probe).await;
         assert_eq!(result, Err(PLANNER_OVERFLOW.to_string()));
         let _ = std::fs::remove_dir_all(&dir);

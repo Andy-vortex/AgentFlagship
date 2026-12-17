@@ -387,7 +387,7 @@ pub fn original_instruction(conn: &Connection, session_id: &str, run_id: &str) -
 // ---------------------------------------------------------------------------------------------
 // Threads (read only in this stage) and managed runs stored in app_settings
 
-fn map_thread(row: &Row) -> Value {
+pub(crate) fn map_thread(row: &Row) -> Value {
     let mut t = Map::new();
     t.insert("id".into(), json!(text(row, "id")));
     t.insert("sessionId".into(), json!(text(row, "session_id")));

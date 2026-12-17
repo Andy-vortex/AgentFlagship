@@ -1,0 +1,646 @@
+//! Delivery receipts and the review evidence they rest on: `projectDelivery`, `hasReview`,
+//! `returned` and `mayCheckTarget` of delivery.ts, `criteriaFor`, `independent`, `qualityReport`
+//! and `validQuality` of quality.ts. Everything here reads a managed-run snapshot (the JSON kept in
+//! `orchestration_run:<id>`) and never changes it.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use super::graph::{self, GraphOptions};
+
+/// A full Git commit id (40 or 64 lower-case hex digits).
+pub fn full_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn full(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| full_sha(s))
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+fn arr(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The approved checks of the run's workspace, as the run's policy recorded them.
+pub fn approved_checks(run: &Value) -> Vec<String> {
+    let key = run["workspaceKey"].as_str().unwrap_or_default();
+    arr(&run["policy"]["approvedVerificationChecksByWorkspace"][key]).iter().filter_map(|c| c.as_str().map(str::to_string)).collect()
+}
+
+fn safe_checks(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if ["test", "build", "typecheck"].contains(&n.as_str()) && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    arr(v).iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+/// The attempts of one task, oldest first.
+pub fn attempts_of<'a>(run: &'a Value, task: &str) -> Vec<&'a Value> {
+    arr(&run["attempts"]).iter().filter(|a| a["taskId"] == task).collect()
+}
+
+/// `hasReview`.
+pub fn has_review(run: &Value) -> bool {
+    let checks = approved_checks(run);
+    let review = &run["review"];
+    let coverage = &run["coverage"];
+    let coverage_ok = coverage.is_null()
+        || (coverage["readable"] == true && coverage["inventoryComplete"] == true && coverage["sha"] == run["candidateSha"]);
+    let review_checks = strings(&review["checks"]);
+    coverage_ok
+        && run["schemaVersion"] == 1
+        && full(&run["originalSha"]).is_some()
+        && full(&run["candidateSha"]).is_some()
+        && run["candidateSha"] != run["originalSha"]
+        && review["passed"] == true
+        && review["sha"] == run["candidateSha"]
+        && !checks.is_empty()
+        && review["checks"].is_array()
+        && safe_checks(&checks).len() == checks.len()
+        && review_checks.len() == checks.len()
+        && checks.iter().all(|c| review_checks.contains(c))
+        && valid_quality(run, &checks)
+        && arr(&review["reasons"]).iter().any(|r| r.as_str().is_some_and(|t| !t.trim().is_empty()))
+}
+
+/// `returned`: tasks whose latest attempt of their current thread delivered a commit.
+pub fn returned(run: &Value) -> Vec<String> {
+    if !run["tasks"].is_array() || !run["attempts"].is_array() {
+        return Vec::new();
+    }
+    arr(&run["tasks"])
+        .iter()
+        .filter(|task| {
+            let id = s(task, "id");
+            attempts_of(run, id).last().is_some_and(|last| {
+                last["threadId"] == run["taskThreads"][id]
+                    && last["invalidated"] != true
+                    && last["exitedAt"].as_i64().is_some_and(|t| t != 0)
+                    && last["exitCode"] == 0
+                    && last["receipt"] == "PASSED"
+                    && full(&last["after"]).is_some()
+            })
+        })
+        .map(|t| s(t, "id").to_string())
+        .collect()
+}
+
+/// `mayCheckTarget`.
+pub fn may_check_target(run: &Value) -> bool {
+    let candidate = s(run, "candidateSha");
+    !candidate.is_empty()
+        && (run["publishIntent"] == candidate
+            || (run["phase"] == "REVIEWED" && run["resumed"] == true && run["publishIntent"].as_str().is_none_or(str::is_empty)))
+}
+
+/// `projectDelivery`.
+pub fn project(run: &Value) -> Value {
+    let total = arr(&run["tasks"]).len();
+    let completed = returned(run).len();
+    let done = total > 0 && completed == total;
+    let passed = done && has_review(run);
+    let phase = s(run, "phase");
+    let interrupted_merge = phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING";
+    let merged = passed && phase == "PUBLISHED" && run["publishIntent"] == run["candidateSha"] && !run["candidateSha"].is_null();
+    let cancelled = run["cancelled"] == true;
+    let pending = !cancelled && passed && (phase == "REVIEWED" || interrupted_merge);
+    let active = ["RUNNING", "PREPARING", "PUBLISHING", "REVIEWING"].contains(&phase);
+    let reason = if cancelled || phase == "ENDED" {
+        "CANCELLED".to_string()
+    } else if active {
+        (if phase == "REVIEWING" { "RETURNED" } else { "ACTIVE" }).to_string()
+    } else if merged {
+        "MERGED".into()
+    } else if pending {
+        "AWAITING_MERGE".into()
+    } else if phase == "INTERRUPTED" {
+        "INTERRUPTED".into()
+    } else if phase == "NO_CHANGES" && done && run["originalSha"] == run["candidateSha"] {
+        "NO_CODE".into()
+    } else if phase == "NEEDS_REWORK" {
+        "REWORK".into()
+    } else {
+        run["blockReason"].as_str().unwrap_or("INSUFFICIENT_EVIDENCE").to_string()
+    };
+    let candidate = full(&run["candidateSha"]).map(str::to_string);
+    let execution = if done {
+        "returned"
+    } else if active {
+        "working"
+    } else if total > 0 {
+        "incomplete"
+    } else {
+        "unknown"
+    };
+    let review = if reason == "NO_CODE" {
+        "none"
+    } else if merged || pending {
+        "passed"
+    } else if reason == "REWORK" {
+        "rework"
+    } else if active {
+        "waiting"
+    } else {
+        "blocked"
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("sessionId".into(), run["sessionId"].clone());
+    out.insert("runId".into(), run["runId"].clone());
+    out.insert("revision".into(), json!(run["revision"].as_i64().unwrap_or(0)));
+    out.insert("reason".into(), json!(reason));
+    out.insert("completed".into(), json!(completed));
+    out.insert("total".into(), json!(total));
+    out.insert("execution".into(), json!(execution));
+    out.insert("review".into(), json!(review));
+    out.insert(
+        "integration".into(),
+        json!(if merged {
+            "merged"
+        } else if pending {
+            "pending"
+        } else {
+            "none"
+        }),
+    );
+    let same = |v: &Value| candidate.is_some() && v["sha"].as_str() == candidate.as_deref();
+    if same(&run["preflight"]) {
+        out.insert("preflight".into(), run["preflight"].clone());
+    }
+    if same(&run["coverage"]) {
+        out.insert("coverage".into(), run["coverage"].clone());
+    }
+    if !run["impact"].is_null() {
+        out.insert("impact".into(), run["impact"].clone());
+    }
+    let quality = &run["quality"];
+    if same(quality) && !active && !cancelled && (quality["state"] != "passed" || merged || pending) {
+        out.insert("quality".into(), quality.clone());
+    }
+    if let Some(c) = &candidate {
+        // `baseline` comes first in the TypeScript object; keep both when known.
+        if let Some(b) = full(&run["originalSha"]) {
+            out.insert("baseline".into(), json!(b));
+        }
+        out.insert("candidate".into(), json!(c));
+    } else if let Some(b) = full(&run["originalSha"]) {
+        out.insert("baseline".into(), json!(b));
+    }
+    if let Some(branch) = run["candidateBranch"].as_str().filter(|b| {
+        b.strip_prefix("agentoffice/run-")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
+    }) {
+        out.insert("branch".into(), json!(branch));
+    }
+    if let Some(target) = run["originalBranch"].as_str() {
+        out.insert("target".into(), json!(target.strip_prefix("refs/heads/").unwrap_or(target)));
+    }
+    out.insert("authorized".into(), json!(safe_checks(&approved_checks(run))));
+    let verified = if candidate.is_some() && run["review"]["sha"].as_str() == candidate.as_deref() {
+        safe_checks(&strings(&run["review"]["checks"]))
+    } else {
+        Vec::new()
+    };
+    out.insert("verified".into(), json!(verified));
+    out.insert(
+        "canCheck".into(),
+        json!(reason == "AWAITING_MERGE" && may_check_target(run) && !run["planId"].is_null() && run["allowAutoPublish"] == true),
+    );
+    out.insert("attention".into(), json!(!["ACTIVE", "RETURNED", "MERGED", "NO_CODE", "CANCELLED"].contains(&reason.as_str())));
+    Value::Object(out)
+}
+
+/// `liveDelivery`'s replacement receipt when the target branch moved away from the review.
+pub fn target_changed(receipt: &Value) -> Value {
+    let mut r = receipt.clone();
+    r["reason"] = json!("TARGET_CHANGED");
+    r["review"] = json!("blocked");
+    r["integration"] = json!("none");
+    r["canCheck"] = json!(false);
+    if let Some(m) = r.as_object_mut() {
+        m.remove("quality");
+        m.remove("preflight");
+    }
+    r["verified"] = json!([]);
+    r["attention"] = json!(true);
+    r
+}
+
+/// `liveDelivery`: an awaiting receipt counts only while the target still sits on the baseline
+/// or the candidate.
+pub async fn live(run: &Value) -> Value {
+    let receipt = project(run);
+    if receipt["reason"] != "AWAITING_MERGE" {
+        return receipt;
+    }
+    let base = super::git_run::Base {
+        workspace: s(run, "workspace").to_string(),
+        repository: s(run, "repository").to_string(),
+        original_branch: s(run, "originalBranch").to_string(),
+        original_sha: s(run, "originalSha").to_string(),
+    };
+    let candidate = s(run, "candidateSha");
+    if ![&base.workspace, &base.repository, &base.original_branch, &base.original_sha].iter().any(|v| v.is_empty()) && !candidate.is_empty()
+    {
+        // A deleted, detached or replaced target is not a verified target.
+        if let Ok(head) = super::git_run::target_head(&base).await
+            && (head == base.original_sha || head == candidate)
+        {
+            return receipt;
+        }
+    }
+    target_changed(&receipt)
+}
+
+/// `liveDeliveries`: at most four Git readers at a time.
+pub async fn live_all(runs: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(runs.len());
+    for chunk in runs.chunks(4) {
+        out.extend(futures_join(chunk).await);
+    }
+    out
+}
+
+async fn futures_join(chunk: &[Value]) -> Vec<Value> {
+    let mut set = tokio::task::JoinSet::new();
+    for (i, run) in chunk.iter().cloned().enumerate() {
+        set.spawn(async move { (i, live(&run).await) });
+    }
+    let mut out: Vec<(usize, Value)> = Vec::with_capacity(chunk.len());
+    while let Some(Ok(item)) = set.join_next().await {
+        out.push(item);
+    }
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// quality.ts
+
+/// `criteriaFor`: `(id, description, owner task)`.
+pub fn criteria_for(tasks: &[Value]) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for task in tasks {
+        let id = s(task, "id");
+        let list: Vec<String> = strings(&task["acceptanceCriteria"]);
+        let list = if list.is_empty() { vec![s(task, "title").to_string()] } else { list };
+        for (i, d) in list.into_iter().enumerate() {
+            out.push((format!("{id}:{}", i + 1), d, id.to_string()));
+        }
+    }
+    out
+}
+
+/// `independent`: every recorded attempt was made by someone other than the reviewer.
+pub fn independent(reviewer: &str, attempts: &[Value]) -> bool {
+    !reviewer.is_empty()
+        && !attempts.is_empty()
+        && attempts.iter().all(|a| a["agentId"].as_str().is_some_and(|id| !id.is_empty() && id != reviewer))
+}
+
+/// `affectedTasks`: the targets and everything that depends on them.
+pub fn affected_tasks(tasks: &[Value], targets: &[String]) -> Vec<String> {
+    let mut affected: Vec<String> = targets.to_vec();
+    let mut i = 0;
+    while i < affected.len() {
+        let id = affected[i].clone();
+        for t in tasks {
+            if arr(&t["dependsOn"]).iter().any(|d| d == id.as_str()) && !affected.contains(&s(t, "id").to_string()) {
+                affected.push(s(t, "id").to_string());
+            }
+        }
+        i += 1;
+    }
+    affected
+}
+
+fn evidence_for(tasks: &[Value], attempts: &[Value]) -> Value {
+    let mut last: HashMap<String, &Value> = HashMap::new();
+    for a in attempts {
+        last.insert(s(a, "taskId").to_string(), a);
+    }
+    let rows: Vec<Value> = tasks
+        .iter()
+        .map(|task| {
+            let id = s(task, "id");
+            let history: Vec<&Value> = attempts.iter().filter(|a| a["taskId"] == id).collect();
+            let delivery = last.get(id);
+            let affected = affected_tasks(tasks, &[id.to_string()]);
+            let downstream: Vec<String> =
+                tasks.iter().map(|t| s(t, "id").to_string()).filter(|t| t != id && affected.contains(t)).collect();
+            let mut thread_ids = Vec::new();
+            for t in std::iter::once(id.to_string()).chain(downstream.iter().cloned()) {
+                if let Some(a) = last.get(&t)
+                    && let Some(th) = a["threadId"].as_str()
+                {
+                    thread_ids.push(th.to_string());
+                }
+            }
+            json!({
+                "id": id,
+                "member": delivery.map(|d| s(d, "agentId")).unwrap_or_default(),
+                "commit": delivery.map(|d| s(d, "after")).unwrap_or_default(),
+                "files": delivery.map(|d| d["files"].clone()).filter(|f| f.is_array()).unwrap_or(json!([])),
+                "fileCount": delivery.map(|d| d["fileCount"].clone()).filter(|f| !f.is_null()).unwrap_or(Value::Null),
+                "attempts": history.len(),
+                "downstream": downstream,
+                "threads": thread_ids,
+                "directRework": history.iter().any(|a| a["rework"] == "direct"),
+                "repeatedForDependency": history.iter().any(|a| a["rework"] == "downstream"),
+            })
+        })
+        .collect();
+    json!(rows)
+}
+
+/// A reviewed reason: `(message, evidenceIds, taskIds, criterionIds)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reason {
+    pub message: String,
+    pub evidence: Vec<String>,
+    pub tasks: Vec<String>,
+    pub criteria: Vec<String>,
+}
+
+/// `RunReviewResult`.
+#[derive(Debug, Clone)]
+pub struct Verdict {
+    pub verdict: &'static str,
+    pub reasons: Vec<Reason>,
+    pub partial: Option<Vec<Reason>>,
+}
+
+/// `qualityReport`.
+pub fn quality_report(
+    tasks: &[Value],
+    attempts: &[Value],
+    reviewer: &str,
+    sha: &str,
+    required: &[String],
+    round: i64,
+    result: Option<&Verdict>,
+) -> Value {
+    let state = if !independent(reviewer, attempts) {
+        "conflict"
+    } else {
+        match result.map(|r| r.verdict) {
+            None => "unchecked",
+            Some("PASS") => "passed",
+            Some("NEEDS_REWORK") => "rework",
+            Some(_) => "incomplete",
+        }
+    };
+    let empty = Vec::new();
+    let reasons = result.map(|r| r.partial.as_ref().unwrap_or(&r.reasons)).unwrap_or(&empty);
+    let rows: Vec<Value> = criteria_for(tasks)
+        .into_iter()
+        .map(|(id, description, owner)| {
+            let hits: Vec<&Reason> = reasons.iter().filter(|r| r.criteria.contains(&id) && r.tasks.contains(&owner)).collect();
+            let has = |r: &&Reason, e: &str| r.evidence.iter().any(|x| x == e);
+            let complete = hits.iter().find(|r| has(r, "diff") && required.iter().all(|c| has(r, &format!("check:{c}")))).copied();
+            let hit = complete.or_else(|| hits.iter().find(|r| has(r, "diff")).copied()).or_else(|| hits.first().copied());
+            let diff = hit.is_some_and(|h| h.evidence.iter().any(|e| e == "diff"));
+            let checks: Vec<&String> =
+                required.iter().filter(|c| hit.is_some_and(|h| h.evidence.contains(&format!("check:{c}")))).collect();
+            let status = if state == "rework" && diff {
+                "rework"
+            } else if complete.is_none() {
+                "missing"
+            } else if state == "passed" {
+                "passed"
+            } else {
+                "cited"
+            };
+            json!({"id": id, "owner": owner, "label": description, "diff": diff, "checks": checks, "status": status})
+        })
+        .collect();
+    json!({"sha": sha, "reviewer": reviewer, "round": round, "state": state, "rows": rows, "tasks": evidence_for(tasks, attempts)})
+}
+
+/// `validQuality`.
+pub fn valid_quality(run: &Value, required: &[String]) -> bool {
+    let q = &run["quality"];
+    if run["qualityRequired"] != true && q.is_null() {
+        return true;
+    }
+    let attempts = arr(&run["attempts"]);
+    let tasks = arr(&run["tasks"]);
+    let preflight = &run["preflight"];
+    let results = arr(&preflight["results"]);
+    let reviewer = s(q, "reviewer");
+    if q.is_null()
+        || q["state"] != "passed"
+        || q["sha"] != run["candidateSha"]
+        || q["reviewer"] != run["supervisorId"]
+        || attempts.is_empty()
+        || tasks.is_empty()
+        || !independent(reviewer, attempts)
+        || q["round"].as_i64().is_none_or(|r| r < 1)
+        || !q["rows"].is_array()
+        || !q["tasks"].is_array()
+        || preflight["sha"] != q["sha"]
+        || !preflight["results"].is_array()
+        || results.len() != required.len()
+        || !required.iter().all(|c| results.iter().any(|r| r["name"] == c.as_str() && r["exitCode"] == 0 && r["status"] == "passed"))
+    {
+        return false;
+    }
+    let mut sorted: Vec<Value> = tasks.to_vec();
+    sorted.sort_by(|a, b| {
+        let o = |v: &Value| v["estimatedOrder"].as_f64().unwrap_or(0.0);
+        o(a).partial_cmp(&o(b)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let Ok(dispatched) = graph::validate(&sorted, GraphOptions { strict: false, full_plan: false }) else { return false };
+    let stale = dispatched.iter().any(|t| {
+        let id = s(t, "id");
+        let Some(last) = attempts_of(run, id).last().copied() else { return true };
+        last["after"].as_str().is_none_or(str::is_empty)
+            || last["exitedAt"].as_i64().is_none_or(|x| x == 0)
+            || last["invalidated"] == true
+            || last["exitCode"] != 0
+            || last["receipt"] != "PASSED"
+            || last["threadId"] != run["taskThreads"][id]
+            || arr(&t["dependsOn"]).iter().any(|dep| {
+                let dep = dep.as_str().unwrap_or_default();
+                match attempts_of(run, dep).last() {
+                    Some(src) if src["after"].as_str().is_some_and(|a| !a.is_empty()) => last["dependencies"][dep] != src["after"],
+                    _ => true,
+                }
+            })
+    });
+    if stale {
+        return false;
+    }
+    let criteria = criteria_for(tasks);
+    if arr(&q["rows"]).len() != criteria.len() || q["tasks"] != evidence_for(&dispatched, attempts) {
+        return false;
+    }
+    criteria.iter().all(|(id, description, owner)| {
+        arr(&q["rows"]).iter().find(|r| r["id"] == id.as_str()).is_some_and(|row| {
+            row["owner"] == owner.as_str()
+                && row["label"] == description.as_str()
+                && row["diff"] == true
+                && row["status"] == "passed"
+                && row["checks"] == json!(required)
+        })
+    })
+}
+
+/// `projectInsights` without the per-member quality and cost columns (usage accounting is not
+/// ported to the Rust kernel).
+pub fn insights(workspace: &str, sessions: &[Value], runs: &[Value]) -> Value {
+    let allowed: HashSet<&str> =
+        sessions.iter().filter(|x| !workspace.is_empty() && x["workspacePath"] == workspace).filter_map(|x| x["id"].as_str()).collect();
+    let mut latest: Vec<&Value> = Vec::new();
+    for r in runs {
+        let key = r["workspaceKey"].as_str().or(r["workspace"].as_str()).unwrap_or_default();
+        if r["runId"].as_str().is_none_or(str::is_empty) || !allowed.contains(s(r, "sessionId")) || key != workspace {
+            continue;
+        }
+        match latest.iter().position(|p| p["runId"] == r["runId"]) {
+            Some(i) if r["revision"].as_i64().unwrap_or(0) > latest[i]["revision"].as_i64().unwrap_or(0) => latest[i] = r,
+            Some(_) => {}
+            None => latest.push(r),
+        }
+    }
+    let mut decisions: HashMap<&str, i64> = HashMap::new();
+    let mut excluded: HashMap<&str, i64> = HashMap::new();
+    for run in &latest {
+        let mut seen = HashSet::new();
+        for d in arr(&run["dispatchDecisions"]) {
+            let task = s(d, "taskId");
+            if task.is_empty() || !seen.insert(task.to_string()) {
+                continue;
+            }
+            match s(d, "action") {
+                "decline" => *decisions.entry("declined").or_default() += 1,
+                a @ ("accept" | "change") if d["member"].as_str().is_some_and(|m| !m.is_empty()) => {
+                    *decisions.entry(if a == "accept" { "accepted" } else { "changed" }).or_default() += 1;
+                    let last = attempts_of(run, task).last().copied();
+                    match last {
+                        Some(l)
+                            if l["agentId"].as_str().is_some_and(|x| !x.is_empty())
+                                && l["invalidated"] != true
+                                && l["threadId"] == run["taskThreads"][task] =>
+                        {
+                            *decisions.entry(if l["agentId"] == d["member"] { "followed" } else { "diverged" }).or_default() += 1
+                        }
+                        _ => *decisions.entry("pending").or_default() += 1,
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Finished runs are not counted as observations in this port; they are listed as unfinished
+        // or incomplete only. A fuller port of inspectRun belongs with usage accounting.
+        let finished = run["cancelled"] != true
+            && run["settled"] == true
+            && ["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&s(run, "phase"));
+        *excluded.entry(if finished { "incomplete" } else { "unfinished" }).or_default() += 1;
+    }
+    let d = |k: &str| decisions.get(k).copied().unwrap_or(0);
+    let e = |k: &str| excluded.get(k).copied().unwrap_or(0);
+    let counts = json!({ "runs": 0, "passed": 0, "merged": 0, "retried": 0, "medianMs": null, "timed": 0 });
+    json!({
+        "schema": "project-observations-v1",
+        "decisions": { "accepted": d("accepted"), "declined": d("declined"), "changed": d("changed"), "followed": d("followed"), "diverged": d("diverged"), "pending": d("pending") },
+        "excluded": { "unfinished": e("unfinished"), "incomplete": e("incomplete"), "handoff": 0 },
+        "single": counts,
+        "team": counts,
+        "profiles": [],
+        "matched": [],
+        "recent": [],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn run(phase: &str) -> Value {
+        json!({
+            "runId": "run_p", "sessionId": "s", "phase": phase, "revision": 3, "schemaVersion": 1,
+            "workspaceKey": "/w", "supervisorId": "claude", "originalSha": A, "candidateSha": B,
+            "policy": {"approvedVerificationChecksByWorkspace": {"/w": ["test"]}},
+            "tasks": [{"id": "core", "title": "t", "executionSpec": "do it", "acceptanceCriteria": ["c1"]}],
+            "taskThreads": {"core": "thr_1"},
+            "attempts": [{"id": "x", "taskId": "core", "threadId": "thr_1", "agentId": "codex", "exitedAt": 5, "exitCode": 0, "receipt": "PASSED", "after": B, "before": A, "input": A, "dependencies": {}}],
+        })
+    }
+
+    #[test]
+    fn active_and_cancelled_receipts() {
+        let r = project(&run("RUNNING"));
+        assert_eq!(
+            (r["reason"].as_str(), r["execution"].as_str(), r["integration"].as_str()),
+            (Some("ACTIVE"), Some("returned"), Some("none"))
+        );
+        let mut c = run("BLOCKED");
+        c["cancelled"] = json!(true);
+        assert_eq!(project(&c)["reason"], "CANCELLED");
+        let mut b = run("BLOCKED");
+        b["blockReason"] = json!("CHECK_PERMISSION");
+        let r = project(&b);
+        assert_eq!(
+            (r["reason"].as_str(), r["review"].as_str(), r["attention"].as_bool()),
+            (Some("CHECK_PERMISSION"), Some("blocked"), Some(true))
+        );
+    }
+
+    #[test]
+    fn a_reviewed_and_published_run_is_merged_only_with_full_quality() {
+        let mut r = run("PUBLISHED");
+        r["publishIntent"] = json!(B);
+        r["review"] = json!({"sha": B, "checks": ["test"], "passed": true, "reasons": ["ok"]});
+        r["preflight"] = json!({"sha": B, "results": [{"name": "test", "exitCode": 0, "status": "passed"}]});
+        r["qualityRequired"] = json!(true);
+        let verdict = Verdict {
+            verdict: "PASS",
+            reasons: vec![Reason {
+                message: "m".into(),
+                evidence: vec!["diff".into(), "check:test".into()],
+                tasks: vec!["core".into()],
+                criteria: vec!["core:1".into()],
+            }],
+            partial: None,
+        };
+        r["quality"] = quality_report(
+            &r["tasks"].as_array().unwrap().clone(),
+            &r["attempts"].as_array().unwrap().clone(),
+            "claude",
+            B,
+            &["test".into()],
+            1,
+            Some(&verdict),
+        );
+        assert!(has_review(&r));
+        let receipt = project(&r);
+        assert_eq!((receipt["reason"].as_str(), receipt["integration"].as_str()), (Some("MERGED"), Some("merged")));
+        assert_eq!(receipt["verified"], json!(["test"]));
+        // The reviewer took part in the work: no independent review.
+        r["attempts"][0]["agentId"] = json!("claude");
+        assert!(!has_review(&r));
+    }
+
+    #[test]
+    fn criteria_and_affected_tasks() {
+        let tasks =
+            vec![json!({"id": "a", "title": "A"}), json!({"id": "b", "title": "B", "acceptanceCriteria": ["x", "y"], "dependsOn": ["a"]})];
+        assert_eq!(criteria_for(&tasks).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["a:1", "b:1", "b:2"]);
+        assert_eq!(affected_tasks(&tasks, &["a".into()]), ["a", "b"]);
+    }
+}

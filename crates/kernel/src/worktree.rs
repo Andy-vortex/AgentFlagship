@@ -35,16 +35,21 @@ pub struct Git {
 
 /// One git command in `cwd`; never through a shell, never prompting.
 pub async fn git(cwd: &Path, args: &[&str]) -> Git {
+    git_limited(cwd, args, GIT_TIME_LIMIT).await
+}
+
+/// [`git`] with another time limit (managed-run integration waits 30 s, as in TypeScript).
+pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
     let run = || async {
         let mut argv = vec!["-c", "core.fsmonitor=false"];
         argv.extend_from_slice(args);
         let spec = Spec::new("git", argv)
             .cwd(cwd)
             .env(Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
-            .time_limit(GIT_TIME_LIMIT)
+            .time_limit(limit)
             .output(Output::Capture(GIT_OUTPUT_BYTES));
         match process::run(spec).await {
-            Ok(done) => Git { ok: done.success(), stdout: done.stdout.clone(), stderr: done.stderr.clone() },
+            Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
             Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
         }
     };
@@ -52,7 +57,7 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Git {
         return run().await;
     }
     // withWorktreeMetadata: one metadata change at a time per common git folder.
-    let common = Box::pin(git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).await;
+    let common = Box::pin(git_limited(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit)).await;
     let Some(key) = common.ok.then(|| common.stdout.trim_end_matches(['\r', '\n']).to_string()) else {
         return run().await;
     };

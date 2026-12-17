@@ -20,6 +20,7 @@ mod install;
 mod logging;
 mod orchestrator;
 mod plan_routes;
+mod run_routes;
 // Used by the provider router of the next stage; tested on its own until then.
 #[allow(dead_code)]
 mod provider_retry;
@@ -311,6 +312,12 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             fail_start(&format!("无法创建默认会话: {}", error.message));
         }
     }
+    // Runs that were active when the kernel stopped are marked interrupted before anyone connects.
+    match database.call(|conn: &mut rusqlite::Connection| orchestrator::runs::recover(conn)).await {
+        Ok(0) => {}
+        Ok(n) => logging::info("RUN", "已标记中断的运行", json!({ "count": n })),
+        Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
+    }
     // Leftover work trees of sessions that no longer exist are removed in the background.
     if let Ok(sessions) = database.call(|conn| repo::list_sessions(conn)).await {
         let active: Vec<String> = sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect();
@@ -336,6 +343,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         first_installed_cli,
         orchestrator: orchestrator::Orchestrator::default(),
     });
+    // Results that already landed get their missing feedback; nothing is started or merged.
+    orchestrator::recovery_ops::reconcile(&state).await;
     let app = server::router(state.clone());
 
     let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();
@@ -364,6 +373,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
 
     state.orchestrator.shut_down();
+    orchestrator::worker::shut_down(&state).await;
     state.hub.close_all();
     let _ = shutdown_sender.send(());
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)

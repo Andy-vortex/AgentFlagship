@@ -67,7 +67,7 @@ fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
 }
 
 /// `broadcastAgentsUpdated(sessionId)`.
-async fn agents_updated(state: &Shared, supervisor: &str) {
+pub(crate) async fn agents_updated(state: &Shared, supervisor: &str) {
     if let Ok(agents) = state.agents(Some(supervisor.to_string())).await {
         state.hub.broadcast(&json!({"type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store()}));
     }
@@ -237,7 +237,7 @@ async fn orchestrate(state: &Shared, session_id: &str, request: UserRequest, att
     plan_directive(state, &session, &supervisor, agents, directive, attachments, message_id).await
 }
 
-/// The `confirmPlan` branch: approving needs worker dispatch, which this stage does not have.
+/// The `confirmPlan` branch: the one pending card with tasks is approved.
 async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
     let sid = session_id.to_string();
     let messages = state.db.call(move |conn| repo::list_messages(conn, &sid)).await.map_err(msg)?;
@@ -250,10 +250,10 @@ async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
     if pending.len() > 1 {
         return Err("当前会话有多个待确认方案，请在对应的方案卡片上确认。".into());
     }
-    if pending.is_empty() {
-        return Err("当前会话没有待确认的方案。".into());
-    }
-    Err("Rust 内核暂未实现方案派发，请改用 TypeScript 内核确认方案。".into())
+    let Some(card) = pending.first() else { return Err("当前会话没有待确认的方案。".into()) };
+    let request =
+        json!({"planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": card["planPayload"]["revisionCount"]});
+    super::approve::approve(state, session_id, &request).await
 }
 
 async fn plan_directive(
@@ -340,6 +340,8 @@ async fn plan_directive(
         assessment,
         routes,
         existing_message_id: placeholder,
+        require_approval: directive.plan_only,
+        attachments,
     };
     propose(state, proposal).await
 }
@@ -356,10 +358,13 @@ struct Proposal {
     assessment: Assessment,
     routes: Routing,
     existing_message_id: Option<String>,
+    /// `/plan`: wait for approval even when the session does not require it.
+    require_approval: bool,
+    attachments: Vec<Value>,
 }
 
-/// `proposeExecutionPlan` with `persistPlanMessage`. The plan always waits for approval: the
-/// automatic start of sessions that skip approval needs worker dispatch.
+/// `proposeExecutionPlan` with `persistPlanMessage`; a plan that needs no approval is recorded as
+/// approved with its run and dispatched at once.
 async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let draft = &p.planned.draft;
     let tasks = if draft.proposed_tasks.is_empty() && !p.planned.diagnostics.is_empty() {
@@ -367,9 +372,17 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     } else {
         graph::validate(&draft.proposed_tasks, GraphOptions { strict: draft.graph_version == Some(1), full_plan: false })?
     };
+    let sid0 = p.session_id.clone();
+    let current = state.db.call(move |conn| repo::get_session(conn, &sid0)).await.map_err(msg)?;
+    let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false) || p.require_approval || tasks.is_empty();
+    let approval = match (&current, awaiting) {
+        (Some(session), false) => Some(super::managed::approval_workspace(session["workspacePath"].as_str().unwrap_or_default()).await),
+        _ => None,
+    };
     let mut payload = Map::new();
-    payload.insert("planId".into(), json!(new_plan_id()));
-    payload.insert("status".into(), json!("PENDING"));
+    let plan_id = new_plan_id();
+    payload.insert("planId".into(), json!(plan_id));
+    payload.insert("status".into(), json!(if awaiting { "PENDING" } else { "APPROVED" }));
     payload.insert("originMessageId".into(), json!(p.origin_message_id));
     payload.insert("originalGoal".into(), json!(p.original_goal));
     payload.insert("attachmentIds".into(), json!(p.attachment_ids));
@@ -386,7 +399,12 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     payload.insert("revisionCount".into(), json!(0));
     payload.insert("feedbackHistory".into(), json!([]));
     put_thinking(&mut payload, &p.assessment, &p.routes);
+    if !awaiting {
+        payload.insert("runId".into(), json!(format!("run_{plan_id}")));
+    }
     let plan = Value::Object(payload);
+    let plan_for_dispatch = plan.clone();
+    let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
         (p.session_id.clone(), p.supervisor.clone(), p.supervisor_name, p.origin_message_id, p.existing_message_id.clone());
     let (message, session) = state
@@ -396,6 +414,9 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             if repo::get_session(&tx, &sid)?.is_none() {
                 return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
             }
+            let Some(session) = repo::get_session(&tx, &sid)? else {
+                return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+            };
             let from_origin = repo::get_message(&tx, &origin)?;
             if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
                 return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
@@ -410,21 +431,32 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                         return Err(ApiError::conflict("规划占位消息与当前会话不匹配", None));
                     }
                     let patch = MessagePatch {
-                        kind: Some("PLAN_APPROVAL_CARD".into()),
+                        kind: Some(kind.into()),
                         content: Some(content),
                         skill_used: None,
-                        plan_payload: Some(plan),
+                        plan_payload: Some(plan.clone()),
                     };
                     store::update_message(&tx, &id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
                 }
                 None => {
-                    let m = store::add_message(&tx, &sid, (&sup, &sup_name), "PLAN_APPROVAL_CARD", &content)?;
-                    let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
+                    let m = store::add_message(&tx, &sid, (&sup, &sup_name), kind, &content)?;
+                    let patch = MessagePatch { plan_payload: Some(plan.clone()), ..MessagePatch::default() };
                     store::update_message(&tx, m["id"].as_str().unwrap_or_default(), patch)?
                         .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
                 }
             };
-            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+            let session = match approval {
+                None => store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
+                Some(approval) => {
+                    let run_id = plan["runId"].as_str().unwrap_or_default();
+                    if run_id.is_empty() || super::runs::get_run(&tx, run_id)?.is_some() {
+                        return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
+                    }
+                    let record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval, store::read_policy(&tx)?);
+                    super::runs::save_run(&tx, run_id, &record)?;
+                    None
+                }
+            };
             tx.commit()?;
             Ok((message, session))
         })
@@ -434,6 +466,18 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));
     } else {
         emit(state, "MESSAGE_ADDED", "message", message);
+    }
+    if !awaiting {
+        // Only a plan that can run and needs no confirmation starts by itself.
+        let opts = super::dispatch::DispatchOptions {
+            run_id: format!("run_{plan_id}"),
+            attachments: p.attachments,
+            level: Some(p.assessment.level),
+            allow_auto_publish: true,
+            ..Default::default()
+        };
+        let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();
+        return super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await;
     }
     state
         .orchestrator
@@ -446,7 +490,7 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
 }
 
 /// `getPlanOrigin`: the goal, attachments and source message of a plan card.
-fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Vec<Value>, Option<String>), ApiError> {
+pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Vec<Value>, Option<String>), ApiError> {
     let session = card["sessionId"].as_str().unwrap_or_default();
     let plan = &card["planPayload"];
     let original = match plan["originMessageId"].as_str() {

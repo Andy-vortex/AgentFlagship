@@ -1,0 +1,397 @@
+//! What a worker is asked and what its run delivered (`buildPurifiedCliArgs`,
+//! `buildWorkerPromptParts` of ops-workers.ts and ops-prompts.ts, `collectExecutionReceipt`,
+//! `isNonRetryableEnvFailure` and `buildReworkReason` of ops-receipts.ts, `collectDiff` of
+//! worktree-manager.ts).
+
+use serde_json::{Value, json};
+
+use super::complexity::Level;
+use super::text::js_tail;
+use super::{cleaner, routing};
+use crate::util;
+use crate::worktree::{self, Context, Worktrees};
+
+pub struct Exit {
+    pub code: Option<i64>,
+    pub timed_out: bool,
+    /// The CLI actually ran (`awaitingExit`).
+    pub started: bool,
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+/// `buildPurifiedCliArgs` for the CLIs the Rust kernel drives; any other CLI gets the prompt as
+/// its only argument.
+pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Option<&str>) -> (Vec<String>, Vec<(String, Option<String>)>) {
+    let level = level.as_str();
+    let mut args: Vec<String>;
+    let mut env = Vec::new();
+    match agent {
+        "claude" => {
+            args = [
+                "-p",
+                prompt,
+                "--effort",
+                level,
+                "--permission-mode",
+                "acceptEdits",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ]
+            .map(String::from)
+            .to_vec();
+            if let Some(m) = model {
+                args.extend(["--model".into(), m.into()]);
+            }
+            env.push(("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), Some("1".into())));
+        }
+        "codex" => {
+            args = [
+                "exec",
+                "-c",
+                &format!("model_reasoning_effort={level}"),
+                "--sandbox",
+                "workspace-write",
+                "--skip-git-repo-check",
+                "--cd",
+                dir,
+            ]
+            .map(String::from)
+            .to_vec();
+            if let Some(m) = model {
+                args.extend(["-m".into(), m.into()]);
+            }
+            args.push(prompt.into());
+        }
+        "opencode" => {
+            args = ["run", "--format", "json"].map(String::from).to_vec();
+            if let Some(m) = model {
+                args.extend(["-m".into(), m.into()]);
+            }
+            args.push(prompt.into());
+        }
+        "grok" => {
+            args = ["-p", prompt, "--output-format", "streaming-json"].map(String::from).to_vec();
+            if let Some(m) = model {
+                args.extend(["-m".into(), m.into()]);
+            }
+        }
+        _ => args = vec![prompt.into()],
+    }
+    (args, env)
+}
+
+/// The worker prompt (`buildWorkerPromptParts` without the blueprint, repository map, session
+/// memory, skills and attachment blocks, which the Rust kernel does not build).
+pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revision: bool) -> String {
+    let mut prefix = Vec::new();
+    let spec = s(thread, "executionSpec");
+    if level != Level::Low && !spec.contains("[主控管理者派单指示]") {
+        prefix.push(if preface.trim().is_empty() { routing::DEFAULT_WORKER_DISPATCH_PREFACE } else { preface.trim() }.to_string());
+    }
+    prefix.push("重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件（如 SUMMARY.md、REPORT.md）；但若用户明确要求制作网页、HTML、SVG、脚本或具体交付文件，请在当前工作区创建保存该成品文件，并在回复正文中完整输出可渲染代码块与文件落地路径。".into());
+    let writing = task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) && ["implement", "docs"].contains(&s(task, "role"));
+    let rework = thread["reworkReason"].as_str().filter(|r| !r.is_empty());
+    let resubmitting = writing && !revision && rework.is_some();
+    let mut suffix = Vec::new();
+    match level {
+        Level::High => suffix.push("[推理模式: 深度思考] 请充分推演架构边界、异常路径与潜在副作用，确保实现严谨完备。".to_string()),
+        Level::Low => suffix.push("[推理模式: 快速响应] 请直接切入主题并给出精炼准确的结果或最小必要修改。".to_string()),
+        Level::Medium => {}
+    }
+    suffix.push(format!("任务标题: {}", s(thread, "title")));
+    let targets: Vec<&str> = thread["targetFiles"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if !targets.is_empty() {
+        suffix.push(format!("目标文件: {}", targets.join(", ")));
+    }
+    if let Some(r) = rework {
+        suffix.push(format!("{}{r}", if resubmitting { "本阶段缺项：" } else { "上次返工纠偏要求: " }));
+        if let Some(receipt) = thread.get("receipt").filter(|r| r.is_object()) {
+            let checks = receipt["testOutput"].as_str().map(|t| js_tail(t, 1000).to_string());
+            let summary = super::text::js_head(s(receipt, "summary"), 500).to_string();
+            suffix.push(format!("[上轮回执，仅作证据] {}", json!({"summary": summary, "checks": checks})));
+        }
+    }
+    suffix.push(format!("执行规范:\n{spec}"));
+    if writing {
+        let mode = if revision {
+            "候选修订：依据变更要求处理已交付的版本。"
+        } else if resubmitting {
+            "本阶段补交：上次交付未成立，继续完成原阶段，不切换版本。"
+        } else {
+            "当前阶段首次交付：按执行规范完成本阶段内容，后续里程碑不是本次任务。"
+        };
+        suffix.push(format!("[本次执行] {mode} 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。"));
+    }
+    [prefix.join("\n\n"), "---".into(), suffix.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD.
+async fn collect_files(ctx: &Context) -> Vec<Value> {
+    let dir = &ctx.execution_path;
+    if !ctx.is_git_worktree || !dir.exists() {
+        return vec![];
+    }
+    let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
+    let untracked = worktree::git(dir, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).await;
+    if untracked.ok {
+        for file in untracked.stdout.lines().map(str::trim).filter(|f| !f.is_empty() && !shared(f)) {
+            worktree::git(dir, &["add", "-N", "--", file]).await;
+        }
+    }
+    let numstat = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "HEAD"]).await;
+    if !numstat.ok {
+        return vec![];
+    }
+    let status = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--name-status", "HEAD"]).await;
+    let kind = |path: &str| -> &'static str {
+        for line in status.stdout.lines() {
+            let mut parts = line.trim().split('\t');
+            let code = parts.next().unwrap_or_default();
+            if parts.next_back() == Some(path) {
+                return if code.starts_with('A') {
+                    "added"
+                } else if code.starts_with('D') {
+                    "deleted"
+                } else {
+                    "modified"
+                };
+            }
+        }
+        "modified"
+    };
+    let mut out = Vec::new();
+    for line in numstat.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let path = parts[2..].join("\t");
+        if shared(&path) {
+            continue;
+        }
+        let count = |p: &str| p.parse::<i64>().unwrap_or(0);
+        let diff = worktree::git(dir, &["diff", "--unified=3", "HEAD", "--", &path]).await;
+        let diff = if diff.ok { super::text::js_head(&diff.stdout, 20_000).to_string() } else { String::new() };
+        out.push(json!({"path": path, "additions": count(parts[0]), "deletions": count(parts[1]), "status": kind(&path), "diff": diff}));
+    }
+    out
+}
+
+/// `isNonRetryableEnvFailure`.
+fn env_failure(code: i64, logs: &str, duration_ms: i64) -> Option<String> {
+    let clean = super::text::strip_csi(logs);
+    let lower = clean.to_lowercase();
+    if clean.contains("[CLI 未安装]") {
+        return Some("目标 CLI 工具尚未安装".into());
+    }
+    if clean.contains("[配置缺失]") {
+        return Some("缺少有效 API Key 或服务商配置".into());
+    }
+    if lower.contains("database is not empty") {
+        return Some("OpenCode 本地数据库状态异常 (Database is not empty)".into());
+    }
+    if lower.contains("command not found") || lower.contains("enoent") {
+        return Some("找不到目标可执行命令或工作目录".into());
+    }
+    if lower.contains("eacces") || lower.contains("permission denied") {
+        return Some("系统权限不足 (Permission Denied)".into());
+    }
+    if lower.contains("invalid api key") || lower.contains("authentication failed") || lower.contains("unauthorized") {
+        return Some("模型 API 鉴权失败，请检查配置凭据".into());
+    }
+    let error_line = regex::Regex::new(r"(?i)\berror:\s+").expect("valid");
+    if code != 0 && duration_ms < 3000 && (lower.contains("unexpected error") || error_line.is_match(&clean)) {
+        let line =
+            clean.lines().map(str::trim).find(|l| l.to_lowercase().contains("error") && !l.starts_with("尝试轮次") && !l.starts_with("$ "));
+        return Some(
+            line.map(|l| super::text::js_head(l, 120).to_string()).unwrap_or_else(|| format!("进程启动后快速异常退出 (code={code})")),
+        );
+    }
+    None
+}
+
+/// `buildReworkReason` without the build-log compactor: `(summary, detail)`.
+fn rework_reason(code: i64, logs: &str) -> (String, String) {
+    let lower = logs.to_lowercase();
+    let tail = js_tail(&super::text::strip_csi(logs), 1800).to_string();
+    if lower.contains("api key") || lower.contains("unauthorized") || lower.contains("login") {
+        let m = "目标 CLI 缺少有效的模型 API 认证凭据".to_string();
+        return (m.clone(), m);
+    }
+    if lower.contains("enoent") || lower.contains("not found") {
+        return ("目标文件或命令行依赖不存在".into(), tail);
+    }
+    (format!("子任务进程非正常退出 (exitCode={code})，需核验输出并重试"), tail)
+}
+
+/// The delivery check of the Rust kernel: a writing task must leave its target files in the work
+/// tree (the TypeScript `verifyTaskDelivery` also checks links, pictures and markup).
+fn delivery_check(task: &Value, ctx: &Context, files: &[Value]) -> Result<(), String> {
+    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
+    if read_only {
+        return Ok(());
+    }
+    let missing: Vec<&str> = task["targetFiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|f| std::fs::metadata(ctx.execution_path.join(f)).map(|m| m.len() == 0).unwrap_or(true))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("目标文件未落地：{}", missing.join("、")));
+    }
+    if files.is_empty() && task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) {
+        return Err("未检测到文件变更".into());
+    }
+    Ok(())
+}
+
+pub struct ReceiptInput<'a> {
+    pub thread: &'a Value,
+    pub task: &'a Value,
+    pub ctx: Option<&'a Context>,
+    pub exit: &'a Exit,
+    pub log: &'a str,
+    pub aborted: bool,
+    pub checkpoint: bool,
+    pub started_at: i64,
+    pub agent: &'a str,
+}
+
+/// `collectExecutionReceipt`.
+pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
+    let duration = (util::now_ms() - input.started_at).max(100);
+    let files = match input.ctx {
+        Some(ctx) => collect_files(ctx).await,
+        None => vec![],
+    };
+    let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
+    let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
+    let timed_out = input.exit.timed_out || input.log.contains("[超时保护]");
+    let excerpt = cleaner::extract(input.agent, input.log, "", 28_000);
+    let base = |status: &str, summary: String| {
+        json!({"status": status, "durationMs": duration, "filesChanged": files.len(), "additions": additions, "deletions": deletions,
+               "files": files, "summary": summary, "outputExcerpt": excerpt, "verifiedAt": util::now_ms()})
+    };
+    let Some(code) = input.exit.code else { return base("FAILED", "未取得执行器退出状态，结果未验收。".into()) };
+    let attempt = input.thread["attempt"].as_i64().unwrap_or(1);
+    let max = input.thread["maxAttempts"].as_i64().unwrap_or(3);
+    let fatal = input.aborted || (code != 0 && !timed_out);
+    if input.checkpoint && !input.aborted && code != 0 {
+        return base("FAILED", format!("CLI 已退出（退出码 {code}），未交付，已保留现场。"));
+    }
+    let tail = js_tail(input.log, 800).to_string();
+    if fatal
+        && !input.aborted
+        && let Some(reason) = env_failure(code, input.log, duration)
+    {
+        if let Some(ctx) = input.ctx {
+            worktrees.cleanup(ctx).await;
+        }
+        let mut r = base("FAILED", format!("执行失败：{reason}（已快速熔断）"));
+        r["testOutput"] = json!(tail);
+        return r;
+    }
+    if fatal && !input.aborted && attempt < max {
+        let (summary, detail) = rework_reason(code, input.log);
+        let mut r = base("NEEDS_REWORK", format!("第 {attempt} 次执行未通过验收：{summary}"));
+        r["testOutput"] = json!(detail);
+        return r;
+    }
+    if fatal {
+        if let Some(ctx) = input.ctx {
+            worktrees.cleanup(ctx).await;
+        }
+        let (summary, detail) = if input.aborted {
+            ("任务已被用户手动终止".to_string(), tail.clone())
+        } else {
+            let (s, d) = rework_reason(code, input.log);
+            (format!("执行失败（已尝试 {attempt}/{max} 次）：{s}"), if d.is_empty() { tail.clone() } else { d })
+        };
+        let mut r = base("FAILED", summary);
+        r["testOutput"] = json!(detail);
+        return r;
+    }
+    let limit = regex::Regex::new(r"\[超时保护\](?:\x1b\[[0-9;]*m)?\s*子 CLI 执行超过\s*(\d+)\s*秒").expect("valid");
+    let label = limit.captures(input.log).map(|c| format!("{}s", &c[1])).unwrap_or_else(|| "600s".into());
+    let check = match input.ctx {
+        Some(ctx) => delivery_check(input.task, ctx, &files),
+        None => Err("缺少执行工作树".into()),
+    };
+    if let Err(problem) = &check
+        && !timed_out
+    {
+        let mut r = base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"));
+        r["testOutput"] = json!(problem);
+        return r;
+    }
+    if timed_out {
+        let mut r = base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"));
+        r["testOutput"] = json!(check.err().unwrap_or_default());
+        return r;
+    }
+    let summary = if files.is_empty() {
+        "已采集执行结果".to_string()
+    } else {
+        format!("已采集 {} 个文件变更 (+{additions} / -{deletions})，待批次验收", files.len())
+    };
+    let mut r = base("PASSED", summary);
+    r["testOutput"] = json!(tail);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_arguments_follow_the_typescript_kernel() {
+        let (args, env) = cli_args("codex", "do it", "/w", Level::High, Some("m1"));
+        assert_eq!(
+            args,
+            [
+                "exec",
+                "-c",
+                "model_reasoning_effort=high",
+                "--sandbox",
+                "workspace-write",
+                "--skip-git-repo-check",
+                "--cd",
+                "/w",
+                "-m",
+                "m1",
+                "do it"
+            ]
+        );
+        assert!(env.is_empty());
+        let (args, env) = cli_args("claude", "p", "/w", Level::Low, None);
+        assert_eq!(args[..4], ["-p", "p", "--effort", "low"]);
+        assert_eq!(env[0].0, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
+    }
+
+    #[test]
+    fn the_prompt_carries_spec_targets_and_the_write_instruction() {
+        let thread = json!({"title": "写入 a.ts", "executionSpec": "[执行单] a · implement", "targetFiles": ["a.ts"]});
+        let task = json!({"role": "implement", "writeScope": ["a.ts"]});
+        let p = prompt(&thread, &task, Level::Medium, "", false);
+        assert!(p.starts_with(routing::DEFAULT_WORKER_DISPATCH_PREFACE));
+        assert!(p.contains("\n\n---\n\n任务标题: 写入 a.ts\n\n目标文件: a.ts\n\n执行规范:\n[执行单] a · implement"));
+        assert!(p.ends_with("无法执行则具体说明阻塞。"));
+        assert!(!prompt(&thread, &task, Level::Low, "", false).contains("[主控管理者派单指示]"));
+    }
+
+    #[test]
+    fn failures_are_classified() {
+        assert_eq!(env_failure(1, "bash: x: command not found", 5000).as_deref(), Some("找不到目标可执行命令或工作目录"));
+        assert_eq!(env_failure(2, "Error: boom", 100).as_deref(), Some("Error: boom"));
+        assert_eq!(env_failure(2, "slow failure", 10_000), None);
+        assert_eq!(rework_reason(3, "please login").0, "目标 CLI 缺少有效的模型 API 认证凭据");
+        assert_eq!(rework_reason(3, "x").0, "子任务进程非正常退出 (exitCode=3)，需核验输出并重试");
+    }
+}

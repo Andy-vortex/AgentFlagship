@@ -20,7 +20,7 @@ use crate::{history, logging, repo, sources, uploads, util};
 type Q = Query<HashMap<String, String>>;
 
 pub fn api(router: Router<Shared>) -> Router<Shared> {
-    crate::plan_routes::routes(crate::consent::routes(router))
+    crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/agents", get(agents))
@@ -41,9 +41,6 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
             post(upload).layer(DefaultBodyLimit::max(usize::try_from(uploads::MAX_BODY_BYTES).unwrap_or(usize::MAX))),
         )
         .route("/api/uploads/{session_id}/{filename}", get(download))
-        .route("/api/sessions/{id}/recoveries", get(recoveries))
-        .route("/api/sessions/{id}/project-insights", get(project_insights))
-        .route("/api/deliveries/pending", get(pending_deliveries))
         .route("/api/sessions/{id}/enabled-skills", get(enabled_skills))
         .route("/api/sessions/{id}/compact", post(compact))
         .route("/api/sessions/{id}/stop-all", post(stop_all))
@@ -407,14 +404,6 @@ async fn session_or_404(state: &Shared, id: &str, code: Option<&'static str>) ->
     state.db.call(move |conn| repo::get_session(conn, &id)).await?.ok_or_else(|| ApiError::not_found("会话不存在", code))
 }
 
-/// The managed runs of `runs` that belong to the project folder `workspace`.
-fn runs_in_workspace<'a>(runs: &'a [Value], workspace: &str) -> impl Iterator<Item = &'a Value> {
-    runs.iter().filter(move |run| {
-        let key = run.get("workspaceKey").filter(|v| !v.is_null()).or_else(|| run.get("workspace"));
-        key.and_then(Value::as_str) == Some(workspace)
-    })
-}
-
 async fn search_history(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let session = session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
     let text = query.get("q").map(|q| q.trim().to_string()).unwrap_or_default();
@@ -480,60 +469,6 @@ async fn download(State(state): State<Shared>, Path((session_id, filename)): Pat
     Ok(response)
 }
 
-/// Recovery previews need the orchestrator's run inspection, which this stage does not have.
-/// Without a managed run in the project folder there is nothing to inspect, and the answer is
-/// the empty one the TypeScript kernel gives; otherwise the route says it is not implemented.
-async fn recoveries(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
-    let session = session_or_404(&state, &id, None).await?;
-    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
-    let runs = state.db.call(move |conn| repo::list_managed_runs(conn, Some(&id))).await?;
-    if runs_in_workspace(&runs, &workspace).next().is_some() {
-        return Err(ApiError::not_implemented());
-    }
-    if headers.get("x-delivery-view").is_some_and(|v| v == "1") {
-        return ok(json!({ "recoveries": [], "deliveries": [] }));
-    }
-    ok(json!([]))
-}
-
-async fn project_insights(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let session = session_or_404(&state, &id, None).await?;
-    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
-    let runs = state.db.call(|conn| repo::list_managed_runs(conn, None)).await?;
-    if runs_in_workspace(&runs, &workspace).next().is_some() {
-        return Err(ApiError::not_implemented());
-    }
-    let counts = json!({ "runs": 0, "passed": 0, "merged": 0, "retried": 0, "medianMs": null, "timed": 0 });
-    ok(json!({
-        "schema": "project-observations-v1",
-        "decisions": { "accepted": 0, "declined": 0, "changed": 0, "followed": 0, "diverged": 0, "pending": 0 },
-        "excluded": { "unfinished": 0, "incomplete": 0, "handoff": 0 },
-        "single": counts,
-        "team": counts,
-        "profiles": [],
-        "matched": [],
-        "recent": [],
-    }))
-}
-
-async fn pending_deliveries(State(state): State<Shared>) -> ApiResult<Response> {
-    let found = state
-        .db
-        .call(|conn| {
-            let sessions = repo::list_sessions(conn)?;
-            let runs = repo::list_managed_runs(conn, None)?;
-            Ok(runs.iter().any(|run| {
-                let key = run.get("workspaceKey").filter(|v| !v.is_null()).or_else(|| run.get("workspace"));
-                sessions.iter().any(|s| s["id"] == run["sessionId"] && key.is_some_and(|k| *k == s["workspacePath"]))
-            }))
-        })
-        .await?;
-    if found {
-        return Err(ApiError::not_implemented());
-    }
-    ok(json!([]))
-}
-
 /// This stage has no skill library, so no project has an enabled skill.
 async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     session_or_404(&state, &id, None).await?;
@@ -564,10 +499,11 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
     }))
 }
 
-/// Stops the session's work. This stage runs no workers, so stopping records the event, resets
-/// the plan status and announces both, as the TypeScript kernel does once its workers stop.
+/// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
+/// the plan status and announces both.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     state.orchestrator.cancel_planner(&id);
+    crate::orchestrator::worker::stop_session(&state, &id).await;
     let stopped = state
         .db
         .call(move |conn| {

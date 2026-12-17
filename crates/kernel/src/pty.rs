@@ -133,6 +133,16 @@ impl PtyManager {
     /// Starts `spec` in a new terminal. Output arrives as `PtyEvent::Data`; the exit as
     /// `PtyEvent::Exit` once the process has exited and its group was swept.
     pub fn create(&self, spec: PtySpec) -> Result<Option<u32>, PtyError> {
+        self.start(spec).map(|(pid, _)| pid)
+    }
+
+    /// Starts `spec` like `create` and keeps a handle to wait for its exit and output, which
+    /// stays usable after the terminal has left the manager.
+    pub fn create_watched(&self, spec: PtySpec) -> Result<(Option<u32>, Watched), PtyError> {
+        self.start(spec).map(|(pid, terminal)| (pid, Watched(terminal)))
+    }
+
+    fn start(&self, spec: PtySpec) -> Result<(Option<u32>, Arc<Terminal>), PtyError> {
         if lock(&self.terminals).contains_key(&spec.id) {
             return Err(PtyError::Exists);
         }
@@ -232,6 +242,7 @@ impl PtyManager {
             logging::warn("PTY", "无法启动终端等待线程", json!({}));
         }
 
+        let handle = terminal.clone();
         let (manager, id, events) = (self.clone(), spec.id.clone(), self.events.clone());
         let (grace, limit) = (spec.grace, spec.time_limit);
         tokio::spawn(async move {
@@ -274,7 +285,7 @@ impl PtyManager {
             let _ = done_sender.send(Some(exit.clone()));
             events(PtyEvent::Exit { id, session_id: terminal.session_id.clone(), exit });
         });
-        Ok(pid)
+        Ok((pid, handle))
     }
 
     fn get(&self, id: &str) -> Option<Arc<Terminal>> {
@@ -359,6 +370,17 @@ impl PtyManager {
         let stops = ids.iter().map(|id| self.stop(id));
         let _ = tokio::time::timeout(deadline, futures_util::future::join_all(stops)).await;
         lock(&self.terminals).len()
+    }
+}
+
+/// A terminal started with `create_watched`.
+pub struct Watched(Arc<Terminal>);
+
+impl Watched {
+    /// Waits for the exit; returns it with the last `SCROLLBACK_CHARS` characters of output.
+    pub async fn wait(&self) -> (Arc<PtyExit>, String) {
+        let exit = wait_done(&self.0).await;
+        (exit, lock(&self.0.scrollback).text().to_string())
     }
 }
 

@@ -1,0 +1,631 @@
+//! Recovery inspection (run-recovery.ts, run-adjustment.ts, `recoveryVisible`,
+//! `recoveryPreviews` of ops-recovery.ts). Inspection runs no model, user script or Git write.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde_json::{Value, json};
+
+use super::adjustment::{Adjust, affected, can_resume_with, suggest};
+use super::delivery::{has_review, may_check_target, returned};
+use super::git_run::{self, Base, RunIntegration};
+use super::graph::{self, GraphOptions};
+use super::managed::{MAX_ATTEMPTS, attempt_limit};
+use super::runs;
+use crate::error::ApiResult;
+use crate::repo;
+use crate::server::Shared;
+use rusqlite::Connection;
+
+/// `MAX_RELAY_ATTEMPTS`.
+const MAX_RELAY_ATTEMPTS: i64 = 3;
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+fn arr(v: &Value) -> Vec<Value> {
+    v.as_array().cloned().unwrap_or_default()
+}
+
+fn present(v: &Value, key: &str) -> bool {
+    runs::truthy(&v[key])
+}
+
+fn attempts_of(run: &Value, task: &str) -> Vec<Value> {
+    arr(&run["attempts"]).into_iter().filter(|a| a["taskId"] == task).collect()
+}
+
+fn last_attempt(run: &Value, task: &str) -> Option<Value> {
+    attempts_of(run, task).pop()
+}
+
+/// `retriesLeft`.
+pub fn retries_left(attempts: &[Value], saved: Option<i64>) -> i64 {
+    let exits = attempts.iter().filter(|a| a["checkpoint"]["kind"] == "cli-exit").count() as i64;
+    let len = attempts.len() as i64;
+    (attempt_limit(saved) - len).min(if exits > 0 { MAX_RELAY_ATTEMPTS - exits } else { MAX_ATTEMPTS }).max(0)
+}
+
+/// `recoveryVisible`: whether a stored run shows in the recovery list.
+pub fn visible(state: &Shared, run: &Value) -> bool {
+    if run["cancelled"] == true || s(run, "runId").is_empty() {
+        return false;
+    }
+    let live = state.orchestrator.registry().run(s(run, "runId")).map(|(_, ctl)| ctl);
+    let live_cancelled = live.as_ref().is_some_and(|c| *c.abort.borrow());
+    let feedback = live.as_ref().is_some_and(|c| c.feedback.load(Ordering::SeqCst));
+    let settled = run["settled"] == true;
+    match s(run, "phase") {
+        "RUNNING" => live.as_ref().is_some_and(|c| !c.finalizing.load(Ordering::SeqCst)) && !live_cancelled && run["dismissed"] != true,
+        "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
+        "REVIEWED" => run["resumed"] == true && (live.is_none() || settled),
+        "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
+        "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
+        _ => false,
+    }
+}
+
+/// `assertApproved`: the approved tasks and attachments, refused when the stored card, supervisor
+/// or workspace no longer match the run.
+pub fn assert_approved(conn: &Connection, run: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let refused = || "原方案、主控或工作区无法核对，只能查看原记录".to_string();
+    let sid = s(run, "sessionId");
+    let session = repo::get_session(conn, sid).map_err(|e| e.message)?;
+    let card = repo::list_messages(conn, sid)
+        .map_err(|e| e.message)?
+        .into_iter()
+        .find(|m| !s(run, "planId").is_empty() && m["planPayload"]["planId"] == run["planId"]);
+    let (Some(session), Some(card)) = (session, card) else { return Err(refused()) };
+    let plan = &card["planPayload"];
+    let none = |v: &Value| if v.is_null() { json!([]) } else { v.clone() };
+    let goal = if plan["originalGoal"].is_string() { &plan["originalGoal"] } else { &plan["planMarkdown"] };
+    if !plan.is_object()
+        || run["schemaVersion"] != 1
+        || session["workspacePath"] != run["workspaceKey"]
+        || run["supervisorId"] != session["supervisorAgentId"]
+        || !present(run, "policy")
+        || run["allowAutoPublish"] != true
+        || plan["status"] != "APPROVED"
+        || plan["runId"] != run["runId"]
+        || s(run, "runId") != format!("run_{}", s(plan, "planId"))
+        || plan["revisionCount"] != run["revisionCount"]
+        || plan["proposedTasks"] != run["tasks"]
+        || *goal != run["goal"]
+        || (present(plan, "previousStageSha") && plan["previousStageSha"] != run["originalSha"])
+        || none(&plan["attachmentIds"]) != none(&run["attachmentIds"])
+        || plan["disablePrerequisites"] != run["disablePrerequisites"]
+    {
+        return Err(refused());
+    }
+    let ids: Vec<String> = arr(&run["attachmentIds"]).iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let attachments = repo::attachments_by_ids(conn, &ids).map_err(|e| e.message)?;
+    if attachments.len() != ids.len() || attachments.iter().any(|a| a["sessionId"] != run["sessionId"]) {
+        return Err("原始附件缺失或所属会话已变化".into());
+    }
+    let tasks = graph::validate(&arr(&plan["proposedTasks"]), GraphOptions { strict: plan["graphVersion"] == 1, full_plan: false })?;
+    Ok((tasks, attachments))
+}
+
+/// `assertPolicy`: grants the approval relied on must still stand, and the routing must be the same.
+pub fn assert_policy(conn: &Connection, run: &Value) -> Result<(), String> {
+    let policy = &run["policy"];
+    let current = super::store::read_policy(conn).map_err(|e| e.message)?;
+    let key = s(run, "workspaceKey");
+    let granted = arr(&current["approvedVerificationChecksByWorkspace"][key]);
+    if !policy.is_object()
+        || key.is_empty()
+        || arr(&policy["approvedVerificationChecksByWorkspace"][key]).iter().any(|c| !granted.contains(c))
+        || (runs::truthy(&policy["cliReviewByWorkspace"][key]) && !runs::truthy(&current["cliReviewByWorkspace"][key]))
+    {
+        return Err("原验证或复核授权已撤销，请重新审批".into());
+    }
+    for field in [
+        "enabled",
+        "fallbackToCheapForWorkers",
+        "preferFreeForWorkers",
+        "workerCliOnly",
+        "manualFallback",
+        "supervisorPreferredModel",
+        "workerDispatchPreface",
+        "maxTokensPerModel",
+        "exhaustedThresholdPercent",
+    ] {
+        if policy[field] != current[field] {
+            return Err("路由策略已变化，请重新审批".into());
+        }
+    }
+    Ok(())
+}
+
+fn git_base(run: &Value) -> Result<Base, String> {
+    let (repository, original_sha, original_branch) = (s(run, "repository"), s(run, "originalSha"), s(run, "originalBranch"));
+    if repository.is_empty() || original_sha.is_empty() || original_branch.is_empty() {
+        return Err("缺少审批时的 Git 基线，请重新规划".into());
+    }
+    Ok(Base {
+        repository: repository.into(),
+        original_sha: original_sha.into(),
+        original_branch: original_branch.into(),
+        workspace: s(run, "workspace").into(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// RunRecovery.inspect
+
+pub struct Inspection {
+    pub preview: Value,
+    pub integration: Option<Arc<RunIntegration>>,
+}
+
+/// What `inspect` reads from the database before it touches Git.
+struct Facts {
+    approved: Result<Vec<Value>, String>,
+    policy: Result<(), String>,
+    threads: HashMap<String, Value>,
+}
+
+async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
+    let run = run.clone();
+    state
+        .db
+        .call(move |conn| {
+            let mut ids: Vec<String> = run["taskThreads"]
+                .as_object()
+                .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            ids.extend(arr(&run["attempts"]).iter().filter_map(|a| a["threadId"].as_str().map(str::to_string)));
+            let mut threads = HashMap::new();
+            for id in ids {
+                if let Some(t) = runs::get_thread(conn, &id)? {
+                    threads.insert(id, t);
+                }
+            }
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads })
+        })
+        .await
+}
+
+fn set(row: &mut Value, status: &str, reason: &str) {
+    row["status"] = json!(status);
+    row["reason"] = json!(reason);
+}
+
+/// `RunRecovery.inspect`.
+pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
+    let facts = facts(state, run).await?;
+    let thread = |id: &str| facts.threads.get(id);
+    let prepare = run["phase"] == "BLOCKED"
+        && run["settled"] == true
+        && run["blockReason"] == "MISSING_DEPENDENCY"
+        && run["preflight"]["eligible"] == true
+        && run["preflight"]["sha"] == run["candidateSha"]
+        && present(&run["preflight"], "lockHash");
+    let tasks = arr(&run["tasks"]);
+    let locks = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    let mut rows: Vec<Value> = tasks
+        .iter()
+        .map(|task| {
+            let id = s(task, "id");
+            let attempts = attempts_of(run, id);
+            let last = attempts.last();
+            let th = thread(s(&run["taskThreads"], id));
+            let status = if active && th.is_none_or(|t| t["status"] != "PENDING") {
+                if th.is_some_and(|t| t["status"] == "DONE") { "reuse" } else { "running" }
+            } else {
+                "pending"
+            };
+            let agent = locks.get(id).cloned().or_else(|| last.map(|l| l["agentId"].clone())).unwrap_or_else(|| task["agentId"].clone());
+            let reason = if active { th.and_then(|t| t["latestLine"].as_str()).unwrap_or("等待派发") } else { "尚未启动" };
+            json!({"id": id, "title": task["title"], "status": status, "agentId": agent, "attempts": attempts.len(),
+                "remaining": retries_left(&attempts, th.and_then(|t| t["maxAttempts"].as_i64())), "files": [], "reason": reason})
+        })
+        .collect();
+    let expected = run["candidateSha"].as_str().or(run["originalSha"].as_str()).unwrap_or_default();
+    let mut preview = json!({"sessionId": run["sessionId"], "runId": run["runId"],
+        "workspace": if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] },
+        "goal": run["goal"], "phase": run["phase"], "revision": run["revision"].as_i64().unwrap_or(0), "expectedSha": expected,
+        "candidateBranch": run["candidateBranch"], "tasks": [], "reason": "缺少完整审批或执行记录，仅可查看", "actions": []});
+    if preview["candidateBranch"].is_null() {
+        preview.as_object_mut().map(|m| m.remove("candidateBranch"));
+    }
+    let mut actions: Vec<&str> = vec![];
+    let mut integration: Option<Arc<RunIntegration>> = None;
+    let finish = |mut preview: Value, rows: Vec<Value>, actions: Vec<&str>, integration| {
+        preview["tasks"] = json!(rows);
+        preview["actions"] = json!(actions);
+        Ok(Inspection { preview, integration })
+    };
+    if run["cancelled"] == true || !present(run, "planId") || run["schemaVersion"] != 1 {
+        for row in &mut rows {
+            set(row, "blocked", "仅有历史记录");
+        }
+        return finish(preview, rows, actions, None);
+    }
+    let phase = s(run, "phase");
+    let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
+    if !active && !reviewing {
+        actions.push("end");
+    }
+    let mut invalidated: Vec<String> = vec![];
+    let mut exit_models: HashMap<String, String> = HashMap::new();
+    if active {
+        for row in &rows {
+            if let Some(last) = last_attempt(run, s(row, "id"))
+                && row["status"] == "pending"
+                && last["checkpoint"].is_object()
+            {
+                exit_models.insert(s(row, "id").into(), s(&last["checkpoint"], "model").into());
+            }
+        }
+    }
+    let checked: Result<Option<&str>, String> = async {
+        let approved = facts.approved.clone()?;
+        let base = git_base(run)?;
+        if !active && (prepare || !reviewing) {
+            let head = git_run::check_target(&base).await.map_err(|e| e.to_string())?;
+            facts.policy.clone()?;
+            let intent = s(run, "publishIntent");
+            if !intent.is_empty()
+                && intent == s(run, "candidateSha")
+                && has_review(run)
+                && run["review"]["sha"] == head.as_str()
+                && intent == head
+                && head != base.original_sha
+                && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED")
+            {
+                return Ok(Some("published"));
+            }
+            if head != base.original_sha {
+                return Err("原目标已前进，请保留候选并人工核对".into());
+            }
+            if phase == "PUBLISHED" {
+                return Err("当前目标与已记录合入结果不一致".into());
+            }
+            if run["creatingCandidate"] == true {
+                return Err("候选创建结果未知，请人工核对".into());
+            }
+            let (branch, path, sha) = (s(run, "candidateBranch"), s(run, "candidatePath"), s(run, "candidateSha"));
+            if !branch.is_empty() && !path.is_empty() && !sha.is_empty() {
+                integration =
+                    Some(Arc::new(RunIntegration::reconnect(&base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?));
+            } else if run["interruptedPhase"] != "PREPARING"
+                || !branch.is_empty()
+                || !path.is_empty()
+                || !sha.is_empty()
+                || !arr(&run["attempts"]).is_empty()
+            {
+                return Err("缺少候选工作树记录".into());
+            }
+            let mapped: Vec<String> = run["taskThreads"]
+                .as_object()
+                .map(|m| m.values().map(|v| v.as_str().unwrap_or_default().to_string()).collect())
+                .unwrap_or_default();
+            let thread_ids = arr(&run["threadIds"]);
+            if mapped.iter().collect::<HashSet<_>>().len() != mapped.len()
+                || thread_ids.len() != mapped.len()
+                || mapped.iter().any(|t| !thread_ids.contains(&json!(t)))
+                || arr(&run["attempts"]).iter().any(|a| !tasks.iter().any(|t| t["id"] == a["taskId"]))
+            {
+                return Err("任务和线程映射不完整".into());
+            }
+            for row in rows.iter_mut() {
+                let id = s(row, "id").to_string();
+                let task = approved.iter().find(|t| t["id"] == id.as_str()).cloned().unwrap_or(Value::Null);
+                let tid = s(&run["taskThreads"], &id).to_string();
+                let th = thread(&tid);
+                if (!tid.is_empty() && th.is_none_or(|t| t["sessionId"] != run["sessionId"])) || (tid.is_empty() && integration.is_some()) {
+                    return Err("原执行线程缺失".into());
+                }
+                let Some(attempt) = last_attempt(run, &id) else { continue };
+                let attempts = row["attempts"].as_i64().unwrap_or(0);
+                let queued = !tid.is_empty()
+                    && th.is_some_and(|t| {
+                        attempt["checkpoint"]["pendingThreadId"] == tid.as_str()
+                            && run["resumed"] == true
+                            && !present(t, "worktreePath")
+                            && !present(t, "receipt")
+                            && t["attempt"].as_i64() == Some(attempts + 1)
+                    })
+                    && !arr(&run["attempts"]).iter().any(|a| a["threadId"] == tid.as_str());
+                let source = if queued { thread(s(&attempt, "threadId")) } else { th };
+                let Some(integ) = integration
+                    .clone()
+                    .filter(|_| present(&attempt, "exitedAt") && th.is_some() && (queued || attempt["threadId"] == tid.as_str()))
+                else {
+                    set(row, "blocked", "尚不能确认旧执行器已退出或交付记录不完整");
+                    row["worktree"] = attempt["path"].clone();
+                    if !present(&attempt, "after") && present(&attempt, "path") {
+                        match git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
+                            .await
+                        {
+                            Ok((files, diff)) => {
+                                row["files"] = json!(files);
+                                row["diff"] = json!(diff);
+                            }
+                            Err(_) => row["reason"] = json!("尚不能确认旧执行器已退出或交付记录不完整，旧工作树不可核对"),
+                        }
+                    }
+                    continue;
+                };
+                if attempt["invalidated"] == true {
+                    invalidated.push(id);
+                    continue;
+                }
+                let th = th.cloned().unwrap_or(Value::Null);
+                if present(&attempt, "after")
+                    && present(&attempt, "before")
+                    && attempt["receipt"] == "PASSED"
+                    && th["receipt"]["status"] == "PASSED"
+                    && attempt["exitCode"] == 0
+                {
+                    let scope: Option<Vec<String>> =
+                        task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+                    let files = integ
+                        .verify_delivery(s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let stale = arr(&task["dependsOn"]).iter().any(|dep| {
+                        let dep = dep.as_str().unwrap_or_default();
+                        last_attempt(run, dep).is_none_or(|src| {
+                            !present(&src, "after") || src["invalidated"] == true || src["after"] != attempt["dependencies"][dep]
+                        })
+                    });
+                    if stale || (task["role"] == "verify" && attempt["input"] != run["candidateSha"]) {
+                        invalidated.push(id);
+                        continue;
+                    }
+                    if files.is_empty() && (task["role"] == "implement" || task["role"] == "docs") {
+                        return Err("写入任务缺少可核对的文件变更".into());
+                    }
+                    row["status"] = json!("reuse");
+                    row["sha"] = attempt["after"].clone();
+                    row["reason"] = json!(if files.is_empty() { "复用原输入上的只读回执" } else { "交付文件已核对" });
+                    row["files"] = json!(files);
+                } else if !present(&attempt, "after") && !present(&attempt, "before") && attempt["receipt"] != "PASSED" {
+                    row["worktree"] = attempt["path"].clone();
+                    let (files, diff) =
+                        git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    row["files"] = json!(files);
+                    row["diff"] = json!(diff);
+                    set(row, "retry", "已退出，保留旧工作树并另开一次尝试");
+                    let cp = &attempt["checkpoint"];
+                    if cp.is_object() {
+                        let src = source.cloned().unwrap_or(Value::Null);
+                        let code = attempt["exitCode"].as_i64().unwrap_or(0);
+                        if cp["kind"] != "cli-exit"
+                            || !cp["model"].is_string()
+                            || code == 0
+                            || !locks.get(&id).is_some_and(runs::truthy)
+                            || attempt["receipt"] != "FAILED"
+                            || src["sessionId"] != run["sessionId"]
+                            || src["receipt"]["status"] != "FAILED"
+                            || src["agentId"] != attempt["agentId"]
+                            || src["worktreePath"] != attempt["path"]
+                            || src["status"] != "FAILED"
+                        {
+                            return Err("CLI 退出记录与原任务不一致".into());
+                        }
+                        row["checkpoint"] = json!({"agentId": attempt["agentId"], "exitCode": code});
+                        exit_models.insert(id.clone(), s(cp, "model").into());
+                        row["reason"] = json!("未交付，旧工作树仅供核对。续做从已核对的候选开始。");
+                    }
+                } else {
+                    return Err("交付记录不完整，不能判定是否已集成".into());
+                }
+            }
+            let mut roots = invalidated.clone();
+            roots.extend(exit_models.keys().cloned());
+            let hit = affected(&tasks, &roots);
+            let statuses: HashMap<String, String> = rows.iter().map(|r| (s(r, "id").to_string(), s(r, "status").to_string())).collect();
+            let mut statuses = statuses;
+            for row in rows.iter_mut() {
+                let id = s(row, "id").to_string();
+                if row["status"] == "blocked" {
+                    continue;
+                }
+                if hit.contains(&id) && !row["checkpoint"].is_object() {
+                    let status = if row["attempts"].as_i64().unwrap_or(0) > 0 { "retry" } else { "waiting" };
+                    set(row, status, "前置或验收输入已变化，需重新执行");
+                    row.as_object_mut().map(|m| m.remove("sha"));
+                }
+                if row["status"] != "reuse" && row["remaining"].as_i64().unwrap_or(0) == 0 {
+                    let reason = format!("已用尽 {} 次尝试", row["attempts"]);
+                    set(row, "blocked", &reason);
+                }
+                let task = tasks.iter().find(|t| t["id"] == id.as_str());
+                if row["status"] == "pending"
+                    && task.is_some_and(|t| {
+                        arr(&t["dependsOn"]).iter().any(|d| statuses.get(d.as_str().unwrap_or_default()).is_none_or(|st| st != "reuse"))
+                    })
+                {
+                    set(row, "waiting", "等待前置交付");
+                }
+                statuses.insert(id, s(row, "status").to_string());
+            }
+            let all_reuse = rows.iter().all(|r| r["status"] == "reuse");
+            if rows.iter().any(|r| r["status"] == "blocked") {
+                preview["reason"] = json!("有任务无法安全续做，请核对现场");
+            } else if tasks.iter().any(|t| {
+                exit_models.get(s(t, "id")).is_some_and(|m| {
+                    let lock = locks.get(s(t, "id")).cloned().unwrap_or(Value::Null);
+                    !can_resume_with(t, agents.iter().find(|a| a["id"] == lock), m)
+                })
+            }) {
+                preview["reason"] = json!("接手成员不可用或模型费用档已升高，请重新核对成员。");
+            } else if prepare {
+                if rows.is_empty() || !all_reuse || integration.is_none() {
+                    return Err("无法复用全部交付".into());
+                }
+                actions.push("prepare");
+                preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
+            } else if phase == "REVIEWED" || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING") {
+                if !all_reuse || !has_review(run) || (run["resumed"] != true && run["publishIntent"] != run["candidateSha"]) {
+                    return Err("缺少与候选一致的验收记录".into());
+                }
+                actions.push("publish");
+                preview["reason"] = json!("已通过复核，等待确认合入");
+            } else {
+                actions.push("resume");
+                preview["reason"] = json!(if all_reuse {
+                    "只重新验收当前候选，不重做实现"
+                } else {
+                    "继续剩余任务，合入前另行确认"
+                });
+            }
+        }
+        if run["dismissed"] != true && run["blockReason"] != "MISSING_DEPENDENCY" && !rows.iter().any(|r| r["status"] == "blocked") {
+            let failure = reviewing
+                .then(|| {
+                    let reasons: Vec<String> =
+                        arr(&run["review"]["reasons"]).iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                    let joined = reasons.join("、");
+                    if joined.is_empty() { super::text::js_head(s(run, "summary"), 200).to_string() } else { joined }
+                })
+                .filter(|f| !f.is_empty());
+            let has_failure = failure.is_some();
+            let suggestion = suggest(Adjust {
+                tasks: &tasks,
+                rows: &rows,
+                locks: &locks,
+                agents,
+                invalidated: &invalidated,
+                failure,
+                exit_models: &exit_models,
+            });
+            if let Some(sg) = suggestion {
+                preview["reason"] = sg["reason"].clone();
+                if exit_models.is_empty() {
+                    actions.push("dismiss");
+                }
+                if !has_failure && sg["alternatives"].as_array().is_some_and(|a| !a.is_empty()) {
+                    actions.push("reassign");
+                }
+                preview["suggestion"] = sg;
+            }
+        }
+        Ok(None)
+    }
+    .await;
+    match checked {
+        Ok(Some(_)) => {
+            preview["reason"] = json!("原目标已包含验收结果，只需补记");
+            return finish(preview, rows, vec![], integration);
+        }
+        Ok(None) => {}
+        Err(message) => {
+            preview["reason"] = json!(format!("现场需核对，已暂停操作。{message}"));
+            actions.retain(|a| *a == "end");
+            for row in rows.iter_mut().filter(|r| r["status"] != "reuse") {
+                set(row, "blocked", "等待核对");
+            }
+        }
+    }
+    finish(preview, rows, actions, integration)
+}
+
+/// `recoveryAgents`: busy members show as running.
+pub async fn agents(state: &Shared, supervisor: &str) -> Vec<Value> {
+    let registry = state.orchestrator.registry();
+    state
+        .agents(Some(supervisor.to_string()))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut a| {
+            if registry.busy(s(&a, "id")) {
+                a["status"] = json!("RUNNING");
+            }
+            a
+        })
+        .collect()
+}
+
+/// `recoveryPreviews`.
+pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]) -> ApiResult<Vec<Value>> {
+    let workspace = &session["workspacePath"];
+    let agents = agents(state, s(session, "supervisorAgentId")).await;
+    let mut out = vec![];
+    for run in runs_of_session {
+        let key = if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] };
+        if key != workspace || !visible(state, run) {
+            continue;
+        }
+        let active = run["phase"] == "RUNNING";
+        let inspection = inspect(state, run, &agents, active).await?;
+        let preview = inspection.preview;
+        let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare"));
+        if !preview["suggestion"].is_object() && !has_prepare && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK") {
+            continue;
+        }
+        out.push(preview);
+    }
+    Ok(out)
+}
+
+/// `verifyLanded`: the stored approval, receipts and exact commit all hold; read-only.
+pub async fn verify_landed(state: &Shared, run: &Value) -> Result<(), String> {
+    let r = run.clone();
+    let checked: Result<Vec<Value>, String> = state
+        .db
+        .call(move |conn| {
+            let check = || -> Result<Vec<Value>, String> {
+                let (tasks, _) = assert_approved(conn, &r)?;
+                assert_policy(conn, &r)?;
+                let mapped: HashSet<String> = r["taskThreads"]
+                    .as_object()
+                    .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let candidate = s(&r, "candidateSha");
+                if !has_review(&r)
+                    || r["cancelled"] == true
+                    || ["repository", "originalBranch", "originalSha", "candidateSha"].iter().any(|k| !present(&r, k))
+                    || tasks.is_empty()
+                    || returned(&r).len() != tasks.len()
+                    || !may_check_target(&r)
+                    || mapped.len() != tasks.len()
+                    || !arr(&r["attempts"]).iter().any(|a| a["invalidated"] != true && a["after"] == candidate)
+                {
+                    return Err("候选与审批、检查或验收证据不一致，请重新验收。".into());
+                }
+                for task in &tasks {
+                    let id = s(&r["taskThreads"], s(task, "id")).to_string();
+                    let last = last_attempt(&r, s(task, "id")).unwrap_or(Value::Null);
+                    if !present(&last, "before")
+                        || !present(&last, "input")
+                        || arr(&task["dependsOn"]).iter().any(|dep| {
+                            let dep = dep.as_str().unwrap_or_default();
+                            last_attempt(&r, dep).is_none_or(|p| !present(&p, "after") || last["dependencies"][dep] != p["after"])
+                        })
+                    {
+                        return Err("依赖或提交依据已变化，请重新验收。".into());
+                    }
+                    let thread = runs::get_thread(conn, &id).map_err(|e| e.message)?.unwrap_or(Value::Null);
+                    if !arr(&r["threadIds"]).contains(&json!(id))
+                        || thread["sessionId"] != r["sessionId"]
+                        || (present(&thread, "runId") && thread["runId"] != r["runId"])
+                        || thread["receipt"]["status"] != "PASSED"
+                    {
+                        return Err("成员交付回执不完整，请重新验收。".into());
+                    }
+                }
+                Ok(tasks)
+            };
+            Ok(check())
+        })
+        .await
+        .map_err(|e| e.message)?;
+    checked?;
+    let base = Base {
+        workspace: s(run, "workspace").into(),
+        repository: s(run, "repository").into(),
+        original_branch: s(run, "originalBranch").into(),
+        original_sha: s(run, "originalSha").into(),
+    };
+    git_run::verify_landing(&base, s(run, "candidateSha")).await.map_err(|e| e.to_string())
+}

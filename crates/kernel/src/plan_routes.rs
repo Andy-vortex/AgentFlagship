@@ -1,5 +1,5 @@
 //! Routes of the plan approval gate, the routing policy and the plugin grants (server.ts).
-//! `POST /plan/approve` stays unserved (501) until worker dispatch exists.
+//! Approval itself and the routes of runs are in run_routes.rs.
 
 use axum::Router;
 use axum::body::Body;

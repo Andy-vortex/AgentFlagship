@@ -10,12 +10,12 @@
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },
     "settings.test.ts": { "status": "not-yet", "reason": "needs quota refresh, the skill library, provider connectivity tests, custom agents, routing policy simulation and dispatch logs, local relay import and CLI model override, and telemetry routes" },
-    "workspace.test.ts": { "status": "not-yet", "reason": "needs the workbench, workspace tree/file/asset, code index and plan teams routes" },
+    "workspace.test.ts": { "status": "not-yet", "reason": "needs the workbench, workspace tree/file/asset and code index routes" },
     "consent.test.ts": { "status": "pass" },
     "mcp-stdio.test.ts": { "status": "not-yet", "reason": "--mcp-stdio is not implemented; the Rust kernel exits 1 with a message" },
     "flow-plan.test.ts": { "status": "pass" },
-    "flow-run.test.ts": { "status": "not-yet", "reason": "needs plan approval, worker dispatch and managed runs (planning is served)" },
-    "flow-workers.test.ts": { "status": "not-yet", "reason": "needs plan approval and worker threads (planning is served)" },
-    "flow-recovery.test.ts": { "status": "not-yet", "reason": "needs managed runs and recovery" }
+    "flow-run.test.ts": { "status": "pass" },
+    "flow-workers.test.ts": { "status": "pass" },
+    "flow-recovery.test.ts": { "status": "pass" }
   }
 }
