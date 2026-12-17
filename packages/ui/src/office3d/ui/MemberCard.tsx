@@ -1,0 +1,82 @@
+// The card of one member: what they are doing and three plain actions.
+import { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
+import { ACTIVITY_LABEL, type OfficeMember } from '../logic/members.ts';
+import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
+import { mention, openDeskAction, openProcess } from '../actions';
+import { Avatar } from './Avatar';
+import { useEscape } from './useEscape';
+
+interface MemberCardProps {
+  member: OfficeMember;
+  profile: MemberProfile;
+  connected: boolean;
+  onClose: () => void;
+  /** Opens the profile editor; the button is hidden when nobody provides one. */
+  onEditProfile?: (memberId: string) => void;
+}
+
+export function MemberCard({ member, profile, connected, onClose, onEditProfile }: MemberCardProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const { name, tool } = nameWithTool(profile);
+
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+  }, [member.id]);
+  useEscape(onClose);
+
+  const action = member.action;
+  return (
+    <div
+      ref={ref}
+      className="o3d-card"
+      role="dialog"
+      aria-label={`${name}的名片`}
+      tabIndex={-1}
+      data-testid="office3d-card"
+    >
+      <div className="o3d-card__head">
+        <Avatar profile={profile} large />
+        <div>
+          <div className="o3d-card__title">{name}</div>
+          <div className="o3d-card__tool">{tool ?? (member.isSupervisor ? '负责拆分和验收' : '执行成员')}</div>
+        </div>
+        <button type="button" className="o3d-btn o3d-card__close" aria-label="关闭名片" onClick={onClose}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <div>
+        <span className="o3d-chip" data-wait={member.activity === 'waitingUser' || undefined}>{ACTIVITY_LABEL[member.activity]}</span>
+      </div>
+      <p className="o3d-card__doing" style={{ margin: 0 }}>{member.doing}</p>
+      {member.detail && <div className="o3d-card__detail" title={member.detail}>{member.detail}</div>}
+      <div className="o3d-card__actions">
+        {action && (
+          <button
+            type="button"
+            className="o3d-btn o3d-btn--primary"
+            data-desk-target={action.type}
+            data-testid="office3d-card-action"
+            disabled={!connected}
+            onClick={() => void openDeskAction(action)}
+          >
+            去处理
+          </button>
+        )}
+        {member.threadId && (
+          <button type="button" className="o3d-btn" disabled={!connected} onClick={() => openProcess(member.threadId!)}>
+            看过程
+          </button>
+        )}
+        <button type="button" className="o3d-btn" disabled={!connected} onClick={() => mention(member.mentionName)}>
+          找他
+        </button>
+        {onEditProfile && (
+          <button type="button" className="o3d-btn" onClick={() => onEditProfile(member.id)}>
+            改资料
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

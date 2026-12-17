@@ -1,0 +1,95 @@
+// Name tags in the DOM, above the canvas. Positions are written straight to the elements after each
+// rendered frame (no React render per frame); the layout keeps tags apart and stable.
+import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { layoutTags, type TagInput } from '../logic/tags.ts';
+import type { OfficeMember } from '../logic/members.ts';
+import type { MemberProfile } from '../logic/profile.ts';
+import { nameWithTool } from '../logic/profile.ts';
+import { Avatar } from './Avatar';
+
+export interface TagLayerHandle {
+  place: (anchors: TagInput[], view: { width: number; height: number }) => void;
+}
+
+interface TagLayerProps {
+  members: readonly OfficeMember[];
+  profiles: ReadonlyMap<string, MemberProfile>;
+  connected: boolean;
+  selectedId: string | null;
+  focusedId: string | null;
+  impacted: ReadonlySet<string>;
+  onOpen: (id: string) => void;
+}
+
+/** Gap between the head point and the bottom of the tag. */
+const HEAD_GAP = 6;
+
+export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
+  { members, profiles, connected, selectedId, focusedId, impacted, onOpen }, ref,
+) {
+  const nodes = useRef(new Map<string, HTMLButtonElement>());
+  const lifts = useRef(new Map<string, number>());
+  const last = useRef('');
+
+  const place = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
+    const sized: TagInput[] = [];
+    for (const a of anchors) {
+      const el = nodes.current.get(a.id);
+      if (!el) continue;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      sized.push({ ...a, y: a.y - HEAD_GAP, width, height });
+    }
+    const placements = layoutTags(sized, { viewWidth: view.width, viewHeight: view.height, previous: lifts.current });
+    const key = placements.map(p => `${p.id}:${p.left}:${p.top}:${p.visible ? 1 : 0}`).join('|');
+    if (key === last.current) return;
+    last.current = key;
+    for (const p of placements) {
+      lifts.current.set(p.id, p.lift);
+      const el = nodes.current.get(p.id);
+      if (!el) continue;
+      el.style.transform = `translate3d(${p.left}px, ${p.top}px, 0)`;
+      if (p.visible) el.removeAttribute('data-hidden');
+      else el.setAttribute('data-hidden', '');
+    }
+  }, []);
+
+  useImperativeHandle(ref, () => ({ place }), [place]);
+
+  return (
+    <div className="o3d-tags" aria-hidden="true">
+      {members.map(m => {
+        const profile = profiles.get(m.id);
+        if (!profile) return null;
+        const { name, tool } = nameWithTool(profile);
+        return (
+          <button
+            key={m.id}
+            ref={el => {
+              if (el) nodes.current.set(m.id, el);
+              else nodes.current.delete(m.id);
+            }}
+            type="button"
+            tabIndex={-1}
+            data-testid="desk-tag"
+            data-member={m.id}
+            data-desk-action={m.action?.type}
+            data-impacted={impacted.has(m.id) || undefined}
+            data-selected={selectedId === m.id || undefined}
+            data-focused={focusedId === m.id || undefined}
+            data-hidden=""
+            disabled={!connected}
+            className="o3d-tag"
+            onClick={() => onOpen(m.id)}
+          >
+            <Avatar profile={profile} />
+            <span className="o3d-tag__text">
+              <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
+              {m.line && <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{m.line}</span>}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+});

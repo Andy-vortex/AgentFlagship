@@ -1,0 +1,292 @@
+/*
+ * Styles of the 3D office. Colours, borders, shadows and the focus ring come from the app's design
+ * variables (--ao-*, index.css). The values below are new and defined here once, because the app has no
+ * shared type scale or spacing scale yet:
+ *   - four text sizes: 11 / 12 / 13 / 15 px (small note, body, emphasis, card title);
+ *   - spacing in steps of 4 px;
+ *   - one surface per element: name tags are frosted (blur over the scene), the card and the lists are
+ *     solid surfaces, the toolbar is clear glass without blur. No element stacks two of them.
+ */
+.o3d {
+  --o3d-text-xs: 11px;
+  --o3d-text-sm: 12px;
+  --o3d-text-md: 13px;
+  --o3d-text-lg: 15px;
+  --o3d-space-1: 4px;
+  --o3d-space-2: 8px;
+  --o3d-space-3: 12px;
+  --o3d-space-4: 16px;
+  --o3d-radius: 10px;
+  --o3d-radius-pill: 999px;
+  /* Frosted tag: the only surface with blur. */
+  --o3d-frost: rgba(255, 255, 255, 0.78);
+  /* Clear glass toolbar: no blur, a thin bright edge. */
+  --o3d-clear: rgba(255, 255, 255, 0.55);
+  --o3d-edge: rgba(255, 255, 255, 0.9);
+  --o3d-wait: #b45309;
+  --o3d-backdrop: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, #f3f5f8 55%, #e9edf2 100%);
+
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--o3d-backdrop);
+  color: var(--ao-text-primary);
+  font-size: var(--o3d-text-sm);
+  user-select: none;
+}
+
+[data-theme='dark'] .o3d {
+  --o3d-frost: rgba(22, 26, 35, 0.74);
+  --o3d-clear: rgba(22, 26, 35, 0.5);
+  --o3d-edge: rgba(255, 255, 255, 0.14);
+  --o3d-wait: #fbbf24;
+  --o3d-backdrop: radial-gradient(120% 90% at 50% 38%, #232a36 0%, #191e28 60%, #141820 100%);
+}
+
+.o3d-canvas { position: absolute !important; inset: 0; }
+
+/* ---------- buttons: thin bright edge, no fill until hover ---------- */
+.o3d-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--o3d-space-1);
+  height: 28px;
+  padding: 0 var(--o3d-space-3);
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-strong);
+  box-shadow: inset 0 1px 0 var(--o3d-edge);
+  background: transparent;
+  color: var(--ao-text-primary);
+  font-size: var(--o3d-text-sm);
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+.o3d-btn:hover:not(:disabled) { background: var(--ao-bg-hover); border-color: var(--ao-border-accent); }
+.o3d-btn:active:not(:disabled) { transform: translateY(1px); }
+.o3d-btn:disabled { opacity: 0.5; cursor: default; }
+.o3d-btn[aria-pressed='true'],
+.o3d-btn[aria-checked='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); }
+.o3d-btn--primary { border-color: var(--ao-border-accent); color: var(--ao-accent); font-weight: 600; }
+.o3d :focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
+
+/* ---------- toolbar (clear glass) ---------- */
+.o3d-toolbar {
+  position: absolute;
+  top: var(--o3d-space-3);
+  left: var(--o3d-space-3);
+  right: var(--o3d-space-3);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--o3d-space-2);
+  pointer-events: none;
+}
+.o3d-toolbar > * { pointer-events: auto; }
+.o3d-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--o3d-space-1);
+  padding: var(--o3d-space-1);
+  border-radius: var(--o3d-radius-pill);
+  background: var(--o3d-clear);
+  border: 1px solid var(--ao-border-hairline);
+  box-shadow: inset 0 1px 0 var(--o3d-edge);
+}
+.o3d-toolbar__group .o3d-btn { border-color: transparent; box-shadow: none; }
+.o3d-toolbar__group .o3d-btn:hover:not(:disabled),
+.o3d-toolbar__group .o3d-btn[aria-pressed='true'],
+.o3d-btn[aria-checked='true'] { border-color: var(--ao-border-accent); }
+.o3d-toolbar__count { padding: 0 var(--o3d-space-2); color: var(--ao-text-secondary); font-size: var(--o3d-text-sm); }
+.o3d-spacer { flex: 1; }
+
+/* ---------- name tags (frosted) ---------- */
+.o3d-tags { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.o3d-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px var(--o3d-space-2) 3px 3px;
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-hairline);
+  background: var(--o3d-frost);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  backdrop-filter: blur(10px) saturate(1.2);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  color: var(--ao-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+  will-change: transform;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.o3d-tag:hover:not(:disabled) { border-color: var(--ao-border-accent); }
+.o3d-tag:disabled { cursor: default; }
+.o3d-tag[data-selected] { border-color: var(--ao-accent); box-shadow: 0 0 0 2px var(--ao-focus-ring); }
+.o3d-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
+.o3d-tag[data-impacted] { border-color: #d97706; }
+.o3d-tag[data-hidden] { visibility: hidden; }
+.o3d-tag__text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.o3d-tag__name { font-size: var(--o3d-text-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o3d-tag__line { font-size: var(--o3d-text-xs); color: var(--ao-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o3d-tag__line[data-wait] { color: var(--o3d-wait); font-weight: 600; }
+.o3d-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid;
+}
+.o3d-avatar--lg { width: 36px; height: 36px; }
+
+/* ---------- member card (solid surface) ---------- */
+.o3d-card {
+  position: absolute;
+  top: 56px;
+  right: var(--o3d-space-3);
+  z-index: 20;
+  width: min(300px, calc(100% - 24px));
+  padding: var(--o3d-space-4);
+  border-radius: var(--o3d-radius);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+  box-shadow: var(--ao-modal-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-3);
+  user-select: text;
+}
+.o3d-card__head { display: flex; align-items: center; gap: var(--o3d-space-3); }
+.o3d-card__title { font-size: var(--o3d-text-lg); font-weight: 600; line-height: 1.3; }
+.o3d-card__tool { font-size: var(--o3d-text-xs); color: var(--ao-text-muted); }
+.o3d-card__close { margin-left: auto; width: 28px; padding: 0; justify-content: center; border-color: transparent; box-shadow: none; }
+.o3d-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--o3d-space-2);
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-hairline);
+  font-size: var(--o3d-text-xs);
+  color: var(--ao-text-secondary);
+}
+.o3d-chip[data-wait] { color: var(--o3d-wait); border-color: currentColor; }
+.o3d-card__doing { font-size: var(--o3d-text-md); line-height: 1.5; }
+.o3d-card__detail {
+  font-size: var(--o3d-text-xs);
+  color: var(--ao-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o3d-card__actions { display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); }
+
+/* ---------- arrange panel and fallback list (solid surfaces) ---------- */
+.o3d-panel {
+  position: absolute;
+  top: 56px;
+  right: var(--o3d-space-3);
+  z-index: 20;
+  width: min(300px, calc(100% - 24px));
+  max-height: calc(100% - 72px);
+  overflow: auto;
+  padding: var(--o3d-space-4);
+  border-radius: var(--o3d-radius);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+  box-shadow: var(--ao-modal-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-3);
+}
+.o3d-panel__title { font-size: var(--o3d-text-md); font-weight: 600; }
+.o3d-panel__note { font-size: var(--o3d-text-xs); color: var(--ao-text-muted); line-height: 1.5; }
+.o3d-row { display: flex; align-items: center; gap: var(--o3d-space-2); min-height: 28px; font-size: var(--o3d-text-sm); }
+.o3d-row__label { flex: 1; }
+.o3d-check { width: 14px; height: 14px; accent-color: var(--ao-accent); }
+
+.o3d-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  padding: 64px var(--o3d-space-4) var(--o3d-space-4);
+}
+.o3d-fallback__box { width: min(520px, 100%); display: flex; flex-direction: column; gap: var(--o3d-space-3); }
+.o3d-fallback__note { font-size: var(--o3d-text-md); color: var(--ao-text-secondary); line-height: 1.5; }
+.o3d-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--o3d-space-2); }
+.o3d-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--o3d-space-3);
+  width: 100%;
+  padding: var(--o3d-space-2) var(--o3d-space-3);
+  border-radius: var(--o3d-radius);
+  border: 1px solid var(--ao-border-hairline);
+  background: var(--ao-bg-surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.o3d-list__item:hover { border-color: var(--ao-border-accent); }
+
+/* ---------- pending items strip (solid) ---------- */
+.o3d-inbox {
+  position: absolute;
+  left: var(--o3d-space-3);
+  right: var(--o3d-space-3);
+  bottom: var(--o3d-space-3);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--o3d-space-2);
+  overflow-x: auto;
+  padding: var(--o3d-space-1) var(--o3d-space-2);
+  border-radius: var(--o3d-radius);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+  box-shadow: var(--ao-card-shadow);
+  font-size: var(--o3d-text-sm);
+  white-space: nowrap;
+}
+.o3d-inbox__title { padding: 0 var(--o3d-space-1); font-weight: 600; }
+.o3d-inbox__label { color: var(--o3d-wait); font-weight: 600; }
+.o3d-inbox__detail { max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--ao-text-secondary); }
+
+/* ---------- keyboard list: hidden until it has focus ---------- */
+.o3d-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.o3d-keys { position: absolute; left: 0; top: 0; margin: 0; padding: 0; list-style: none; }
+.o3d-keys button {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+}
+.o3d-keys button:focus { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .o3d-btn, .o3d-tag { transition: none; }
+}

@@ -1,0 +1,255 @@
+// The 3D view: one office where every member is a person. Loaded lazily by FloatingWorkspaceWindow.
+// The scene (three.js through React Three Fiber) is a separate chunk again, so the DOM part — names,
+// card, lists — appears first and stays usable when WebGL is not.
+import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
+import { LayoutGrid, LocateFixed } from 'lucide-react';
+import { getCliTheme } from '../utils/cliTheme';
+import { useOfficeStore } from '../store/useOfficeStore';
+import { layoutOffice } from './logic/layout.ts';
+import { lightAt } from './logic/lighting.ts';
+import { activePieces } from './logic/furniture.ts';
+import { describeRoom, type OfficeMember } from './logic/members.ts';
+import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
+import type { TagInput } from './logic/tags.ts';
+import { useOfficeData } from './hooks/useOfficeData';
+import { useMemberProfiles } from './hooks/useMemberProfile';
+import { useArrangement } from './hooks/useArrangement';
+import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
+import type { DeskView, ScreenState } from './scene/Room';
+import type { ScenePerson } from './scene/OfficeCanvas';
+import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
+import { MemberCard } from './ui/MemberCard';
+import { FallbackList, KeyboardList } from './ui/Lists';
+import { ArrangePanel } from './ui/ArrangePanel';
+import { DeskInbox } from './ui/DeskInbox';
+import { SceneErrorBoundary } from './ui/ErrorBoundary';
+import './office3d.css';
+
+const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
+
+type Broken = null | 'unsupported' | 'lost' | 'error';
+
+const BROKEN_NOTE: Record<Exclude<Broken, null>, string> = {
+  unsupported: '这台电脑现在画不出 3D 办公室，先用列表看大家在做什么。',
+  lost: '3D 画面断开了，先用列表看大家在做什么。',
+  error: '3D 办公室出了点问题，先用列表看大家在做什么。',
+};
+
+function webglAvailable(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+function screenFor(m: OfficeMember): ScreenState {
+  if (m.activity === 'working') return 'on';
+  if (m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
+  return 'off';
+}
+
+export interface Office3DViewProps {
+  /** Opens the profile editor of a member. Without it the card has no 「改资料」 button. */
+  onEditProfile?: (memberId: string) => void;
+}
+
+export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
+  const { members, signals, connected, impacted } = useOfficeData();
+  const setViewMode = useOfficeStore(s => s.setViewMode);
+  const ids = useMemo(() => members.map(m => m.id), [members]);
+  const profiles = useMemberProfiles(ids);
+  const arrangement = useArrangement();
+  const minutes = useLocalMinutes();
+  const reducedMotion = useReducedMotion();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const visible = useVisible(rootRef);
+  const tagsRef = useRef<TagLayerHandle>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  const [broken, setBroken] = useState<Broken>(() => (webglAvailable() ? null : 'unsupported'));
+  const [sceneKey, setSceneKey] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [arranging, setArranging] = useState(false);
+  const [resetToken, setResetToken] = useState(0);
+  const [pokes, setPokes] = useState(0);
+  const [quality, setQuality] = useState<Quality>(() => initialQuality({
+    devicePixelRatio: window.devicePixelRatio || 1,
+    hardwareConcurrency: navigator.hardwareConcurrency,
+  }));
+
+  const layout = useMemo(() => layoutOffice(members), [members]);
+  const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
+
+  const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
+    const profile = profiles.get(m.id);
+    const spot = layout.spots.get(m.id);
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot }] : [];
+  }), [shown, profiles, layout]);
+
+  const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
+    const m = members.find(x => x.id === d.memberId);
+    const profile = profiles.get(d.memberId);
+    return {
+      ...d,
+      screen: m ? screenFor(m) : 'off',
+      color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
+    };
+  }), [layout, members, profiles]);
+
+  const pieces = useMemo(() => activePieces(arrangement.pieces).map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at })),
+    [arrangement.pieces]);
+  const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode), [minutes, arrangement.config.lightingMode]);
+  const boardActive = members.some(m => m.activity === 'waitingUser');
+
+  // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
+  const activityToken = [
+    members.map(m => `${m.id}:${m.activity}:${m.line ?? ''}`).join('|'),
+    pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
+    light.phase, pokes,
+  ].join('#');
+
+  // A member that left the office closes its card.
+  const selected = selectedId ? members.find(m => m.id === selectedId) : undefined;
+  const openId = selected ? selected.id : null;
+
+  const openCard = useCallback((id: string, opener?: HTMLElement) => {
+    openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setArranging(false);
+    setSelectedId(id);
+  }, []);
+
+  const closeCard = useCallback(() => {
+    setSelectedId(null);
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
+  }, []);
+
+  const onAnchors = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
+    tagsRef.current?.place(anchors, view);
+  }, []);
+
+  const onRenderer = useCallback(({ software }: { software: boolean }) => {
+    if (!software) return;
+    setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
+  }, []);
+
+  const onFrameTiming = useCallback((ms: number) => {
+    setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
+  }, []);
+
+  const onContextLost = useCallback(() => setBroken('lost'), []);
+  const retry = useCallback(() => {
+    setBroken(webglAvailable() ? null : 'unsupported');
+    setSceneKey(k => k + 1);
+  }, []);
+
+  const card = selected && profiles.get(selected.id) ? (
+    <MemberCard
+      member={selected}
+      profile={profiles.get(selected.id)!}
+      connected={connected}
+      onClose={closeCard}
+      onEditProfile={onEditProfile}
+    />
+  ) : null;
+
+  const fallback = (kind: Exclude<Broken, null>, onRetry?: () => void) => (
+    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} onOpen={openCard}
+      note={BROKEN_NOTE[kind]} onRetry={onRetry} />
+  );
+
+  const shownCount = shown.length;
+  const empty = members.every(m => m.activity === 'absent');
+
+  return (
+    <div
+      ref={rootRef}
+      className="o3d"
+      data-testid="office3d"
+      onPointerDown={() => setPokes(t => t + 1)}
+      onWheel={() => setPokes(t => t + 1)}
+    >
+      <p className="o3d-sr" aria-live="polite">{describeRoom(members.filter(m => m.activity !== 'absent'))}</p>
+
+      {broken ? fallback(broken, broken === 'unsupported' ? undefined : retry) : (
+        <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
+          <Suspense fallback={null}>
+            <OfficeCanvas
+              people={people}
+              desks={desks}
+              pieces={pieces}
+              light={light}
+              boardActive={boardActive}
+              quality={quality}
+              visible={visible}
+              reducedMotion={reducedMotion}
+              selectedId={openId}
+              resetToken={resetToken}
+              activityToken={activityToken}
+              onPick={id => openCard(id)}
+              onAnchors={onAnchors}
+              onContextLost={onContextLost}
+              onRenderer={onRenderer}
+              onFrameTiming={onFrameTiming}
+            />
+          </Suspense>
+          <TagLayer
+            ref={tagsRef}
+            members={shown}
+            profiles={profiles}
+            connected={connected}
+            selectedId={openId}
+            focusedId={focusedId}
+            impacted={impacted}
+            onOpen={id => openCard(id)}
+          />
+          <KeyboardList members={shown} profiles={profiles} onOpen={openCard} onFocusMember={setFocusedId} />
+        </SceneErrorBoundary>
+      )}
+
+      <div className="o3d-toolbar">
+        <div className="o3d-toolbar__group">
+          <span className="o3d-toolbar__count">{shownCount} 位成员</span>
+          {!broken && (
+            <button type="button" className="o3d-btn" data-testid="office3d-reset-view" onClick={() => setResetToken(t => t + 1)}>
+              <LocateFixed size={13} aria-hidden="true" />回到默认视角
+            </button>
+          )}
+          {!broken && (
+            <button
+              type="button"
+              className="o3d-btn"
+              data-testid="office3d-arrange-btn"
+              aria-pressed={arranging}
+              onClick={() => { setSelectedId(null); setArranging(v => !v); }}
+            >
+              <LayoutGrid size={13} aria-hidden="true" />布置办公室
+            </button>
+          )}
+        </div>
+        {layout.offscreen.length > 0 && (
+          <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
+            还有 {layout.offscreen.length} 位没坐下，看列表
+          </button>
+        )}
+      </div>
+
+      {empty && !broken && (
+        <div className="o3d-fallback" style={{ pointerEvents: 'none', alignItems: 'flex-end', paddingBottom: 72 }}>
+          <p className="o3d-fallback__note" style={{ margin: 0 }}>办公室里还没有人。装好命令行工具后，成员会来这里坐下。</p>
+        </div>
+      )}
+
+      {card}
+      {arranging && !card && <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} />}
+      <DeskInbox actions={signals.actions} connected={connected} />
+    </div>
+  );
+}
+
+export default Office3DView;
