@@ -1,0 +1,9 @@
+[
+  {
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "package": "zod",
+    "severity": "high",
+    "reason": "The fix exists only in zod 4. The kernel depends on zod 3 directly, and ai 4 / @ai-sdk 1.x also require zod 3, so the fix needs a separate ai 5 + zod 4 migration (which would also clear the two low ai / @ai-sdk advisories). Not yet checked which kernel inputs reach zod with unbounded collections; review before extending.",
+    "expires": "2027-03-31"
+  }
+]
