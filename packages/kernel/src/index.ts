@@ -11,6 +11,7 @@ import { ProviderRouter } from './providers/provider-router.js';
 import { PtyManager } from './pty/pty-manager.js';
 import { WorktreeManager } from './pty/worktree-manager.js';
 import { CliScanner } from './scanner/cli-scanner.js';
+import { readyFileFromArgv, writeReadyFile } from './ready-file.js';
 import { startKernelServer } from './server.js';
 import { Orchestrator } from './supervisor/orchestrator.js';
 import { SkillManager } from './supervisor/skill-manager.js';
@@ -95,6 +96,8 @@ async function main(): Promise<void> {
     console.log(`[AgentFlagship Kernel] 静态前端 UI 已托管: ${uiDistDir}`);
   }
 
+  const readyFile = readyFileFromArgv(process.argv);
+  if (readyFile) writeReadyFile(readyFile, { type: 'kernel-ready', port: kernel.port, token: kernel.sessionToken });
   if (process.send && !devUi) {
     process.send({ type: 'kernel-ready', port: kernel.port, token: kernel.sessionToken });
   } else if (devUi) {

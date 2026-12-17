@@ -33,6 +33,14 @@ export type { PlanStatus };
 export const DEFAULT_KERNEL_PORT = 3001 as const;
 
 /**
+ * Version of the kernel's external interface (HTTP routes, WebSocket messages, ready signal),
+ * reported by GET /api/health. Additive changes (a new route, event or optional field) keep it.
+ * Bump it by one when a change can break an existing client: a removed or renamed route, event
+ * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
+ */
+export const PROTOCOL_VERSION: number = 1;
+
+/**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
  */
 export const SUPERVISOR_STREAM_THREAD_ID = '__supervisor__' as const;

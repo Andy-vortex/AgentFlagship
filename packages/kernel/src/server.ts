@@ -14,6 +14,7 @@ import { uiContentSecurityPolicies } from './ui-csp.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   DEFAULT_KERNEL_PORT,
+  PROTOCOL_VERSION,
   simulateWorkerRoutingCascade,
   summarizeRoutingPool,
   type ApiErrorResponse,
@@ -333,7 +334,7 @@ export async function startKernelServer(options?: {
   // ==========================================================================
 
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, timestamp: Date.now() });
+    return c.json({ ok: true, timestamp: Date.now(), protocolVersion: PROTOCOL_VERSION });
   });
 
   app.get('/api/logs/recent', (c) => {
