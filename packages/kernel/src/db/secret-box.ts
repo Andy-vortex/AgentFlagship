@@ -38,7 +38,14 @@ export class MemoryKeySource implements MasterKeySource {
 /** Key in its own owner-only file next to the database, outside the database and its backups. */
 export class FileKeySource implements MasterKeySource {
   private cached: Buffer | null = null;
+  private warned = false;
   constructor(readonly file: string) {}
+
+  private warnOnce(message: string, detail?: unknown) {
+    if (this.warned) return;
+    this.warned = true;
+    appendKernelLog('WARN', 'SECRETS', message, detail);
+  }
   get description() { return this.file; }
 
   getKey(): Buffer | null {
@@ -48,12 +55,12 @@ export class FileKeySource implements MasterKeySource {
       data = fs.readFileSync(this.file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        appendKernelLog('WARN', 'SECRETS', '无法读取密钥文件，已保存的 API Key 暂不可用: ' + this.file, error);
+        this.warnOnce('无法读取密钥文件，已保存的 API Key 暂不可用: ' + this.file, error);
       }
       return null;
     }
     if (data.length !== KEY_BYTES) {
-      appendKernelLog('WARN', 'SECRETS', '密钥文件长度异常，已保存的 API Key 暂不可用: ' + this.file);
+      this.warnOnce('密钥文件长度异常，已保存的 API Key 暂不可用: ' + this.file);
       return null;
     }
     makeFilePrivate(this.file, warn);
