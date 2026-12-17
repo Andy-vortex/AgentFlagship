@@ -66,7 +66,7 @@ Where the Rust kernel (`crates/kernel`, stages 2 to 5) knowingly answers differe
 - **Orchestration is ported up to runs, review and recovery, with these gaps:**
   - `@`-mention direct dispatch and the `/compact` chat command are `ERROR` events;
   - light chat and status questions are planned like other messages (the TypeScript kernel lets the supervisor answer them directly); a light message without attachments gets the local template plan;
-  - the planning prompt has no project blueprint, repo map, skills or session memory block (project memories are included); the API planner and the API reviewer call the provider (see Provider model calls below); there is no quota tracker (no model counts as exhausted, `getActiveExhaustedKeys` is empty) and no rolling summary refresh;
+  - the planning prompt has the project blueprint and repo map blocks and the project memories, but no skill or session memory block; the API planner and the API reviewer call the provider (see Provider model calls below); there is no quota tracker (no model counts as exhausted, `getActiveExhaustedKeys` is empty) and no rolling summary refresh;
   - with active threads, cancelling a plan leaves the session status as it is (the TypeScript kernel recomputes completion);
   - the planner's standard output is bounded at 16 MiB (the TypeScript kernel reads it unbounded); every other child stream is bounded too;
   - the worker prompt has the task, its contract, the routing preface and the rework reason, but no blueprint, repo map, context pack, skills, session memory or attachment text; read-back blobs are not kept;

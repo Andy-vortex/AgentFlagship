@@ -25,6 +25,8 @@ pub struct MapOptions {
     pub focus_dir: Option<String>,
     pub query: Option<String>,
     pub max_chars: f64,
+    /// Files shown at most (5 to 120; 45 when not given).
+    pub max_files: f64,
 }
 
 fn is_entry_file(lower: &str) -> bool {
@@ -42,6 +44,19 @@ pub async fn repo_map(state: &Shared, root: &str, opts: MapOptions) -> ApiResult
         "stats": {"fileCount": stats["fileCount"], "symbolCount": stats["symbolCount"], "edgeCount": stats["edgeCount"], "lastIndexedAt": stats["lastIndexedAt"]}}))
 }
 
+/// `buildRepoMapContextBlock` for the planner (no tool hint): empty when the project has no
+/// indexed file or the map cannot be built.
+pub async fn planning_block(state: &Shared, root: &str, max_chars: f64, max_files: f64) -> String {
+    let opts = MapOptions { focus_dir: None, query: None, max_chars, max_files };
+    let Ok(map) = repo_map(state, root, opts).await else { return String::new() };
+    let text = map["map"].as_str().unwrap_or_default();
+    let count = map["stats"]["fileCount"].as_i64().unwrap_or(0);
+    if text.is_empty() || count == 0 {
+        return String::new();
+    }
+    format!("[代码库结构骨架图 (Repo Map · {}/{count} 文件)]\n{text}", map["shownFiles"])
+}
+
 fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiResult<(String, usize, Value)> {
     let stats = store::stats(conn, ws)?;
     let files = store::list_files(conn, ws)?;
@@ -50,7 +65,7 @@ fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiRes
     }
     let degrees = store::in_degrees(conn, ws)?;
     let max_chars = clamp_floor(opts.max_chars, 800.0, 20_000.0) as usize;
-    let max_files = 45;
+    let max_files = clamp_floor(opts.max_files, 5.0, 120.0) as usize;
     let focus = opts.focus_dir.as_deref().unwrap_or_default().replace('\\', "/");
     let focus = focus.trim_matches('/').to_string();
     let mut tokens: Vec<String> = Vec::new();

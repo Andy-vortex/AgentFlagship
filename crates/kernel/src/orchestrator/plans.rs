@@ -33,6 +33,22 @@ pub(super) fn msg(error: ApiError) -> String {
     error.message
 }
 
+/// The project blueprint and repo map blocks of the planning prompt (`buildPlanDraft`); none for a
+/// request the local template answers, as the TypeScript kernel builds them only after that check.
+pub(super) async fn context_blocks(state: &Shared, workspace: &str, template: bool) -> (String, String) {
+    if template || workspace.is_empty() {
+        return (String::new(), String::new());
+    }
+    let root = crate::code_index::normalize_root(workspace);
+    let blueprint = match crate::code_index::blueprint::get_or_build(state, &root, false).await {
+        Ok(bp) => format!("[项目架构蓝图 (Project Blueprint)]\n{}", bp["blueprintMarkdown"].as_str().unwrap_or_default()),
+        Err(_) => String::new(),
+    };
+    // The planner's map keeps the global order (no query), as in the TypeScript kernel.
+    let map = crate::code_index::query::planning_block(state, &root, 5200.0, 36.0).await;
+    (blueprint, map)
+}
+
 /// The API planner for this plan, when the route or the supervisor is an API agent.
 pub(super) async fn api_planner(
     state: &Shared,
@@ -322,8 +338,11 @@ async fn plan_directive(
         terminal(state, &session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在规划技术执行方案...\r\n\r\n"), true);
     }
     let api = api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await?;
+    let (project_blueprint, repo_map) = context_blocks(state, &workspace, !live).await;
     let input = PlanInput {
         api,
+        project_blueprint,
+        repo_map,
         workspace,
         supervisor_id: supervisor.to_string(),
         goal: directive.clean_content.clone(),

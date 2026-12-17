@@ -97,6 +97,7 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
                 focus_dir: s(args, "focus_dir").map(str::to_string),
                 query: s(args, "query").map(str::to_string),
                 max_chars: n(args, "max_chars").unwrap_or(6000.0),
+                max_files: 45.0,
             };
             Ok(text(pretty(&query::repo_map(state, &root, opts).await?)))
         }

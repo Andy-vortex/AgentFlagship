@@ -157,6 +157,8 @@ fn api_plan_input(api: Option<ApiTarget>) -> super::super::planner::PlanInput {
     let goal = "实现 src/a.ts";
     super::super::planner::PlanInput {
         api,
+        project_blueprint: String::new(),
+        repo_map: String::new(),
         workspace: "/w".into(),
         supervisor_id: "api_t".into(),
         goal: goal.into(),

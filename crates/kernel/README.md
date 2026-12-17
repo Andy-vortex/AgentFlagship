@@ -82,7 +82,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `plan_json.rs` | `planning-json.ts` | reading the planner's JSON answer into a draft and stages |
 | `claude_stream.rs` | `claude-planning.ts` | Claude CLI stream-json parser, planning result and partial plan preview |
 | `budget.rs` | `planning-budget.ts` | per-level and total planning time limits, one repair request, diagnostics and `planningInfo` |
-| `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt, local template plan, the tool-free Claude CLI run through `process::spawn` |
+| `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt (with the project blueprint and repo map blocks from `code_index/`), local template plan, the tool-free Claude CLI run through `process::spawn` |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
 | `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools and the skills (`plugins:v1:<hash>` in `app_settings`), the MCP call checks and usage records |

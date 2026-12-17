@@ -97,8 +97,12 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     terminal(state, session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在修订方案...\r\n\r\n"), true);
     let feedback_list: Vec<String> = history.iter().filter_map(|f| f.as_str().map(str::to_string)).collect();
     let api = super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await?;
+    // A revision always carries feedback, so it is never the local template.
+    let (project_blueprint, repo_map) = super::plans::context_blocks(state, &workspace, false).await;
     let input = PlanInput {
         api,
+        project_blueprint,
+        repo_map,
         workspace,
         supervisor_id: supervisor.clone(),
         goal: goal.clone(),

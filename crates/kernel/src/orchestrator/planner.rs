@@ -43,6 +43,9 @@ pub struct PlanInput {
     /// The API planner's provider and model, when the route or the supervisor is an API agent
     /// with a configured provider (`api_model::planner_target`).
     pub api: Option<super::api_model::ApiTarget>,
+    /// The project blueprint and repo map blocks (`plans::context_blocks`); empty when missing.
+    pub project_blueprint: String,
+    pub repo_map: String,
 }
 
 /// `findAgentByIdOrName`.
@@ -111,9 +114,14 @@ pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
         format!("[皇冠主控管理者人设]\n{persona}"),
         format!("你正在为工作区 {} 制定《技术执行与任务拆解方案书》。", input.workspace),
         format!("[分层成本调度规范]\n主控当前使用最强思考模型（{route_model}）。请务必先把系统设计、数据流边界、目标文件清单与完整执行规范拆解清楚，再分派给下游低成本子 Agent 直接落地代码。"),
+        input.project_blueprint.clone(),
+        input.repo_map.clone(),
         format!("[项目长期记忆]\n{memory}"),
         format!("[可派发成员清单]\n{worker_list}"),
     ]
+    .into_iter()
+    .filter(|b| !b.is_empty())
+    .collect::<Vec<_>>()
     .join("\n\n");
     let preview = input
         .worker_preview
@@ -545,78 +553,5 @@ pub fn total_limit_draft(budget: &mut Budget) -> Planned {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::orchestrator::complexity::{self, Input};
-
-    fn input(goal: &str, feedback: Vec<String>) -> PlanInput {
-        PlanInput {
-            api: None,
-            workspace: "/w".into(),
-            supervisor_id: "claude".into(),
-            goal: goal.into(),
-            attachments: vec![],
-            memories: vec![json!({"ruleSummary": "用 pnpm"})],
-            agents: vec![
-                json!({"id": "claude", "name": "claude", "displayName": "Claude Code", "kind": "cli", "installed": true, "roleTag": "主控"}),
-                json!({"id": "codex", "name": "codex", "displayName": "Codex CLI", "kind": "cli", "installed": true, "roleTag": "工程师"}),
-            ],
-            feedback,
-            assessment: complexity::assess(&Input { text: goal, ..Input::default() }),
-            supervisor_route: None,
-            worker_preview: None,
-            policy: json!({}),
-        }
-    }
-
-    #[test]
-    fn the_prompt_lists_members_memory_feedback_and_goal() {
-        let i = input("实现 src/a.ts", vec!["改成 b".into()]);
-        let prompt = planning_prompt(&i, &candidate_workers(&i.agents, "claude"));
-        assert!(prompt.starts_with("[皇冠主控管理者人设]\n你是 AgentOffice"));
-        assert!(prompt.contains("[项目长期记忆]\n- 用 pnpm"));
-        assert!(prompt.contains(
-            "[可派发成员清单]\n- codex (Codex CLI, 工程师)\n\n---\n\n[用户修改意见历史]\n1. 改成 b\n\n[用户目标]\n实现 src/a.ts"
-        ));
-        assert!(prompt.ends_with("  ]\n}"));
-    }
-
-    #[test]
-    fn the_template_splits_verification_for_file_goals() {
-        let i = input("改 src/a.ts", vec![]);
-        let draft = template_draft(&i, &candidate_workers(&i.agents, "claude")).unwrap();
-        assert_eq!(draft.proposed_tasks.len(), 2);
-        assert_eq!(draft.proposed_tasks[0]["writeScope"], json!(["src/a.ts"]));
-        assert_eq!(draft.proposed_tasks[1]["dependsOn"], json!(["task_1"]));
-        assert!(draft.plan_markdown.contains("1. **核心实现：改 src/a.ts** → 委派 `Codex CLI` (目标文件: `src/a.ts`)"));
-        let plain = template_draft(&input("你好", vec![]), &candidate_workers(&i.agents, "claude")).unwrap();
-        assert_eq!(plain.proposed_tasks.len(), 1);
-        assert!(plain.proposed_tasks[0].get("writeScope").is_none());
-    }
-
-    #[test]
-    fn members_are_found_by_id_alias_or_name() {
-        let agents = [json!({"id": "qwen", "name": "qwen", "displayName": "Qwen Code"})];
-        assert!(find_agent(&agents, "千问").is_some());
-        assert!(find_agent(&agents, "Qwen Code").is_some());
-        assert!(find_agent(&agents, "nobody").is_none());
-    }
-
-    /// A planning CLI that writes more than the bound is stopped and the request fails.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_endless_planning_output_is_cut_off() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::util::test_dir("planner-bound");
-        let stub = dir.join("claude");
-        std::fs::write(&stub, "#!/usr/bin/env node\nconst c='x'.repeat(1<<20);(function w(){process.stdout.write(c,w)})();\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (tx, mut rx) = mpsc::channel(1024);
-        tokio::spawn(async move { while rx.recv().await.is_some() {} });
-        let probe = CliProbe { model: Mutex::new(String::new()), failure: Mutex::new(String::new()) };
-        let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
-        let result = run_claude(cli, "goal", Duration::from_secs(60), &tx, &probe).await;
-        assert_eq!(result, Err(PLANNER_OVERFLOW.to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "planner_tests.rs"]
+mod tests;
