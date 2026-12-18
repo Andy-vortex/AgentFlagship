@@ -38,12 +38,10 @@
         "main-dark-1920-split.png",
         "main-light-1440-dock-inspector.png"
       ],
-      "problems": [
-        "error: playwright._impl._errors.TimeoutError: Locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for get_by_test_id(\"topbar-inspector-toggle\")\n    - locator resolved to <button type=\"button\" title=\"收起过程 (⌘J)\" aria-expanded=\"true\" aria-label=\"展开或折叠右侧工作栏（实时终端与代码工作树）\" data-testid=\"topbar-inspector-toggle\" class=\"h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet bg-ao-active text-ao-primary\">…</button>\n  - attempting click action\n    2 × waiting for element to be visible, enabled and stable\n      - element is visible, enabled and stable\n      - scrolling into view if needed\n      - done scrolling\n      - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n    - retrying click action\n    - waiting 20ms\n    2 × waiting for element to be visible, enabled and stable\n      - element is visible, enabled and stable\n      - scrolling into view if needed\n      - done scrolling\n      - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n    - retrying click action\n      - waiting 100ms\n    22 × waiting for element to be visible, enabled and stable\n       - element is visible, enabled and stable\n       - scrolling into view if needed\n       - done scrolling\n       - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n     - retrying click action\n       - wa"
-      ],
+      "problems": [],
       "writes": [],
-      "seconds": 111.4,
-      "ok": false
+      "seconds": 106.1,
+      "ok": true
     },
     {
       "name": "wallet-popover",
@@ -56,7 +54,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 3.2,
+      "seconds": 3.3,
       "ok": true
     },
     {
@@ -70,7 +68,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 3.4,
+      "seconds": 3.5,
       "ok": true
     },
     {
@@ -84,7 +82,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 3.7,
+      "seconds": 3.9,
       "ok": true
     },
     {
@@ -98,7 +96,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 3.3,
+      "seconds": 3.4,
       "ok": true
     },
     {
@@ -112,7 +110,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 4.0,
+      "seconds": 4.1,
       "ok": true
     },
     {
@@ -130,7 +128,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 8.9,
+      "seconds": 8.6,
       "ok": true
     },
     {
@@ -144,7 +142,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 4.1,
+      "seconds": 4.2,
       "ok": true
     },
     {
@@ -178,7 +176,7 @@
       "writes": [
         "POST /api/world/purchases"
       ],
-      "seconds": 14.4,
+      "seconds": 18.8,
       "ok": true
     },
     {
@@ -192,7 +190,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 13.3,
+      "seconds": 15.8,
       "ok": true
     },
     {
@@ -208,7 +206,7 @@
       "writes": [
         "PUT /api/office3d/diy-config"
       ],
-      "seconds": 13.3,
+      "seconds": 17.1,
       "ok": true
     },
     {
@@ -222,7 +220,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 12.3,
+      "seconds": 15.1,
       "ok": true
     },
     {
@@ -238,7 +236,7 @@
       "writes": [
         "POST /api/world/purchases"
       ],
-      "seconds": 17.2,
+      "seconds": 18.6,
       "ok": true
     },
     {
@@ -252,7 +250,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 29.2,
+      "seconds": 29.6,
       "ok": true
     },
     {
@@ -284,7 +282,7 @@
       ],
       "problems": [],
       "writes": [],
-      "seconds": 22.0,
+      "seconds": 22.7,
       "ok": true
     }
   ],
@@ -1500,6 +1498,6 @@
   },
   "browser_version": "158.0.8127.88",
   "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
-  "ok": false,
-  "seconds": 287.2
+  "ok": true,
+  "seconds": 299.5
 }

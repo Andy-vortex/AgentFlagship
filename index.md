@@ -1,9 +1,9 @@
 # UI screenshots
 
 - Source branch: `ui/w-b17-screenshots`
-- Source SHA: `7c5d641b01024aa56892b64d36af8882af2eefc6`
-- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50401852911/attempts/1
-- Screenshot job: failure (report.json lists each scene and what failed)
+- Source SHA: `bb4494def111d16c59c1cdc708f3cfd97bebf211`
+- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50403903857/attempts/1
+- Screenshot job: success (report.json lists each scene and what failed)
 
 ## Files
 
@@ -15,7 +15,6 @@
 - `command-palette-dark-1440.png`
 - `command-palette-light-1024.png`
 - `command-palette-light-1440.png`
-- `failed-main-and-office3d-20.png`
 - `floating-view-switch-dark-1024.png`
 - `floating-view-switch-dark-1440.png`
 - `floating-view-switch-light-1024.png`
