@@ -20,9 +20,9 @@
     "parity.test.ts": { "status": "pass" },
     "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
     "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
-    "world-migration.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
-    "world-persona.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
-    "world-profile.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-migration.test.ts": { "status": "pass" },
+    "world-persona.test.ts": { "status": "not-yet", "note": "small world: cases written (W6); pass once the tone block (W4) is in" },
+    "world-profile.test.ts": { "status": "not-yet", "note": "small world: cases written (W6); pass once profiles (W3) and the catalog route (W7) are in" },
     "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
   }
 }
