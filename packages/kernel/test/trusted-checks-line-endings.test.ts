@@ -34,9 +34,15 @@ test('a CRLF checkout made with system settings is judged clean by the checks', 
   const system = join(dir, '..', `${dir.split(/[\\/]/).pop()}-system.gitconfig`);
   writeFileSync(system, '[core]\n\tautocrlf = true\n');
   t.after(() => rmSync(system, { force: true }));
-  const previous = process.env.GIT_CONFIG_SYSTEM;
-  process.env.GIT_CONFIG_SYSTEM = system;
-  t.after(() => { if (previous === undefined) delete process.env.GIT_CONFIG_SYSTEM; else process.env.GIT_CONFIG_SYSTEM = previous; });
+  // No global configuration either, so a user's own core.autocrlf cannot override the system one.
+  const global = system.replace(/-system\.gitconfig$/, '-global.gitconfig');
+  writeFileSync(global, '');
+  t.after(() => rmSync(global, { force: true }));
+  for (const [key, value] of [['GIT_CONFIG_SYSTEM', system], ['GIT_CONFIG_GLOBAL', global]] as const) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
   const id = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'];
   writeFileSync(join(dir, 'package.json'), '{\n  "scripts": {\n    "test": "node -e 0"\n  }\n}\n');
   writeFileSync(join(dir, 'notes.txt'), 'one\ntwo\n');
