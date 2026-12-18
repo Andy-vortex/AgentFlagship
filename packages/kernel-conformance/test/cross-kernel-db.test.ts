@@ -661,20 +661,6 @@ if (runsHere) describe('switching kernels in the middle of supervised runs', { s
         () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
         () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts')));
       for (const o of outcomes) t.diagnostic(`${label} · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
-      // TEMPORARY (S6 matrix collection, reverted in the next commit): copy the matrix into the CI job log on Linux.
-      if (process.platform === 'linux' && process.env.GITHUB_ACTIONS) {
-        const { readFileSync: read, appendFileSync: append } = await import('node:fs');
-        let pid = process.pid;
-        for (let i = 0; i < 12 && pid > 1; i++) {
-          const stat = read(`/proc/${pid}/stat`, 'utf8');
-          if (read(`/proc/${pid}/cmdline`, 'utf8').includes('kernel-rs.mjs')) {
-            append(`/proc/${pid}/fd/1`, ['S6-MATRIX ' + label + ' rested ' + JSON.stringify(d.rested[d.rework.sessionId]),
-              ...outcomes.map(o => `S6-MATRIX ${label} · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`)].join('\n') + '\n');
-            break;
-          }
-          pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-        }
-      }
 
       await two.stop();
       killLeftovers(two);
