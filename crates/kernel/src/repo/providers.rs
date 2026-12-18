@@ -355,7 +355,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::providers::{TestPlan, plan_test};
+    use crate::providers::{StoredProvider, TestPlan, plan_test, stored_provider};
 
     fn input(id: Option<&str>, key: &str, base: &str) -> ProviderInput {
         ProviderInput {
@@ -451,8 +451,9 @@ mod tests {
 
     #[test]
     fn the_connectivity_test_never_gets_a_key_it_cannot_open() {
-        // `test_provider` reuses a saved key only through `provider_with_key` + `plan_test`; with the
-        // key file away the plaintext is empty, so a moved address has nothing to send.
+        // `test_provider` reuses a saved key only through `stored_provider` + `plan_test`. A saved
+        // key that cannot be opened (key file away, or replaced by another one) is API_KEY_REQUIRED
+        // at either address, and nothing is sent.
         let conn = util::test_conn("providers-test-plan");
         let file = conn.dir().join("secret.key");
         let id =
@@ -460,11 +461,52 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .to_string();
-        let _hidden = hide(&file);
-        let saved = provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap();
-        let stored = Some((saved["baseUrl"].as_str().unwrap().to_string(), saved["apiKey"].as_str().unwrap().to_string()));
-        assert_eq!(plan_test("https://b.example", Some("sk-n****evil"), stored.clone()), TestPlan::Run { api_key: String::new() });
-        assert_eq!(plan_test("https://api.a.example", None, stored), TestPlan::Run { api_key: String::new() });
+        let required = |plan: TestPlan| match plan {
+            TestPlan::Answer(answer) => {
+                assert_eq!((answer["ok"].clone(), answer["error"].clone()), (json!(false), json!("API_KEY_REQUIRED")), "{answer}");
+                answer["message"].as_str().unwrap().to_string()
+            }
+            other => panic!("{other:?}"),
+        };
+        let opened = stored_provider(&conn, &SecretBox::new(file.clone()), &id).unwrap().unwrap();
+        assert_eq!(opened, StoredProvider { base_url: "https://api.a.example".into(), saved: true, key: "sk-not-for-evil".into() });
+        assert_eq!(
+            plan_test("https://api.a.example/", Some("sk-n****evil"), Some(opened)),
+            TestPlan::Run { api_key: "sk-not-for-evil".into() }
+        );
+
+        let hidden = hide(&file);
+        for label in ["key file away", "key file replaced"] {
+            if label == "key file replaced" {
+                fs::write(&file, [7u8; 32]).unwrap();
+            }
+            let stored = || stored_provider(&conn, &SecretBox::new(file.clone()), &id).unwrap();
+            assert_eq!(stored().unwrap().key, "", "{label}");
+            assert!(stored().unwrap().saved, "{label}");
+            assert_eq!(
+                required(plan_test("https://b.example", Some("sk-n****evil"), stored())),
+                "Base URL 已更改，请重新填写 API Key 后再测试"
+            );
+            for typed in [None, Some(""), Some("sk-n****evil")] {
+                assert_eq!(
+                    required(plan_test("https://api.a.example", typed, stored())),
+                    "已保存的 API Key 无法解密，请重新填写 API Key 后再测试",
+                    "{label}, typed {typed:?}"
+                );
+            }
+            // A key typed into the request is still used.
+            assert_eq!(plan_test("https://api.a.example", Some("sk-typed"), stored()), TestPlan::Run { api_key: "sk-typed".into() });
+        }
+        fs::remove_file(&file).unwrap();
+        fs::rename(&hidden, &file).unwrap();
+        // A provider saved without a key, and an unknown id, test with no key ("未提供有效的 API Key").
+        let keyless = upsert_provider(&conn, &SecretBox::new(file.clone()), input(None, "", "http://127.0.0.1:11434/v1")).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let stored = stored_provider(&conn, &SecretBox::new(file.clone()), &keyless).unwrap();
+        assert_eq!(plan_test("http://127.0.0.1:8080/v1", None, stored), TestPlan::Run { api_key: String::new() });
+        assert_eq!(stored_provider(&conn, &SecretBox::new(file), "prov_missing").unwrap(), None);
     }
 
     #[test]

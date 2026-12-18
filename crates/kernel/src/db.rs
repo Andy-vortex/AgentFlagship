@@ -205,11 +205,44 @@ pub fn backup_path(db_path: &Path, version: i64) -> PathBuf {
     db_path.with_file_name(name)
 }
 
-/// Reads `user_version` without changing the file. `None` when the file is missing or empty.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// `user_version` from the 100-byte header of a database file (big-endian at offset 60), or `None`
+/// when the file does not start with the SQLite header. Reading the bytes never creates `-wal` or
+/// `-shm` files, which even a read-only SQLite connection to a WAL database does.
+fn header_version(path: &Path) -> std::io::Result<Option<i64>> {
+    use std::io::Read;
+    let mut header = [0u8; 100];
+    let mut file = fs::File::open(path)?;
+    let mut read = 0;
+    while read < header.len() {
+        match file.read(&mut header[read..])? {
+            0 => return Ok(None),
+            n => read += n,
+        }
+    }
+    if &header[..16] != b"SQLite format 3\0" {
+        return Ok(None);
+    }
+    Ok(Some(i64::from(i32::from_be_bytes([header[60], header[61], header[62], header[63]]))))
+}
+
+/// Reads `user_version` without changing the file and without creating any file next to it.
+/// `None` when the file is missing or empty. Only when a `-wal` or `-journal` file is already there
+/// (the header may then be older than the committed state) or the header is not SQLite's does it
+/// ask SQLite, read-only.
 fn existing_version(db_path: &Path) -> Result<Option<i64>, OpenError> {
     match fs::metadata(db_path) {
         Ok(meta) if meta.len() > 0 => {}
         _ => return Ok(None),
+    }
+    let pending = ["-wal", "-journal"].iter().any(|suffix| fs::symlink_metadata(sibling(db_path, suffix)).is_ok());
+    if !pending && let Some(version) = header_version(db_path).map_err(|e| OpenError::Io(e.to_string()))? {
+        return Ok(Some(version));
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -217,20 +250,53 @@ fn existing_version(db_path: &Path) -> Result<Option<i64>, OpenError> {
     Ok(Some(version))
 }
 
-/// One complete, checked copy (`VACUUM INTO`, which includes what is still in the WAL), published
-/// with a hard link so an existing backup is never replaced.
+/// How a finished backup is published and made durable. The kernel always uses `REAL_PUBLISH`;
+/// tests swap single steps to stand in for volumes without hard links and for failures.
+struct Publish {
+    link: fn(&Path, &Path) -> std::io::Result<()>,
+    rename: fn(&Path, &Path) -> std::io::Result<()>,
+    sync: fn(&Path) -> std::io::Result<()>,
+}
+
+/// Flushes a finished file to the disk (`FlushFileBuffers` needs write access on Windows).
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().read(true).write(true).open(path)?.sync_all()
+}
+
+const REAL_PUBLISH: Publish =
+    Publish { link: |from, to| fs::hard_link(from, to), rename: |from, to| fs::rename(from, to), sync: sync_file };
+
+/// An existing file under the backup's name counts when it is a SQLite file of `version`; then it
+/// is a backup this or another kernel process finished (only finished, checked copies ever get
+/// that name).
+fn existing_backup(target: &Path, version: i64) -> Result<bool, OpenError> {
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(OpenError::Backup(format!("{}: {error}", target.display()))),
+    };
+    let valid = meta.is_file() && matches!(header_version(target), Ok(Some(found)) if found == version);
+    if valid { Ok(true) } else { Err(OpenError::Backup(format!("{} 不是有效的备份文件", target.display()))) }
+}
+
+/// One complete, checked copy (`VACUUM INTO`, which includes what is still in the WAL), flushed to
+/// disk under a temporary name and then published under its final name in one step: with a hard
+/// link, so an existing backup is never replaced, or, where the volume has no hard links (FAT32,
+/// exFAT, some network shares), with a rename. A backup that another process published first
+/// (two kernels starting at once) counts as done. Any other failure stops the start with its
+/// reason, and no partial file is ever left under the final name.
 fn take_backup(db_path: &Path, version: i64) -> Result<Option<PathBuf>, OpenError> {
+    take_backup_with(db_path, version, &REAL_PUBLISH)
+}
+
+fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<Option<PathBuf>, OpenError> {
     let target = backup_path(db_path, version);
-    if let Ok(meta) = fs::symlink_metadata(&target) {
-        if !meta.is_file() || meta.len() == 0 {
-            return Err(OpenError::Backup(format!("{} 不是有效的备份文件", target.display())));
-        }
+    if existing_backup(&target, version)? {
         return Ok(None);
     }
-    let mut temp_name = target.file_name().unwrap_or_default().to_os_string();
-    temp_name.push(format!(".{}.tmp", util::uuid_prefix(8)));
-    let temp = target.with_file_name(temp_name);
-    let result = (|| -> Result<(), OpenError> {
+    let temp = sibling(&target, &format!(".{}.tmp", util::uuid_prefix(8)));
+    let result = (|| -> Result<bool, OpenError> {
+        let backup_error = |e: std::io::Error| OpenError::Backup(e.to_string());
         let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         source.busy_timeout(std::time::Duration::from_secs(5))?;
         source.execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()])?;
@@ -238,17 +304,47 @@ fn take_backup(db_path: &Path, version: i64) -> Result<Option<PathBuf>, OpenErro
         fsutil::make_file_private(&temp, &mut |m| logging::warn("DB", &m, json!({})));
         let copy = Connection::open_with_flags(&temp, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let check: String = copy.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        let copied = user_version(&copy)?;
         drop(copy);
         if check != "ok" {
             return Err(OpenError::Backup("备份校验未通过".into()));
         }
-        fs::hard_link(&temp, &target).map_err(|e| OpenError::Backup(e.to_string()))
+        if copied != version {
+            // Another process upgraded the file between the version check and the copy; it took
+            // the backup of `version` before it did.
+            return if existing_backup(&target, version)? {
+                Ok(false)
+            } else {
+                Err(OpenError::Backup(format!("数据库在备份期间被升级到版本 {copied}，未找到版本 {version} 的备份")))
+            };
+        }
+        (publish.sync)(&temp).map_err(backup_error)?;
+        match (publish.link)(&temp, &target) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return existing_backup(&target, version).map(|_| false),
+            Err(error) => {
+                logging::warn("DB", "无法用硬链接发布升级前备份，改为改名", json!({ "error": error.to_string() }));
+            }
+        }
+        // Without hard links: a rename replaces an existing file, so look first; a backup that
+        // appears in between is a complete copy of the same version and is replaced by another one.
+        if existing_backup(&target, version)? {
+            return Ok(false);
+        }
+        (publish.rename)(&temp, &target).map_err(backup_error)?;
+        #[cfg(unix)]
+        if let Some(dir) = target.parent() {
+            fs::File::open(dir).and_then(|d| d.sync_all()).map_err(backup_error)?;
+        }
+        Ok(true)
     })();
     let _ = fs::remove_file(&temp);
-    result.map(|_| Some(target)).map_err(|error| match error {
-        OpenError::Sql(e) => OpenError::Backup(e.to_string()),
-        other => other,
-    })
+    match result {
+        Ok(true) => Ok(Some(target)),
+        Ok(false) => Ok(None),
+        Err(OpenError::Sql(e)) => Err(OpenError::Backup(e.to_string())),
+        Err(other) => Err(other),
+    }
 }
 
 /// Pragmas of process.md "SQLite database".
@@ -293,6 +389,11 @@ pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
     }
     let conn = Connection::open(&path)?;
     configure(&conn)?;
+    // A newer kernel may have upgraded the file since the first look.
+    let found = user_version(&conn)?;
+    if found > LATEST_SCHEMA_VERSION {
+        return Err(OpenError::Newer { found });
+    }
     let applied = run_migrations(&conn, MIGRATIONS).map_err(OpenError::Migration)?;
     // Housekeeping as in the TypeScript kernel; failures never block start-up.
     if let Err(error) = conn.execute_batch(
@@ -302,9 +403,7 @@ pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
         logging::warn("DB", "启动维护语句失败", json!({ "error": error.to_string() }));
     }
     for suffix in ["", "-wal", "-shm"] {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(suffix);
-        fsutil::make_file_private(&path.with_file_name(name), &mut |m| logging::warn("DB", &m, json!({})));
+        fsutil::make_file_private(&sibling(&path, suffix), &mut |m| logging::warn("DB", &m, json!({})));
     }
     Ok(Opened { conn, previous_version, applied, backup })
 }
@@ -532,6 +631,179 @@ mod tests {
         assert!(matches!(error, OpenError::Newer { found: 8 }));
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(!backup_path(&path, 8).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// Ruling 11: the version is read from the header, so a WAL database above version 7 is refused
+    /// without a `-wal` or `-shm` file (a read-only SQLite connection leaves both behind).
+    #[test]
+    fn a_newer_wal_database_is_refused_without_any_new_file() {
+        let dir = util::test_dir("newer-wal");
+        let path = dir.join("history.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            run_migrations(&conn, MIGRATIONS).unwrap();
+            conn.execute_batch("PRAGMA user_version = 8;").unwrap();
+        }
+        let names = names_in(&dir);
+        assert_eq!(names, ["history.db"], "the closing connection removed its -wal and -shm");
+        let before = fs::read(&path).unwrap();
+        let error = open_database(&dir).err().expect("must refuse");
+        assert!(matches!(error, OpenError::Newer { found: 8 }), "{error}");
+        assert_eq!(names_in(&dir), names);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_header_gives_the_same_version_as_sqlite() {
+        let dir = util::test_dir("header");
+        let path = dir.join("history.db");
+        for version in [0, 1, 7, 8, 65_536, i64::from(i32::MAX), -1] {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS t (x); PRAGMA user_version = {version};")).unwrap();
+            drop(conn);
+            assert_eq!(header_version(&path).unwrap(), Some(version));
+            assert_eq!(existing_version(&path).unwrap(), Some(version));
+        }
+        let other = dir.join("not-a-db");
+        fs::write(&other, vec![b'x'; 200]).unwrap();
+        assert_eq!(header_version(&other).unwrap(), None);
+        assert!(matches!(existing_version(&other), Err(OpenError::Sql(_))), "SQLite reports a file that is not a database");
+        fs::write(&other, b"SQLite format 3\0short").unwrap();
+        assert_eq!(header_version(&other).unwrap(), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A version 4 database in `dir`, as an earlier kernel left it.
+    fn version_4_database(name: &str) -> (util::TestDir, PathBuf) {
+        let dir = util::test_dir(name);
+        let path = dir.join("history.db");
+        let conn = Connection::open(&path).unwrap();
+        configure(&conn).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..4]).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s1', '旧', '/w', 'claude', 1, 1)",
+            [],
+        )
+        .unwrap();
+        (dir, path)
+    }
+
+    fn assert_backup_of_4(backup: &Path) {
+        let copy = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(user_version(&copy).unwrap(), 4);
+        let title: String = copy.query_row("SELECT title FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "旧");
+    }
+
+    fn no_links(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    #[test]
+    fn without_hard_links_the_backup_is_published_by_rename() {
+        let (dir, path) = version_4_database("backup-nolink");
+        let publish = Publish { link: no_links, ..REAL_PUBLISH };
+        let target = backup_path(&path, 4);
+        assert_eq!(take_backup_with(&path, 4, &publish).unwrap().as_deref(), Some(target.as_path()));
+        assert_backup_of_4(&target);
+        assert_eq!(names_in(&dir), ["history.db", "history.db-shm", "history.db-wal", "history.db.schema-v4.bak"]);
+        // The next start finds it and takes no second copy.
+        assert!(take_backup_with(&path, 4, &publish).unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_another_process_published_first_counts_as_done() {
+        // The other process publishes its copy just before this one, with a link …
+        fn link_lost_race(from: &Path, to: &Path) -> std::io::Result<()> {
+            fs::copy(from, to)?;
+            fs::hard_link(from, to)
+        }
+        // … or, on a volume without links, just before the rename.
+        fn no_links_lost_race(from: &Path, to: &Path) -> std::io::Result<()> {
+            fs::copy(from, to)?;
+            no_links(from, to)
+        }
+        fn never_rename(_: &Path, _: &Path) -> std::io::Result<()> {
+            panic!("an existing backup must not be replaced")
+        }
+        for (name, link) in
+            [("backup-race-link", link_lost_race as fn(&Path, &Path) -> std::io::Result<()>), ("backup-race-rename", no_links_lost_race)]
+        {
+            let (dir, path) = version_4_database(name);
+            let publish = Publish { link, rename: never_rename, ..REAL_PUBLISH };
+            assert!(take_backup_with(&path, 4, &publish).unwrap().is_none(), "{name}");
+            assert_backup_of_4(&backup_path(&path, 4));
+            assert_eq!(names_in(&dir), ["history.db", "history.db-shm", "history.db-wal", "history.db.schema-v4.bak"], "{name}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_kernels_backing_up_at_once_both_start() {
+        let (dir, path) = version_4_database("backup-both");
+        let barrier = std::sync::Barrier::new(2);
+        let results: Vec<Result<Option<PathBuf>, String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        take_backup(&path, 4).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert!(results.iter().any(|r| r.as_ref().unwrap().is_some()), "one of them took the backup: {results:?}");
+        assert_backup_of_4(&backup_path(&path, 4));
+        assert_eq!(names_in(&dir), ["history.db", "history.db-shm", "history.db-wal", "history.db.schema-v4.bak"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_backup_stops_the_start_and_leaves_no_partial_file() {
+        fn disk_full(_: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("磁盘已满"))
+        }
+        fn sync_fails(_: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("磁盘已满"))
+        }
+        // A rename that fails after it wrote part of the file under the final name is not
+        // possible (a rename is one step), so the failure points are the flush and the rename.
+        for (name, publish) in [
+            ("backup-rename-fails", Publish { link: no_links, rename: disk_full, ..REAL_PUBLISH }),
+            ("backup-sync-fails", Publish { sync: sync_fails, ..REAL_PUBLISH }),
+            ("backup-link-fails", Publish { link: disk_full, rename: disk_full, ..REAL_PUBLISH }),
+        ] {
+            let (dir, path) = version_4_database(name);
+            let error = take_backup_with(&path, 4, &publish).expect_err(name);
+            assert!(matches!(&error, OpenError::Backup(text) if text.contains("磁盘已满")), "{name}: {error}");
+            assert!(error.to_string().starts_with("升级前备份失败"), "{error}");
+            assert_eq!(names_in(&dir), ["history.db", "history.db-shm", "history.db-wal"], "{name}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_under_the_backup_name_that_is_no_backup_stops_the_start() {
+        let (dir, path) = version_4_database("backup-bogus");
+        let target = backup_path(&path, 4);
+        for content in [&b""[..], b"half a file", b"SQLite format 3\0"] {
+            fs::write(&target, content).unwrap();
+            let error = take_backup(&path, 4).expect_err("must refuse");
+            assert!(error.to_string().contains("不是有效的备份文件"), "{error}");
+            assert_eq!(fs::read(&target).unwrap(), content, "left as it is");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
