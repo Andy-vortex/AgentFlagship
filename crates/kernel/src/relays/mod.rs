@@ -65,6 +65,19 @@ fn is_local_name(raw: Option<&str>) -> bool {
         .is_some_and(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
 }
 
+/// Whether a relay address is on this machine (loopback, `*.localhost` included).
+/// Magpie and other relays are used with a key, and the consent text speaks of relays on this
+/// machine, so an address elsewhere is never probed, sent a key or imported.
+fn on_this_machine(raw: &str) -> bool {
+    origin(Some(raw)).and_then(|o| reqwest::Url::parse(&o).ok()).and_then(|u| u.host_str().map(net::is_loopback_host)).unwrap_or(false)
+}
+
+/// The summary of a relay whose address is elsewhere.
+fn elsewhere_summary(name: &str, address: &str) -> String {
+    let host = origin(Some(address)).unwrap_or_else(|| address.to_string());
+    format!("{name} 的地址不在本机（{host}），不会探测，也不会把密钥发过去")
+}
+
 /// `inferModelInfo`.
 pub fn model_info(model: &str) -> Value {
     let (tier, _) = routing::classify(model);
@@ -249,9 +262,10 @@ async fn scan_magpie(bindings: &[Binding], key: &str, at: i64) -> Value {
     let origin_url = origin(discovered.as_deref()).or_else(|| app.then(|| "http://127.0.0.1:3425".to_string()));
     let v1 = origin_url.as_ref().map(|o| format!("{o}/v1"));
     let key = bindings.iter().find_map(|b| b.magpie_api_key.clone()).unwrap_or_else(|| key.to_string());
+    let elsewhere = v1.as_deref().filter(|url| !on_this_machine(url));
     let (online, models) = match &v1 {
-        Some(url) => probe(url, Some(&key)).await,
-        None => (false, Vec::new()),
+        Some(url) if elsewhere.is_none() => probe(url, Some(&key)).await,
+        _ => (false, Vec::new()),
     };
     let bound: Vec<&str> = bindings
         .iter()
@@ -259,7 +273,9 @@ async fn scan_magpie(bindings: &[Binding], key: &str, at: i64) -> Value {
         .map(|b| b.agent_id)
         .collect();
     let installed = app || discovered.is_some() || online;
-    let summary = if !installed {
+    let summary = if let Some(address) = elsewhere {
+        elsewhere_summary("Magpie", address)
+    } else if !installed {
         "未检测到本机安装 Magpie".to_string()
     } else if online {
         format!("在线运行中 · 探测到 {} 个可调度模型 · 已接管 {} 个 CLI", models.len(), bound.len())
@@ -291,8 +307,9 @@ async fn scan_ccswitch(files: &Files, at: i64) -> Value {
             }
         }
     }
+    let elsewhere = contents.proxy_base_url.as_deref().filter(|url| contents.proxy_enabled && !on_this_machine(url));
     let online = match (&contents.proxy_base_url, contents.proxy_enabled) {
-        (Some(url), true) => probe(url, None).await.0,
+        (Some(url), true) if elsewhere.is_none() => probe(url, None).await.0,
         _ => false,
     };
     let cc_origin = origin(contents.proxy_base_url.as_deref());
@@ -300,7 +317,9 @@ async fn scan_ccswitch(files: &Files, at: i64) -> Value {
         files.bindings.iter().filter(|b| cc_origin.is_some() && origin(b.base_url.as_deref()) == cc_origin).map(|b| b.agent_id).collect();
     let active = contents.channels.iter().filter(|c| c.is_current).count();
     let total = contents.channels.len();
-    let summary = if contents.proxy_enabled {
+    let summary = if let Some(address) = elsewhere {
+        format!("{} · {total} 个渠道 ({active} 个当前激活)", elsewhere_summary("CC Switch 接管代理", address))
+    } else if contents.proxy_enabled {
         format!("本地接管代理{} · {total} 个渠道 ({active} 个当前激活)", if online { "在线" } else { "未响应" })
     } else {
         format!("已管理 {total} 个渠道 ({active} 个当前激活 · 直连管理模式)")

@@ -115,3 +115,31 @@ fn a_scan_that_outlives_a_consent_change_is_not_kept() {
     assert!(cache.has_snapshot());
     assert_eq!(cache.magpie_key(), "read-under-current-consent");
 }
+
+#[tokio::test]
+async fn relays_elsewhere_are_not_asked_and_say_why() {
+    // The consent text speaks of relays on this machine: an address elsewhere found in a config
+    // file is neither probed nor sent a key, and the entry says so.
+    let mut magpie = binding("opencode", Some("https://relay.example:3425/v1"));
+    magpie.magpie_base_url = Some("https://relay.example:3425/v1".into());
+    magpie.magpie_api_key = Some("magpie-secret".into());
+    let mut found = files(vec![magpie]);
+    found.ccswitch_exists = true;
+    found.ccswitch_granted = true;
+    found.ccswitch =
+        Some(ccswitch::Contents { proxy_base_url: Some("https://proxy.example:15721".into()), proxy_enabled: true, channels: Vec::new() });
+    let raw = build(&found, "magpie").await;
+    assert_eq!(raw.relays[0]["online"], false);
+    assert!(raw.relays[0]["summary"].as_str().unwrap().contains("不在本机"), "{}", raw.relays[0]["summary"]);
+    assert_eq!(raw.relays[1]["online"], false);
+    assert!(raw.relays[1]["summary"].as_str().unwrap().contains("不在本机"), "{}", raw.relays[1]["summary"]);
+    assert!(!serde_json::to_string(&raw.relays).unwrap().contains("magpie-secret"));
+
+    // Importing a relay saves its key with its address, so only an address here may be imported.
+    for here in ["http://127.0.0.1:3425/v1", "http://localhost:9", "http://[::1]:9", "http://127.0.0.2:9", "http://magpie.localhost:9"] {
+        assert!(on_this_machine(here), "{here}");
+    }
+    for elsewhere in ["https://relay.example:3425/v1", "http://192.0.2.1:3425", "https://localhost.example", "not a url"] {
+        assert!(!on_this_machine(elsewhere), "{elsewhere}");
+    }
+}
