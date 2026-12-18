@@ -158,9 +158,13 @@ async function interrupt(t: TestContext, point: Point) {
     get repo() { return repo; }, messages: () => repo.listMessagesBySession(sessionId) };
 }
 
+// A hang guard, not a speed check. Measured on CI (300+ runs each): Windows median 7.6 s,
+// p99 30.1 s, two runs cancelled at the old 30 s guard; macOS Intel max 22.8 s; Ubuntu max 6.2 s.
+// Nothing in the kernel promises a recovery within 30 s.
+const RECOVERY_TIMEOUT_MS = 120_000;
 for (const point of points) {
   for (let repeat = 1; repeat <= 3; repeat++) {
-    test(`${point} · 独立恢复 ${repeat}/3`, { timeout: 30_000 }, async t => {
+    test(`${point} · 独立恢复 ${repeat}/3`, { timeout: RECOVERY_TIMEOUT_MS }, async t => {
       const f = await interrupt(t, point);
       const initial = f.snapshot();
       const history = () => f.git('reflog', 'show', '--format=%H', 'refs/heads/main');

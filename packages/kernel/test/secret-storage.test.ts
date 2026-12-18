@@ -50,7 +50,8 @@ test('secret box: round trip, fresh nonce per value, self-describing format, tam
   assert.deepEqual(box.open(a), { ok: true, value: KEY });
   assert.deepEqual(box.open('plain-legacy'), { ok: true, value: 'plain-legacy' });
   assert.equal(box.seal(''), '');
-  const tampered = a.slice(0, -2) + (a.endsWith('A') ? 'B' : 'A') + a.slice(-1);
+  const tampered = a.slice(0, -2) + (a.at(-2) === 'A' ? 'B' : 'A') + a.slice(-1);
+  assert.notEqual(tampered, a);
   assert.deepEqual(box.open(tampered), { ok: false, reason: 'corrupt' });
   assert.deepEqual(new SecretBox(new MemoryKeySource()).open(a), { ok: false, reason: 'no-key' });
   assert.deepEqual(box.open('afsec:v9:abc'), { ok: false, reason: 'unknown-format' });
