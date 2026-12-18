@@ -44,7 +44,8 @@ function kernelNoticeText(status: KernelRestartStatus): string {
     return `后台服务意外停止，正在自动重新启动（第 ${status.attempt} 次，最多 ${status.maxAttempts} 次）。请稍候，暂时无法操作。`;
   }
   if (status.state === 'restarted') {
-    return '后台服务已重新启动，界面已重新连接。停止时正在执行的任务已中断、不会自动重跑，可在会话里的“上次执行中断”卡片中核对；停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
+    // 不保证“任务已中断”：内核被强杀或原生崩溃时，执行进程及其子进程可能还活着、还在改工作区。
+    return '后台服务已重新启动，界面已重新连接。之前正在执行的任务可能没有正常结束，个别执行进程也可能仍在后台运行；请先检查相关会话和工作区，再决定是否继续。停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
   }
   return '后台服务多次意外停止，已暂停自动重启。你可以点“重试”再启动一次；也可以打开日志目录，把 kernel.log 和 desktop-kernel.log 发给维护者；或退出后重新打开 AgentFlagship。';
 }
