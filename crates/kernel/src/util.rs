@@ -95,7 +95,9 @@ impl Drop for TestDir {
 pub fn test_dir(label: &str) -> TestDir {
     let dir = std::env::temp_dir().join(format!("af-kernel-rs-{label}-{}", uuid_prefix(8)));
     std::fs::create_dir_all(&dir).unwrap();
-    TestDir(std::fs::canonicalize(&dir).unwrap())
+    // The real path as the kernel's own `realpath` gives it: on Windows without the `\\?\`
+    // prefix of `canonicalize`, which git and other programs cannot use.
+    TestDir(crate::orchestrator::git_run::realpath(&dir).unwrap())
 }
 
 /// A database in its own [`TestDir`]; the connection closes before the folder is removed.
