@@ -8,7 +8,7 @@ import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, type FixtureWorldOptions } from '../src/world/fixture.ts';
 import { ledgerFeedKey } from '../src/world/model.ts';
 import { useWorldStore } from '../src/world/store.ts';
-import { HANDLES_ESCAPE_ATTR, dialogKeyPlan } from '../src/components/world/dialogKeys.ts';
+import { dialogKeyPlan } from '../src/components/world/dialogKeys.ts';
 import { ledgerRetryTarget } from '../src/components/world/walletModel.ts';
 import { retryLedger, retryWorld } from '../src/components/world/walletActions.ts';
 import { LEDGER_ROW_HEIGHT, newEntriesPlan, topChange } from '../src/components/world/ledgerWindow.ts';
@@ -35,18 +35,24 @@ test('dialog keys: Escape closes only the dialog that holds focus (or when focus
   assert.equal(dialogKeyPlan({ key: 'Enter', shift: false, focus: 'inside', index: 0, count: 3 }), null);
 });
 
-test('dialog keys: the wallet popover and the ledger drawer carry the marker App.tsx steps aside for', () => {
-  assert.equal(HANDLES_ESCAPE_ATTR, 'data-handles-escape');
+test('dialog keys: the wallet popover, the ledger drawer and the profile panel are on the shared Dialog; the side panels step aside for it', () => {
+  // P1c: the three modal world panels moved to components/Dialog.tsx, whose layer carries the marker App.tsx
+  // steps aside for and which takes back focus that falls to the body (reclaimFocus).
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /closest\('\[data-handles-escape\]'\)/, 'App still uses this marker');
-  for (const file of ['LedgerDrawer.tsx', 'WalletChip.tsx']) {
+  const dialog = readFileSync(new URL('../src/components/Dialog.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /data-handles-escape=""/);
+  assert.match(dialog, /MutationObserver/, 'focus that falls to the body when a control is removed is taken back');
+  assert.match(dialog, /addEventListener\('focusout'/, 'focus blurred away to nowhere is taken back');
+  for (const file of ['LedgerDrawer.tsx', 'WalletChip.tsx', 'MemberProfilePanel.tsx']) {
     const source = readFileSync(new URL('../src/components/world/' + file, import.meta.url), 'utf8');
-    assert.match(source, /\[HANDLES_ESCAPE_ATTR\]: ''/, file);
+    assert.match(source, /<Dialog\b/, file);
+    assert.match(source, /reclaimFocus/, file);
+    assert.doesNotMatch(source, /useDialogFocus/, file);
   }
   const hook = readFileSync(new URL('../src/components/world/useDialogFocus.ts', import.meta.url), 'utf8');
   assert.match(hook, /stopImmediatePropagation\(\)/);
-  assert.match(hook, /MutationObserver/, 'focus that falls to the body when a control is removed is taken back');
-  assert.match(hook, /addEventListener\('focusout'/, 'focus blurred away to nowhere is taken back');
+  assert.match(hook, /if \(sidePanelYields\(hasOpenDialog\(\), otherModalOpen\(root\)\)\) return;/, 'a side panel leaves keys to a modal open on top');
 });
 
 test('dialog keys: Tab cycles inside, and re-enters from the body when a button vanished', () => {

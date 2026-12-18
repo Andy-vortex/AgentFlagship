@@ -10,28 +10,37 @@ import { canEditProfile, profileCommands, withWorldNames, type ProfileCommand } 
 interface ProfilePanelState {
   agentId: string | null;
   opener: HTMLElement | null;
+  /** Asked when the panel closes if the opener is gone (the 3D card closed meanwhile). */
+  fallback: (() => HTMLElement | null) | null;
 }
 
-export const useProfilePanel = create<ProfilePanelState>(() => ({ agentId: null, opener: null }));
+export const useProfilePanel = create<ProfilePanelState>(() => ({ agentId: null, opener: null, fallback: null }));
 
 /**
  * Open the panel for a member. `opener` gets focus back on close; when left out, the focused element
- * right now is taken (a button that was just clicked or pressed).
+ * right now is taken (a button that was just clicked or pressed). `fallback` names a sure place for when
+ * the opener is gone by then. The panel (components/Dialog.tsx) moves focus back itself.
  */
-export function openMemberProfile(agentId: string, opener?: HTMLElement | null): void {
+export function openMemberProfile(agentId: string, opener?: HTMLElement | null, fallback?: () => HTMLElement | null): void {
   const focused = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  useProfilePanel.setState({ agentId, opener: opener === undefined ? focused : opener });
+  useProfilePanel.setState({ agentId, opener: opener === undefined ? focused : opener, fallback: fallback ?? null });
 }
 
-/** Close the panel and hand focus back to the opener when it is still on the page. */
+/** Close the panel; the Dialog it sits in hands focus back to the opener (or the fallback). */
 export function closeMemberProfile(): void {
-  const { opener } = useProfilePanel.getState();
-  useProfilePanel.setState({ agentId: null, opener: null });
-  if (opener && typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => {
-      if (opener.isConnected) opener.focus({ preventScroll: true });
-    });
-  }
+  useProfilePanel.setState({ agentId: null, opener: null, fallback: null });
+}
+
+/**
+ * Where focus goes when a panel opened from the 3D card of `memberId` closes and the card is gone: the
+ * member's row in the view's keyboard list, else the 3D view itself.
+ */
+export function cardFallback(memberId: string): () => HTMLElement | null {
+  return () => {
+    if (typeof document === 'undefined') return null;
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="office3d-member-key"]')];
+    return rows.find((el) => el.dataset.member === memberId) ?? document.querySelector<HTMLElement>('[data-testid="office3d"]');
+  };
 }
 
 /** Whether 「改资料」 shows for this member (world loaded and the member has a profile in it). */
@@ -79,7 +88,7 @@ export function useProfileEditor(memberId: string | undefined): ((memberId: stri
 }
 
 function editFromCard(memberId: string): void {
-  openMemberProfile(memberId);
+  openMemberProfile(memberId, undefined, cardFallback(memberId));
 }
 
 /** The command palette's 「修改某某的资料」 entries (empty unless the world is loaded). */

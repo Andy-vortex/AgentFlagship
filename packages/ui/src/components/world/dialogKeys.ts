@@ -1,8 +1,6 @@
-// What the wallet popover and the ledger drawer do with a key (block B14). Pure, so the rules are
-// unit-tested; useDialogFocus.ts applies them to the DOM.
-
-/** Marks an element whose own Escape handling App.tsx steps aside for (same marker as the profile panel). */
-export const HANDLES_ESCAPE_ATTR = 'data-handles-escape';
+// What the 3D office's side panels (the shop, the wardrobe) do with a key. Pure, so the rules are
+// unit-tested; useDialogFocus.ts applies them to the DOM. (The wallet popover, the ledger drawer and the
+// member profile panel are on the shared components/Dialog.tsx since block P1c.)
 
 export type FocusPlace = 'inside' | 'nowhere' | 'elsewhere';
 
@@ -33,4 +31,14 @@ export function dialogKeyPlan(input: { key: string; shift: boolean; focus: Focus
  */
 export function escapeFocusPlace(place: FocusPlace, inSharedScope: boolean): FocusPlace {
   return place === 'elsewhere' && inSharedScope ? 'inside' : place;
+}
+
+/**
+ * Whether a side panel (shop, wardrobe) leaves a key alone because a modal layer is open on top of it:
+ * a shared Dialog (settings, the command palette, the profile panel...) or a modal of the 3D view itself
+ * (the 「?」 shortcut list), found as any other element with aria-modal="true". One Esc then closes only that
+ * layer, even with focus in the 3D view around it or on the page body (review N1 of block P1c).
+ */
+export function sidePanelYields(dialogOpen: boolean, otherModalOpen: boolean): boolean {
+  return dialogOpen || otherModalOpen;
 }

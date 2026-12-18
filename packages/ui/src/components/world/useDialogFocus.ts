@@ -1,21 +1,34 @@
 import { useEffect, type RefObject } from 'react';
-import { dialogKeyPlan, escapeFocusPlace, type FocusPlace } from './dialogKeys.ts';
+import { hasOpenDialog } from '../dialogLogic.ts';
+import { dialogKeyPlan, escapeFocusPlace, sidePanelYields, type FocusPlace } from './dialogKeys.ts';
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/** Another modal layer is open: an aria-modal element that is neither this panel nor around or inside it. */
+function otherModalOpen(root: HTMLElement): boolean {
+  return [...document.querySelectorAll('[aria-modal="true"]')].some((el) => el !== root && !el.contains(root) && !root.contains(el));
+}
 
 function nowhere(active: Element | null): boolean {
   return !active || active === document.body || !active.isConnected;
 }
 
 /**
- * Dialog focus for the wallet popover and the ledger drawer: while open, focus moves in (to the
- * element marked data-autofocus, else the first focusable one, else the container), Tab and
- * Shift+Tab stay inside, Esc calls onClose; when it closes focus goes back to `returnTo`.
+ * Focus for the 3D office's side panels (the shop, the wardrobe), which are not modal: the view next to
+ * them stays usable. While open, focus moves in (to the element marked data-autofocus, else the first
+ * focusable one, else the container), Tab and Shift+Tab cycle inside while focus is in the panel, Esc
+ * calls onClose; when it closes focus goes back to `returnTo`. (The modal panels, the member profile,
+ * the ledger and the wallet, use the shared components/Dialog.tsx.)
  *
  * Escape and App.tsx: App listens on window in the capture phase too, and was registered first,
  * so it sees the key before this hook does. It steps aside when the key comes from inside an
- * element marked data-handles-escape (HANDLES_ESCAPE_ATTR): the dialog carries that marker, and
- * this hook keeps focus inside the dialog, so the key always comes from there. When a control
+ * element marked data-handles-escape (HANDLES_ESCAPE_ATTR).
+ *
+ * Escape and the shared Dialog: a modal dialog (settings, the command palette, the profile panel...)
+ * is always above a side panel, since focus cannot leave it to open one. While any is open this hook
+ * leaves every key alone, so one Esc closes only that dialog, even with focus on the page body. The same
+ * goes for a modal of the 3D view itself opened over the panel (the 「?」 shortcut list, any element with
+ * aria-modal="true"): with the shared escapeScope the panel would otherwise take the Esc meant for it. When a control
  * that had focus disappears (focus falls to the page body), focus is put back on the container
  * (or when focus is blurred away to nowhere) before any next key, and Tab from the body re-enters the
  * dialog.
@@ -45,6 +58,7 @@ export function useDialogFocus(
       return root.contains(active) || active === opener.current ? 'inside' : 'elsewhere';
     };
     const onKey = (e: KeyboardEvent) => {
+      if (sidePanelYields(hasOpenDialog(), otherModalOpen(root))) return;
       const list = e.key === 'Tab' ? items() : [];
       const scope = escapeScope ? root.parentElement?.closest(escapeScope) ?? null : null;
       const active = document.activeElement;
