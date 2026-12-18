@@ -271,6 +271,9 @@ def check_palette_world_names(browser, url, tmp, out):
         page.get_by_test_id('profile-display-name').fill('小克同学')
         page.get_by_test_id('member-profile-save').click()
         expect(page.get_by_test_id('member-profile-status')).to_have_text('已保存。')
+        # The save button is disabled while saving, which drops focus to the page body (the panel's own
+        # behaviour, components/world/**); put focus back in the panel before closing it with Esc.
+        page.get_by_test_id('profile-display-name').focus()
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
         expect(opener).to_be_focused()
