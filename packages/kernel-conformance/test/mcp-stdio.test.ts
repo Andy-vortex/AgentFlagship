@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,18 @@ const toolsFile = path.join(contractDir, 'mcp-tools.json');
 /** Newline-delimited JSON-RPC over the kernel's stdio, as the MCP stdio transport defines it. */
 it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 90_000 }, async t => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-mcp-')));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  // After hooks run in the order they were added, so this one ends the kernel itself before the
+  // folder goes: on Windows a running kernel's folder cannot be removed.
+  let running: ChildProcess | undefined;
+  t.after(async () => {
+    const kernel = running;
+    if (kernel && kernel.exitCode === null && kernel.signalCode === null) {
+      const exited = new Promise(resolve => kernel.once('exit', resolve));
+      kernel.kill();
+      await exited;
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'project');
   const bin = path.join(root, 'bin');
@@ -25,7 +36,7 @@ it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 
     env: { PATH, HOME: home, USERPROFILE: home, AGENT_OFFICE_WORKSPACE: workspace, SYSTEMROOT: process.env.SYSTEMROOT, TEMP: process.env.TEMP, TMP: process.env.TMP },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  t.after(() => { if (child.exitCode === null) child.kill(); });
+  running = child;
   let stderr = '';
   child.stderr.on('data', b => { stderr += b; });
   let buffer = '';
