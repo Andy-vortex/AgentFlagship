@@ -1,0 +1,600 @@
+// Rendering base of the office: the room is drawn with few draw calls. Every static piece of furniture
+// is an InstancedMesh per model and primitive (all desks share one draw call per primitive of the desk
+// model, and so on); the simple shapes drawn here (walls, chairs, mugs, the sofa...) are merged into a
+// few vertex-coloured geometries, one per material; the screens are one instanced plane with a colour
+// and a glow strength per desk. No React here: scene/InstancedFurniture.tsx mounts these batches, and
+// test/office3d/instancing.test.ts covers the pure parts and the freeing of everything built here.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
+import { deskProps, SEAT_Y, type DeskPlace, type RoomPlan } from '../logic/layout.ts';
+import { mixHex } from '../logic/lighting.ts';
+
+export const WALL_H = 1.25;
+export const WALL_T = 0.08;
+export const SLAB_T = 0.14;
+export const DESK_TOP = 0.384;
+
+/** Albedo colours (sRGB). Measured against the rendered pixels in the screenshot report. */
+export const C = {
+  floor: '#ead8bd',
+  floorSeam: '#dcc6a6',
+  slabEdge: '#f4efe8',
+  wall: '#f5f2ed',
+  skirting: '#e9e2d8',
+  wallCap: '#ffffff',
+  frame: '#ffffff',
+  door: '#d9c4a6',
+  doorKnob: '#b9a58e',
+  fabric: '#cdd6cf',
+  fabricDark: '#b9c4bc',
+  wood: '#d8c3a5',
+  chair: '#5b6472',
+  chairSeat: '#eceef1',
+  board: '#fffdf8',
+  boardEdge: '#e4d6c0',
+  boardWait: '#f0a94a',
+  note: ['#fde68a', '#bfdbfe', '#fecdd3', '#bbf7d0'],
+  mug: '#f8fafc',
+  bulb: '#ffe2b0',
+  machine: '#3f4652',
+  spout: '#2b3038',
+} as const;
+
+// ---------------------------------------------------------------------------------------------------
+// Screens
+
+export type ScreenState = 'on' | 'dim' | 'off';
+
+/** What one desk's screen shows: its colour (sRGB) and how strongly it glows. */
+export interface ScreenLook {
+  color: string;
+  intensity: number;
+}
+
+const SCREEN_LOOK: Record<ScreenState, { tint: number; intensity: number; base: string }> = {
+  on: { tint: 0.32, intensity: 1.6, base: '#ffffff' },
+  dim: { tint: 0, intensity: 0.28, base: '#9aa9ba' },
+  off: { tint: 0, intensity: 0, base: '#2b313b' },
+};
+
+/** The screen of a desk: lit and tinted with the member's colour, dimmed, or dark. */
+export function screenLook(screen: ScreenState, brandColor: string): ScreenLook {
+  const look = SCREEN_LOOK[screen];
+  return { color: screen === 'on' ? mixHex(look.base, brandColor, look.tint) : look.base, intensity: look.intensity };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Placements
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+/** Translation, then a turn around y, then a uniform scale (the order of a three.js group). */
+export function placeMatrix(x: number, y: number, z: number, rotationY = 0, scale = 1): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromAxisAngle(Y_AXIS, rotationY),
+    new THREE.Vector3(scale, scale, scale),
+  );
+}
+
+function times(a: THREE.Matrix4, b: THREE.Matrix4): THREE.Matrix4 {
+  return new THREE.Matrix4().multiplyMatrices(a, b);
+}
+
+export interface PieceView {
+  id: string;
+  model: string;
+  at: Placement;
+  scale: number;
+}
+
+/** All instances of one model that share the same shadow setting. */
+export interface ModelBatchSpec {
+  key: string;
+  model: string;
+  /** Casts a shadow (only people, desks, screens and floor-standing furniture do). */
+  cast: boolean;
+  /** A small thing on a desk, hidden when the camera is far away. */
+  small: boolean;
+  matrices: THREE.Matrix4[];
+}
+
+export interface RoomInstances {
+  models: ModelBatchSpec[];
+  /** One chair per desk. */
+  chairs: THREE.Matrix4[];
+  /** Mugs on desks (hidden from far away) and elsewhere in the room. */
+  deskMugs: THREE.Matrix4[];
+  roomMugs: THREE.Matrix4[];
+  /** Lamp bulbs, scaled to their radius. */
+  bulbs: THREE.Matrix4[];
+  /** One screen face per desk, in the order of `desks`. */
+  screens: THREE.Matrix4[];
+}
+
+/** Desk-top things that do not cast shadows; keyboard, mouse and mugs also disappear from far away. */
+const DESK_SMALL = new Set<string>([FURNITURE_MODELS.computerKeyboard, FURNITURE_MODELS.computerMouse]);
+/** Optional pieces too small to cast a shadow worth a draw call. */
+const FLAT_PIECES = new Set<string>([FURNITURE_MODELS.books]);
+
+/**
+ * Where every instance goes, for the room `plan` with these desks and optional pieces. Transforms are
+ * the ones the room used when every piece was its own mesh (each desk is turned so the person sits on
+ * its +z side; the screen group is turned back towards the person).
+ */
+export function roomInstances(plan: RoomPlan, desks: readonly DeskPlace[], pieces: readonly PieceView[]): RoomInstances {
+  const byKey = new Map<string, ModelBatchSpec>();
+  const add = (model: string, matrix: THREE.Matrix4, cast: boolean) => {
+    const small = DESK_SMALL.has(model) && !cast;
+    const key = `${model}|${cast ? 'cast' : 'flat'}${small ? '|small' : ''}`;
+    let spec = byKey.get(key);
+    if (!spec) {
+      spec = { key, model, cast, small, matrices: [] };
+      byKey.set(key, spec);
+    }
+    spec.matrices.push(matrix);
+  };
+  const out: RoomInstances = { models: [], chairs: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [] };
+  const M = FURNITURE_MODELS;
+
+  for (const desk of desks) {
+    const d = placeMatrix(desk.x, 0, desk.z, Math.PI);
+    add(M.desk, d, true);
+    const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
+    add(M.computerScreen, screen, true);
+    // Just in front of the display face of the model (its +z side), facing the person and the viewer.
+    out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
+    add(M.computerKeyboard, times(d, placeMatrix(0, DESK_TOP, -0.12, Math.PI)), false);
+    add(M.computerMouse, times(d, placeMatrix(0.22, DESK_TOP, -0.12, Math.PI)), false);
+    const props = deskProps(desk.memberId);
+    if (props.includes('laptop')) add(M.laptop, times(d, placeMatrix(-0.25, DESK_TOP, 0, Math.PI + 0.35)), false);
+    if (props.includes('books')) add(M.books, times(d, placeMatrix(0.27, DESK_TOP, 0.12, 0.3)), false);
+    if (props.includes('plant')) add(M.plantSmall2, times(d, placeMatrix(-0.28, DESK_TOP, 0.13, 0, 1.1)), false);
+    if (props.includes('mug')) out.deskMugs.push(times(d, placeMatrix(-0.24, DESK_TOP, -0.08)));
+    if (props.includes('tableLamp')) {
+      add(M.lampRoundTable, times(d, placeMatrix(0.28, DESK_TOP, 0.13, 0, 0.8)), false);
+      out.bulbs.push(times(d, placeMatrix(0.28, DESK_TOP + 0.2, 0.13, 0, 0.03)));
+    }
+    // The chair of an empty desk is pushed in.
+    out.chairs.push(times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34)));
+  }
+
+  const bar = placeMatrix(plan.bar.x, 0, plan.bar.z, Math.PI / 2);
+  add(M.kitchenBar, bar, true);
+  out.roomMugs.push(times(bar, placeMatrix(0.06, 0.42, 0.03)), times(bar, placeMatrix(0.13, 0.42, -0.02)));
+  // The rug lies on the floor: its shadow would fall under itself.
+  add(M.rugRounded, placeMatrix(plan.rug.x, 0.002, plan.rug.z), false);
+  out.roomMugs.push(placeMatrix(plan.table.x + 0.14, 0.17, plan.table.z + 0.04));
+  add(M.lampRoundFloor, placeMatrix(plan.floorLamp.x, 0, plan.floorLamp.z), true);
+  out.bulbs.push(placeMatrix(plan.floorLamp.x, 0.79, plan.floorLamp.z, 0, 0.045));
+  plan.plants.forEach((p, i) => add(M.plantSmall2, placeMatrix(p.x, 0, p.z, i * 1.3, 3.2), true));
+  for (const p of pieces) {
+    add(p.model, placeMatrix(p.at.x, p.at.y, p.at.z, (p.at.rotationY * Math.PI) / 180, p.scale), !FLAT_PIECES.has(p.model));
+  }
+  out.models = [...byKey.values()];
+  return out;
+}
+
+/** From farther than this many default distances, keyboards, mice and desk mugs are not drawn. */
+export const FAR_FACTOR = 1.3;
+
+export function smallPropsVisible(cameraDistance: number, defaultDistance: number): boolean {
+  return !(defaultDistance > 0 && cameraDistance > FAR_FACTOR * defaultDistance);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Simple shapes, merged by material
+
+/** One simple shape, already placed in the space of its batch. */
+export interface Part {
+  geometry: THREE.BufferGeometry;
+  color: string;
+  roughness: number;
+  cast: boolean;
+  receive: boolean;
+  emissive?: string;
+  emissiveIntensity?: number;
+}
+
+/** Parts with the same material and shadow settings, merged into one vertex-coloured geometry. */
+export interface MergedGroup {
+  key: string;
+  geometry: THREE.BufferGeometry;
+  roughness: number;
+  cast: boolean;
+  receive: boolean;
+  emissive: string;
+  emissiveIntensity: number;
+}
+
+function placed(geometry: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.BufferGeometry {
+  return geometry.applyMatrix4(matrix);
+}
+
+/** A box as the room drew it: rough 0.9, receives shadows unless told otherwise. */
+function box(size: [number, number, number], at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean } = {}): Part {
+  return {
+    geometry: placed(new THREE.BoxGeometry(...size), at), color,
+    roughness: o.rough ?? 0.9, cast: o.cast ?? false, receive: o.receive ?? true,
+  };
+}
+
+/** A flat face; planes, spheres and cylinders as meshes default to no shadows and roughness 1. */
+function shape(geometry: THREE.BufferGeometry, at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean; emissive?: string; emissiveIntensity?: number } = {}): Part {
+  return {
+    geometry: placed(geometry, at), color, roughness: o.rough ?? 1, cast: o.cast ?? false, receive: o.receive ?? false,
+    emissive: o.emissive, emissiveIntensity: o.emissiveIntensity,
+  };
+}
+
+const T = (x: number, y: number, z: number) => placeMatrix(x, y, z);
+
+/**
+ * Merges parts by material (roughness, emissive) and shadow settings. Colours go into a vertex
+ * attribute, so one group is one draw call whatever its colours. The source geometries are freed.
+ */
+export function mergeParts(parts: readonly Part[]): MergedGroup[] {
+  const groups = new Map<string, { parts: Part[]; first: Part }>();
+  for (const p of parts) {
+    const key = [p.roughness, p.cast ? 'c' : '-', p.receive ? 'r' : '-', p.emissive ?? '', p.emissiveIntensity ?? 0].join('|');
+    const g = groups.get(key);
+    if (g) g.parts.push(p);
+    else groups.set(key, { parts: [p], first: p });
+  }
+  const color = new THREE.Color();
+  const out: MergedGroup[] = [];
+  for (const [key, { parts: list, first }] of groups) {
+    const sources = list.map(p => {
+      const g = p.geometry;
+      const n = g.getAttribute('position').count;
+      const colors = new Float32Array(n * 3);
+      color.set(p.color);
+      for (let i = 0; i < n; i++) color.toArray(colors, i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      return g;
+    });
+    const merged = mergeGeometries(sources, false);
+    for (const s of sources) s.dispose();
+    if (!merged) throw new Error('office3d: parts could not be merged');
+    out.push({
+      key, geometry: merged, roughness: first.roughness, cast: first.cast, receive: first.receive,
+      emissive: first.emissive ?? '#000000', emissiveIntensity: first.emissiveIntensity ?? 0,
+    });
+  }
+  return out;
+}
+
+/** Walls, slab, window frames, door, board, sofa, low table, stools and the coffee machine. */
+export function shellParts(plan: RoomPlan): Part[] {
+  const w = plan.halfW * 2;
+  const d = plan.halfD * 2;
+  const backZ = -plan.halfD;
+  const leftX = -plan.halfW;
+  const face = backZ + WALL_T / 2 + 0.006;
+  const parts: Part[] = [
+    // Floor slab, the back and the left wall with a skirting board and a white cap.
+    box([w + 0.12, SLAB_T, d + 0.12], T(0, -SLAB_T / 2 - 0.001, 0), C.slabEdge),
+    box([w + WALL_T, WALL_H, WALL_T], T(0, WALL_H / 2, backZ), C.wall, { cast: true }),
+    box([WALL_T, WALL_H, d], T(leftX, WALL_H / 2, 0), C.wall, { cast: true }),
+    box([w, 0.05, 0.012], T(0, 0.025, face), C.skirting),
+    box([0.012, 0.05, d], T(leftX + WALL_T / 2 + 0.006, 0.025, 0), C.skirting),
+    box([w + WALL_T + 0.02, 0.03, WALL_T + 0.02], T(0, WALL_H, backZ), C.wallCap),
+    box([WALL_T + 0.02, 0.03, d], T(leftX, WALL_H, 0), C.wallCap),
+  ];
+  for (const x of plan.windows) {
+    const g = T(x, 0.9, face);
+    parts.push(
+      shape(new THREE.PlaneGeometry(0.66, 0.46), g, C.frame, { rough: 0.8 }),
+      shape(new THREE.PlaneGeometry(0.018, 0.38), times(g, T(0, 0, 0.004)), C.frame),
+      box([0.7, 0.02, 0.05], times(g, T(0, -0.235, 0.02)), C.frame),
+    );
+  }
+  const door = T(plan.door.x, 0, plan.door.z + WALL_T / 2 + 0.006);
+  parts.push(
+    shape(new THREE.PlaneGeometry(0.54, 1.0), times(door, T(0, 0.5, 0)), C.frame, { rough: 0.8 }),
+    shape(new THREE.PlaneGeometry(0.46, 0.94), times(door, T(0, 0.47, 0.003)), C.door, { rough: 0.8 }),
+    shape(new THREE.SphereGeometry(0.018, 12, 8), times(door, T(0.15, 0.46, 0.014)), C.doorKnob),
+  );
+  const bw = plan.board.width;
+  const board = T(plan.board.x, 0.74, plan.board.z + WALL_T / 2 + 0.006);
+  parts.push(shape(new THREE.PlaneGeometry(bw, 0.5), times(board, T(0, 0, 0.003)), C.board, { rough: 0.9 }));
+  const notes: Array<[number, number, number]> = [[-0.28, 0.06, 0], [-0.1, 0.09, 1], [0.08, 0.04, 2], [-0.2, -0.1, 3], [0.0, -0.11, 0]];
+  notes.forEach(([x, y, c], i) => {
+    const tilt = new THREE.Matrix4().makeRotationZ((i % 2 ? 1 : -1) * 0.06);
+    parts.push(shape(new THREE.PlaneGeometry(0.13, 0.13), times(times(board, T(x, y, 0.006)), tilt), C.note[c], { rough: 0.9 }));
+  });
+  parts.push(box([bw * 0.8, 0.02, 0.05], times(board, T(0, -0.27, 0.02)), C.boardEdge));
+
+  // Sofa facing the viewer: base, seat cushion, back and two arms in soft fabric; it runs along x.
+  const len = plan.sofa.length;
+  const seatTop = SEAT_Y + 0.08;
+  const sofa = T(plan.sofa.x, 0, plan.sofa.z);
+  parts.push(
+    box([len, seatTop - 0.04, 0.36], times(sofa, T(0, (seatTop - 0.04) / 2, -0.02)), C.fabricDark, { cast: true }),
+    box([len - 0.12, 0.06, 0.32], times(sofa, T(0, seatTop - 0.01, -0.01)), C.fabric, { cast: true }),
+    box([len, 0.24, 0.1], times(sofa, T(0, seatTop + 0.08, -0.16)), C.fabric, { cast: true }),
+    ...[-1, 1].map(s => box([0.07, 0.12, 0.36], times(sofa, T(s * (len / 2 - 0.035), seatTop + 0.02, -0.02)), C.fabricDark, { cast: true })),
+  );
+  const table = T(plan.table.x, 0, plan.table.z);
+  parts.push(box([0.62, 0.03, 0.34], times(table, T(0, 0.155, 0)), C.wood, { cast: true }));
+  for (const [lx, lz] of [[-0.27, -0.13], [0.27, -0.13], [-0.27, 0.13], [0.27, 0.13]]) {
+    parts.push(box([0.03, 0.14, 0.03], times(table, T(lx, 0.07, lz)), C.wood, { cast: true }));
+  }
+  const top = SEAT_Y + 0.07;
+  for (const s of plan.stools) {
+    parts.push(
+      shape(new THREE.CylinderGeometry(0.11, 0.1, 0.05, 20), T(s.x, top, s.z), C.fabric, { rough: 0.9, cast: true, receive: true }),
+      shape(new THREE.CylinderGeometry(0.025, 0.03, top, 8), T(s.x, top / 2, s.z), C.wood, { rough: 0.8, cast: true }),
+    );
+  }
+  // Coffee machine on the bar counter.
+  const machine = times(placeMatrix(plan.bar.x, 0, plan.bar.z, Math.PI / 2), T(-0.1, 0.42, 0));
+  parts.push(
+    box([0.1, 0.13, 0.1], times(machine, T(0, 0.065, 0)), C.machine, { rough: 0.5, cast: true }),
+    box([0.07, 0.015, 0.03], times(machine, T(0, 0.1, 0.06)), C.spout, { rough: 0.5 }),
+  );
+  return parts;
+}
+
+/** Window panes, white: the light of the hour is set on their material. */
+export function glassParts(plan: RoomPlan): Part[] {
+  const face = -plan.halfD + WALL_T / 2 + 0.006;
+  return plan.windows.map(x => shape(new THREE.PlaneGeometry(0.58, 0.38), T(x, 0.9, face + 0.002), '#ffffff', { rough: 0.3 }));
+}
+
+/** The frame of the board, white: amber when someone waits for the user (set on its material). */
+export function boardFrameParts(plan: RoomPlan): Part[] {
+  const board = T(plan.board.x, 0.74, plan.board.z + WALL_T / 2 + 0.006);
+  return [shape(new THREE.PlaneGeometry(plan.board.width + 0.06, 0.56), board, '#ffffff', { rough: 0.7 })];
+}
+
+/** At most this many amber pins on the board, one per person waiting for the user. */
+export const MAX_PINS = 4;
+
+export function pinParts(): Part[] {
+  return [shape(new THREE.CircleGeometry(0.026, 18), new THREE.Matrix4(), C.boardWait, { emissive: C.boardWait, emissiveIntensity: 0.6 })];
+}
+
+export function pinMatrices(plan: RoomPlan, waitingCount: number): THREE.Matrix4[] {
+  const board = T(plan.board.x, 0.74, plan.board.z + WALL_T / 2 + 0.006);
+  return Array.from({ length: Math.max(0, Math.min(MAX_PINS, waitingCount)) }, (_, i) => times(board, T(plan.board.width / 2 - 0.1 - i * 0.075, 0.17, 0.012)));
+}
+
+const SEAT = SEAT_Y + 0.09;
+
+/** A desk chair at the origin: seat and back, the pole, the round foot. */
+export function chairParts(): Part[] {
+  return [
+    box([0.32, 0.04, 0.3], T(0, SEAT, 0), C.chairSeat, { cast: true }),
+    box([0.32, 0.28, 0.035], T(0, SEAT + 0.16, -0.15), C.chairSeat, { cast: true }),
+    shape(new THREE.CylinderGeometry(0.022, 0.022, SEAT, 8), T(0, SEAT / 2, 0), C.chair, { rough: 0.6, cast: true }),
+    shape(new THREE.CylinderGeometry(0.14, 0.14, 0.024, 20), T(0, 0.012, 0), C.chair, { rough: 0.6, receive: true }),
+  ];
+}
+
+/** A mug with its handle; too small to cast a shadow. */
+export function mugParts(): Part[] {
+  return [
+    shape(new THREE.CylinderGeometry(0.022, 0.02, 0.06, 14), T(0, 0.03, 0), C.mug, { rough: 0.5 }),
+    shape(new THREE.TorusGeometry(0.012, 0.004, 6, 12), times(T(0.026, 0.032, 0), new THREE.Matrix4().makeRotationX(Math.PI / 2)), C.mug, { rough: 0.5 }),
+  ];
+}
+
+/** A lamp bulb of radius 1 (instances are scaled to their radius); its glow follows the lamp level. */
+export function bulbParts(): Part[] {
+  return [shape(new THREE.SphereGeometry(1, 14, 10), new THREE.Matrix4(), C.bulb, { rough: 0.4, emissive: C.bulb, emissiveIntensity: 0.15 })];
+}
+
+export function bulbIntensity(lampLevel: number): number {
+  return 0.15 + 2.2 * lampLevel;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Batches: the objects added to the scene, and what each one frees
+
+export interface InstanceBatch {
+  /** Added to the scene; holds one InstancedMesh per primitive or merged group. */
+  readonly object: THREE.Group;
+  readonly meshes: readonly THREE.InstancedMesh[];
+  /** Geometries and materials this batch made and frees (shared model resources are not listed). */
+  readonly owned: { readonly geometries: readonly THREE.BufferGeometry[]; readonly materials: readonly THREE.Material[] };
+  readonly capacity: number;
+  /** Places the instances; draws as many as given, up to the capacity. */
+  setMatrices(matrices: readonly THREE.Matrix4[]): void;
+  /** Shown or hidden as a whole (far view); hidden batches cost no draw call. */
+  setShown(shown: boolean): void;
+  dispose(): void;
+}
+
+interface Piece {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material | THREE.Material[];
+  /** Transform of this primitive inside one instance. */
+  local: THREE.Matrix4 | null;
+  cast: boolean;
+  receive: boolean;
+}
+
+class Batch implements InstanceBatch {
+  readonly object = new THREE.Group();
+  readonly meshes: THREE.InstancedMesh[];
+  private count = 0;
+  private shown = true;
+  private disposed = false;
+  private readonly scratch = new THREE.Matrix4();
+  private readonly pieces: readonly Piece[];
+  readonly capacity: number;
+  readonly owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] };
+
+  // No parameter properties: the unit tests load this file with Node's type stripping.
+  constructor(pieces: readonly Piece[], capacity: number, owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }) {
+    this.pieces = pieces;
+    this.capacity = capacity;
+    this.owned = owned;
+    this.object.name = 'office3d-instances';
+    this.meshes = pieces.map(p => {
+      const mesh = new THREE.InstancedMesh(p.geometry, p.material, Math.max(1, capacity));
+      mesh.count = 0;
+      mesh.castShadow = p.cast;
+      mesh.receiveShadow = p.receive;
+      mesh.matrixAutoUpdate = false;
+      this.object.add(mesh);
+      return mesh;
+    });
+    this.object.matrixAutoUpdate = false;
+    this.object.visible = false;
+  }
+
+  setMatrices(matrices: readonly THREE.Matrix4[]): void {
+    this.count = Math.min(this.capacity, matrices.length);
+    this.pieces.forEach((p, k) => {
+      const mesh = this.meshes[k];
+      for (let i = 0; i < this.count; i++) {
+        mesh.setMatrixAt(i, p.local ? this.scratch.multiplyMatrices(matrices[i], p.local) : matrices[i]);
+      }
+      mesh.count = this.count;
+      mesh.instanceMatrix.needsUpdate = true;
+      // Culling uses the bounds of all instances; recomputed when next needed.
+      mesh.boundingSphere = null;
+      mesh.boundingBox = null;
+    });
+    this.object.visible = this.shown && this.count > 0;
+  }
+
+  setShown(shown: boolean): void {
+    this.shown = shown;
+    this.object.visible = shown && this.count > 0;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const mesh of this.meshes) mesh.dispose();
+    for (const g of this.owned.geometries) g.dispose();
+    for (const m of this.owned.materials) m.dispose();
+    this.object.clear();
+  }
+}
+
+/**
+ * Instances of a loaded model: one InstancedMesh per primitive, sharing the cached geometry and
+ * material (the model cache frees those). Each primitive keeps its place inside the model, and the
+ * model is moved so its footprint is centred and it stands on the floor, as `<Model>` did.
+ */
+export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
+  scene.updateMatrixWorld(true);
+  const toScene = scene.matrixWorld.clone().invert();
+  const shift = new THREE.Matrix4().makeTranslation(offset.x, offset.y, offset.z);
+  const pieces: Piece[] = [];
+  scene.traverse(o => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    pieces.push({
+      geometry: mesh.geometry, material: mesh.material,
+      local: times(shift, times(toScene, mesh.matrixWorld)),
+      cast, receive: mesh.receiveShadow,
+    });
+  });
+  return new Batch(pieces, capacity, { geometries: [], materials: [] });
+}
+
+export interface LookBatch extends InstanceBatch {
+  /** Sets colour (sRGB) and glow of the materials; parts made white take the colour as is. */
+  setLook(look: { color?: string; emissive?: string; emissiveIntensity?: number }): void;
+}
+
+/** Instances of merged simple parts, with materials made here (freed with the batch). */
+export function partsBatch(parts: readonly Part[], capacity: number): LookBatch {
+  const groups = mergeParts(parts);
+  const materials = groups.map(g => new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: g.roughness, metalness: 0, emissive: g.emissive, emissiveIntensity: g.emissiveIntensity,
+  }));
+  const batch = new Batch(
+    groups.map((g, i) => ({ geometry: g.geometry, material: materials[i], local: null, cast: g.cast, receive: g.receive })),
+    capacity,
+    { geometries: groups.map(g => g.geometry), materials },
+  );
+  return Object.assign(batch, {
+    setLook(look: { color?: string; emissive?: string; emissiveIntensity?: number }) {
+      for (const m of materials) {
+        if (look.color !== undefined) m.color.set(look.color);
+        if (look.emissive !== undefined) m.emissive.set(look.emissive);
+        if (look.emissiveIntensity !== undefined) m.emissiveIntensity = look.emissiveIntensity;
+      }
+    },
+  });
+}
+
+/** The single instance of a batch drawn where its parts were placed. */
+export const IDENTITY: readonly THREE.Matrix4[] = [new THREE.Matrix4()];
+
+export interface ScreenBatch extends InstanceBatch {
+  setLooks(looks: readonly ScreenLook[]): void;
+}
+
+/** Name of the per-instance glow strength attribute of the screen faces. */
+export const GLOW_ATTRIBUTE = 'instanceGlow';
+
+/**
+ * The material of the screen faces: diffuse and glow both take the instance colour, and the glow is
+ * scaled per instance, as the separate screens did with `color = emissive = glow`.
+ */
+export function screenMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.35, metalness: 0 });
+  m.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute float ${GLOW_ATTRIBUTE};\nvarying float vGlow;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGlow = ${GLOW_ATTRIBUTE};`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
+      .replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = emissive * vColor * vGlow;');
+  };
+  m.customProgramCacheKey = () => 'office3d-screen-glow';
+  return m;
+}
+
+/** One face per desk screen; colour and glow are set per desk. */
+export function screenBatch(capacity: number): ScreenBatch {
+  const n = Math.max(1, capacity);
+  const geometry = new THREE.PlaneGeometry(0.34, 0.19);
+  const glow = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
+  geometry.setAttribute(GLOW_ATTRIBUTE, glow);
+  const material = screenMaterial();
+  const batch = new Batch([{ geometry, material, local: null, cast: false, receive: false }], capacity, { geometries: [geometry], materials: [material] });
+  const mesh = batch.meshes[0];
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
+  const color = new THREE.Color();
+  return Object.assign(batch, {
+    setLooks(looks: readonly ScreenLook[]) {
+      for (let i = 0; i < Math.min(n, looks.length); i++) {
+        mesh.setColorAt(i, color.set(looks[i].color));
+        glow.setX(i, looks[i].intensity);
+      }
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      glow.needsUpdate = true;
+    },
+  });
+}
+
+/** Turns the small desk things on and off together (far view). */
+export class SmallThings {
+  private readonly batches = new Set<InstanceBatch>();
+  private shown = true;
+
+  track(batch: InstanceBatch): () => void {
+    this.batches.add(batch);
+    batch.setShown(this.shown);
+    return () => {
+      this.batches.delete(batch);
+    };
+  }
+
+  /** Returns true when this changed what is drawn. */
+  set(shown: boolean): boolean {
+    if (shown === this.shown) return false;
+    this.shown = shown;
+    for (const b of this.batches) b.setShown(shown);
+    return true;
+  }
+}
