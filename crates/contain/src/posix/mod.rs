@@ -497,7 +497,8 @@ pub struct Claim {
     /// (2.2, 6 rule 3).
     pub group: Option<Pid>,
     /// Processes adopted by this pid (the kernel, as subreaper) are never claimed by pgid or sid,
-    /// only by token (2.2 rule 2, 6).
+    /// only by token (2.2 rule 2, 6). The pinned leader itself (`group`) is exempt: it is the
+    /// kernel's own child.
     pub adopted_by: Option<Pid>,
     /// Environment tokens that make a process a member ([`HowFound::Token`]) ...
     pub tokens: Vec<Token>,
@@ -526,7 +527,8 @@ pub fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl 
         if e.zombie || claim.skip.contains(&e.pid) {
             continue;
         }
-        let adopted = claim.adopted_by.is_some_and(|k| e.ppid == k);
+        // The leader itself is the kernel's own child, not an adopted one.
+        let adopted = claim.adopted_by.is_some_and(|k| e.ppid == k) && claim.group != Some(e.pid);
         let how = if subtree.contains(&e.pid) {
             Some(HowFound::Subtree)
         } else if !adopted && claim.group.is_some_and(|g| e.pgid == g) {
