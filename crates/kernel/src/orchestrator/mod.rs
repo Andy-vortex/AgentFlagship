@@ -33,6 +33,7 @@ pub mod plugins;
 pub mod receipt;
 pub mod recovery;
 pub mod recovery_ops;
+pub mod repair;
 pub mod review;
 pub mod route_sim;
 pub mod routing;

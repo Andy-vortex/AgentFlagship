@@ -278,9 +278,17 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         m["status"] = json!(status);
         m["elapsedMs"] = json!(util::now_ms() - started);
     }
-    if verdict.verdict == "NEEDS_REWORK" && checks.iter().any(|c| c.exit_code.is_some_and(|e| e != 0)) {
-        // `repairReasons` (attributing a failed check to its task) is not ported; such reasons
-        // stay unattributed and are handed to the user instead of being retried blindly.
+    // A failed check that points at one delivered file goes back to that file's task
+    // (no lock-file preparation runs here, so `prepareLock` never holds).
+    if verdict.verdict == "NEEDS_REWORK"
+        && !run.aborted()
+        && checks.iter().any(|c| c.exit_code.is_some_and(|e| e != 0))
+        && still_approved(state).await
+    {
+        let repair = super::repair::reasons(&checks, sha, &run.attempts(), &run.tasks, &cwd.to_string_lossy());
+        if !repair.is_empty() {
+            verdict.reasons = repair;
+        }
     }
     run.evidence.insert(
         "quality".into(),

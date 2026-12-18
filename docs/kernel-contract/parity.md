@@ -204,7 +204,7 @@ section 7.
 | D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | missing | none |
 | D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | missing | none |
 | D32 | batch review: check output interleaved | run-review.ts | differs: stdout then stderr | none |
-| D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts | missing | none |
+| D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts, repair.ts | same (line-by-line; the `repair.rs` test inputs give the same reasons from repair.ts) | `repair.rs` tests |
 | D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | same | flow-run |
 | D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts, ops-receipts.ts | same (after a merged or unchanged run and after a recovered run; plan card message also carries `skillUsed` as `persistPlanMessage` does) | parity (staged plans), `stages.rs` tests |
 | D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery |
