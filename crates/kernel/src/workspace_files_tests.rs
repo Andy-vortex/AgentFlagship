@@ -110,7 +110,10 @@ fn ordinary_names_with_spaces_dots_and_other_scripts_still_read() {
     }
     for name in names {
         assert_eq!(read(&workspace, name), Ok(format!("content of {name}")), "{name}");
-        assert_eq!(read(&workspace, &name.replace('/', "\\")), Ok(format!("content of {name}")), "{name}");
+        // A backslash separates only on Windows (elsewhere it is part of a name, as before).
+        if cfg!(windows) {
+            assert_eq!(read(&workspace, &name.replace('/', "\\")), Ok(format!("content of {name}")), "{name}");
+        }
     }
     assert!(matches!(read_asset(&inside(&workspace, "logo.svg").unwrap()), Asset::Bytes(_)));
 }
