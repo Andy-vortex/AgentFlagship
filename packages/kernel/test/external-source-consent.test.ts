@@ -19,7 +19,12 @@ const SECRET = 'sk-fixture-other-tool-SECRET-0123456789';
 // A fake home holding other tools' configs. Nothing here touches the real home directory.
 function fakeHome(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-consent-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Files a test opens in here are closed first: Windows will not remove a folder with an open file.
+  const closeFirst: Array<() => void> = [];
+  t.after(() => {
+    for (const close of closeFirst) close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const home = join(root, 'home');
   const apps = join(root, 'Applications');
   mkdirSync(apps, { recursive: true });
@@ -41,7 +46,7 @@ function fakeHome(t: TestContext) {
     JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://channel.example.invalid', ANTHROPIC_AUTH_TOKEN: SECRET,
       ANTHROPIC_MODEL: 'fixture-channel-model' } }), 0, 0);
   cc.close();
-  return { root, home, apps };
+  return { root, home, apps, closeFirst };
 }
 
 /** Records every file opened under the fake home, and every outgoing request. */
@@ -129,9 +134,9 @@ test('granting a source reads it; withdrawing stops further reads and forgets ca
 });
 
 test('consent routes list every source as not agreed, and grant and withdraw per source', async (t) => {
-  const { root, home } = fakeHome(t);
+  const { root, home, closeFirst } = fakeHome(t);
   const db = initDatabase(join(root, 'state.sqlite'));
-  t.after(() => db.close());
+  closeFirst.push(() => db.close());
   const store = new ConsentStore(db);
   const changed: ExternalSourceId[] = [];
   const app = new Hono();

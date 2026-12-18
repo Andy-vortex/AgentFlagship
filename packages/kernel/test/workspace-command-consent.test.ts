@@ -20,8 +20,13 @@ function tempDir(t: TestContext, prefix: string) {
 }
 
 function store(t: TestContext) {
-  const db = initDatabase(join(tempDir(t, 'af-cmd-db-'), 'state.sqlite'));
-  t.after(() => { if (db.isOpen) db.close(); });
+  // Close the database before its folder is removed: Windows will not remove a folder with an open file.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'af-cmd-db-')));
+  const db = initDatabase(join(dir, 'state.sqlite'));
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return new ConsentStore(db);
 }
 
@@ -131,11 +136,14 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
+  // The setup step is a script in the repository, so the command has no quotes for a shell to read
+  // differently: on Windows the commands run through cmd.exe.
+  writeFileSync(join(dir, 'setup.cjs'), "require('fs').writeFileSync(process.argv[2], 'x');\n");
   const setup = (command: string) => {
     writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: [command] } }));
     git('add', '.'); git('commit', '-qm', 'config');
   };
-  const command = `node -e "require('fs').writeFileSync('setup-ran.txt','x')"`;
+  const command = 'node setup.cjs setup-ran.txt';
   setup(command);
 
   // No confirmation hook at all: nothing runs.

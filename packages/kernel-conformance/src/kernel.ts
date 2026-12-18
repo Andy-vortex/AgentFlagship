@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { after, before, type TestContext } from 'node:test';
 import { checkClientMessage, checkResponse, checkServerEvent, operation, packageDir, repoRoot } from './contract.js';
 import { upgrade, type WsConnection } from './ws-client.js';
@@ -43,7 +44,16 @@ function findOnPath(name: string): string | undefined {
 
 function writeStub(bin: string, name: string, script: string): void {
   if (process.platform === 'win32') {
-    writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+    // The kernel starts a .cmd CLI without cmd.exe only when it is an npm cmd-shim (node plus a
+    // script next to the shim), as installed CLIs are; any other batch file is refused. So the stub
+    // is a cmd-shim for <name>.mjs, which loads the stub script with the CLI name in argv[1], as
+    // the POSIX stub file does.
+    writeFileSync(path.join(bin, name + '.mjs'), `import(${JSON.stringify(pathToFileURL(script).href)});\n`);
+    writeFileSync(path.join(bin, name + '.cmd'), [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+      'SET "_prog=node"',
+      `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${name}.mjs" %*`,
+      ''].join('\r\n'));
   } else {
     const file = path.join(bin, name);
     writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(script)});\n`);
@@ -64,6 +74,9 @@ export function makeBin(bin: string, scripted: readonly string[] = []): string[]
   if (process.platform === 'win32') {
     extra.push(path.dirname(process.execPath));
     if (git) extra.push(path.dirname(git));
+    // Basic tools the kernel may run (where.exe finds the CLIs, cmd.exe runs workspace commands),
+    // as /usr/bin and /bin below. No AI CLI lives in System32.
+    extra.push(path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32'));
   } else {
     if (fresh) symlinkSync(process.execPath, path.join(bin, 'node'));
     if (fresh && git) symlinkSync(git, path.join(bin, 'git'));
@@ -127,6 +140,14 @@ export interface StartOptions {
 
 let readyCounter = 0;
 
+/**
+ * Kernels started on each root folder that have not been cleaned up yet, and the roots this module
+ * made. A root is removed once the last kernel on it has stopped: Windows will not remove a folder
+ * while a running kernel holds files in it open, and a restarted kernel reuses its first root.
+ */
+const kernelsOnRoot = new Map<string, number>();
+const ownRoots = new Set<string>();
+
 export async function startKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions = {}): Promise<Kernel> {
   const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
   const home = options.reuse?.home ?? path.join(root, 'home');
@@ -135,8 +156,23 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     mkdirSync(home);
     mkdirSync(workspace);
     writeFileSync(path.join(workspace, 'README.md'), '# fixture\n');
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+    ownRoots.add(root);
   }
+  kernelsOnRoot.set(root, (kernelsOnRoot.get(root) ?? 0) + 1);
+  // One cleanup step: stop this kernel first, then remove the root if no other kernel still uses it.
+  const running: { stop?: () => Promise<unknown> } = {};
+  t.after(async () => {
+    try {
+      await running.stop?.();
+    } finally {
+      const left = (kernelsOnRoot.get(root) ?? 1) - 1;
+      if (left > 0) kernelsOnRoot.set(root, left);
+      else {
+        kernelsOnRoot.delete(root);
+        if (ownRoots.delete(root)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    }
+  });
   const bin = path.join(root, 'bin');
   const pathDirs = makeBin(bin, options.scripted);
   options.prepare?.({ root, home, workspace, bin });
@@ -192,7 +228,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     }
     return exited;
   };
-  t.after(() => stop());
+  running.stop = stop;
 
   const kernel: Kernel = {
     root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,

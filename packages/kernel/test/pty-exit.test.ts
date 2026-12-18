@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PtyManager } from '../src/pty/pty-manager.js';
@@ -116,9 +116,11 @@ test('writing to a child that has closed its input does not raise an uncaught er
   t.after(() => { process.off('uncaughtException', record); });
   const ready = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  const handle = await pool.spawnProcess({ command: process.execPath,
-    args: ['-e', "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500)"],
-    cwd: process.cwd(), onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
+  // The child runs from a file next to it: on Windows the pool starts children through cmd.exe,
+  // which would split an inline -e script at its spaces and quotes.
+  writeFileSync(path.join(home, 'child.cjs'), "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500);\n");
+  const handle = await pool.spawnProcess({ command: process.execPath, args: ['child.cjs'],
+    cwd: home, onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
   await ready.promise;
   for (let i = 0; i < 50; i++) {
     pool.write(handle.id, 'x'.repeat(65536));

@@ -54,6 +54,8 @@ test('a CRLF checkout made with system settings is judged clean by the checks', 
   assert.equal(readFileSync(join(dir, 'notes.txt'), 'utf8'), 'one\r\ntwo\r\n');
   // A changed timestamp makes git compare contents instead of trusting the index.
   utimesSync(join(dir, 'notes.txt'), new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
-  const [check] = await runTrustedChecks({ cwd: dir, candidateSha: sha, trustedBaseSha: sha, checks: ['test'], approvedChecks: ['test'] });
+  // The user has confirmed the script; this test is about line endings, not that confirmation.
+  const [check] = await runTrustedChecks({ cwd: dir, candidateSha: sha, trustedBaseSha: sha, checks: ['test'], approvedChecks: ['test'],
+    commandsApproved: () => true });
   assert.equal(check?.exitCode, 0, check?.output);
 });
