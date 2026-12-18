@@ -53,6 +53,78 @@ describe('sessions, messages and uploads', () => {
     assert.equal((await kernel.api<any>('PATCH /api/sessions/{id}', { params: { id: 'no-such-session' }, body: { title: 'x' } })).status, 404);
   });
 
+  it('PATCH /api/sessions/{id} title: trimmed, 1-100 code points, no control character, else 400 INVALID_SESSION', async () => {
+    const patch = (title: unknown, id = sessionId) => kernel.api<any>('PATCH /api/sessions/{id}', { params: { id }, body: { title } });
+    const saved = await patch('  标题校验 \t');
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.session.title, '标题校验');
+    await events.waitFor('SESSION_UPDATED', e => e.session.id === sessionId && e.session.title === '标题校验');
+    const updates = () => events.events.filter(e => e.type === 'SESSION_UPDATED' && e.session.id === sessionId).length;
+    const before = updates();
+
+    const refused: Array<[string, unknown]> = [
+      ['empty', ''],
+      ['only spaces', '   '],
+      ['101 code points', 'a'.repeat(101)],
+      ['101 emoji', '😀'.repeat(101)],
+      ['line feed', '第一行\n第二行'],
+      ['tab', 'a\tb'],
+      ['U+0085', 'a\u0085b'],
+      ['U+0085 at the end (not trimmed)', 'a\u0085'],
+      ['U+007F', 'a\u007Fb'],
+      ['U+0000', 'a\u0000b'],
+    ];
+    for (const [name, title] of refused) {
+      const answer = await patch(title);
+      assert.equal(answer.status, 400, name);
+      assert.equal(answer.body.code, 'INVALID_SESSION', name);
+      assert.ok(typeof answer.body.error === 'string' && answer.body.error.length > 0, name);
+    }
+    // Refused before the session is looked up.
+    assert.equal((await patch('a\nb', 'no-such-session')).status, 400);
+    const current = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
+    assert.equal(current.body.session.session.title, '标题校验', 'a refused title leaves the old one');
+
+    const accepted: Array<[string, string, string]> = [
+      ['exactly 100 code points', 'b'.repeat(100), 'b'.repeat(100)],
+      ['100 code points after trimming', ` ${'c'.repeat(100)}\n`, 'c'.repeat(100)],
+      ['100 emoji (200 UTF-16 units)', '😀'.repeat(100), '😀'.repeat(100)],
+      ['U+FEFF and U+3000 at the ends are trimmed', '\uFEFF\u3000标题\uFEFF', '标题'],
+    ];
+    for (const [name, title, stored] of accepted) {
+      const answer = await patch(title);
+      assert.equal(answer.status, 200, name);
+      assert.equal(answer.body.session.title, stored, name);
+    }
+    // The socket is ordered: once the last accepted rename has arrived, any event of a refused one would have too.
+    await events.waitFor('SESSION_UPDATED', e => e.session.id === sessionId && e.session.title === '标题');
+    assert.equal(updates(), before + accepted.length, 'refused titles send no SESSION_UPDATED');
+    const back = await patch('改名');
+    assert.equal(back.status, 200);
+  });
+
+  it('POST /api/sessions title: an invalid title is 400 INVALID_SESSION; absent or blank keeps the default title', async () => {
+    const count = (await kernel.api<any>('GET /api/sessions')).body.sessions.length;
+    for (const title of ['a'.repeat(101), 'a\nb', 'a\u007F']) {
+      const refused = await kernel.api<any>('POST /api/sessions', { body: { title, workspacePath: kernel.workspace } });
+      assert.equal(refused.status, 400, JSON.stringify(title));
+      assert.equal(refused.body.code, 'INVALID_SESSION');
+    }
+    assert.equal((await kernel.api<any>('GET /api/sessions')).body.sessions.length, count, 'nothing was created');
+    const trimmed = await kernel.api<any>('POST /api/sessions', { body: { title: '  新会话\t', workspacePath: kernel.workspace } });
+    assert.equal(trimmed.status, 201);
+    assert.equal(trimmed.body.session.session.title, '新会话');
+    const absent = await kernel.api<any>('POST /api/sessions', { body: { workspacePath: kernel.workspace } });
+    const blank = await kernel.api<any>('POST /api/sessions', { body: { title: '   ', workspacePath: kernel.workspace } });
+    assert.equal(absent.status, 201);
+    assert.equal(blank.status, 201);
+    assert.ok(absent.body.session.session.title.length > 0);
+    assert.equal(blank.body.session.session.title, absent.body.session.session.title);
+    for (const created of [trimmed, absent, blank]) {
+      assert.equal((await kernel.api<any>('DELETE /api/sessions/{id}', { params: { id: created.body.session.session.id } })).status, 200);
+    }
+  });
+
   it('draft: GET returns revision 0, PUT with the current revision saves, a stale revision is 409', async () => {
     const draft = await kernel.api<any>('GET /api/sessions/{id}/draft', { params: { id: sessionId } });
     assert.equal(draft.status, 200);

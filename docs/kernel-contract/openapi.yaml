@@ -1997,6 +1997,15 @@ paths:
                     $ref: "#/components/schemas/SessionDetail"
                 required:
                   - "session"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_SESSION"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2072,6 +2081,15 @@ paths:
                     $ref: "#/components/schemas/SessionSummary"
                 required:
                   - "session"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_SESSION"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
