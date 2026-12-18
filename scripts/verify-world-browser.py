@@ -5,7 +5,9 @@ the left rail (pencil, F2, right-click), the history drawer row, and the command
 the page makes before sending (empty, blank, 101 characters, control characters), a kernel 400 rolled back,
 the optimistic title surviving a push for the same session, a rename made elsewhere showing up here without
 clobbering what is being typed, and long titles truncating without breaking the layout at 1024, 1440 and 1920
-and in split view. Usage: python3 scripts/verify-world-browser.py OUT
+and in split view. First (B13): this kernel has no world routes, so the top bar shows "AgentFlagship", settings
+have no 小世界 group, and GET /api/world is asked once with nothing in the console beyond Chrome's 404 note.
+Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -27,14 +29,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
-    errors, patches, held = [], [], []
+    errors, patches, held, console_errors, world_calls = [], [], [], [], []
     hold = {'on': False}
     page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda m: console_errors.append((m.text, (m.location or {}).get('url', ''))) if m.type in ('error', 'warning') else None)
 
     def local(route):
         req = route.request
         if not req.url.startswith(url):
             return route.abort()
+        if '/api/world' in req.url:
+            world_calls.append(req.method + ' ' + req.url[len(url) - 1:])
         if req.method == 'PATCH' and '/api/sessions/' in req.url:
             patches.append(json.loads(req.post_data or '{}'))
             if hold['on']:
@@ -57,6 +62,30 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         def saved_title(sid):
             return kernel('GET', '/api/sessions/' + sid)['session']['session']['title']
+
+        # ── 0. World name (B13) on a kernel without world routes: the world UI stays out of sight, quietly ──
+        world_name = page.get_by_test_id('topbar-world-name')
+        expect(world_name).to_have_text('AgentFlagship')
+        expect(world_name).to_have_attribute('data-source', 'fallback')
+        expect(world_name).to_be_visible()
+        assert world_calls == ['GET /api/world'], world_calls  # asked once at start, no retries, nothing else
+        welcome = page.get_by_test_id('welcome-heading')
+        if welcome.count():
+            expect(welcome).to_have_text('想让团队做什么？')
+        page.keyboard.press('Control+,')
+        expect(page.get_by_test_id('settings-tab-cli')).to_be_visible()
+        expect(page.get_by_test_id('settings-tab-worldOffice')).to_have_count(0)
+        expect(page.locator('nav').get_by_text('小世界', exact=True)).to_have_count(0)
+        page.screenshot(path=str(out/'world-name-unavailable-settings.png'))
+        page.keyboard.press('Escape')
+        expect(page.get_by_test_id('settings-tab-cli')).to_have_count(0)
+        # The only console line allowed about the world is Chrome's own note on the 404 it was answered with.
+        world_noise = [(t, u) for t, u in console_errors
+                       if ('world' in (t + u).lower() or '小世界' in t)
+                       and not (t.startswith('Failed to load resource') and u.endswith('/api/world'))]
+        assert not world_noise, world_noise
+        assert len([1 for t, u in console_errors if u.endswith('/api/world')]) <= 1, console_errors
+        print('PASS world name: fallback in the top bar, no 小世界 settings group, one quiet request', flush=True)
 
         header = page.get_by_test_id('conversation-header')
         title = page.get_by_test_id('conversation-title')

@@ -23,6 +23,7 @@ import {
   pickWorkspaceDirectory,
 } from './utils/desktop';
 import { MOTION_BASE } from './utils/motion';
+import { useWorldSync } from './world/hooks';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
@@ -71,6 +72,11 @@ export const App: React.FC = () => {
   const toggleInspector = useOfficeStore((s) => s.toggleInspector);
   const openSettings = useOfficeStore((s) => s.openSettings);
   const createSession = useOfficeStore((s) => s.createSession);
+
+  // The small world's data: loaded here once for the whole app (main.tsx mounts App only after the
+  // kernel session is set) and fetched again after a WebSocket reconnect. The only place that calls
+  // it; the world panels (profile, wallet, ledger, shop) read the store. test/world-name.test.ts checks.
+  useWorldSync();
 
   const [resizingInspector, setResizingInspector] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
