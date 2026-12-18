@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('agentOfficeDesktop', {
     ipcRenderer.invoke('desktop:open-external', url),
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('desktop:get-app-version'),
   takeKernelNotice: (): Promise<KernelNotice | null> => ipcRenderer.invoke('desktop:kernel-notice'),
+  // 已放弃自动重启时再试一次；返回是否真的开始了（内核在运行或正在重启时为 false）。
+  retryKernel: (): Promise<boolean> => ipcRenderer.invoke('desktop:kernel-retry'),
   onKernelStatus: (callback: (notice: KernelNotice) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, notice: KernelNotice) => {
       callback(notice);

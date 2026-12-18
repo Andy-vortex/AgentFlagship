@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_RESTART_POLICY, KernelRestarter, describeKernelExit } from '../src/kernel-restart.ts';
+import { DEFAULT_RESTART_POLICY, KernelRestarter, MANUAL_RETRY_REASON, describeKernelExit } from '../src/kernel-restart.ts';
 
 function harness({ starts = [], policy } = {}) {
   let now = 0;
@@ -135,4 +135,46 @@ test('退出原因描述：POSIX 信号与 Windows 状态码', () => {
   assert.equal(describeKernelExit(null, 'SIGKILL', 'darwin'), '被系统信号 SIGKILL 结束');
   assert.equal(describeKernelExit(3221225477, null, 'win32'), '退出码 0xC0000005');
   assert.equal(describeKernelExit(1, null, 'win32'), '退出码 1');
+});
+
+test('手动重试只在已放弃时生效：内核在运行、正在等待或正在重启时都不会再起一个', async () => {
+  let release;
+  const timers = [];
+  const restarter = new KernelRestarter({
+    start: () => new Promise(resolve => { release = resolve; }),
+    onStatus: () => {},
+    now: () => 0,
+    schedule: (fn, ms) => { const t = { fn, ms, cancel() {} }; timers.push(t); return t; },
+  });
+  assert.equal(restarter.canRetry, false, 'running kernel');
+  assert.equal(restarter.retry(), false);
+  restarter.handleUnexpectedExit('code=1');
+  assert.equal(restarter.canRetry, false, 'restart pending');
+  assert.equal(restarter.retry(), false);
+  timers[0].fn();
+  assert.equal(restarter.canRetry, false, 'restart in progress');
+  assert.equal(restarter.retry(), false);
+  release({ port: 1 });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(restarter.canRetry, false, 'restarted kernel is running');
+  assert.equal(restarter.retry(), false);
+  assert.equal(timers.length, 1);
+});
+
+test('放弃后的手动重试清空计数：之后又要连续失败满上限才会再次放弃', async () => {
+  const h = harness({ starts: ['fail', 'fail', 'fail', 'fail', 'fail', 'fail'] });
+  h.restarter.handleUnexpectedExit('code=1');
+  await h.fire(); await h.fire(); await h.fire();
+  assert.equal(h.statuses.at(-1).state, 'gave-up');
+  assert.equal(h.restarter.canRetry, true);
+  assert.equal(h.restarter.retry(), true);
+  assert.equal(h.restarter.canRetry, false);
+  assert.deepEqual(h.statuses.at(-1), { state: 'restarting', attempt: 1, maxAttempts: 3, delayMs: 0, reason: MANUAL_RETRY_REASON });
+  await h.fire();
+  assert.equal(h.statuses.at(-1).state, 'restarting', 'first failure after a retry is retried again');
+  assert.equal(h.statuses.at(-1).attempt, 2);
+  await h.fire(); await h.fire();
+  assert.equal(h.statuses.at(-1).state, 'gave-up');
+  assert.equal(h.statuses.at(-1).attempts, 3);
+  assert.equal(h.calls, 6);
 });
