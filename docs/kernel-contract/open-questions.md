@@ -63,27 +63,26 @@ Where the Rust kernel (`crates/kernel`, stages 2 to 5) knowingly answers differe
 - **`POST /api/providers` checks `type`**: anything but the documented provider types is `400 INVALID_PROVIDER`.
 - **`500 INTERNAL_ERROR` carries only "内核内部错误"**; the TypeScript kernel puts the exception message in the body. The detail goes to the log.
 - **An unknown `/api/…` path is a JSON `404 {"error":"接口不存在","code":"NOT_FOUND"}`**; the TypeScript kernel answers Hono's plain-text 404. A path the contract lists but the Rust kernel does not serve is `501 NOT_IMPLEMENTED`.
-- **Orchestration is ported up to runs, review and recovery, with these gaps:**
-  - `@`-mention direct dispatch and the `/compact` chat command are `ERROR` events;
-  - light chat and status questions are planned like other messages (the TypeScript kernel lets the supervisor answer them directly); a light message without attachments gets the local template plan;
-  - the planning prompt has the project blueprint and repo map blocks and the project memories, but no skill or session memory block; the API planner and the API reviewer call the provider (see Provider model calls below); there is no quota tracker (no model counts as exhausted, `getActiveExhaustedKeys` is empty) and no rolling summary refresh;
+- **Orchestration** is ported end to end: direct answers to light chat and status questions, `@`-mention dispatch, `/compact`, named and prerequisite skills, planning with the skill and session memory blocks, staged plans, runs, review and recovery. Remaining gaps and deliberate differences (each is a row of parity.md):
   - with active threads, cancelling a plan leaves the session status as it is (the TypeScript kernel recomputes completion);
   - the planner's standard output is bounded at 16 MiB (the TypeScript kernel reads it unbounded); every other child stream is bounded too;
-  - the worker prompt has the task, its contract, the routing preface and the rework reason, but no blueprint, repo map, context pack, skills, session memory or attachment text; read-back blobs are not kept;
-  - the delivery verifier of a receipt checks that the target files exist and are not empty and that the attempt changed something; the TypeScript kernel's deeper per-file checks are not ported;
+  - a direct answer from an API supervisor is sent as one delta, not streamed; a direct answer from a CLI other than Claude is shown as the CLI printed it, cleaned by the generic path;
+  - the direct answer's delivery check resolves a named file through its real path and refuses one outside the workspace (hardening);
+  - `/compact`'s refinement call picks the supervisor's model through the planner's route (the TypeScript kernel: the custom agent's model, else the supervisor's, else the provider's selected model);
+  - the worker prompt carries the same blocks in the same order, but its context pack and repo map come from the Rust code index (see Code index below); read-back blobs of a worker's files are not kept, and the delivery verifier checks that target files exist, are not empty and changed, without the TypeScript compiler's per-file syntax check;
   - the answer kept in a receipt is cleaned for Claude stream-json, Codex and the generic noise filter; the OpenCode, Aider and generic stream-json parsers and the live terminal parsing are not ported (those logs take the generic path);
-  - telemetry, quota and usage tallies are not recorded; project insights list no member profiles;
+  - telemetry, quota and usage tallies (prompt and stream tokens, call records, `AF_UNIT_PRICES` snapshots) are not recorded; project insights list no member profiles;
   - the batch review's preflight has no lock-file analysis (it is never `eligible`, so the recovery action `prepare` is never offered), the review diff has no integrity blocks for an unreadable diff, and the check output is stdout followed by stderr rather than interleaved;
-  - a review stopped for workspace commands has no `repairReasons`; the next plan stage is not offered after a merge (`offerNextPlanStage`); the recovery suggestion's model explanation (`explainAdjustment`) is not asked for;
+  - the recovery suggestion's model explanation (`explainAdjustment`) is not asked for;
   - a Git command whose output exceeds its bound counts as failed.
-  The skill library is served (stage 5) and `enabled-skills` lists the skills a project granted, but planning with a named skill is not ported, so a message that names a skill explicitly is `409` "本项目未启用该技能…" even when the skill is granted. `bootstrap` has no `routingPolicy`/`routingPool`, and usage limits never mark a routing candidate as exhausted.
+  Routes are never marked exhausted by a usage limit in either kernel: the TypeScript kernel's `markRouteExhausted` has no caller.
 - **Routing policy patches with wrongly typed fields** are read leniently instead of failing with 500 (item 18).
-- **`compact`** answers the "nothing to compact" result when there is nothing to fold in, and 501 when a checkpoint would have to be written (that needs the summarizer).
+- **`compact`** folds the conversation into the deterministic checkpoint first and keeps it when the supervisor's refinement fails or is not a usable checkpoint (at least 24 characters with a `## ` heading), as the TypeScript kernel does; only one compaction runs at a time in the process.
 - **Shutdown** aborts runs and workers and waits up to 2 s for their exits, like the TypeScript kernel; then every terminal and child group is stopped within the process deadline.
 - **`context-packs` `limit`** is rounded down to a whole number; the TypeScript kernel binds a fractional limit as is, which SQLite refuses.
 - **No Node IPC ready message or `--dev-ui`.** The ready file is the only ready signal; `--dev-ui` exits 1 with a message. New: `--exit-when-stdin-closes`.
 - **MCP stdio mode** (stage 5, `mcp/`): the tool list (names, descriptions, input schemas), the `initialize` answer, argument checks and their messages, the grant checks and the usage records are the TypeScript kernel's. Differences:
-  - `propose_execution_plan` and `dispatch_worker` are not ported: after the grant check they answer an error result "Rust 内核暂不支持此 MCP 工具，请使用 TypeScript 内核" (recorded as a failed use). In the TypeScript kernel the MCP process plans and dispatches in its own process, beside the running kernel.
+  - `propose_execution_plan` and `dispatch_worker` are not ported: after the grant check they answer an error result "Rust 内核暂不支持此 MCP 工具，请使用 TypeScript 内核" (recorded as a failed use). In the TypeScript kernel the MCP process plans and dispatches in its own process, beside the running kernel. Deliberately kept: the MCP process is started by a supervisor CLI and ends with it, shares the database with the running kernel and starts no background work, so a plan or worker started there would emit no events to the app and could be cut off with the CLI; the kernel's own planning and dispatch do not use these tools.
   - A `tools/call` or `initialize` request without `params` answers `-32603 "Invalid params"`; the SDK puts zod's issue list in the message.
   - A line is read up to 10 MiB like the SDK's buffer, but an overlong line is dropped up to its newline and reading goes on; the SDK drops its whole buffer.
   - End of stdin ends the process once calls in flight have answered (at most 30 s).

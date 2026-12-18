@@ -20,9 +20,8 @@ test (`crates/kernel/…`), or `none`.
 | | same | differs | missing | total |
 |---|---|---|---|---|
 | start of round R5b (daa44a4) | 131 | 42 | 28 | 201 |
-| end of round R5b | see below | | | |
+| end of round R5b | 146 | 45 | 10 | 201 |
 
-(The end-of-round line is filled in at the last commit of the round.)
 
 ## 1. HTTP routes (85 operations)
 
@@ -223,8 +222,8 @@ section 7.
 |---|---|---|---|---|
 | M1 | tool list, `initialize`, argument checks | mcp-server.ts | same | mcp-stdio, `tests/mcp_stdio.rs` |
 | M2 | `match_and_load_skill` | mcp-server.ts:250 | same | `mcp/tools.rs` tests |
-| M3 | `propose_execution_plan` | mcp-server.ts:312 | missing (error result) | none |
-| M4 | `dispatch_worker` | mcp-server.ts:343 | missing (error result) | none |
+| M3 | `propose_execution_plan` | mcp-server.ts:312 | differs: refused with an error result after the grant check; deliberate, the MCP process ends with its CLI and starts no background work (open-questions.md, MCP stdio mode) | line-by-line: `mcp/tools.rs` `run` has no arm for it and answers the refusal |
+| M4 | `dispatch_worker` | mcp-server.ts:343 | differs: refused with an error result after the grant check; deliberate, as M3 | line-by-line, as M3 |
 | M5 | `inspect_and_verify` | mcp-server.ts:377 | same | `mcp/tools.rs` tests |
 | M6 | `search_conversation_history` | mcp-server.ts:409 | same | `mcp/tools.rs` tests |
 | M7 | `read_history_message` | mcp-server.ts:446 | same | `mcp/tools.rs` tests |

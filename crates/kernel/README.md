@@ -34,7 +34,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 |---|---|
 | `main.rs` | arguments, environment checks, start-up order, ready file, signals, stdin watch, panic policy, shutdown deadlines |
 | `server.rs` | shared state (`AppState`), WebSocket hub and subscription/resume, the request pipeline (Host/Origin guard, CORS, bearer token, common headers), body limits, JSON helpers, the list of contract operations, 404/501 fallbacks, router |
-| `routes.rs` | the `/api` handlers of sessions, messages and the other core routes; typed request structs; the router chain of the route modules below |
+| `routes.rs`, `routes/` | the `/api` handlers of sessions, messages and the other core routes; typed request structs; the router chain of the route modules below; project memories and external-source consent (`routes/memories.rs`) |
 | `access.rs` | allowed hosts and origins, session token, constant-time token check |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
@@ -82,11 +82,19 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `plan_json.rs` | `planning-json.ts` | reading the planner's JSON answer into a draft and stages |
 | `claude_stream.rs` | `claude-planning.ts` | Claude CLI stream-json parser, planning result and partial plan preview |
 | `budget.rs` | `planning-budget.ts` | per-level and total planning time limits, one repair request, diagnostics and `planningInfo` |
-| `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt (with the project blueprint and repo map blocks from `code_index/`), local template plan, the tool-free Claude CLI run through `process::spawn` |
+| `planner.rs` | `ops-planning.ts` `buildPlanDraft` | planning prompt (with the project blueprint and repo map blocks from `code_index/`, the skill blocks and the session memory block), local template plan, the tool-free Claude CLI run through `process::spawn` |
+| `chat.rs` | `ops-directives.ts` `orchestrateUserDirective` | what a chat message becomes: plan approval phrase, `/compact`, `@` dispatch, a direct answer, or planning with skills, assessment and session memory |
+| `direct.rs` | `ops-directives.ts` direct reply path | the supervisor's direct answer to light chat and status questions (API or CLI), its streaming message and delivery check |
+| `delivery_check.rs` | `delivery-verifier.ts` | expected deliverables of a goal or task, the delivery hint of a worker prompt, the check of a direct answer |
+| `mention.rs` | `ops-directives.ts` | `@member` dispatch without a plan; attachment text for a CLI |
+| `compact.rs` | `ops-directives.ts`, `session-memory.ts` | `/compact` and background compaction: deterministic checkpoint, then the supervisor's refinement |
+| `memory/` | `session-memory.ts`, `ops-context.ts` | the session memory block (long-term memories, checkpoint, recall, task ledger, recent turns), the status report, checkpoint compaction rules |
+| `skill_use.rs` | `ops-directives.ts`, `skill-manager.ts` | granted project skills, matching and named skills, prerequisite skills and their prompt sections, usage records |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
 | `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools and the skills (`plugins:v1:<hash>` in `app_settings`), the MCP call checks and usage records |
 | `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message and proposing the plan; a session without plan approval dispatches at once |
+| `stages.rs` | `ops-receipts.ts` `offerNextPlanStage` | the next stage of a staged plan, offered once after a merged stage |
 | `plan_revise.rs` | `ops-approval.ts` | revising and cancelling a pending plan |
 | `approve.rs` | `ops-approval.ts` `approvePlan`, `persistPlanMessage` | the card turns `APPROVED` and the run record is written in one transaction, then the run is dispatched |
 | `teams.rs` | `team.ts`, `dispatch-advice.ts` | team templates (catalog, preview, confirm) and the dispatch preview of a pending plan |
@@ -95,6 +103,8 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `dispatch.rs` | `ops-scheduling.ts` `dispatchProposedTasks`, `pumpManagedRun` | threads of a run, the candidate work tree, scheduling by dependencies and free slots |
 | `worker.rs` | `ops-lifecycle.ts` `runThreadLifecycle`, `executeCliWorker` | one attempt in a thread work tree through `pty.rs`: prompt, time limit, progress, receipt, staging into the candidate |
 | `receipt.rs` | `ops-prompts.ts`, `ops-receipts.ts`, `repair.ts` | worker CLI arguments, worker prompt, execution receipt, failure classes, rework reasons |
+| `worker_prompt.rs` | `ops-workers.ts`, `ops-prompts.ts` | the worker prompt's context blocks: compact blueprint, sibling boundaries, context pack or repo map, prerequisite skills, session memory, delivery hint, attachment text |
+| `repair.rs` | `repair.ts` `repairReasons` | a failed check that names one delivered file goes back to that file's task |
 | `cleaner.rs` | `cli-output-cleaner.ts` | the answer a receipt keeps: Claude stream-json, Codex final section, the noise filter |
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
