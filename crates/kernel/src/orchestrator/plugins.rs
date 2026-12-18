@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn grants_follow_the_typescript_rules() {
-        let mut conn = crate::db::open_database(&util::test_dir("plugins")).unwrap().conn;
+        let mut conn = util::test_conn("plugins");
         let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
         let sid = session["id"].as_str().unwrap();
         let catalog = catalog(&conn, sid, &[]).unwrap().unwrap();
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn calls_are_checked_and_recorded() {
-        let mut conn = crate::db::open_database(&util::test_dir("plugin-calls")).unwrap().conn;
+        let mut conn = util::test_conn("plugin-calls");
         let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
         fn call<'a>(tool: &'a str, session_id: &'a str, workspace_path: Option<&'a str>) -> Call<'a> {
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn skills_join_the_catalog_with_their_grant_state() {
-        let mut conn = crate::db::open_database(&util::test_dir("plugin-skills")).unwrap().conn;
+        let mut conn = util::test_conn("plugin-skills");
         let session = repo::ensure_default_session(&conn, "/w", "claude").unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
         let skill = Skill {

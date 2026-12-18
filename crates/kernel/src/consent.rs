@@ -317,8 +317,8 @@ mod tests {
         Command { name: name.into(), command: command.into() }
     }
 
-    fn conn(label: &str) -> Connection {
-        crate::db::open_database(&util::test_dir(label)).unwrap().conn
+    fn conn(label: &str) -> util::TestConn {
+        util::test_conn(label)
     }
 
     /// Reference values computed with the TypeScript `workspaceCommandHash` (Node's JSON.stringify).

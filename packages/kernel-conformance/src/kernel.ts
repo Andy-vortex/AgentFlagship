@@ -150,6 +150,10 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const bin = path.join(root, 'bin');
   const pathDirs = makeBin(bin, options.scripted);
   options.prepare?.({ root, home, workspace, bin });
+  // The kernel's temp folder (candidate work trees, check scratch folders) lives in the test's own
+  // folder, so removing that folder after the test also removes whatever the kernel left there.
+  const tempDir = path.join(root, 'tmp');
+  mkdirSync(tempDir, { recursive: true });
   const readyDir = path.join(root, 'ready');
   mkdirSync(readyDir, { recursive: true, mode: 0o700 });
   const readyFile = path.join(readyDir, 'ready-' + ++readyCounter + '.json');
@@ -162,6 +166,9 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     PORT: '0',
     AGENT_OFFICE_WORKSPACE: workspace,
     AF_STUB_LOG: path.join(root, 'stub-calls.log'),
+    TMPDIR: tempDir,
+    TEMP: tempDir,
+    TMP: tempDir,
     ...(options.uiDist ? { AGENT_OFFICE_UI_DIST: options.uiDist } : {}),
     ...options.env,
   };

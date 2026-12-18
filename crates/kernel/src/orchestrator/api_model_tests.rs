@@ -28,10 +28,10 @@ fn adaptive_models_follow_the_typescript_table() {
     assert_eq!(adaptive_model(&models(&["gemini-2-flash", "gemini-2-pro"]), "gemini-2-flash", Some("high")), "gemini-2-pro");
 }
 
-fn db() -> (rusqlite::Connection, SecretBox) {
-    let dir = util::test_dir("api-model");
-    let conn = crate::db::open_database(&dir).unwrap().conn;
-    (conn, SecretBox::new(dir.join("secret.key")))
+fn db() -> (util::TestConn, SecretBox) {
+    let conn = util::test_conn("api-model");
+    let secrets = SecretBox::new(conn.dir().join("secret.key"));
+    (conn, secrets)
 }
 
 fn provider(conn: &rusqlite::Connection, secrets: &SecretBox, key: &str, base: &str) -> String {

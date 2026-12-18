@@ -9,7 +9,9 @@
 //!   does; nothing in a frame can make the process panic or exit;
 //! - `tools/call` runs concurrently with later frames; answers are written whole, one per line;
 //! - end of stdin ends the process once the calls in flight have answered (at most 30 s);
-//!   SIGINT/SIGTERM end it at once.
+//!   SIGINT/SIGTERM end it at once, and so does the death of the parent process (POSIX: the
+//!   parent process id changes; a parent that dies closes stdin as well unless another process
+//!   holds the pipe, which this covers; Windows relies on the end of stdin).
 //!
 //! This process shares the database with a running kernel, so it marks no runs and starts no
 //! background work of its own.
@@ -166,7 +168,27 @@ async fn call_tool(state: &server::Shared, params: &Value) -> Value {
     }
 }
 
-/// Opens the shared database and serves MCP until stdin ends or a signal arrives.
+/// Resolves when the process that started this one has ended (POSIX: the parent process id
+/// changed, so this process was handed to another reaper). Never resolves on Windows, where the
+/// end of stdin is the signal.
+async fn parent_gone() {
+    #[cfg(unix)]
+    {
+        let first = nix::unistd::getppid();
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tick.tick().await;
+            if nix::unistd::getppid() != first {
+                return;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    std::future::pending::<()>().await
+}
+
+/// Opens the shared database and serves MCP until stdin ends, a signal arrives or the parent
+/// process ends.
 pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
     let dir = data_dir.clone();
     let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {
@@ -210,9 +232,15 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
     let mut calls = tokio::task::JoinSet::new();
     let signal = crate::wait_for_signal();
     tokio::pin!(signal);
+    let orphaned = parent_gone();
+    tokio::pin!(orphaned);
     let by_signal = loop {
         let input = tokio::select! {
             _ = &mut signal => break true,
+            _ = &mut orphaned => {
+                logging::info("MCP", "父进程已退出，MCP stdio 服务随之退出", json!({}));
+                break true;
+            }
             input = lines.recv() => input.unwrap_or(Input::End),
             Some(_) = calls.join_next(), if !calls.is_empty() => continue,
         };

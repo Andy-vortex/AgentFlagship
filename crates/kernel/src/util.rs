@@ -59,17 +59,78 @@ pub fn tail_chars(text: &str, max: usize) -> String {
     if count <= max { text.to_string() } else { text.chars().skip(count - max).collect() }
 }
 
-/// A fresh, empty folder under the OS temp folder for unit tests.
 /// An approximation of `localeCompare` for file names: case-insensitive first, then exact.
 pub fn locale_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
 }
 
+/// A fresh, empty folder under the OS temp folder for unit tests, removed with everything in it
+/// when the value is dropped (also when the test fails).
 #[cfg(test)]
-pub fn test_dir(label: &str) -> std::path::PathBuf {
+pub struct TestDir(std::path::PathBuf);
+
+#[cfg(test)]
+impl std::ops::Deref for TestDir {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &std::path::PathBuf {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub fn test_dir(label: &str) -> TestDir {
     let dir = std::env::temp_dir().join(format!("af-kernel-rs-{label}-{}", uuid_prefix(8)));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir(std::fs::canonicalize(&dir).unwrap())
+}
+
+/// A database in its own [`TestDir`]; the connection closes before the folder is removed.
+#[cfg(test)]
+pub struct TestConn {
+    conn: rusqlite::Connection,
+    _dir: TestDir,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestConn {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &rusqlite::Connection {
+        &self.conn
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for TestConn {
+    fn deref_mut(&mut self) -> &mut rusqlite::Connection {
+        &mut self.conn
+    }
+}
+
+#[cfg(test)]
+impl TestConn {
+    pub fn dir(&self) -> &std::path::Path {
+        &self._dir
+    }
+}
+
+#[cfg(test)]
+pub fn test_conn(label: &str) -> TestConn {
+    let dir = test_dir(label);
+    TestConn { conn: crate::db::open_database(&dir).unwrap().conn, _dir: dir }
 }
 
 #[cfg(test)]

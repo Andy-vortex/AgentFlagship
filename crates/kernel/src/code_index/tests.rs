@@ -1,6 +1,6 @@
 use super::*;
 
-fn dir(label: &str) -> PathBuf {
+fn dir(label: &str) -> crate::util::TestDir {
     crate::util::test_dir(label)
 }
 

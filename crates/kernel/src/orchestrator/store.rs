@@ -138,8 +138,8 @@ pub fn save_policy(conn: &Connection, patch: &Value) -> ApiResult<Value> {
 mod tests {
     use super::*;
 
-    fn db() -> Connection {
-        crate::db::open_database(&util::test_dir("orchestrator-store")).unwrap().conn
+    fn db() -> util::TestConn {
+        util::test_conn("orchestrator-store")
     }
 
     #[test]

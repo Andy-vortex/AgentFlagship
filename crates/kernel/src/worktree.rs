@@ -508,7 +508,7 @@ mod tests {
     use crate::util::test_dir;
     use serde_json::json;
 
-    async fn repo(label: &str) -> PathBuf {
+    async fn repo(label: &str) -> crate::util::TestDir {
         let dir = test_dir(label);
         for args in [
             vec!["init", "-q", "-b", "main"],
@@ -525,8 +525,10 @@ mod tests {
         dir
     }
 
-    fn db(label: &str) -> crate::db::Db {
-        crate::db::Db::start(crate::db::open_database(&test_dir(label)).unwrap().conn)
+    /// The database thread and the folder it lives in (removed when the test ends).
+    fn db(label: &str) -> (crate::db::Db, crate::util::TestDir) {
+        let dir = test_dir(label);
+        (crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn), dir)
     }
 
     #[test]
@@ -560,8 +562,9 @@ mod tests {
     #[tokio::test]
     async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
         let ws = repo("wt-repo").await;
-        let worktrees = Worktrees::new(&test_dir("wt-data"));
-        let db = db("wt-db1");
+        let data_dir = test_dir("wt-data");
+        let worktrees = Worktrees::new(&data_dir);
+        let (db, _db_dir) = db("wt-db1");
         std::fs::create_dir_all(ws.join("node_modules")).unwrap();
         let context = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
         assert!(context.is_git_worktree);
@@ -587,8 +590,9 @@ mod tests {
     #[tokio::test]
     async fn unsafe_ids_paths_and_bases_are_refused() {
         let ws = repo("wt-repo2").await;
-        let worktrees = Worktrees::new(&test_dir("wt-data2"));
-        let db = db("wt-db2");
+        let data_dir = test_dir("wt-data2");
+        let worktrees = Worktrees::new(&data_dir);
+        let (db, _db_dir) = db("wt-db2");
         assert_eq!(worktrees.prepare(&db, &ws, "s1", "../x", None).await, Err(WorktreeError::InvalidId));
         assert!(matches!(worktrees.prepare(&db, &ws, "s1", "t1", Some("--output=/tmp/x")).await, Err(WorktreeError::BadBase(_))));
         let based = worktrees.prepare(&db, &ws, "s1", "t2", Some("HEAD")).await.unwrap();
@@ -611,8 +615,9 @@ mod tests {
         let ws = repo("wt-repo3").await;
         std::fs::write(ws.join(".agentoffice.json"), r#"{"worktree":{"setupCommands":["git config --local agentoffice.setup ran"]}}"#)
             .unwrap();
-        let worktrees = Worktrees::new(&test_dir("wt-data3"));
-        let db = db("wt-db3");
+        let data_dir = test_dir("wt-data3");
+        let worktrees = Worktrees::new(&data_dir);
+        let (db, _db_dir) = db("wt-db3");
         let refused = worktrees.prepare(&db, &ws, "s1", "t1", None).await;
         let Err(WorktreeError::NotApproved { request, refused: false }) = refused else { panic!("{refused:?}") };
         assert!(!worktrees.base().join("s1").join("t1").exists(), "removed again");

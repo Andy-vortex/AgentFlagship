@@ -5,8 +5,8 @@
 use super::*;
 use crate::util;
 
-fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let root = std::fs::canonicalize(util::test_dir(name)).unwrap();
+fn fixture(name: &str) -> (util::TestDir, PathBuf, PathBuf) {
+    let root = util::test_dir(name);
     let workspace = root.join("project");
     let outside = root.join("outside");
     std::fs::create_dir_all(workspace.join("src")).unwrap();

@@ -1,6 +1,6 @@
 use super::*;
 
-fn library() -> (PathBuf, Library) {
+fn library() -> (crate::util::TestDir, Library) {
     let data = crate::util::test_dir("skills");
     let lib = Library::open(&data);
     (data, lib)

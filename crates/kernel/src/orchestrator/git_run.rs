@@ -637,8 +637,8 @@ impl RunIntegration {
 mod tests {
     use super::*;
 
-    async fn repo() -> PathBuf {
-        let dir = realpath(&util::test_dir("git-run")).unwrap();
+    async fn repo() -> util::TestDir {
+        let dir = util::test_dir("git-run");
         for args in [
             vec!["init", "-q", "-b", "main"],
             vec!["config", "user.email", "test@example.invalid"],
