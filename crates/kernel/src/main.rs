@@ -290,6 +290,10 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         fail_start(&error);
     }
     let port = port_from_env().unwrap_or_else(|e| fail_start(&e));
+    // The built-in world catalog is checked once; a catalog that fails its checks stops the start.
+    if let Err(error) = world::catalog::load() {
+        fail_start(&format!("内置商品目录无效: {error}"));
+    }
     let workspace = workspace_from_env();
 
     let dir = data_dir.clone();

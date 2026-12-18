@@ -86,7 +86,7 @@ async fn rename_world(state: &Shared, bytes: &[u8]) -> ApiResult<(Value, Option<
 /// Route 3: `GET /api/world/catalog` → `WorldCatalog`.
 async fn catalog(State(state): State<Shared>) -> ApiResult<Response> {
     let _ = state;
-    Err(ApiError::not_implemented())
+    Ok(super::catalog::response())
 }
 
 /// Route 4: `PATCH /api/world/members/{agentId}` (`UpdateMemberProfileRequest`) → `{ member }`,
@@ -178,7 +178,6 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let body = || r#"{"x":1}"#;
         let calls = [
-            client.get(format!("{base}/api/world/catalog")),
             client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()),
             client.delete(format!("{base}/api/world/members/codex/equipment/top")),
             client.get(format!("{base}/api/world/ledger?limit=5")),
@@ -191,6 +190,11 @@ mod tests {
             let answer: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
             assert_eq!(answer["code"], "NOT_IMPLEMENTED", "{url}");
         }
+        // Route 3 (W7): the built-in catalog.
+        let response = client.get(format!("{base}/api/world/catalog")).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        let answer: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(&answer, super::super::catalog::catalog());
         server.abort();
         state.db.close();
     }
