@@ -42,11 +42,11 @@ export const ComposerMenu: React.FC<ComposerMenuProps> = ({ onAttach, onMention,
   const firstItem = useRef<HTMLButtonElement | null>(null);
   const requireApproval = session?.requirePlanApproval ?? true;
 
+  // 菜单收起时一并收起思考深度子菜单（在渲染时调整，不在 effect 里同步 setState）
+  if (!open && thinkingOpen) setThinkingOpen(false);
+
   useEffect(() => {
-    if (!open) {
-      setThinkingOpen(false);
-      return;
-    }
+    if (!open) return;
     requestAnimationFrame(() => firstItem.current?.focus());
   }, [open]);
 
@@ -151,7 +151,6 @@ export const ComposerMenu: React.FC<ComposerMenuProps> = ({ onAttach, onMention,
               type="button"
               role="menuitemcheckbox"
               aria-checked={requireApproval}
-              aria-pressed={requireApproval}
               data-testid="topbar-plan-approval-toggle"
               aria-label="切换方案确认门禁开关"
               onClick={() => void updateActiveSession({ requirePlanApproval: !requireApproval })}

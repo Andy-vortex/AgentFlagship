@@ -140,13 +140,20 @@ export const GroupChat: React.FC = () => {
 
   const items = useMemo(() => interleave(page.visible, batches, browsing, page.start === 0), [page.visible, page.start, batches, browsing]);
 
-  useLayoutEffect(() => {
+  // 换会话时回到最新一页；翻到的那页已经是最新时也不再记着它。在渲染时调整，不在 effect 里同步 setState。
+  const [historySession, setHistorySession] = useState(sessionId);
+  if (historySession !== sessionId) {
+    setHistorySession(sessionId);
     setHistoryEnd(undefined);
+  } else if (historyEnd && !browsing) {
+    setHistoryEnd(undefined);
+  }
+
+  useLayoutEffect(() => {
     followTail.current = true;
   }, [sessionId]);
 
   useLayoutEffect(() => {
-    if (historyEnd && !browsing) setHistoryEnd(undefined);
     const el = scrollRef.current;
     if (!el) return;
     followTail.current = !browsing;

@@ -20,10 +20,19 @@ export const SupervisorPicker: React.FC<{ className?: string }> = ({ className =
   );
   const options = useMemo(() => [...agents].sort((a, b) => Number(b.installed) - Number(a.installed)), [agents]);
 
+  // 每次展开时高亮当前主控（在渲染时调整，不在 effect 里同步 setState）
+  const [highlightFor, setHighlightFor] = useState<string | null>(null);
+  const openKey = open ? `${current?.id ?? ''}|${options.map((a) => a.id).join(',')}` : null;
+  if (openKey !== highlightFor) {
+    setHighlightFor(openKey);
+    if (open) {
+      const idx = options.findIndex((a) => a.id === current?.id);
+      setHighlight(idx >= 0 ? idx : 0);
+    }
+  }
+
   useEffect(() => {
     if (!open) return;
-    const idx = options.findIndex((a) => a.id === current?.id);
-    setHighlight(idx >= 0 ? idx : 0);
     requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
   }, [open, options, current?.id, panelRef]);
 

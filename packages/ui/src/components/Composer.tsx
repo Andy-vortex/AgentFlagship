@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUp, FileText, Puzzle, X } from 'lucide-react';
 import { assessTaskComplexity } from '@agent-office/shared';
@@ -57,10 +57,10 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
     return { level: result.level, reason: `难度估计 ${result.score}/100 · ${result.reasons.join('；')}` };
   }, [hasDraft, inputText, pendingAttachments, thinkingMode]);
 
-  const insertText = (text: string) => {
+  const insertText = useCallback((text: string) => {
     setInputText((prev) => `${prev && !prev.endsWith(' ') ? `${prev} ` : prev}${text}`);
     requestAnimationFrame(() => textareaRef.current?.focus());
-  };
+  }, [setInputText]);
 
   // 其他地方（⌘K、用量面板）要往输入框里放字时发这个事件
   useEffect(() => {
@@ -71,13 +71,13 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
     };
     window.addEventListener('ao:insert-composer-text', onInsert);
     return () => window.removeEventListener('ao:insert-composer-text', onInsert);
-  }, [setInputText]);
+  }, [insertText]);
 
   useEffect(() => {
     if (!pendingMention || !draft.ready) return;
     insertText(`@${pendingMention} `);
     consumePendingMention();
-  }, [pendingMention, consumePendingMention, draft.ready]);
+  }, [pendingMention, consumePendingMention, draft.ready, insertText]);
 
   // 随内容长高，最高 220px
   useEffect(() => {
