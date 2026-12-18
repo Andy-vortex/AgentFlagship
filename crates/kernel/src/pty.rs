@@ -31,6 +31,18 @@ use crate::process::{self, Env, KILL_GRACE, env::EnvPatch};
 pub const SCROLLBACK_CHARS: usize = 32_000;
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 
+/// Typed input as a Windows pseudoconsole should get it. ConPTY reads input as key presses: only
+/// a carriage return is the Enter key, while a line feed is Ctrl+Enter, which ends no line, so a
+/// program reading whole lines never sees input that ends in `\n` (a POSIX terminal ends a line on
+/// either). Each line break (`\r\n`, or a lone `\n`) becomes `\r`, as a terminal's own Enter key and
+/// paste send it.
+fn enter_keys(data: &str) -> std::borrow::Cow<'_, str> {
+    if !data.contains('\n') {
+        return std::borrow::Cow::Borrowed(data);
+    }
+    std::borrow::Cow::Owned(data.replace("\r\n", "\r").replace('\n', "\r"))
+}
+
 /// ConPTY's cursor position question (DSR) and the kernel's answer: row 1, column 1.
 const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 const CURSOR_ANSWER: &[u8] = b"\x1b[1;1R";
@@ -353,6 +365,7 @@ impl PtyManager {
         }
         let mut writer = lock(&terminal.writer);
         let Some(pipe) = writer.as_mut() else { return false };
+        let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
         let result = pipe.write_all(data.as_bytes()).and_then(|_| pipe.flush());
         if let Err(error) = result {
             *writer = None;
@@ -500,6 +513,13 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks_become_the_enter_key() {
+        assert_eq!(enter_keys("继续写\n"), "继续写\r");
+        assert_eq!(enter_keys("a\r\nb\nc\r"), "a\rb\rc\r");
+        assert!(matches!(enter_keys("plain\r"), std::borrow::Cow::Borrowed("plain\r")));
+    }
+
+    #[test]
     fn only_the_first_cursor_query_is_answered_and_kept_out_of_the_output() {
         let mut query = FirstCursorQuery::new(true);
         let (out, asked) = query.filter(b"\x1b[?9001h\x1b");
@@ -549,6 +569,25 @@ mod tests {
         assert!(manager.write("t2", "q"));
         let exit = manager.wait("t2").await.unwrap();
         assert_eq!(exit.code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_line_of_input_reaches_a_program_that_reads_whole_lines() {
+        let (manager, data, exits) = manager();
+        let script = "process.stdin.setEncoding('utf8');process.stdout.write('ready\\n');\
+                      process.stdin.on('data',d=>{process.stdout.write('line '+d.trim()+'\\n');process.exit(0)})";
+        manager.create(node("t8", script, &[])).unwrap();
+        assert!(wait_for_output(&data, "t8", "ready").await, "{}", output(&data, "t8"));
+        assert!(manager.write("t8", "继续写\n"));
+        assert!(wait_for_output(&data, "t8", "line 继续写").await, "{}", output(&data, "t8"));
+        for _ in 0..400 {
+            if let Some((_, exit)) = lock(&exits).iter().find(|(id, _)| id == "t8") {
+                assert_eq!(exit.code, Some(0));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no exit notice: {}", output(&data, "t8"));
     }
 
     #[tokio::test]
