@@ -1,0 +1,35 @@
+# Temporary (probe/stage6-k1a-socket only, never merged): evidence for the flaky
+# linux_abstract_socket test.
+name: k1a-socket-probe
+on:
+  push:
+    branches: [probe/stage6-k1a-socket]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install
+      - run: cargo test --locked -p contain --test linux_fork_fd_probe -- --nocapture
+      - name: Run linux_abstract_socket 500 times
+        shell: bash
+        run: |
+          cargo test --locked -p contain --test linux_abstract_socket --no-run
+          bin=$(ls target/debug/deps/linux_abstract_socket-* | grep -v '\.d$' | head -1)
+          fails=0
+          for i in $(seq 1 500); do
+            if ! "$bin" > out.txt 2>&1; then
+              fails=$((fails+1))
+              [ "$fails" -le 2 ] && grep -E "FAILED|panicked|the name" out.txt
+            fi
+          done
+          echo "RESULT linux_abstract_socket: $fails of 500 runs failed"
