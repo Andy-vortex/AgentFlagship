@@ -3,6 +3,7 @@ import type { CliInstallProgress, CliStoreItem } from '@agent-office/shared';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { BUILTIN_CLI_LIST, type CliScanner } from './cli-scanner.js';
 import { classifyInstallCommand } from './install-policy.js';
+import { appendKernelLog } from '../utils/logger.js';
 
 const DEFAULT_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -94,6 +95,10 @@ export class CliInstaller {
         this.activeInstalls.delete(cliId);
         try {
           await finish();
+        } catch (err) {
+          // Callers fire settle() without awaiting it; a failure here (re-scan, progress callback)
+          // must not become an unhandled rejection, which ends the kernel.
+          appendKernelLog('ERROR', 'CLI_INSTALL', `安装 ${cliId} 结束后的收尾失败`, err);
         } finally {
           resolve();
         }

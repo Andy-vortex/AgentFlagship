@@ -10,7 +10,9 @@ import {
   shell,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { KernelProcessManager } from './kernel-manager';
+import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
+import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
+import { isMainWindowSender } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import type { DesktopMenuAction } from './preload';
 
@@ -30,6 +32,135 @@ const kernelManager = new KernelProcessManager();
 let mainWindow: BrowserWindow | null = null;
 let targetUrl = '';
 let isQuitting = false;
+// 重启成功后窗口会重新加载；这条提示留给新页面启动时读取一次。
+let pendingKernelNotice: KernelUserNotice | null = null;
+
+interface KernelUserNotice {
+  state: KernelRestartStatus['state'];
+  message: string;
+}
+
+function kernelNoticeText(status: KernelRestartStatus): string {
+  if (status.state === 'restarting') {
+    if (status.reason === MANUAL_RETRY_REASON) return '正在重新启动后台服务，请稍候，暂时无法操作。';
+    return `后台服务意外停止，正在自动重新启动（第 ${status.attempt} 次，最多 ${status.maxAttempts} 次）。请稍候，暂时无法操作。`;
+  }
+  if (status.state === 'restarted') {
+    // 不保证“任务已中断”：内核被强杀或原生崩溃时，执行进程及其子进程可能还活着、还在改工作区。
+    return '后台服务已重新启动，界面已重新连接。之前正在执行的任务可能没有正常结束，个别执行进程也可能仍在后台运行；请先检查相关会话和工作区，再决定是否继续。停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
+  }
+  return `后台服务多次意外停止，已暂停自动重启。${RETRY_HINT}也可以打开日志目录，把 kernel.log 和 desktop-kernel.log 发给维护者；或退出后重新打开 AgentFlagship。`;
+}
+
+// 放弃后能再试的入口：状态条和弹框上的“重试”按钮、菜单“视图 → 重新启动后台服务”。
+const RESTART_MENU_LABEL = '重新启动后台服务';
+const RETRY_HINT = `可以点“重试”，或在菜单“视图 → ${RESTART_MENU_LABEL}”中再启动一次；`;
+const SESSION_END_NOTICE = `系统正在注销或关机，后台服务已停止，不会自动重新启动。如果系统并没有注销或关机，${RETRY_HINT.replace(/；$/, '。')}`;
+
+// Windows 注销或关机时，系统会先后发出 query-session-end 和 session-end，并可能在应用退出前
+// 先结束内核进程。收到前者后的这段时间内内核退出，不当成意外崩溃去重启；如果注销被取消，
+// 用户仍可用上面的入口手动重试。
+const SESSION_END_GRACE_MS = 60_000;
+let sessionEndingAt = 0;
+let giveUpDialog: AbortController | null = null;
+
+const kernelRestarter = new KernelRestarter<KernelStartResult>({
+  start: () => kernelManager.start({ preferredPort: kernelManager.getPort() }),
+  stopStarted: () => kernelManager.stop(),
+  onStatus: (status, result) => handleKernelStatus(status, result),
+});
+kernelManager.onUnexpectedExit = (reason) => {
+  if (sessionEndingAt && Date.now() - sessionEndingAt < SESSION_END_GRACE_MS) {
+    logMain('WARN', 'KERNEL', `内核在系统结束会话期间退出（${reason}），不自动重启`);
+    if (kernelRestarter.suspend()) {
+      sendKernelNotice({ state: 'gave-up', message: SESSION_END_NOTICE });
+      updateRestartMenuItem();
+    }
+    return;
+  }
+  logMain('ERROR', 'KERNEL', `内核意外退出（${reason}），准备自动重启`);
+  kernelRestarter.handleUnexpectedExit(reason);
+};
+
+function sendKernelNotice(notice: KernelUserNotice): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:kernel-status', notice);
+}
+
+/** 菜单里的“重新启动后台服务”只在已放弃自动重启、内核不在运行时可用。 */
+function updateRestartMenuItem(): void {
+  const item = Menu.getApplicationMenu()?.getMenuItemById('restart-kernel');
+  if (item) item.enabled = kernelRestarter.canRetry;
+}
+
+/** 用户从菜单、状态条或弹框要求再启动一次后台服务。返回是否真的开始了。 */
+function requestKernelRetry(source: string): boolean {
+  const started = kernelRestarter.retry();
+  logMain('INFO', 'KERNEL', started ? `用户手动重试启动后台服务（${source}）` : `忽略手动重试（${source}）：后台服务正在运行或正在重启`);
+  if (started) {
+    // 另一个入口已经开始重试时，关掉还开着的放弃弹框（等同于点了“稍后”）。
+    giveUpDialog?.abort();
+    giveUpDialog = null;
+  }
+  updateRestartMenuItem();
+  return started;
+}
+
+function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartResult): void {
+  logMain(status.state === 'restarted' ? 'INFO' : 'WARN', 'KERNEL', `内核重启状态: ${status.state}`, status);
+  updateRestartMenuItem();
+  const notice: KernelUserNotice = { state: status.state, message: kernelNoticeText(status) };
+  if (status.state === 'restarted' && result) {
+    // 新内核有新的会话凭据（端口尽量沿用原来的），重新加载页面让界面从 preload 取到新凭据。
+    targetUrl = result.baseUrl;
+    pendingKernelNotice = notice;
+    if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL(targetUrl);
+    return;
+  }
+  sendKernelNotice(notice);
+  if (status.state === 'gave-up') void askAfterGivingUp(notice.message);
+}
+
+async function askAfterGivingUp(message: string): Promise<void> {
+  const controller = new AbortController();
+  giveUpDialog = controller;
+  try {
+    await showGiveUpDialog(message, controller.signal);
+  } finally {
+    if (giveUpDialog === controller) giveUpDialog = null;
+  }
+}
+
+async function showGiveUpDialog(message: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    if (signal.aborted) return;
+    const options = {
+      signal,
+      type: 'error' as const,
+      title: 'AgentFlagship 后台服务已停止',
+      message: '后台服务多次意外停止',
+      detail: message,
+      buttons: ['重试', '打开日志目录', '退出 AgentFlagship', '稍后'],
+      defaultId: 0,
+      cancelId: 3,
+      noLink: true,
+    };
+    const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const { response } = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+    if (isQuitting || signal.aborted) return;
+    if (response === 0) {
+      requestKernelRetry('弹框');
+      return;
+    }
+    if (response === 2) {
+      app.quit();
+      return;
+    }
+    if (response !== 1) return;
+    const logDir = getDesktopLogDir();
+    fs.mkdirSync(logDir, { recursive: true });
+    await shell.openPath(logDir);
+  }
+}
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -125,6 +256,12 @@ function buildApplicationMenu(): void {
             void shell.openPath(logDir);
           },
         },
+        {
+          id: 'restart-kernel',
+          label: RESTART_MENU_LABEL,
+          enabled: kernelRestarter.canRetry,
+          click: () => { requestKernelRetry('菜单'); },
+        },
         { type: 'separator' },
         { role: 'resetZoom', label: '实际大小' },
         { role: 'zoomIn', label: '放大' },
@@ -184,7 +321,7 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
   // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
   // Keep preload privileges confined to the bundled top-level document.
   win.webContents.on('will-navigate', (event, url) => {
-    if (url !== urlToLoad + '/') event.preventDefault();
+    if (url !== targetUrl + '/') event.preventDefault();
   });
   win.webContents.on('will-redirect', event => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -236,6 +373,17 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
     logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
   });
 
+  // Windows only: the session is about to end (shutdown, restart or log-off).
+  win.on('query-session-end', (event) => {
+    sessionEndingAt = Date.now();
+    logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
+  });
+  win.on('session-end', (event) => {
+    sessionEndingAt = Date.now();
+    logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
+    kernelRestarter.stop();
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -248,12 +396,23 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('desktop:kernel-session', event => {
-    const sender = mainWindow?.webContents;
-    if (!sender || sender.isDestroyed() || event.sender !== sender ||
-        event.senderFrame !== sender.mainFrame || event.senderFrame.url !== targetUrl + '/') {
+    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) {
       throw new Error('仅允许主窗口连接内核');
     }
     return kernelManager.getSessionToken();
+  });
+  ipcMain.handle('desktop:kernel-notice', event => {
+    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) return null;
+    const notice = pendingKernelNotice;
+    pendingKernelNotice = null;
+    return notice;
+  });
+  // 只能触发“放弃后再试一次”；内核在运行或正在重启时什么也不做（见 KernelRestarter.retry）。
+  ipcMain.handle('desktop:kernel-retry', event => {
+    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) {
+      throw new Error('仅允许主窗口重新启动后台服务');
+    }
+    return requestKernelRetry('状态条');
   });
   ipcMain.handle('desktop:get-app-version', () => app.getVersion());
 
@@ -336,6 +495,7 @@ if (!gotLock) {
     if (isQuitting) return;
     isQuitting = true;
     e.preventDefault();
+    kernelRestarter.stop();
     void kernelManager.stop().finally(() => {
       app.exit(0);
     });

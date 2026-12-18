@@ -1,12 +1,13 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { KernelStatusBanner } from './components/KernelStatusBanner';
 import { kernelFetch, setKernelSession } from './api/session';
 import './index.css';
 
 const root = document.getElementById('root')!;
 function mount() {
-  ReactDOM.createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
+  ReactDOM.createRoot(root).render(<React.StrictMode><App /><KernelStatusBanner /></React.StrictMode>);
 }
 
 async function start() {
