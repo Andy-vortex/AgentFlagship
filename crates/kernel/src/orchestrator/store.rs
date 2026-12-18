@@ -72,6 +72,15 @@ pub fn set_status(conn: &Connection, id: &str, status: &str, progress: Option<f6
     repo::get_session(conn, id)
 }
 
+/// `updateSession({ rollingSummary, summarizedCount })`.
+pub fn set_checkpoint(conn: &Connection, id: &str, summary: &str, summarized: usize) -> ApiResult<Option<Value>> {
+    conn.execute(
+        "UPDATE sessions SET rolling_summary = ?, summarized_count = ?, updated_at = ? WHERE id = ?",
+        params![summary, summarized as i64, util::now_ms(), id],
+    )?;
+    repo::get_session(conn, id)
+}
+
 pub fn add_message(conn: &Connection, session_id: &str, sender: (&str, &str), kind: &'static str, content: &str) -> ApiResult<Value> {
     repo::add_message(
         conn,
@@ -82,6 +91,7 @@ pub fn add_message(conn: &Connection, session_id: &str, sender: (&str, &str), ki
             kind,
             content: content.into(),
             attachments: Vec::new(),
+            skill_used: None,
         },
     )
 }

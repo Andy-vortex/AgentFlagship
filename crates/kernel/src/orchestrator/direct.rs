@@ -1,0 +1,354 @@
+//! The supervisor's direct answer to light chat and status questions (`orchestrateUserDirective`
+//! fast path and `tryDirectSupervisorReply` / `tryRunCliPlanner` of ops-planning.ts): the answer
+//! streams into one chat message; a status question with no answer gets the deterministic
+//! status report; a request that needs a real file, image or page goes on to planning with the
+//! same message.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::budget::Limits;
+use super::claude_stream::ClaudeStreamParser;
+use super::planner::{MAX_PLANNER_STDOUT_BYTES, find_agent};
+use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of, streaming, terminal};
+use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
+use super::store::{self, MessagePatch};
+use super::text::{js_trim, js_trim_end, strip_model_thinking_tags};
+use super::{ACTIVE_THREAD_STATUSES, Overlay};
+use crate::process::{self, Env, Output, Spec};
+use crate::server::Shared;
+use crate::{repo, util};
+
+const MEMORY_RULE: &str = "若下方提供了「[当前会话任务台账]」和「[最近对话记忆]」，请严格依据其中的真实任务状态、失败原因与对话上下文回答；如有未完成/进行中/失败任务，请明确指出具体任务名称与现状，严禁忽略上下文或声称不知道什么任务。重要约束：1) 只针对当前消息或最近一轮任务作答，禁止顺带罗列更早之前已完成的历史任务清单；2) 禁止输出内部思考过程或冗长排查经过，直接给出简洁结论与结果；3) 不要把本次回答、思考过程或总结记录单独写成工作区文档文件（如 .md/.txt），除非用户明确要求生成文件。";
+const STATUS_RULE: &str =
+    "请只针对当前正在进行或最近一轮任务的最新结果作答，客观说明是否完成及是否存在报错；严禁把更早之前的多个历史已完成任务重新列一遍。";
+const API_LIMIT: Duration = Duration::from_secs(25);
+
+pub struct Ask<'a> {
+    pub session_id: &'a str,
+    pub workspace: &'a str,
+    pub supervisor: &'a str,
+    pub agents: &'a [Value],
+    pub goal: &'a str,
+    pub session_memory: &'a str,
+    pub status_inquiry: bool,
+    pub policy: &'a Value,
+}
+
+/// How the fast path ended.
+pub enum Outcome {
+    /// The answer is in the chat and the session is settled.
+    Answered,
+    /// No usable answer: plan the message, reusing this placeholder message.
+    Plan(String),
+}
+
+/// Streams answer text into the placeholder message: a delta event per piece, the text saved
+/// at most every 500 ms.
+/// A quiet one (no message) only collects the text and shows nothing in the terminal, as
+/// `tryRunCliPlanner` without stream hooks.
+pub(super) struct Live<'a> {
+    state: &'a Shared,
+    session: &'a str,
+    message: String,
+    text: String,
+    saved: Option<Instant>,
+}
+
+impl<'a> Live<'a> {
+    pub(super) fn quiet(state: &'a Shared, session: &'a str) -> Self {
+        Live { state, session, message: String::new(), text: String::new(), saved: None }
+    }
+
+    fn shows(&self) -> bool {
+        !self.message.is_empty()
+    }
+
+    fn terminal(&self, text: &str) {
+        if self.shows() {
+            terminal(self.state, self.session, text, false);
+        }
+    }
+
+    async fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.text.push_str(delta);
+        if !self.shows() {
+            return;
+        }
+        self.state.hub.broadcast(&json!({
+            "type": "MESSAGE_STREAM_DELTA", "sessionId": self.session, "messageId": self.message,
+            "delta": delta, "content": self.text, "timestamp": util::now_ms(),
+        }));
+        if self.saved.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.saved = Some(Instant::now());
+            let (id, content) = (self.message.clone(), self.text.clone());
+            let patch = MessagePatch { content: Some(content), ..MessagePatch::default() };
+            let _ = self.state.db.call(move |conn| store::update_message(conn, &id, patch)).await;
+        }
+    }
+}
+
+pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
+    let sid = ask.session_id.to_string();
+    if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(25.0))).await.map_err(msg)? {
+        emit(state, "SESSION_UPDATED", "session", s);
+    }
+    let title = if ask.status_inquiry { "正在核对会话任务进度" } else { "皇冠主控正在直接响应" };
+    state.orchestrator.set_overlay(ask.supervisor, Some(Overlay { status: "PLANNING", progress: 40, title: Some(title.into()) }));
+    agents_updated(state, ask.supervisor).await;
+    let name = display_name(ask.agents, ask.supervisor);
+    let (sid, sup, sup_name) = (ask.session_id.to_string(), ask.supervisor.to_string(), name.clone());
+    let placeholder =
+        state.db.call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "EXECUTION_FEEDBACK", "")).await.map_err(msg)?;
+    emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
+    terminal(state, ask.session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在直接响应...\r\n\r\n"), true);
+    let mut live = Live { state, session: ask.session_id, message: str_of(&placeholder, "id"), text: String::new(), saved: None };
+
+    let mut answer = generate(state, &ask, &mut live).await.unwrap_or_default();
+    if answer.is_empty() && ask.status_inquiry {
+        let sid = ask.session_id.to_string();
+        let (threads, messages) =
+            state.db.call(move |conn| Ok((repo::list_threads(conn, &sid)?, repo::list_messages(conn, &sid)?))).await.map_err(msg)?;
+        answer = super::memory::status_report(&threads, &messages);
+        terminal(state, ask.session_id, &format!("{}\r\n", answer.replace('\n', "\r\n")), false);
+    }
+    state.orchestrator.set_overlay(ask.supervisor, None);
+    terminal(state, ask.session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
+
+    if !answer.is_empty() && !ask.status_inquiry {
+        let check = super::delivery_check::check_answer(ask.goal, &answer, ask.workspace);
+        if !check.passed && check.needs_artifact() {
+            let line = format!("\r\n\x1b[33m[交付落地核验未通过]\x1b[0m {}，正在转入工位任务拆解并实际落地...\r\n", check.summary);
+            terminal(state, ask.session_id, &line, false);
+            answer.clear();
+        } else if !check.passed {
+            answer = format!("{}\n\n> ⚠️ **交付落地核验提醒**：{}", js_trim_end(&answer), check.summary);
+        }
+    }
+
+    let id = live.message.clone();
+    if answer.is_empty() {
+        let patch = MessagePatch {
+            kind: Some("SUPERVISOR_PLAN".into()),
+            content: Some("正在深度思考并编排技术执行方案...".into()),
+            ..Default::default()
+        };
+        let id2 = id.clone();
+        if let Some(m) = state.db.call(move |conn| store::update_message(conn, &id2, patch)).await.map_err(msg)? {
+            emit(state, "MESSAGE_UPDATED", "message", streaming(&m, true));
+        }
+        return Ok(Outcome::Plan(id));
+    }
+    let patch = MessagePatch { content: Some(answer), ..MessagePatch::default() };
+    if let Some(m) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await.map_err(msg)? {
+        emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
+    }
+    let sid = ask.session_id.to_string();
+    let (active, pending) = state
+        .db
+        .call(move |conn| {
+            let active =
+                repo::list_threads(conn, &sid)?.iter().any(|t| ACTIVE_THREAD_STATUSES.contains(&t["status"].as_str().unwrap_or_default()));
+            let pending = repo::list_messages(conn, &sid)?.iter().any(store::is_pending_card);
+            Ok((active, pending))
+        })
+        .await
+        .map_err(msg)?;
+    if active {
+        super::finish::recompute_completion(state, ask.session_id).await;
+    } else {
+        let (status, progress) = if pending { ("AWAITING_PLAN_APPROVAL", None) } else { ("COMPLETED", Some(100.0)) };
+        let sid = ask.session_id.to_string();
+        if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, status, progress)).await.map_err(msg)? {
+            emit(state, "SESSION_UPDATED", "session", s);
+        }
+    }
+    agents_updated(state, ask.supervisor).await;
+    Ok(Outcome::Answered)
+}
+
+fn persona(policy: &Value) -> &str {
+    policy["supervisorSystemPrompt"].as_str().map(js_trim).filter(|p| !p.is_empty()).unwrap_or(DEFAULT_SUPERVISOR_SYSTEM_PROMPT)
+}
+
+/// `tryDirectSupervisorReply`: `None` when the supervisor gave no usable answer.
+async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<String> {
+    let supervisor = find_agent(ask.agents, ask.supervisor)?.clone();
+    let persona = persona(ask.policy);
+    if supervisor["kind"] == "api" {
+        let secrets = state.secrets.clone();
+        let sup = supervisor.clone();
+        let target = state.db.call(move |conn| super::api_model::planner_target(conn, &secrets, None, Some(&sup))).await.ok().flatten();
+        if let Some(target) = target {
+            let base = target.system.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| persona.to_string());
+            let system = format!("{base}\n\n{MEMORY_RULE}");
+            let current = format!("[指挥官当前消息]\n{}", ask.goal);
+            let user: Vec<&str> = [ask.session_memory, &current, if ask.status_inquiry { STATUS_RULE } else { "" }]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>();
+            let user = user.join("\n\n");
+            let estimate = state.quotas.record_prompt(&target.agent_id, &format!("{system}\n{user}"), Some(&target.model));
+            let reply = super::api_model::generate(&target, &target.model, &system, &user, API_LIMIT).await.ok()?;
+            state.quotas.reconcile(&target.agent_id, &target.model, None, None, estimate);
+            terminal(state, ask.session_id, &reply.replace('\n', "\r\n"), false);
+            let clean = js_trim(&strip_model_thinking_tags(&reply)).to_string();
+            live.push(&clean).await;
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
+    if supervisor["kind"] != "cli" || supervisor["installed"] != true {
+        return None;
+    }
+    let prompt = [
+        format!("[皇冠主控管理者人设]\n{persona}\n{MEMORY_RULE}"),
+        ask.session_memory.to_string(),
+        format!("[用户指令]\n请用自然、准确、简洁的中文 Markdown 直接回答以下问题（无需修改代码或输出 JSON 方案书）：\n{}", ask.goal),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let id = str_of(&supervisor, "id");
+    let mcp = super::memory::supervisor_mcp_config(state);
+    let args = cli_args(&id, &prompt, ask.workspace, mcp.is_file().then_some(mcp.as_path()))?;
+    let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
+    state.quotas.record_prompt(&id, &prompt, None);
+    agents_updated(state, ask.supervisor).await;
+    let out = run_cli(state, &id, executable, args, ask.workspace, limit, live).await;
+    agents_updated(state, ask.supervisor).await;
+    let out = out?;
+    let text = super::cleaner::extract(&id, &out, &out, 28_000);
+    (!text.is_empty()).then_some(text)
+}
+
+/// The arguments `tryRunCliPlanner` gives each supervisor CLI for an answer with tools.
+pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path::Path>) -> Option<Vec<String>> {
+    let p = prompt.to_string();
+    let v = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let args = match id {
+        "claude" => {
+            let mut a = v(&["-p"]);
+            a.push(p);
+            a.extend(v(&["--effort", "low", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]));
+            if let Some(path) = mcp {
+                a.extend(["--mcp-config".to_string(), path.to_string_lossy().into_owned()]);
+            }
+            a
+        }
+        "codex" => {
+            let mut a = v(&["exec", "-c", "model_reasoning_effort=low", "--skip-git-repo-check", "--cd", cwd]);
+            a.push(p);
+            a
+        }
+        "opencode" => {
+            let mut a = v(&["run", "--format", "json"]);
+            a.push(p);
+            a
+        }
+        "antigravity" => {
+            let mut a = v(&["-p"]);
+            a.push(p);
+            a.extend(v(&["--output-format", "stream-json", "--effort", "low", "--add-dir", cwd]));
+            a
+        }
+        "grok" => vec!["-p".into(), p, "--output-format".into(), "streaming-json".into()],
+        "cursor" => {
+            let mut a =
+                v(&["-p", "--mode", "plan", "--output-format", "stream-json", "--stream-partial-output", "--trust", "--workspace", cwd]);
+            a.push(p);
+            a
+        }
+        "codebuddy" => vec!["-p".into(), p, "--permission-mode".into(), "plan".into(), "--output-format".into(), "stream-json".into()],
+        "gemini" | "qwen" => vec!["-p".into(), p, "--output-format".into(), "stream-json".into()],
+        "kimi" => vec!["-p".into(), p, "--plan".into(), "--output-format".into(), "stream-json".into()],
+        "copilot" => vec!["-p".into(), p, "--output-format".into(), "json".into(), "--no-ask-user".into()],
+        _ => return None,
+    };
+    Some(args)
+}
+
+/// Runs the supervisor CLI and streams its output; `None` on failure, time out or no text. The
+/// Claude CLI's stream is parsed live; other CLIs' output shows in the terminal and is read at
+/// the end (the TypeScript kernel also parses some of them live).
+pub(super) async fn run_cli(
+    state: &Shared,
+    id: &str,
+    executable: &str,
+    args: Vec<String>,
+    cwd: &str,
+    limit: Duration,
+    live: &mut Live<'_>,
+) -> Option<String> {
+    let mut env = vec![("AGENT_OFFICE_ROLE".to_string(), Some("supervisor".to_string()))];
+    match id {
+        "claude" => env.push(("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), Some("1".into()))),
+        "grok" => env.push(("GROK_DISABLE_AUTOUPDATER".into(), Some("1".into()))),
+        _ => {}
+    }
+    let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
+    let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
+    let spec = Spec::new(executable, args)
+        .cwd(cwd)
+        .env(Env::Worker(env))
+        .time_limit(limit)
+        .output(Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
+    let running = process::spawn(spec).ok()?;
+    let mut parser = (id == "claude").then(ClaudeStreamParser::default);
+    let mut raw = String::new();
+    let (mut out_open, mut err_open) = (true, true);
+    while out_open || err_open {
+        tokio::select! {
+            chunk = stdout_rx.recv(), if out_open => match chunk {
+                Some(chunk) => {
+                    if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
+                        running.stop().await;
+                        return None;
+                    }
+                    raw.push_str(&chunk);
+                    match parser.as_mut() {
+                        Some(parser) => {
+                            let feed = parser.feed(&chunk);
+                            live.terminal(&feed.terminal);
+                            live.push(&feed.delta).await;
+                        }
+                        None => live.terminal(&chunk.replace('\n', "\r\n")),
+                    }
+                }
+                None => out_open = false,
+            },
+            chunk = stderr_rx.recv(), if err_open => match chunk {
+                Some(chunk) if !chunk.trim().is_empty() => {
+                    live.terminal(&format!("\x1b[90m{}\x1b[0m", chunk.replace('\n', "\r\n")));
+                }
+                Some(_) => {}
+                None => err_open = false,
+            },
+        }
+    }
+    let finished = running.wait().await;
+    if finished.timed_out || finished.code != Some(0) {
+        return None;
+    }
+    let text = match parser.as_mut() {
+        Some(parser) => {
+            let feed = parser.flush();
+            live.terminal(&feed.terminal);
+            live.push(&feed.delta).await;
+            if let Some(tokens) = parser.tokens() {
+                state.quotas.reconcile(id, &format!("{id}-default"), Some(tokens.input as u64), Some(tokens.output as u64), 0);
+            }
+            parser.final_text()
+        }
+        None => strip_model_thinking_tags(&raw),
+    };
+    (!js_trim(&text).is_empty()).then_some(text)
+}

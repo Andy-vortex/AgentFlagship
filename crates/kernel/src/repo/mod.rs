@@ -227,6 +227,7 @@ pub struct NewMessage {
     pub kind: &'static str,
     pub content: String,
     pub attachments: Vec<Value>,
+    pub skill_used: Option<String>,
 }
 
 pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
@@ -235,8 +236,8 @@ pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
     let attachments = Value::Array(input.attachments);
     conn.execute(
         "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
-        params![id, input.session_id, input.sender_id, input.sender_name, input.kind, input.content, attachments.to_string(), timestamp],
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+        params![id, input.session_id, input.sender_id, input.sender_name, input.kind, input.content, attachments.to_string(), input.skill_used, timestamp],
     )?;
     conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![timestamp, input.session_id])?;
     let mut m = Map::new();
@@ -247,6 +248,7 @@ pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
     m.insert("type".into(), json!(input.kind));
     m.insert("content".into(), json!(input.content));
     m.insert("attachments".into(), attachments);
+    put_opt(&mut m, "skillUsed", input.skill_used);
     m.insert("timestamp".into(), json!(timestamp));
     Ok(Value::Object(m))
 }

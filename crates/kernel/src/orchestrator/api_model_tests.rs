@@ -156,6 +156,9 @@ fn api_plan_input(api: Option<ApiTarget>) -> super::super::planner::PlanInput {
     use super::super::complexity::{self, Input};
     let goal = "实现 src/a.ts";
     super::super::planner::PlanInput {
+        skill: None,
+        prerequisites: Vec::new(),
+        session_memory: String::new(),
         api,
         project_blueprint: String::new(),
         repo_map: String::new(),

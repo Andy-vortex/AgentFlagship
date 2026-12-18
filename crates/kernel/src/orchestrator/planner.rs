@@ -46,6 +46,11 @@ pub struct PlanInput {
     /// The project blueprint and repo map blocks (`plans::context_blocks`); empty when missing.
     pub project_blueprint: String,
     pub repo_map: String,
+    /// The skill the message names or best matches, and the supervisor's prerequisite skills.
+    pub skill: Option<crate::skills::Skill>,
+    pub prerequisites: Vec<crate::skills::Skill>,
+    /// The session memory block (`buildSessionMemoryBlock` for the supervisor).
+    pub session_memory: String,
 }
 
 /// `findAgentByIdOrName`.
@@ -115,6 +120,7 @@ pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
         format!("你正在为工作区 {} 制定《技术执行与任务拆解方案书》。", input.workspace),
         format!("[分层成本调度规范]\n主控当前使用最强思考模型（{route_model}）。请务必先把系统设计、数据流边界、目标文件清单与完整执行规范拆解清楚，再分派给下游低成本子 Agent 直接落地代码。"),
         input.project_blueprint.clone(),
+        super::skill_use::prerequisite_section(&input.prerequisites),
         input.repo_map.clone(),
         format!("[项目长期记忆]\n{memory}"),
         format!("[可派发成员清单]\n{worker_list}"),
@@ -128,10 +134,18 @@ pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
         .as_ref()
         .map(|p| format!("[本轮下游经济模型预览] {} ({})", s(p, "agentName"), s(p, "modelId")))
         .unwrap_or_default();
-    let dynamic: Vec<String> = [preview, feedback, format!("[用户目标]\n{}", input.goal), attachments, OUTPUT_RULES.to_string()]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect();
+    let dynamic: Vec<String> = [
+        preview,
+        super::skill_use::matched_section(input.skill.as_ref()),
+        input.session_memory.clone(),
+        feedback,
+        format!("[用户目标]\n{}", input.goal),
+        attachments,
+        OUTPUT_RULES.to_string(),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect();
     format!("{static_prefix}\n\n---\n\n{}", dynamic.join("\n\n"))
 }
 
@@ -209,10 +223,21 @@ pub fn template_draft(input: &PlanInput, workers: &[Value]) -> Result<Draft, Str
         if t.is_empty() { "指令执行".to_string() } else { t.to_string() }
     };
     first.insert("title".into(), json!(title));
+    let names: Vec<&str> = input.prerequisites.iter().map(|p| p.name.as_str()).collect();
+    let skill = input.skill.as_ref().map(|k| k.name.as_str());
     let spec = if split {
-        format!("基于目标需求「{goal}」在工作区 {} 落地核心代码实现。{revision}", input.workspace)
+        let discipline = if names.is_empty() {
+            String::new()
+        } else {
+            format!("\n前置流程纪律：[{}]（先明确设计边界/定位根因，再改动并执行实证验收）。", names.join("、"))
+        };
+        let skill = skill.map(|n| format!("\n严格遵循技能规范 [{n}]。")).unwrap_or_default();
+        format!("基于目标需求「{goal}」在工作区 {} 落地核心代码实现。{discipline}{skill}{revision}", input.workspace)
     } else {
-        format!("请直接响应用户指令「{goal}」，并输出清晰、完整的结果反馈（若无明确代码改动要求则无需扫描或修改无关文件）。{revision}")
+        let skill = skill.map(|n| format!("\n可参考技能规范 [{n}]。")).unwrap_or_default();
+        format!(
+            "请直接响应用户指令「{goal}」，并输出清晰、完整的结果反馈（若无明确代码改动要求则无需扫描或修改无关文件）。{skill}{revision}"
+        )
     };
     first.insert("executionSpec".into(), json!(spec));
     first.insert("targetFiles".into(), json!(files.iter().take(4).collect::<Vec<_>>()));
@@ -459,7 +484,7 @@ impl From<TotalLimitReached> for DraftError {
 pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
     let workers = candidate_workers(&input.agents, &input.supervisor_id);
     let level = input.assessment.level;
-    if level == super::complexity::Level::Low && input.attachments.is_empty() && input.feedback.is_empty() {
+    if level == super::complexity::Level::Low && input.attachments.is_empty() && input.feedback.is_empty() && input.skill.is_none() {
         let mut draft = template_draft(input, &workers).map_err(DraftError::Invalid)?;
         draft.plan_markdown = format!("**本地模板方案**\n\n{}", draft.plan_markdown);
         return Ok(budget.finish(draft, "template", None));

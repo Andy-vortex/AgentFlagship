@@ -189,6 +189,29 @@ async fn parent_gone() {
 
 /// Opens the shared database and serves MCP until stdin ends, a signal arrives or the parent
 /// process ends.
+/// `ensureSupervisorMcpConfigFile`: the MCP configuration the supervisor's CLI mounts, which
+/// starts this kernel binary with `--mcp-stdio` (the TypeScript kernel points it at its own entry
+/// file). Written owner-only and replaced in one rename.
+pub fn write_supervisor_config(data_dir: &std::path::Path) -> std::io::Result<PathBuf> {
+    let dir = data_dir.join("mcp");
+    crate::fsutil::ensure_private_dir(&dir)?;
+    let command = std::env::current_exe()?;
+    let config = json!({"mcpServers": {"agent-office-supervisor": {
+        "command": command.to_string_lossy(),
+        "args": ["--mcp-stdio"],
+        "env": {"AGENT_OFFICE_ROLE": "supervisor"},
+    }}});
+    let text = serde_json::to_string_pretty(&config).unwrap_or_default();
+    let path = dir.join("supervisor-mcp.json");
+    let staged = dir.join(format!(".supervisor-mcp.{}.tmp", crate::util::uuid_prefix(8)));
+    crate::fsutil::write_new_private_file(&staged, text.as_bytes())?;
+    if let Err(error) = std::fs::rename(&staged, &path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
+    }
+    Ok(path)
+}
+
 pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
     let dir = data_dir.clone();
     let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {

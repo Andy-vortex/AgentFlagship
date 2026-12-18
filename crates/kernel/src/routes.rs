@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::skill_use;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body};
 use crate::{history, logging, repo, sources, uploads, util};
 
@@ -346,8 +347,27 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
     let Some(content) = request.content.filter(|c| !c.trim().is_empty()) else {
         return Err(ApiError::bad_request("消息内容不能为空", "INVALID_MESSAGE"));
     };
-    let explicit_skill =
-        request.skill_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() || content.to_lowercase().contains("/skill:");
+    let session = session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
+    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    if let Some(name) = skill_use::requested_name(request.skill_name.as_deref(), &content) {
+        let skills = skill_use::project_skills(&state, &workspace).await;
+        if skill_use::match_skill(&skills, "", Some(&name)).is_none() {
+            return Err(ApiError::conflict("本项目未启用该技能，请在 Skill / MCP 核对授权。", None));
+        }
+    }
+    let supervisor = session["supervisorAgentId"].as_str().map(str::to_string);
+    let agents = state.agents(supervisor).await?;
+    let parsed = crate::orchestrator::intent::parse(
+        &crate::orchestrator::intent::Request {
+            content: &content,
+            skill_name: request.skill_name.as_deref(),
+            target_agent_id: request.target_agent_id.as_deref(),
+            thinking_mode: request.thinking_mode.as_deref(),
+            disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+            attachment_count: request.attachment_ids.as_ref().map_or(0, Vec::len),
+        },
+        &agents,
+    );
     let session_id = id.clone();
     let directive = crate::orchestrator::plans::UserRequest {
         content: content.clone(),
@@ -356,15 +376,11 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
     };
+    let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
         .db
         .call(move |conn| {
             repo::require_session(conn, &id)?;
-            // Planning with a named skill is not ported, so such a message is refused like a
-            // skill the project has not enabled (open-questions.md).
-            if explicit_skill {
-                return Err(ApiError::conflict("本项目未启用该技能，请在 Skill / MCP 核对授权。", None));
-            }
             let attachments: Vec<Value> = repo::attachments_by_ids(conn, &request.attachment_ids.unwrap_or_default())?
                 .into_iter()
                 .filter(|a| a["sessionId"] == id.as_str())
@@ -378,12 +394,20 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
                     kind: "USER_TEXT",
                     content,
                     attachments: attachments.clone(),
+                    skill_used,
                 },
             )?;
             Ok((message, attachments))
         })
         .await?;
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
+    if !parsed.plan_only && !parsed.confirm_plan {
+        // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
+        let (state, sid) = (state.clone(), session_id.clone());
+        tokio::spawn(async move {
+            crate::orchestrator::compact::compact_session(&state, &sid, false).await;
+        });
+    }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
     Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
@@ -502,28 +526,10 @@ async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> 
     Ok(response)
 }
 
-/// A forced compaction. When there is nothing to fold into the checkpoint the answer is the
-/// TypeScript kernel's; writing a checkpoint needs the summarizer, which this stage lacks.
+/// A forced compaction (`compactSessionHistory({ force: true })`).
 async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let session = session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
-    let messages = state.db.call(move |conn| repo::list_messages(conn, &id)).await?;
-    let total = history::relevant_count(&messages) as i64;
-    let keep_recent = (total - 2).clamp(0, 8);
-    let summarized = session["summarizedCount"].as_i64().unwrap_or(0);
-    let overflow = (total - keep_recent).max(0);
-    let previous = summarized.clamp(0, overflow);
-    if total > 2 && overflow > previous {
-        return Err(ApiError::not_implemented());
-    }
-    let summary = session["rollingSummary"].as_str().unwrap_or_default();
-    ok(json!({
-        "compacted": false,
-        "totalRelevant": total,
-        "summarizedCount": summarized,
-        "keepRecent": keep_recent,
-        "summaryLength": summary.encode_utf16().count(),
-        "rollingSummary": summary,
-    }))
+    session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
+    ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
 }
 
 /// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
@@ -546,6 +552,7 @@ async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiRes
                     kind: "SYSTEM_EVENT",
                     content: "已紧急终止当前会话全部活跃执行线程。".into(),
                     attachments: Vec::new(),
+                    skill_used: None,
                 },
             )?;
             let session = repo::set_plan_status(conn, &id, "IDLE")?;

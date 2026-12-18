@@ -1,0 +1,113 @@
+//! `@member` direct dispatch (the first branch of `orchestrateUserDirective`): the named member
+//! gets the message as one task, with the prerequisite skills, a named skill, its session memory
+//! and the attachments, and no supervisor planning.
+
+use serde_json::{Map, Value, json};
+
+use super::complexity::{Assessment, Level};
+use super::intent::{self, Directive};
+use super::memory::{self, BlockOptions};
+use super::plans::{StepResult, agents_updated, emit, msg};
+use super::skill_use::{self, Role};
+use super::store;
+use super::text::{js_head, js_len};
+use crate::server::Shared;
+
+/// `formatAttachmentsForCli`.
+pub fn attachments_for_cli(attachments: &[Value]) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec!["[多模态本地附件（请直接读取本机绝对路径）]".to_string()];
+    for a in attachments {
+        let kb = memory::to_fixed_1(a["size"].as_f64().unwrap_or(0.0) / 1024.0);
+        let s = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+        lines.push(format!("- {} ({}, {kb} KB): {}", s("originalName"), s("kind"), s("localPath")));
+        if let Some(preview) = a["previewText"].as_str().filter(|p| !p.is_empty()) {
+            let mut snippet = String::new();
+            let mut in_break = false;
+            for ch in js_head(preview, 400).chars() {
+                if ch == '\n' {
+                    if !in_break {
+                        snippet.push(' ');
+                    }
+                    in_break = true;
+                } else {
+                    in_break = false;
+                    snippet.push(ch);
+                }
+            }
+            let more = if js_len(preview) > 400 { "…" } else { "" };
+            lines.push(format!("  摘要: {snippet}{more}"));
+        }
+    }
+    lines.join("\n")
+}
+
+pub async fn dispatch(
+    state: &Shared,
+    session: &Value,
+    directive: &Directive,
+    assessment: &Assessment,
+    attachments: Vec<Value>,
+    message_id: &str,
+) -> StepResult<()> {
+    let target = directive.target_agent_id.clone().unwrap_or_default();
+    let session_id = session["id"].as_str().unwrap_or_default().to_string();
+    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    let supervisor = session["supervisorAgentId"].as_str().unwrap_or_default().to_string();
+    agents_updated(state, &supervisor).await;
+    let sid = session_id.clone();
+    if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, "EXECUTING", Some(10.0))).await.map_err(msg)? {
+        emit(state, "SESSION_UPDATED", "session", s);
+    }
+    let skills = skill_use::project_skills(state, &workspace).await;
+    let skill = match &directive.explicit_skill_name {
+        Some(name) => Some(skill_use::match_skill(&skills, &directive.clean_content, Some(name)).ok_or("技能不可用，已停止本次点名。")?),
+        None => None,
+    };
+    let prerequisites = if !directive.disable_prerequisites && (assessment.level != Level::Low || skill.is_some()) {
+        let id = skill.as_ref().map(|k| k.id.clone());
+        skill_use::prerequisites(&skills, Role::Worker).into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
+    } else {
+        Vec::new()
+    };
+    let memory = memory::session_block(
+        state,
+        &session_id,
+        memory::Role::Worker,
+        BlockOptions {
+            exclude_message_id: Some(message_id),
+            query: Some(&directive.clean_content),
+            target_agent_id: Some(&target),
+            ..Default::default()
+        },
+    )
+    .await;
+    let spec = [
+        skill_use::worker_prerequisite_hint(&prerequisites),
+        skill_use::matched_section(skill.as_ref()),
+        memory,
+        directive.clean_content.clone(),
+        attachments_for_cli(&attachments),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let title = js_head(&directive.clean_content, 60);
+    let title = if title.is_empty() { "直通执行任务" } else { title };
+    let files = intent::file_paths(&directive.clean_content);
+    let task = json!({"id": "direct", "agentId": target, "title": title, "executionSpec": spec, "targetFiles": files});
+    let mut locked = Map::new();
+    locked.insert("direct".into(), json!(target));
+    let opts = super::dispatch::DispatchOptions {
+        run_id: format!("run_{}", crate::util::uuid_prefix(36)),
+        attachments,
+        locked,
+        allow_auto_publish: false,
+        level: Some(assessment.level),
+        ..Default::default()
+    };
+    super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await
+}

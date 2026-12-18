@@ -1,0 +1,167 @@
+[
+ {
+  "goal": "你好",
+  "answer": "你好！有什么可以帮你？",
+  "passed": true,
+  "expected": [
+   "text"
+  ],
+  "summary": "文本回答 ✓"
+ },
+ {
+  "goal": "你好",
+  "answer": "好",
+  "passed": false,
+  "expected": [
+   "text"
+  ],
+  "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
+ },
+ {
+  "goal": "",
+  "answer": "",
+  "passed": false,
+  "expected": [
+   "text"
+  ],
+  "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
+ },
+ {
+  "goal": "帮我画一张猫的图片",
+  "answer": "好的，这是一只猫。",
+  "passed": false,
+  "expected": [
+   "text",
+   "image"
+  ],
+  "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
+ },
+ {
+  "goal": "帮我画一张猫的图片",
+  "answer": "已生成到 out/pic.png ，请查看。",
+  "passed": true,
+  "expected": [
+   "text",
+   "image"
+  ],
+  "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
+ },
+ {
+  "goal": "帮我画一张猫的图片",
+  "answer": "![猫](out/missing.png) 已经画好了",
+  "passed": false,
+  "expected": [
+   "text",
+   "image"
+  ],
+  "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
+ },
+ {
+  "goal": "给我官网链接",
+  "answer": "官网是 https://www.rust-lang.org/ 。",
+  "passed": true,
+  "expected": [
+   "text",
+   "link"
+  ],
+  "summary": "文本回答 ✓ · 链接(1) ✓"
+ },
+ {
+  "goal": "给我官网链接",
+  "answer": "请访问 https://example.com/x 或 https://foo...bar",
+  "passed": false,
+  "expected": [
+   "text",
+   "link"
+  ],
+  "summary": "缺少或未通过交付项：链接（文本回答 ✓ · 链接 ✕）"
+ },
+ {
+  "goal": "做一个 html 页面",
+  "answer": "<!doctype html><html><body>hi</body></html>",
+  "passed": true,
+  "expected": [
+   "text",
+   "html_svg"
+  ],
+  "summary": "文本回答 ✓ · HTML / SVG(1) ✓"
+ },
+ {
+  "goal": "做一个 svg 动画展示",
+  "answer": "<svg viewBox=\"0 0 1 1\"><circle/>",
+  "passed": false,
+  "expected": [
+   "text",
+   "html_svg"
+  ],
+  "summary": "缺少或未通过交付项：HTML / SVG（文本回答 ✓ · HTML / SVG ✕）"
+ },
+ {
+  "goal": "创建一个脚本 run.sh",
+  "answer": "已创建文件 run.sh",
+  "passed": false,
+  "expected": [
+   "text",
+   "file"
+  ],
+  "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
+ },
+ {
+  "goal": "写一个脚本",
+  "answer": "已写入 page.html 和 empty.ts，见 a.json 与 page.html",
+  "passed": true,
+  "expected": [
+   "text",
+   "file"
+  ],
+  "summary": "文本回答 ✓ · HTML / SVG(1) ✓ · 文件落地(1) ✓"
+ },
+ {
+  "goal": "看看 .env",
+  "answer": "内容见 .env 和 out/pic.png。",
+  "passed": true,
+  "expected": [
+   "text"
+  ],
+  "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
+ },
+ {
+  "goal": "please provide links to docs",
+  "answer": "See http://localhost:3000/a and https://docs.rs).",
+  "passed": true,
+  "expected": [
+   "text",
+   "link"
+  ],
+  "summary": "文本回答 ✓ · 链接(2) ✓"
+ },
+ {
+  "goal": "[当前会话任务台账]\n- 生成图片\n[用户目标]\n解释一下",
+  "answer": "这是解释内容，比较长。",
+  "passed": true,
+  "expected": [
+   "text"
+  ],
+  "summary": "文本回答 ✓"
+ },
+ {
+  "goal": "写一个 a.tsx 组件",
+  "answer": "```tsx\nexport const A = () => null;\n```",
+  "passed": false,
+  "expected": [
+   "text",
+   "file"
+  ],
+  "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
+ },
+ {
+  "goal": "截图",
+  "answer": "![x](https://img.example.org/a.png) <img src=\"data:image/png;base64,AA\">",
+  "passed": true,
+  "expected": [
+   "text",
+   "image"
+  ],
+  "summary": "文本回答 ✓ · 链接(1) ✓ · 图片(2) ✓"
+ }
+]

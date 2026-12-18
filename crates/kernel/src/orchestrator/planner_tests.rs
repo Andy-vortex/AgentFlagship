@@ -3,6 +3,9 @@ use crate::orchestrator::complexity::{self, Input};
 
 fn input(goal: &str, feedback: Vec<String>) -> PlanInput {
     PlanInput {
+        skill: None,
+        prerequisites: Vec::new(),
+        session_memory: String::new(),
         api: None,
         project_blueprint: String::new(),
         repo_map: String::new(),

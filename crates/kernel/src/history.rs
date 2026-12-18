@@ -233,11 +233,40 @@ pub struct SearchInput {
 
 /// `searchConversationHistory`: scored hits with an excerpt and local time text.
 pub fn search(conn: &Connection, input: SearchInput) -> ApiResult<Value> {
+    let results: Vec<Value> = messages(conn, input)?
+        .into_iter()
+        .map(|(message, title)| {
+            let timestamp = message["timestamp"].as_i64().unwrap_or(0);
+            let content = message["content"].as_str().unwrap_or_default();
+            let excerpt =
+                if utf16_len(content) > 480 { format!("{}…", utf16_prefix(content, 480).trim_end()) } else { content.to_string() };
+            let mut hit = Map::new();
+            hit.insert("messageId".into(), message["id"].clone());
+            hit.insert("sessionId".into(), message["sessionId"].clone());
+            if let Some(title) = title {
+                hit.insert("sessionTitle".into(), json!(title));
+            }
+            hit.insert("type".into(), message["type"].clone());
+            if let Some(name) = message.get("senderName") {
+                hit.insert("senderName".into(), name.clone());
+            }
+            hit.insert("timestamp".into(), message["timestamp"].clone());
+            hit.insert("timeText".into(), json!(time_text(timestamp)));
+            hit.insert("excerpt".into(), json!(excerpt));
+            hit.insert("fullLength".into(), json!(utf16_len(content)));
+            Value::Object(hit)
+        })
+        .collect();
+    Ok(json!({ "total": results.len(), "results": results }))
+}
+
+/// `searchHistoryMessages`: the best matching messages with their session title, best first.
+pub fn messages(conn: &Connection, input: SearchInput) -> ApiResult<Vec<(Value, Option<String>)>> {
     let limit = (input.limit.floor() as i64).clamp(1, 30) as usize;
     let tokens = search_tokens(&input.query);
     let bounded = input.start.is_some() || input.end.is_some();
     if tokens.is_empty() && !bounded {
-        return Ok(json!({ "total": 0, "results": [] }));
+        return Ok(Vec::new());
     }
     let mut fts_hits: Vec<String> = Vec::new();
     let fts_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().count() >= 3).take(10).collect();
@@ -320,30 +349,7 @@ pub fn search(conn: &Connection, input: SearchInput) -> ApiResult<Value> {
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     scored.truncate(limit);
-    let results: Vec<Value> = scored
-        .into_iter()
-        .map(|(_, timestamp, message, title)| {
-            let content = message["content"].as_str().unwrap_or_default();
-            let excerpt =
-                if utf16_len(content) > 480 { format!("{}…", utf16_prefix(content, 480).trim_end()) } else { content.to_string() };
-            let mut hit = Map::new();
-            hit.insert("messageId".into(), message["id"].clone());
-            hit.insert("sessionId".into(), message["sessionId"].clone());
-            if let Some(title) = title {
-                hit.insert("sessionTitle".into(), json!(title));
-            }
-            hit.insert("type".into(), message["type"].clone());
-            if let Some(name) = message.get("senderName") {
-                hit.insert("senderName".into(), name.clone());
-            }
-            hit.insert("timestamp".into(), message["timestamp"].clone());
-            hit.insert("timeText".into(), json!(time_text(timestamp)));
-            hit.insert("excerpt".into(), json!(excerpt));
-            hit.insert("fullLength".into(), json!(utf16_len(content)));
-            Value::Object(hit)
-        })
-        .collect();
-    Ok(json!({ "total": results.len(), "results": results }))
+    Ok(scored.into_iter().map(|(_, _, message, title)| (message, title)).collect())
 }
 
 /// `readHistoryMessage`: the full message with up to `radius` relevant neighbours each side.
@@ -395,11 +401,6 @@ pub fn message_detail(conn: &Connection, message_id: &str, radius: f64) -> ApiRe
     detail.insert("targetMessageId".into(), json!(target_id));
     detail.insert("messages".into(), Value::Array(messages));
     Ok(Some(Value::Object(detail)))
-}
-
-/// Number of messages a forced compaction would look at (`getRelevantConversationMessages`).
-pub fn relevant_count(messages: &[Value]) -> usize {
-    messages.iter().filter(|m| RELEVANT_TYPES.iter().any(|t| m["type"] == *t)).count()
 }
 
 #[cfg(test)]

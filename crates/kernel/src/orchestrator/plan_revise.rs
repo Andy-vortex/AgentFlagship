@@ -4,13 +4,14 @@
 use serde_json::{Map, Value, json};
 
 use super::Overlay;
-use super::complexity;
+use super::complexity::{self, Level};
 use super::intent;
 use super::planner::PlanInput;
 use super::plans::{
     StepResult, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
     put_plan_tail, put_thinking, routing_for, str_of, streaming, terminal,
 };
+use super::skill_use::Role;
 use super::store::{self, MessagePatch};
 use crate::error::ApiError;
 use crate::repo;
@@ -57,6 +58,7 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         .await
         .map_err(msg)?;
     let (session, card, goal, attachments, origin, history, previous, note, planning) = prepared;
+    let note_id = note["id"].as_str().map(str::to_string);
     if let Some(m) = previous {
         emit(state, "MESSAGE_UPDATED", "message", m);
     }
@@ -76,15 +78,32 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
     let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
     let text = format!("{goal}\n{raw_feedback}");
+    let skills = super::skill_use::project_skills(state, &workspace).await;
+    let matched = super::skill_use::match_skill(&skills, &text, old_plan["skillName"].as_str());
     let assessment = complexity::assess(&complexity::Input {
         text: &text,
         attachment_count: attachments.len(),
         attachment_total_bytes: attachments.iter().filter_map(|a| a["size"].as_i64()).sum(),
         target_files_count: intent::file_paths(&text).len(),
-        skill_name: old_plan["skillName"].as_str(),
+        skill_name: matched.as_ref().map(|k| k.name.as_str()).or(old_plan["skillName"].as_str()),
         mode: Some(old_plan["thinkingMode"].as_str().unwrap_or("auto")),
     });
+    let prerequisites = if old_plan["disablePrerequisites"] != true
+        && (assessment.level != Level::Low || matched.is_some() || old_plan["skillName"].as_str().is_some())
+    {
+        let id = matched.as_ref().map(|k| k.id.clone());
+        super::skill_use::prerequisites(&skills, Role::Supervisor).into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
+    } else {
+        Vec::new()
+    };
     let routes = routing_for(state, &supervisor, &agents, assessment.level).await?;
+    let session_memory = super::memory::session_block(
+        state,
+        session_id,
+        super::memory::Role::Supervisor,
+        super::memory::BlockOptions { exclude_message_id: note_id.as_deref(), query: Some(&text), ..Default::default() },
+    )
+    .await;
     let name = display_name(&agents, &supervisor);
     let (sid, sup, sup_name) = (session_id.to_string(), supervisor.clone(), name.clone());
     let placeholder = state
@@ -114,6 +133,9 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         supervisor_route: routes.supervisor_route.clone(),
         worker_preview: routes.worker_preview.clone(),
         policy: routes.policy.clone(),
+        prerequisites: prerequisites.clone(),
+        skill: matched.clone(),
+        session_memory,
     };
     let planned = generate(state, session_id, input, Some(placeholder_id.clone())).await?;
     terminal(state, session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
@@ -141,9 +163,12 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     if !planned.diagnostics.is_empty() {
         payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
     }
-    let skill = old_plan["skillName"].as_str().map(str::to_string);
+    let skill = matched.as_ref().map(|k| k.name.clone()).or_else(|| old_plan["skillName"].as_str().map(str::to_string));
     if let Some(skill) = &skill {
         payload.insert("skillName".into(), json!(skill));
+    }
+    if !prerequisites.is_empty() {
+        payload.insert("prerequisiteSkills".into(), json!(prerequisites.iter().map(|p| p.name.clone()).collect::<Vec<_>>()));
     }
     payload.insert("planMarkdown".into(), json!(planned.draft.plan_markdown));
     payload.insert("proposedTasks".into(), json!(planned.draft.proposed_tasks));

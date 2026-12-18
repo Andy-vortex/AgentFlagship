@@ -315,6 +315,9 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let access = access::Access::new(port, false);
     logging::add_secret(access.token());
 
+    if let Err(error) = mcp::write_supervisor_config(&data_dir) {
+        logging::warn("MCP", "无法写入主控 MCP 配置文件", json!({ "error": error.to_string() }));
+    }
     let cli_store = cli::scan(&home).await;
     let first_installed_cli =
         cli_store.iter().find(|c| c["installed"] == true).and_then(|c| c["id"].as_str()).unwrap_or("claude").to_string();

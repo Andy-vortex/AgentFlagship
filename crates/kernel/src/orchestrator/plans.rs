@@ -6,9 +6,7 @@
 //! card, its session status and the messages around it change together or not at all.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -16,9 +14,9 @@ use tokio::task::JoinHandle;
 
 use super::budget::{Budget, Limits, Planned};
 use super::claude_stream::partial_plan_markdown;
-use super::complexity::{self, Assessment, Level};
+use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
-use super::intent::{self, Directive, is_exact_plan_approval};
+use super::intent::is_exact_plan_approval;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, routing};
@@ -227,179 +225,38 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
     Ok(repo::list_threads(conn, session)?.iter().any(|t| ACTIVE_THREAD_STATUSES.contains(&t["status"].as_str().unwrap_or_default())))
 }
 
-static COMPACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:/compact|/压缩记忆)(?:\s+([\s\S]+))?$").expect("compact pattern"));
-
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
 /// failure as an `ERROR` event.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
     tokio::spawn(async move {
-        if let Err(message) = orchestrate(&state, &session, request, attachments, &message_id).await {
+        if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
         }
     });
 }
 
-/// `orchestrateUserDirective` up to the plan proposal.
-async fn orchestrate(state: &Shared, session_id: &str, request: UserRequest, attachments: Vec<Value>, message_id: &str) -> StepResult<()> {
-    let sid = session_id.to_string();
-    let Some(session) = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(msg)? else { return Ok(()) };
-    let supervisor = str_of(&session, "supervisorAgentId");
-    let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
-    let req = intent::Request {
-        content: &request.content,
-        skill_name: request.skill_name.as_deref(),
-        target_agent_id: request.target_agent_id.as_deref(),
-        thinking_mode: request.thinking_mode.as_deref(),
-        disable_prerequisites: request.disable_prerequisites,
-        attachment_count: attachments.len(),
-    };
-    let directive = intent::parse(&req, &agents);
-    if directive.confirm_plan {
-        return confirm_plan(state, session_id).await;
-    }
-    if COMPACT.is_match(&directive.clean_content) && !directive.plan_only {
-        return Err("Rust 内核暂未实现会话记忆压缩，请改用 TypeScript 内核。".into());
-    }
-    if directive.target_agent_id.is_some() {
-        return Err("Rust 内核暂未实现 @ 点名直接派发，请改用 TypeScript 内核。".into());
-    }
-    plan_directive(state, &session, &supervisor, agents, directive, attachments, message_id).await
-}
-
-/// The `confirmPlan` branch: the one pending card with tasks is approved.
-async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
-    let sid = session_id.to_string();
-    let messages = state.db.call(move |conn| repo::list_messages(conn, &sid)).await.map_err(msg)?;
-    let cards: Vec<&Value> = messages.iter().filter(|m| store::is_pending_card(m)).collect();
-    let pending: Vec<&&Value> =
-        cards.iter().filter(|c| c["planPayload"]["proposedTasks"].as_array().is_some_and(|t| !t.is_empty())).collect();
-    if pending.is_empty() && !cards.is_empty() {
-        return Err("方案受阻，请在卡片上点击“重新规划”。".into());
-    }
-    if pending.len() > 1 {
-        return Err("当前会话有多个待确认方案，请在对应的方案卡片上确认。".into());
-    }
-    let Some(card) = pending.first() else { return Err("当前会话没有待确认的方案。".into()) };
-    let request =
-        json!({"planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": card["planPayload"]["revisionCount"]});
-    super::approve::approve(state, session_id, &request).await
-}
-
-async fn plan_directive(
-    state: &Shared,
-    session: &Value,
-    supervisor: &str,
-    agents: Vec<Value>,
-    directive: Directive,
-    attachments: Vec<Value>,
-    message_id: &str,
-) -> StepResult<()> {
-    let session_id = str_of(session, "id");
-    let workspace = str_of(session, "workspacePath");
-    let files = intent::file_paths(&directive.clean_content);
-    let assessment = complexity::assess(&complexity::Input {
-        text: &directive.clean_content,
-        attachment_count: attachments.len(),
-        attachment_total_bytes: attachments.iter().filter_map(|a| a["size"].as_i64()).sum(),
-        target_files_count: files.len(),
-        skill_name: directive.explicit_skill_name.as_deref(),
-        mode: Some(&directive.thinking_mode),
-    });
-    // Light chat and status questions get a direct supervisor answer in the TypeScript kernel;
-    // that answer is not ported, so they are planned like any other message (the TypeScript
-    // kernel falls back the same way when the direct answer is empty).
-    let routes = routing_for(state, supervisor, &agents, assessment.level).await?;
-    let sid = session_id.clone();
-    let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
-    if let Some(s) = planning {
-        emit(state, "SESSION_UPDATED", "session", s);
-    }
-    let title = match &routes.supervisor_route {
-        Some(route) => format!("旗舰模型 {} 深度拆解中", str_of(route, "modelId")),
-        None => format!("正在规划方案 ({})", assessment.label()),
-    };
-    state.orchestrator.set_overlay(supervisor, Some(Overlay { status: "PLANNING", progress: 15, title: Some(title) }));
-    agents_updated(state, supervisor).await;
-
-    let ws = workspace.clone();
-    let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
-    let live = !(assessment.level == Level::Low && attachments.is_empty());
-    let name = display_name(&agents, supervisor);
-    let mut placeholder = None;
-    if live {
-        let (sid, sup, sup_name) = (session_id.clone(), supervisor.to_string(), name.clone());
-        let m = state
-            .db
-            .call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "SUPERVISOR_PLAN", "正在深度思考并编排技术执行方案..."))
-            .await
-            .map_err(msg)?;
-        emit(state, "MESSAGE_ADDED", "message", streaming(&m, true));
-        placeholder = Some(str_of(&m, "id"));
-        terminal(state, &session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在规划技术执行方案...\r\n\r\n"), true);
-    }
-    let api = api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await?;
-    let (project_blueprint, repo_map) = context_blocks(state, &workspace, !live).await;
-    let input = PlanInput {
-        api,
-        project_blueprint,
-        repo_map,
-        workspace,
-        supervisor_id: supervisor.to_string(),
-        goal: directive.clean_content.clone(),
-        attachments: attachments.clone(),
-        memories,
-        agents,
-        feedback: Vec::new(),
-        assessment: assessment.clone(),
-        supervisor_route: routes.supervisor_route.clone(),
-        worker_preview: routes.worker_preview.clone(),
-        policy: routes.policy.clone(),
-    };
-    let Some(planned) = generate(state, &session_id, input, placeholder.clone()).await? else {
-        close_cancelled(state, placeholder).await;
-        return Ok(());
-    };
-    if live {
-        terminal(state, &session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
-    }
-    let proposal = Proposal {
-        session_id,
-        supervisor: supervisor.to_string(),
-        supervisor_name: name,
-        planned,
-        origin_message_id: message_id.to_string(),
-        original_goal: directive.clean_content,
-        attachment_ids: attachments.iter().map(|a| a["id"].clone()).collect(),
-        disable_prerequisites: directive.disable_prerequisites,
-        assessment,
-        routes,
-        existing_message_id: placeholder,
-        require_approval: directive.plan_only,
-        attachments,
-    };
-    propose(state, proposal).await
-}
-
-struct Proposal {
-    session_id: String,
-    supervisor: String,
-    supervisor_name: String,
-    planned: Planned,
-    origin_message_id: String,
-    original_goal: String,
-    attachment_ids: Vec<Value>,
-    disable_prerequisites: bool,
-    assessment: Assessment,
-    routes: Routing,
-    existing_message_id: Option<String>,
+pub(super) struct Proposal {
+    pub(super) session_id: String,
+    pub(super) supervisor: String,
+    pub(super) supervisor_name: String,
+    pub(super) planned: Planned,
+    pub(super) origin_message_id: String,
+    pub(super) original_goal: String,
+    pub(super) attachment_ids: Vec<Value>,
+    pub(super) disable_prerequisites: bool,
+    pub(super) assessment: Assessment,
+    pub(super) routes: Routing,
+    pub(super) existing_message_id: Option<String>,
     /// `/plan`: wait for approval even when the session does not require it.
-    require_approval: bool,
-    attachments: Vec<Value>,
+    pub(super) require_approval: bool,
+    pub(super) attachments: Vec<Value>,
+    pub(super) skill_name: Option<String>,
+    pub(super) prerequisite_names: Vec<String>,
 }
 
 /// `proposeExecutionPlan` with `persistPlanMessage`; a plan that needs no approval is recorded as
 /// approved with its run and dispatched at once.
-async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
+pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let draft = &p.planned.draft;
     let tasks = if draft.proposed_tasks.is_empty() && !p.planned.diagnostics.is_empty() {
         Vec::new()
@@ -427,6 +284,12 @@ async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     put_plan_tail(&mut payload, &p.planned);
     if !p.planned.diagnostics.is_empty() {
         payload.insert("planningDiagnostics".into(), json!(p.planned.diagnostics));
+    }
+    if let Some(skill) = &p.skill_name {
+        payload.insert("skillName".into(), json!(skill));
+    }
+    if !p.prerequisite_names.is_empty() {
+        payload.insert("prerequisiteSkills".into(), json!(p.prerequisite_names));
     }
     payload.insert("planMarkdown".into(), json!(draft.plan_markdown));
     payload.insert("proposedTasks".into(), json!(tasks));
