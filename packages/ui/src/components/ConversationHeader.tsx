@@ -39,6 +39,9 @@ export function renameButtonId(surface: RenameSurface, sessionId?: string): stri
   return surface === 'header' ? 'session-rename-header' : `session-rename-${surface}-${sessionId}`;
 }
 
+/** 正在显示的输入框（入口:会话）各有几个；用来分辨真卸载和 StrictMode 的假卸载。 */
+const mountedEditors = new Map<string, number>();
+
 /**
  * 就地改对话标题的输入框：对话标题栏、左栏、历史抽屉共用。
  * 回车保存，Esc 取消，失焦也保存；失焦时是空的就当没改。标题不合规时回车不保存，在框下说明原因。
@@ -62,6 +65,22 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
+
+  // 输入框没经过回车、Esc、失焦就消失了（对话在别处被删、用快捷键切走、左栏收起）：当作取消，
+  // 收掉编辑状态，免得这条对话回来（撤销删除、切回来）时又自己打开。
+  const sessionId = session.id;
+  useEffect(() => {
+    const key = surface + ':' + sessionId;
+    mountedEditors.set(key, (mountedEditors.get(key) ?? 0) + 1);
+    return () => {
+      mountedEditors.set(key, (mountedEditors.get(key) ?? 1) - 1);
+      setTimeout(() => {
+        if (mountedEditors.get(key)) return;
+        const r = useOfficeStore.getState().renaming;
+        if (r && r.sessionId === sessionId && r.surface === surface) useOfficeStore.getState().stopRename();
+      }, 0);
+    };
+  }, [surface, sessionId]);
 
   const finish = (mode: 'save' | 'cancel' | 'blur') => {
     if (finished.current) return;
@@ -127,7 +146,8 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
 };
 
 /** 对话标题：这段对话叫什么、有谁、什么时候开始；右边是换个角度看和看过程。
- * 栏宽（不是窗口宽）不够时先收起视图和「过程」的文字只留图标，再收起头像，任何时候都不重叠、不截断。 */
+ * 栏宽（不是窗口宽）不够时先收起视图和「过程」的文字只留图标，再收起头像，任何时候都不重叠、不截断。
+ * 副标题里的项目名放不下时整段不显示（悬停可见），不截成半截。 */
 export const ConversationHeader: React.FC = () => {
   const session = useOfficeStore((s) => s.activeSession);
   const viewMode = useOfficeStore((s) => s.viewMode);
@@ -147,6 +167,8 @@ export const ConversationHeader: React.FC = () => {
   const editing = !!session && renaming?.surface === 'header' && renaming.sessionId === session.id;
   const [headerRef, headerWidth] = useElementWidth();
   const layout = headerLayout(headerWidth);
+  const title = session?.title || '新对话';
+  const who = present.length > 0 ? `你和 ${present.length} 位成员` : '还没有成员';
 
   return (
     <div
@@ -170,7 +192,7 @@ export const ConversationHeader: React.FC = () => {
         ) : (
           <div className="min-w-0 group">
             <div className="flex items-center gap-1 min-w-0">
-              <h1 data-testid="conversation-title" title={session?.title || undefined} className="min-w-0 text-ao-title font-semibold text-ao-primary truncate">
+              <h1 data-testid="conversation-title" title={title} className="min-w-0 text-ao-title font-semibold text-ao-primary truncate">
                 {session ? (
                   // 双击改名只是鼠标的捷径，不占 Tab 顺序；键盘走旁边的铅笔按钮或命令面板。
                   <button
@@ -179,10 +201,10 @@ export const ConversationHeader: React.FC = () => {
                     onDoubleClick={() => startRename(session.id, 'header')}
                     className="block max-w-full truncate text-left cursor-text"
                   >
-                    {session.title || '新对话'}
+                    {title}
                   </button>
                 ) : (
-                  '新对话'
+                  title
                 )}
               </h1>
               {session && (
@@ -190,7 +212,7 @@ export const ConversationHeader: React.FC = () => {
                   type="button"
                   id={renameButtonId('header')}
                   data-testid="session-rename-header"
-                  aria-label={`重命名对话「${session.title || '新对话'}」`}
+                  aria-label={`重命名对话「${title}」`}
                   title="改标题（也可以双击标题）"
                   onClick={() => startRename(session.id, 'header')}
                   className="h-6 w-6 rounded-md flex items-center justify-center shrink-0 text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-ao-fast"
@@ -199,9 +221,15 @@ export const ConversationHeader: React.FC = () => {
                 </button>
               )}
             </div>
-            <p className="text-ao-caption text-ao-muted truncate">
-              {present.length > 0 ? `你和 ${present.length} 位成员` : '还没有成员'}
-              {project && <span title={session?.workspacePath}> · {project}</span>}
+            {/* 副标题两段：成员数、项目名。按行排、只露第一行：项目名放不下时整段落到看不见的第二行，
+                不会截成「last…」这种看不出意思的半截；完整说法和路径在悬停提示里。 */}
+            <p
+              data-testid="conversation-subtitle"
+              title={project ? `${who} · ${session?.workspacePath}` : who}
+              className="h-4 leading-[16px] overflow-hidden flex flex-wrap text-ao-caption text-ao-muted"
+            >
+              <span className="min-w-0 max-w-full truncate">{who}</span>
+              {project && <span className="whitespace-pre">{` · ${project}`}</span>}
             </p>
           </div>
         )}

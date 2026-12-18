@@ -7,6 +7,25 @@ import type { DeskAction } from '../../utils/deskSignals.ts';
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
 export type Activity = 'working' | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
 
+/**
+ * A finer step inside an activity, only where existing data says so. Layout, lists and tests keep
+ * using the six activities; a phase refines how the state is named, where the person goes and what
+ * colour the desk screen has.
+ *
+ * | phase       | activity     | from (existing data only)                                                         |
+ * |-------------|--------------|-----------------------------------------------------------------------------------|
+ * | `reviewing` | working      | the member's primary thread has `status === 'REVIEWING'` and no desk action        |
+ * | `reworking` | working      | the member's primary thread has `status === 'REWORKING'` and no desk action        |
+ * | `failed`    | waitingUser  | the desk action on the primary thread is `type === 'thread'`, i.e. deskSignals saw  |
+ * |             |              | that thread with `status === 'FAILED'` (deskSignals makes a `thread` action only then) |
+ *
+ * Not refined (no phase): a REVIEWING/REWORKING thread that also carries a receipt action (the receipt
+ * waits for the user and wins, as before); the kernel overlay `agent.status === 'REWORKING'` without a
+ * thread in view; the supervisor while a batch is being accepted. The thread carries no rework count
+ * (world rulings §26), so the label never says how many times.
+ */
+export type Phase = 'reviewing' | 'reworking' | 'failed';
+
 export interface DeskSignalsLike {
   actions: DeskAction[];
   byThread: Map<string, { label: string; action?: DeskAction }>;
@@ -32,6 +51,8 @@ export interface OfficeMember {
   kind?: 'cli' | 'api';
   isSupervisor: boolean;
   activity: Activity;
+  /** Finer step of `activity`, see {@link Phase}; absent when the data says nothing finer. */
+  phase?: Phase;
   /** Short line the person "says" under the name tag; null when there is no trustworthy text. */
   line: string | null;
   /** One sentence for the card. */
@@ -47,14 +68,81 @@ export interface OfficeMember {
 const WORKING: ReadonlySet<ThreadNode['status']> = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 const ACTIVE: ReadonlySet<ThreadNode['status']> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
+const PHASE_OF_THREAD: Partial<Record<ThreadNode['status'], Phase>> = { REVIEWING: 'reviewing', REWORKING: 'reworking' };
+
 const STATUS_WORD: Partial<Record<ThreadNode['status'], string>> = {
-  DISPATCHING: '刚接手', RUNNING: '正在做', REVIEWING: '正在复核', REWORKING: '正在返工',
+  DISPATCHING: '刚接手', RUNNING: '正在做', REWORKING: '正在返工',
 };
 
 /** Labels shown on the card chip and in the plain list; one word each. */
 export const ACTIVITY_LABEL: Record<Activity, string> = {
   working: '在做', waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
 };
+
+/** Label of a phase; replaces the activity label wherever a member's state is named. */
+export const PHASE_LABEL: Record<Phase, string> = {
+  reviewing: '验收中', reworking: '返工中', failed: '出错了',
+};
+
+/** One state key per member: the phase when there is one, else the activity. */
+export type StatusKey = Activity | Phase;
+
+/** Icon of a state, named after what it shows; the DOM maps it to a drawn icon. Never the only signal. */
+export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert';
+
+export const STATUS_ICON: Record<StatusKey, StatusIcon> = {
+  working: 'keyboard', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
+  offline: 'unplugged', reviewing: 'search', reworking: 'repeat', failed: 'alert',
+};
+
+export interface MemberStatus {
+  key: StatusKey;
+  icon: StatusIcon;
+  /** The one word used on the name tag, the card, the keyboard list, the fallback list and the roster. */
+  label: string;
+  /** The state needs the user (drawn in the waiting colour, together with icon and word). */
+  wait: boolean;
+}
+
+/** The single source of the words and icon for a member's state; every view calls this. */
+export function memberStatus(m: Pick<OfficeMember, 'activity' | 'phase'>): MemberStatus {
+  const key: StatusKey = m.phase ?? m.activity;
+  return {
+    key,
+    icon: STATUS_ICON[key],
+    label: m.phase ? PHASE_LABEL[m.phase] : ACTIVITY_LABEL[m.activity],
+    wait: m.activity === 'waitingUser',
+  };
+}
+
+/**
+ * Area of the office a member belongs in. Output only: the layout (block B2) decides the seat and
+ * falls back to the desk when the area is not built or is full. `none` = not in the room.
+ */
+export type OfficeZone = 'desk' | 'whiteboard' | 'meeting' | 'lounge' | 'none';
+
+export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): OfficeZone {
+  if (m.activity === 'absent') return 'none';
+  if (m.activity === 'waitingUser') return 'whiteboard'; // includes `failed`
+  if (m.phase === 'reviewing') return 'meeting';
+  if (m.activity === 'resting') return 'lounge';
+  return 'desk'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
+}
+
+/**
+ * Colour of the member's desk screen. Output only: the instanced renderer (block B3) maps it to light.
+ * `brand` = lit in the member's brand colour; `dim` = lit low; `off` = black.
+ */
+export type ScreenTone = 'off' | 'brand' | 'dim' | 'blue' | 'amber' | 'red';
+
+export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): ScreenTone {
+  if (m.phase === 'failed') return 'red';
+  if (m.phase === 'reviewing') return 'blue';
+  if (m.phase === 'reworking') return 'amber';
+  if (m.activity === 'working') return 'brand';
+  if (m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
+  return 'off'; // resting, offline, absent
+}
 
 const quote = (title: string) => `「${trimmed(title) ?? '这一步'}」`;
 
@@ -128,7 +216,8 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
 
     const signal = thread ? signals.byThread.get(thread.id) : undefined;
     if (signal?.action && thread) {
-      members.push({ ...base, activity: 'waitingUser', line: userActionLine(signal.action),
+      members.push({ ...base, activity: 'waitingUser', ...(signal.action.type === 'thread' ? { phase: 'failed' as const } : {}),
+        line: userActionLine(signal.action),
         doing: `${quote(thread.title)}${signal.action.label}，需要你处理`, detail: null, threadId: thread.id, action: signal.action });
       continue;
     }
@@ -138,8 +227,11 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       continue;
     }
     if (thread && WORKING.has(thread.status)) {
-      members.push({ ...base, activity: 'working', line: trimmed(thread.title),
-        doing: `${STATUS_WORD[thread.status] ?? '正在做'}${quote(thread.title)}`, detail: trimmed(thread.latestLine), threadId: thread.id });
+      const phase = PHASE_OF_THREAD[thread.status];
+      members.push({ ...base, activity: 'working', ...(phase ? { phase } : {}), line: trimmed(thread.title),
+        doing: thread.status === 'REVIEWING' ? `${quote(thread.title)}做完了，在验收`
+          : `${STATUS_WORD[thread.status] ?? '正在做'}${quote(thread.title)}`,
+        detail: trimmed(thread.latestLine), threadId: thread.id });
       continue;
     }
     if (isSupervisor && planStatus === 'PLANNING') {
@@ -176,6 +268,35 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
 export function describeRoom(members: OfficeMember[]): string {
   const present = members.filter(m => m.activity !== 'absent');
   if (present.length === 0) return '办公室里现在没有人。';
-  const parts = present.map(m => `${m.toolName}${ACTIVITY_LABEL[m.activity]}`);
+  const parts = present.map(m => `${m.toolName}${memberStatus(m).label}`);
   return `办公室里有 ${present.length} 位成员：${parts.join('，')}。`;
+}
+
+/** What the screen reader last said about each member: name and state label, by member id. */
+export type StatusSnapshot = ReadonlyMap<string, { name: string; label: string }>;
+
+export function statusSnapshot(members: readonly OfficeMember[]): Map<string, { name: string; label: string }> {
+  return new Map(members.filter(m => m.activity !== 'absent').map(m => [m.id, { name: m.toolName, label: memberStatus(m).label }]));
+}
+
+/**
+ * Sentence for a screen reader about what changed between two snapshots, or '' when nothing did.
+ * Members that changed to the same state are named together, so a dropped connection is one phrase
+ * and not one per person. A state that changed and came back between the two snapshots says nothing.
+ */
+export function describeChanges(before: StatusSnapshot, after: StatusSnapshot): string {
+  const groups = new Map<string, string[]>();
+  const add = (label: string, name: string) => {
+    const g = groups.get(label);
+    if (g) g.push(name);
+    else groups.set(label, [name]);
+  };
+  for (const [id, now] of after) {
+    if (before.get(id)?.label !== now.label) add(now.label, now.name);
+  }
+  const left: string[] = [];
+  for (const [id, was] of before) if (!after.has(id)) left.push(was.name);
+  const parts = [...groups].map(([label, names]) => `${names.join('、')}：${label}`);
+  if (left.length) parts.push(`${left.join('、')}离开了办公室`);
+  return parts.length ? `${parts.join('；')}。` : '';
 }

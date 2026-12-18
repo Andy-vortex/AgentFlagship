@@ -5,7 +5,6 @@ import {
   Crown,
   FileDiff,
   ListChecks,
-  Loader2,
   RefreshCw,
   RotateCcw,
   Terminal,
@@ -17,9 +16,12 @@ import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import {
   formatDuration,
   formatTimeHms,
-  getAgentStatusMeta,
   getThreadStatusMeta,
+  SIGNAL_COLORS,
 } from '../utils/format';
+import { useOfficeData } from '../office3d/hooks/useOfficeData';
+import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
+import { StatusIcon } from '../office3d/ui/Lists';
 import {
   formatShortModelName,
   formatTokenCount,
@@ -30,7 +32,22 @@ import {
 } from '../utils/modelQuota';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 
+/** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
+const STATUS_COLOR: Record<StatusKey, string> = {
+  working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
+  waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: SIGNAL_COLORS.idle,
+  resting: SIGNAL_COLORS.idle, absent: SIGNAL_COLORS.idle, offline: SIGNAL_COLORS.idle,
+};
+
 type RosterFilter = 'all' | 'ready' | 'busy' | 'offline';
+
+/** What an empty roster means under each filter, instead of a blank area. */
+const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
+  all: '还没有成员。扫描一下本机装好的 CLI，或在设置里添加。',
+  ready: '没有在岗的成员。',
+  busy: '没有正在执行的成员。',
+  offline: '没有未安装的成员。',
+};
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
 
@@ -78,6 +95,9 @@ export const OfficeDirectoryView: React.FC = () => {
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus>('all');
 
   const supervisorId = activeSession?.supervisorAgentId;
+  // Same members as the office view, so the state chip says exactly what the name tag says.
+  const { members: officeMembers } = useOfficeData();
+  const memberById = useMemo(() => new Map(officeMembers.map((m) => [m.id, m])), [officeMembers]);
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
 
   const threadRunLabelMap = useMemo(() => {
@@ -238,10 +258,40 @@ export const OfficeDirectoryView: React.FC = () => {
           </div>
         </div>
 
+        {filteredAgents.length === 0 && (
+          <div
+            role="status"
+            data-testid="directory-roster-empty"
+            className="rounded-lg border border-dashed border-ao-hairline px-4 py-6 flex flex-col items-center gap-2 text-center text-ao-body text-ao-muted"
+          >
+            <Users className="w-4 h-4" aria-hidden="true" />
+            <p>{ROSTER_EMPTY_TEXT[rosterFilter]}</p>
+            {rosterFilter === 'all' ? (
+              <button
+                type="button"
+                onClick={() => void scanAgents()}
+                disabled={scanningAgents}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
+              >
+                扫描本机 CLI
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRosterFilter('all')}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
+              >
+                看全部成员
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
           {filteredAgents.map(({ agent, activeThread, latestThread, isBusy, isSupervisor, quota }) => {
             const theme = getCliTheme(agent.id || agent.name, agent.kind);
-            const statusMeta = getAgentStatusMeta(agent.status);
+            const officeMember = agent.installed ? memberById.get(agent.id) : undefined;
+            const status = officeMember ? memberStatus(officeMember) : null;
             const tone = getUsageVisualTone(quota.usedTokens, isBusy);
             const usedLabel = formatUsedTokensLabel(quota.usedTokens);
 
@@ -288,17 +338,19 @@ export const OfficeDirectoryView: React.FC = () => {
 
                       <span
                         className="inline-flex items-center gap-1 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline text-ao-caption font-medium shrink-0"
-                        style={{ color: statusMeta.color }}
+                        style={{ color: status ? STATUS_COLOR[status.key] : SIGNAL_COLORS.idle }}
+                        data-testid={`directory-agent-status-${agent.id}`}
+                        data-status={status?.key ?? 'uninstalled'}
                       >
-                        {isBusy ? (
-                          <Loader2 className="w-2 h-2 animate-spin" />
+                        {status ? (
+                          <StatusIcon icon={status.icon} size={10} />
                         ) : (
                           <span
                             className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: statusMeta.color }}
+                            style={{ backgroundColor: SIGNAL_COLORS.idle }}
                           />
                         )}
-                        <span>{agent.installed ? statusMeta.label : '未安装'}</span>
+                        <span>{status ? status.label : '未安装'}</span>
                       </span>
                     </div>
 

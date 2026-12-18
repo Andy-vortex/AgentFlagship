@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         header = page.get_by_test_id('conversation-header')
         title = page.get_by_test_id('conversation-title')
         status = page.get_by_test_id('session-rename-status')
-        banner = page.get_by_role('alert').filter(has_text='改名没保存上')
+        banner = page.get_by_role('alert').filter(has_text='修改对话标题失败')
         active = kernel('GET', '/api/bootstrap')['activeSession']['session']['id']
         side = [kernel('POST', '/api/sessions', {'title': t})['session']['session']['id'] for t in ('后台对话甲', '后台对话乙')]
         rail_row = lambda sid: page.locator(f'[data-testid=left-space-rail] li[data-session-id="{sid}"]')
@@ -145,7 +145,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         held.pop().fulfill(status=400, content_type='application/json',
                            body=json.dumps({'error': '会话标题不合规', 'code': 'INVALID_SESSION'}))
         expect(title).to_have_text('失焦也保存')
-        expect(banner).to_contain_text('改名没保存上：会话标题不合规')
+        expect(banner).to_contain_text('修改对话标题失败：会话标题不合规')
+        expect(page.get_by_test_id('error-banner-hint')).to_contain_text('标题已恢复为「失焦也保存」')
         assert saved_title(active) == '失焦也保存'
 
         # ── A push for the same session while the rename is in flight keeps the new title ──
@@ -254,6 +255,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert geo['w'] >= 80 and geo['inside'], geo
         page.screenshot(path=str(out/'rename-inline-split.png'))
         box.press('Escape')
+
+        # ── The editor goes away without Enter/Esc/blur (a new conversation by shortcut): nothing is saved and it
+        #    does not reopen by itself when we come back ──
+        page.get_by_test_id('session-rename-header').click()
+        box = header_editor(); box.fill('还没保存的字')
+        page.keyboard.press('Control+Shift+N')
+        expect(title).not_to_have_text(LONG)
+        expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
+        rail_row(active).get_by_role('button').first.click()
+        expect(title).to_have_text(LONG)
+        page.wait_for_timeout(300)
+        expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
+        assert saved_title(active) == LONG
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

@@ -1,5 +1,6 @@
 import type { SessionSummary, UpdateSessionRequest } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
+import { ACTION_LABELS, describeFailure, type UiError } from '../api/errors.ts';
 
 /** 会话标题上限（world-rulings 第 10 条）：按 Unicode 字符（码点）数，和内核一致；超限内核回 400 INVALID_SESSION。 */
 export const SESSION_TITLE_MAX = 100;
@@ -48,6 +49,9 @@ export interface RenameHost extends SessionRenameSlice {
   sessions: SessionSummary[];
   activeSession: SessionSummary | null;
   errorBanner: string | null;
+  errorDetail: UiError | null;
+  /** 等待删除（可撤销）的对话：改名的结果也要落到暂存的那份上，撤销后标题才是对的。 */
+  pendingDeletes?: Array<{ session: SessionSummary }>;
 }
 
 export interface RenameApi {
@@ -55,10 +59,14 @@ export interface RenameApi {
 }
 
 function retitle<T extends RenameHost>(state: T, id: string, change: (s: SessionSummary) => SessionSummary): Partial<T> {
-  return {
+  const next = {
     sessions: state.sessions.map((s) => (s.id === id ? change(s) : s)),
     activeSession: state.activeSession?.id === id ? change(state.activeSession) : state.activeSession,
   } as Partial<T>;
+  if (state.pendingDeletes?.some((p) => p.session.id === id)) {
+    (next as Partial<RenameHost>).pendingDeletes = state.pendingDeletes.map((p) => (p.session.id === id ? { ...p, session: change(p.session) } : p));
+  }
+  return next;
 }
 
 function without(pending: Record<string, PendingRename>, id: string): Record<string, PendingRename> {
@@ -92,15 +100,21 @@ export function createSessionRenameSlice<T extends RenameHost>(api: RenameApi): 
       renameSession: async (sessionId, rawTitle) => {
         const check = checkSessionTitle(rawTitle);
         if (!check.ok) {
-          const text = '改名没保存上：' + check.reason;
-          set({ errorBanner: text } as Partial<T>);
-          announce('failed', text);
+          const error: UiError = {
+            headline: `${ACTION_LABELS.renameSession}失败：${check.reason}`,
+            hint: '标题没有改。去掉换行等字符、控制在 100 字以内后再试。',
+            raw: '',
+            known: true,
+          };
+          set({ errorBanner: error.headline, errorDetail: error } as Partial<T>);
+          announce('failed', error.headline);
           return false;
         }
         const { title } = check;
         const state = get();
         const current = state.sessions.find((s) => s.id === sessionId) ??
-          (state.activeSession?.id === sessionId ? state.activeSession : undefined);
+          (state.activeSession?.id === sessionId ? state.activeSession : undefined) ??
+          state.pendingDeletes?.find((p) => p.session.id === sessionId)?.session;
         if (!current) return false;
         const before = state.renamePending[sessionId];
         if (!before && current.title === title) return true;
@@ -131,14 +145,15 @@ export function createSessionRenameSlice<T extends RenameHost>(api: RenameApi): 
           const pending = now.renamePending[sessionId];
           // 后面又改了一次：那次的结果说了算，这里不回滚也不提示。
           if (!pending || pending.token !== token) return false;
-          const reason = err instanceof Error && err.message ? err.message : '网络或内核出错';
-          const text = '改名没保存上：' + reason;
+          const failure = describeFailure('renameSession', err);
+          const error: UiError = { ...failure, hint: `标题已恢复为「${pending.confirmed || '未命名对话'}」。${failure.hint}` };
           set({
             ...retitle(now, sessionId, (s) => ({ ...s, title: pending.confirmed })),
             renamePending: without(now.renamePending, sessionId),
-            errorBanner: text,
+            errorBanner: error.headline,
+            errorDetail: error,
           } as Partial<T>);
-          announce('failed', text);
+          announce('failed', error.headline);
           return false;
         }
       },

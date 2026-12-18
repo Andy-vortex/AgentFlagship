@@ -5,10 +5,10 @@ import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, LocateFixed } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { layoutOffice } from './logic/layout.ts';
+import { createOfficePlanner } from './logic/officePlan.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
-import { describeRoom, type OfficeMember } from './logic/members.ts';
+import type { OfficeMember } from './logic/members.ts';
 import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
@@ -20,7 +20,7 @@ import type { DeskView, ScreenState } from './scene/Room';
 import type { ScenePerson } from './scene/OfficeCanvas';
 import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
 import { MemberCard } from './ui/MemberCard';
-import { FallbackList, KeyboardList } from './ui/Lists';
+import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
 import { ArrangePanel } from './ui/ArrangePanel';
 import { DeskInbox } from './ui/DeskInbox';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
@@ -91,7 +91,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
 
-  const layout = useMemo(() => layoutOffice(members), [members]);
+  // Remembers the last seating, so people keep their desks while others come and go.
+  const [planner] = useState(() => createOfficePlanner<OfficeMember>());
+  const layout = useMemo(() => planner(null, members), [planner, members]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
@@ -186,7 +188,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
-      <p className="o3d-sr" aria-live="polite">{describeRoom(members.filter(m => m.activity !== 'absent'))}</p>
+      <StatusAnnouncer members={members} />
 
       {broken ? fallback(broken, broken === 'unsupported' ? undefined : retry) : (
         <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
@@ -249,7 +251,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
         {layout.offscreen.length > 0 && (
           <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
-            还有 {layout.offscreen.length} 位没坐下，看列表
+            还有 {layout.offscreen.length} 位在走廊，看列表
           </button>
         )}
       </div>

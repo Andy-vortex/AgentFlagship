@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentInfo, ChatMessage, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 import { deskSignals } from '../../src/utils/deskSignals.ts';
-import { deriveMembers, describeRoom, type MemberInput } from '../../src/office3d/logic/members.ts';
+import { readFileSync } from 'node:fs';
+import {
+  ACTIVITY_LABEL, PHASE_LABEL, STATUS_ICON, deriveMembers, describeChanges, describeRoom, memberStatus, screenToneFor, statusSnapshot, zoneFor,
+  type Activity, type MemberInput, type OfficeMember, type Phase,
+} from '../../src/office3d/logic/members.ts';
 
 const S = 'session-1';
 
@@ -147,13 +151,140 @@ test('the stand-in team for screenshots is read only from a whole number on the 
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: '8' }), null, 'a string is not taken');
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 2.5 }), null);
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: -1 }), null);
-  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 13 }), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 21 }), null);
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 8 }), 8);
-  for (const n of [0, 2, 8, 12]) {
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 20 }), 20, 'the 20 people the performance budget is measured at');
+  for (const n of [0, 2, 8, 12, 20]) {
     const team = demoTeam(n);
     assert.equal(team.length, n);
     assert.equal(new Set(team.map(m => m.id)).size, n);
   }
   const kinds = new Set(demoTeam(8).map(m => m.activity));
   for (const a of ['working', 'resting', 'waitingUser'] as const) assert.ok(kinds.has(a), `a team of eight shows ${a}`);
+});
+
+// ---- Phases: 验收中 / 返工中 / 出错了 (design stage4-5 §2.3, block B4) ----
+
+test('a thread under review: working, phase reviewing, 验收中 with the search icon, goes to the meeting table, blue screen', () => {
+  const t = thread('r', 'codex', 'REVIEWING', { title: '检查重复预约', latestLine: '正在抓取 Diff 并进行质量验收...' });
+  const [m] = deriveMembers(input({ agents: [agent('codex')], threads: [t] }));
+  assert.equal(m.activity, 'working');
+  assert.equal(m.phase, 'reviewing');
+  assert.deepEqual(memberStatus(m), { key: 'reviewing', icon: 'search', label: '验收中', wait: false });
+  assert.equal(zoneFor(m), 'meeting');
+  assert.equal(screenToneFor(m), 'blue');
+  assert.equal(m.line, '检查重复预约');
+  assert.equal(m.doing, '「检查重复预约」做完了，在验收');
+  assert.equal(m.threadId, 'r');
+});
+
+test('a thread being reworked: working, phase reworking, 返工中 with the repeat icon, stays at the desk, amber screen', () => {
+  const t = thread('w', 'codex', 'REWORKING', { title: '检查重复预约', attempt: 2 });
+  const [m] = deriveMembers(input({ agents: [agent('codex')], threads: [t] }));
+  assert.equal(m.activity, 'working');
+  assert.equal(m.phase, 'reworking');
+  assert.deepEqual(memberStatus(m), { key: 'reworking', icon: 'repeat', label: '返工中', wait: false });
+  assert.equal(zoneFor(m), 'desk');
+  assert.equal(screenToneFor(m), 'amber');
+  assert.equal(m.doing, '正在返工「检查重复预约」');
+  assert.ok(!/第\s*\d+\s*次/.test(`${m.line}${m.doing}${memberStatus(m).label}`), 'no rework count is shown (world rulings §26)');
+});
+
+test('a failed thread: waits for the user, phase failed, 出错了 with the alert icon, at the whiteboard, red screen', () => {
+  const [m] = deriveMembers(input({ agents: [agent('gemini')], threads: [thread('f', 'gemini', 'FAILED')] }));
+  assert.equal(m.activity, 'waitingUser');
+  assert.equal(m.phase, 'failed');
+  assert.equal(m.action?.type, 'thread');
+  assert.deepEqual(memberStatus(m), { key: 'failed', icon: 'alert', label: '出错了', wait: true });
+  assert.equal(zoneFor(m), 'whiteboard');
+  assert.equal(screenToneFor(m), 'red');
+  assert.equal(m.line, '执行异常，等你看看');
+});
+
+test('a receipt that waits for the user wins over a thread in review or rework, without a phase', () => {
+  const deliveries = [{ sessionId: S, runId: 'run-1', revision: 1, attention: true, reason: 'AWAITING_MERGE' }] as unknown as DeliveryReceipt[];
+  for (const status of ['REVIEWING', 'REWORKING'] as const) {
+    const [m] = deriveMembers(input({ agents: [agent('codex')], threads: [thread('x', 'codex', status)], deliveries }));
+    assert.equal(m.activity, 'waitingUser', status);
+    assert.equal(m.phase, undefined, status);
+    assert.equal(m.action?.type, 'receipt', status);
+    assert.equal(memberStatus(m).label, '等你', status);
+  }
+});
+
+test('running, dispatching, queued, resting, absent and offline members have no phase', () => {
+  const threads = [thread('a', 'codex', 'RUNNING'), thread('b', 'gemini', 'DISPATCHING'), thread('c', 'qwen', 'PENDING'),
+    thread('d', 'kimi', 'DONE'), thread('e', 'aider', 'RUNNING')];
+  const agents = [agent('codex'), agent('gemini'), agent('qwen'), agent('kimi'), agent('aider', { installed: false })];
+  for (const m of deriveMembers(input({ agents, threads }))) assert.equal(m.phase, undefined, m.id);
+  for (const m of deriveMembers(input({ agents, threads, connected: false }))) assert.equal(m.phase, undefined, m.id);
+  // A thread in review seen while the kernel is away is an old snapshot: offline, not 验收中.
+  const [old] = deriveMembers(input({ agents: [agent('codex')], threads: [thread('r', 'codex', 'REVIEWING')], connected: false }));
+  assert.deepEqual([old.activity, old.phase], ['offline', undefined]);
+});
+
+test('every state has one word, one icon, one area and one screen colour', () => {
+  const rows: Array<[Activity, Phase | undefined, string, string, string, string]> = [
+    ['working', undefined, '在做', 'keyboard', 'desk', 'brand'],
+    ['working', 'reviewing', '验收中', 'search', 'meeting', 'blue'],
+    ['working', 'reworking', '返工中', 'repeat', 'desk', 'amber'],
+    ['waitingUser', undefined, '等你', 'hourglass', 'whiteboard', 'dim'],
+    ['waitingUser', 'failed', '出错了', 'alert', 'whiteboard', 'red'],
+    ['waitingColleague', undefined, '等同事', 'ellipsis', 'desk', 'dim'],
+    ['resting', undefined, '歇着', 'coffee', 'lounge', 'off'],
+    ['offline', undefined, '离线', 'unplugged', 'desk', 'off'],
+    ['absent', undefined, '不在', 'door', 'none', 'off'],
+  ];
+  for (const [activity, phase, label, icon, zone, screen] of rows) {
+    const m = { activity, phase };
+    const s = memberStatus(m);
+    assert.deepEqual([s.label, s.icon, zoneFor(m), screenToneFor(m)], [label, icon, zone, screen], `${activity}/${phase}`);
+    assert.equal(s.wait, activity === 'waitingUser');
+  }
+  const labels = [...Object.values(ACTIVITY_LABEL), ...Object.values(PHASE_LABEL)];
+  assert.equal(new Set(labels).size, labels.length, 'no two states share a word');
+  const icons = Object.values(STATUS_ICON);
+  assert.equal(new Set(icons).size, icons.length, 'no two states share an icon');
+});
+
+test('name tag, card, keyboard list, fallback list and roster all name the state through memberStatus', () => {
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const views = {
+    tag: read('../../src/office3d/ui/TagLayer.tsx'),
+    card: read('../../src/office3d/ui/MemberCard.tsx'),
+    lists: read('../../src/office3d/ui/Lists.tsx'),
+    roster: read('../../src/components/OfficeDirectoryView.tsx'),
+  };
+  for (const [name, src] of Object.entries(views)) {
+    assert.ok(!/ACTIVITY_LABEL|PHASE_LABEL/.test(src), `${name} reads a label table directly instead of memberStatus`);
+    assert.ok(/StatusBadge|memberStatus/.test(src), `${name} does not use the shared state word`);
+  }
+  // The roster no longer shows the kernel's own agent status words next to a member.
+  assert.ok(!/getAgentStatusMeta/.test(views.roster));
+  // Keyboard list and fallback list: both through memberStatus (label() and StatusBadge).
+  assert.match(views.lists, /memberStatus\(m\)\.label/);
+  assert.match(views.lists, /<StatusBadge member=\{m\} className="o3d-chip" \/>/);
+});
+
+// ---- Screen reader: only changes ----
+
+const member = (id: string, activity: Activity, phase?: Phase): OfficeMember =>
+  ({ id, mentionName: id, toolName: id.toUpperCase(), isSupervisor: false, activity, phase, line: null, doing: '', detail: null });
+
+test('the screen reader hears only what changed, grouped by state', () => {
+  const before = statusSnapshot([member('a', 'working'), member('b', 'working'), member('c', 'resting')]);
+  assert.equal(describeChanges(before, before), '', 'nothing changed, nothing is said');
+  const after = statusSnapshot([member('a', 'working', 'reviewing'), member('b', 'waitingUser', 'failed'), member('c', 'resting')]);
+  assert.equal(describeChanges(before, after), 'A：验收中；B：出错了。');
+  const offline = statusSnapshot([member('a', 'offline'), member('b', 'offline'), member('c', 'offline')]);
+  assert.equal(describeChanges(after, offline), 'A、B、C：离线。', 'a dropped connection is one phrase');
+});
+
+test('the screen reader hears arrivals and departures; absent members are not in the room', () => {
+  const before = statusSnapshot([member('a', 'working'), member('b', 'resting')]);
+  const after = statusSnapshot([member('a', 'working'), member('b', 'absent'), member('d', 'working', 'reworking')]);
+  assert.equal(after.has('b'), false);
+  assert.equal(describeChanges(before, after), 'D：返工中；B离开了办公室。');
+  // A change that came back within the same window says nothing.
+  assert.equal(describeChanges(before, statusSnapshot([member('a', 'working'), member('b', 'resting')])), '');
 });

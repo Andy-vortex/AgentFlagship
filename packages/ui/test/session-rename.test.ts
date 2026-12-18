@@ -9,6 +9,9 @@ import {
   type RenameApi,
   type RenameHost,
 } from '../src/store/sessionRename.ts';
+import { kernelHttpError } from '../src/api/errors.ts';
+
+const invalidSession = () => kernelHttpError(400, { error: '会话标题不合规', code: 'INVALID_SESSION' }, '');
 
 function session(id: string, title: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -31,6 +34,7 @@ function makeStore(api: RenameApi, sessions = [session('a', '旧标题'), sessio
     sessions,
     activeSession: sessions[0],
     errorBanner: null,
+    errorDetail: null,
     ...createSessionRenameSlice<RenameHost>(api)(set, get, store),
   }));
 }
@@ -122,12 +126,14 @@ test('rename: a refused request rolls back and says why', async () => {
   const store = makeStore(kernel.api);
   const done = store.getState().renameSession('a', '新标题');
   assert.equal(titleOf(store, 'a'), '新标题');
-  kernel.calls[0].reject(new Error('会话标题不合规'));
+  kernel.calls[0].reject(invalidSession());
   assert.equal(await done, false);
   assert.equal(titleOf(store, 'a'), '旧标题');
   assert.equal(store.getState().activeSession?.title, '旧标题');
-  assert.equal(store.getState().errorBanner, '改名没保存上：会话标题不合规');
+  assert.equal(store.getState().errorBanner, '修改对话标题失败：会话标题不合规');
   assert.equal(store.getState().renameStatus?.kind, 'failed');
+  // next step after the reason, as the shared error copy has it
+  assert.equal(store.getState().errorDetail?.hint, '标题已恢复为「旧标题」。检查填写的内容后再试。');
   assert.deepEqual(store.getState().renamePending, {});
 });
 
@@ -139,7 +145,8 @@ test('rename: an invalid title never reaches the kernel', async () => {
   }
   assert.equal(kernel.calls.length, 0);
   assert.equal(titleOf(store, 'a'), '旧标题');
-  assert.match(store.getState().errorBanner ?? '', /^改名没保存上：/);
+  assert.match(store.getState().errorBanner ?? '', /^修改对话标题失败：/);
+  assert.match(store.getState().errorDetail?.hint ?? '', /标题没有改/);
 });
 
 test('rename: the same title sends nothing', async () => {
@@ -197,7 +204,7 @@ test('rename: second rename fails after the first succeeded — roll back to the
   const second = store.getState().renameSession('a', '第二次');
   kernel.calls[0].resolve(session('a', '第一次'));
   await first;
-  kernel.calls[1].reject(new Error('会话标题不合规'));
+  kernel.calls[1].reject(invalidSession());
   assert.equal(await second, false);
   assert.equal(titleOf(store, 'a'), '第一次');
 });
@@ -211,10 +218,10 @@ test('rename: the first fails after a second was started — the second decides,
   assert.equal(await first, false);
   assert.equal(titleOf(store, 'a'), '第二次');
   assert.equal(store.getState().errorBanner, null);
-  kernel.calls[1].reject(new Error('会话标题不合规'));
+  kernel.calls[1].reject(invalidSession());
   await second;
   assert.equal(titleOf(store, 'a'), '旧标题');
-  assert.equal(store.getState().errorBanner, '改名没保存上：会话标题不合规');
+  assert.equal(store.getState().errorBanner, '修改对话标题失败：会话标题不合规');
 });
 
 test('rename: a session deleted while saving is not brought back', async () => {
@@ -235,4 +242,61 @@ test('rename: only one inline editor at a time', () => {
   assert.deepEqual(store.getState().renaming, { sessionId: 'b', surface: 'rail' });
   store.getState().stopRename();
   assert.equal(store.getState().renaming, null);
+});
+
+// ── 可撤销删除（P3）：等待删除的对话只在暂存里 ──
+
+type PendingHost = RenameHost & { pendingDeletes: Array<{ session: SessionSummary; index: number }> };
+
+function storeWithPendingDelete(api: RenameApi) {
+  const a = session('a', '旧标题');
+  const b = session('b', '另一段');
+  return createStore<PendingHost>()((set, get, store) => ({
+    sessions: [a, b],
+    activeSession: a,
+    errorBanner: null,
+    errorDetail: null,
+    pendingDeletes: [],
+    ...createSessionRenameSlice<PendingHost>(api)(set, get, store),
+  }));
+}
+
+/** What deleteUndo.ts does: hide the row now, keep the copy for undo. */
+function hide(store: ReturnType<typeof storeWithPendingDelete>, id: string) {
+  const s = store.getState();
+  const index = s.sessions.findIndex((x) => x.id === id);
+  store.setState({ sessions: s.sessions.filter((x) => x.id !== id), pendingDeletes: [...s.pendingDeletes, { session: s.sessions[index], index }] });
+}
+
+test('rename + pending delete: a failure while the row waits to be deleted rolls back the kept copy', async () => {
+  const kernel = fakeKernel();
+  const store = storeWithPendingDelete(kernel.api);
+  const done = store.getState().renameSession('b', '新标题');
+  hide(store, 'b');
+  assert.equal(store.getState().pendingDeletes[0].session.title, '新标题');
+  kernel.calls[0].reject(invalidSession());
+  await done;
+  // undo puts back the kept copy, which must carry the title the kernel has
+  assert.equal(store.getState().pendingDeletes[0].session.title, '另一段');
+  assert.deepEqual(store.getState().sessions.map((s) => s.id), ['a']);
+});
+
+test('rename + pending delete: a success while the row waits keeps the saved title for undo', async () => {
+  const kernel = fakeKernel();
+  const store = storeWithPendingDelete(kernel.api);
+  const done = store.getState().renameSession('b', '新标题');
+  hide(store, 'b');
+  kernel.calls[0].resolve(session('b', '新标题', { updatedAt: 9 }));
+  await done;
+  assert.equal(store.getState().pendingDeletes[0].session.title, '新标题');
+  assert.equal(store.getState().pendingDeletes[0].session.updatedAt, 9);
+});
+
+test('rename + pending delete: a push absorbed while the rename is in flight still shows the new title', () => {
+  const kernel = fakeKernel();
+  const store = storeWithPendingDelete(kernel.api);
+  void store.getState().renameSession('b', '新标题');
+  hide(store, 'b');
+  // useOfficeStore absorbs first, then stores the result on the pending copy
+  assert.equal(store.getState().absorbSessionUpdate(session('b', '另一段', { progress: 50 })).title, '新标题');
 });

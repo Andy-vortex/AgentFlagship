@@ -1,5 +1,4 @@
 import { refreshBoardSoon, updateBoard } from './workbench';
-import { forgetDraft } from './composerDraft';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { create } from 'zustand';
@@ -44,6 +43,8 @@ import { apiClient } from '../api/client';
 import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
+import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
+import { describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
@@ -268,11 +269,13 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice, SessionRenameSlice {
+export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
   errorBanner: string | null;
+  /** Reason, next step and original text for errorBanner; shown only while errorBanner === errorDetail.headline. */
+  errorDetail: UiError | null;
 
   activeSession: SessionSummary | null;
   sessions: SessionSummary[];
@@ -395,7 +398,6 @@ export interface OfficeStoreState extends RecoverySlice, SessionRenameSlice {
   planFocus: string | null;
   switchSession: (sessionId: string, deliveryFocus?: string, planFocus?: string) => Promise<void>;
   updateActiveSession: (payload: UpdateSessionRequest) => Promise<void>;
-  deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
   uploadAttachment: (file: File) => Promise<Attachment>;
   approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection, teamChoice?:TeamChoice) => Promise<void>;
@@ -454,14 +456,22 @@ function applySessionDetail(
   };
 }
 
+/** Error banner state for a failed action: 「<动作>失败：<原因>」 plus the next step and the original text. */
+function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBanner' | 'errorDetail'> {
+  const error = describeFailure(action, err);
+  return { errorBanner: error.headline, errorDetail: error };
+}
+
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
   ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
+  ...createDeleteUndoSlice(set, get, store),
   bootstrapped: false,
   planFocus: null,
   loading: false,
   wsStatus: 'disconnected',
   errorBanner: null,
+  errorDetail: null,
 
   activeSession: null,
   sessions: [],
@@ -509,8 +519,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   supervisorStreaming: false,
   pendingMentionInsert: null,
 
-  clearError: () => set({ errorBanner: null }),
-  setError: (msg) => set({ errorBanner: msg }),
+  clearError: () => set({ errorBanner: null, errorDetail: null }),
+  setError: (msg) => set({ errorBanner: msg, errorDetail: null }),
 
   bootstrap: async () => {
     set({ loading: true, errorBanner: null });
@@ -533,7 +543,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       set({
         bootstrapped: true,
         loading: false,
-        sessions: data.sessions,
+        sessions: withoutPending(data.sessions, get().pendingDeletes),
         agents: data.agents,
         cliStore: data.cliStore,
         skills: data.skills,
@@ -546,6 +556,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         ...sessionPatch,
       });
 
+      get().restoreInterruptedDeletes(data.sessions);
       if (get().wsStatus === 'connected') void get().refreshRecoveries();
       // 确保连接 WS 并订阅当前会话
       get().connectWs();
@@ -556,7 +567,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       set({
         loading: false,
-        errorBanner: err instanceof Error ? err.message : '初始化调度内核失败',
+        ...failed('bootstrap', err),
       });
     }
   },
@@ -702,6 +713,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       }
       case 'SESSION_UPDATED': {
         const updated = state.absorbSessionUpdate(event.session);
+        // Waiting to be deleted: keep it hidden, but restore the latest version on undo.
+        if (state.pendingDeletes.some((p) => p.session.id === updated.id)) {
+          set({ pendingDeletes: state.pendingDeletes.map((p) => (p.session.id === updated.id ? { ...p, session: updated } : p)) });
+          break;
+        }
         const exists = state.sessions.some((s) => s.id === updated.id);
         const sessions = exists
           ? state.sessions.map((s) => (s.id === updated.id ? updated : s))
@@ -1184,7 +1200,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       void get().refreshRecoveries();
     } catch (err) {
       if (request !== sessionRequest) return;
-      set({ errorBanner: err instanceof Error ? err.message : '新建会话失败' });
+      set(failed('createSession', err));
     }
   },
 
@@ -1212,7 +1228,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       }
       throw new Error('消息正在更新，请再试一次');
     } catch (err) {
-      if (current()) set({ errorBanner: err instanceof Error ? err.message : '历史分页失败' });
+      if (current()) set(failed('turnPage', err));
     }
   },
 
@@ -1243,7 +1259,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       void get().refreshRecoveries();
     } catch (err) {
       if (request !== sessionRequest) return;
-      set({ errorBanner: err instanceof Error ? err.message : '切换会话失败' });
+      set(failed('switchSession', err));
     }
   },
 
@@ -1261,26 +1277,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       }));
       get().scheduleRecoveryRefresh();
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '更新会话配置失败' });
-    }
-  },
-
-  deleteSession: async (sessionId) => {
-    try {
-      await apiClient.deleteSession(sessionId);
-      forgetDraft(sessionId);
-      refreshBoardSoon();
-      const remaining = get().sessions.filter((s) => s.id !== sessionId);
-      set({ sessions: remaining });
-      if (get().activeSession?.id === sessionId) {
-        if (remaining.length > 0) {
-          await get().switchSession(remaining[0].id);
-        } else {
-          await get().createSession();
-        }
-      }
-    } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '删除会话失败' });
+      set(failed('updateSession', err));
     }
   },
 
@@ -1294,7 +1291,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         thinkingMode: payload.thinkingMode ?? get().thinkingMode,
       });
     } catch (err) {
-      if (get().activeSession?.id === active.id) set({ errorBanner: err instanceof Error ? err.message : '发送指令失败' });
+      if (get().activeSession?.id === active.id) set(failed('sendMessage', err));
       throw err;
     }
   },
@@ -1313,7 +1310,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice });
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '确认方案失败' });
+      set(failed('approvePlan', err));
     }
   },
 
@@ -1323,7 +1320,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.revisePlan(active.id, { planId, feedback, messageId });
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '提交修改意见失败' });
+      set(failed('revisePlan', err));
     }
   },
 
@@ -1333,7 +1330,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.cancelPlan(active.id, { planId, messageId, reason });
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '取消方案失败' });
+      set(failed('cancelPlan', err));
     }
   },
 
@@ -1343,7 +1340,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.stopAll(active.id);
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '终止任务失败' });
+      set(failed('stopAll', err));
     }
   },
 
@@ -1351,7 +1348,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.interveneThread(threadId, payload);
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '线程干预操作失败' });
+      set(failed('intervene', err));
     }
   },
 
@@ -1367,7 +1364,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       set({
         scanningAgents: false,
-        errorBanner: err instanceof Error ? err.message : '扫描本地 CLI 失败',
+        ...failed('scanAgents', err),
       });
     }
   },
@@ -1419,7 +1416,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         cliStore: s.cliStore.map((item) =>
           item.id === cliId ? { ...item, installing: false } : item,
         ),
-        errorBanner: err instanceof Error ? err.message : '启动 CLI 安装失败',
+        ...failed('installCli', err),
       }));
     }
   },
@@ -1555,7 +1552,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       set({
         scanningLocalRelays: false,
-        errorBanner: err instanceof Error ? err.message : '扫描本地中转程序失败',
+        ...failed('scanRelays', err),
       });
       return null;
     }

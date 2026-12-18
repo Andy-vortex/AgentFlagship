@@ -1,5 +1,5 @@
 import { previewAsset, usePreviewImage } from './LocalPreview';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { PREVIEW_CSP, PREVIEW_FRAME_PATH } from '../utils/previewCsp';
 import {
   Check,
@@ -57,29 +57,82 @@ export function buildPreviewSrcDoc(code: string, lang: string): string {
 </html>`;
 }
 
-/** HTML / SVG 成品可视化预览组件（默认展示源码，用户点击「运行预览」后才执行，支持放大/新窗口/下载） */
+/** 运行前的说明：如实写清能防住什么、防不住什么 */
+export const PREVIEW_RUN_HINT =
+  '内容来自模型输出，点击后才会运行其中的脚本。脚本不能直接联网，但网页自行跳转到其他网址这件事无法完全阻止；不认识的内容请先看源码。';
+/** 预览页离开了预览宿主页（自行跳转、刷新）后显示的说明 */
+export const PREVIEW_LEFT_NOTICE = '预览内容试图跳转到其他网页，已停止显示。请先查看源码再决定是否重新运行。';
+
+/**
+ * Handles one load event of the sandboxed preview frame and delivers the document at most once.
+ *
+ * The frame has an opaque origin (sandbox without allow-same-origin), so postMessage cannot name a
+ * target origin and has to use '*'. That is only safe for the first load, which is our own
+ * /preview-frame.html. The host page then shows the document with document.open/write/close, and
+ * closing the document fires the frame's load event a second time ('rendered'). Any load after
+ * that means the content moved the frame (location change, meta refresh, reload, its own
+ * document.open) and whatever page is there now must not receive the document again: 'left'.
+ */
+export function handlePreviewFrameLoad(
+  state: { loads: number },
+  target: Pick<Window, 'postMessage'> | null | undefined,
+  html: string,
+): 'delivered' | 'rendered' | 'left' | 'no-window' {
+  if (state.loads === 0) {
+    if (!target) return 'no-window';
+    state.loads = 1;
+    target.postMessage({ type: 'af-preview', html }, '*');
+    return 'delivered';
+  }
+  state.loads += 1;
+  return state.loads === 2 ? 'rendered' : 'left';
+}
+
+/** The preview runs only for the exact document the user agreed to run; a changed block is not run again. */
+export function isPreviewApproved(approvedDoc: string | null, currentDoc: string): boolean {
+  return approvedDoc !== null && approvedDoc === currentDoc;
+}
+
+/** One sandboxed preview frame. Remounted (key) for each approved document. */
+const PreviewFrame: React.FC<{ srcDoc: string; tall: boolean; onLeft: () => void }> = ({ srcDoc, tall, onLeft }) => {
+  const delivery = useRef({ loads: 0 });
+  return (
+    <iframe
+      title="HTML/SVG 实时预览"
+      sandbox="allow-scripts"
+      src={PREVIEW_FRAME_PATH}
+      referrerPolicy="no-referrer"
+      onLoad={(event) => {
+        if (handlePreviewFrameLoad(delivery.current, event.currentTarget.contentWindow, srcDoc) === 'left') onLeft();
+      }}
+      style={{ height: tall ? '560px' : '380px' }}
+      className="w-full bg-white border-0 block"
+    />
+  );
+};
+
+/** HTML / SVG 成品可视化预览组件（默认展示源码，用户点击「运行预览」后才执行，支持放大/下载） */
 const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, lang }) => {
   const [viewMode, setViewMode] = useState<'preview' | 'code'>('code');
-  const [hasRun, setHasRun] = useState(false);
+  // The document the user clicked 「运行预览」 for. Streaming or any other change gives a new
+  // document, which goes back to 「运行预览」 instead of running content nobody has looked at.
+  const [approvedDoc, setApprovedDoc] = useState<string | null>(null);
+  const [left, setLeft] = useState(false);
   const [tall, setTall] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const lineCount = useMemo(() => code.split('\n').length, [code]);
   const srcDoc = useMemo(() => buildPreviewSrcDoc(code, lang), [code, lang]);
   const isSvg = lang === 'svg' || (!code.toLowerCase().includes('<html') && code.toLowerCase().includes('<svg'));
+  const [runId, setRunId] = useState(0);
+  const approved = isPreviewApproved(approvedDoc, srcDoc);
+  const mode = viewMode === 'preview' && approved ? (left ? 'left' : 'preview') : 'code';
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     });
-  };
-
-  const handleOpenWindow = () => {
-    const blob = new Blob([srcDoc], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
   const handleDownload = () => {
@@ -108,25 +161,28 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
         <div className="flex items-center gap-1">
           <button
             type="button"
-            title={hasRun ? undefined : '内容来自模型输出，点击后才会运行其中的脚本（已禁止联网）'}
+            data-testid="preview-run"
+            title={approved && !left ? undefined : PREVIEW_RUN_HINT}
             onClick={() => {
-              setHasRun(true);
+              if (!approved || left) setRunId((n) => n + 1);
+              setApprovedDoc(srcDoc);
+              setLeft(false);
               setViewMode('preview');
             }}
             className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 cursor-pointer ${
-              viewMode === 'preview'
+              mode !== 'code'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
             }`}
           >
             <Eye className="w-2.5 h-2.5" />
-            <span>{hasRun ? '预览' : '运行预览'}</span>
+            <span>{approved && !left ? '预览' : '运行预览'}</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('code')}
             className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 cursor-pointer ${
-              viewMode === 'code'
+              mode === 'code'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                 : 'bg-transparent border-transparent text-ao-muted hover:text-ao-primary'
             }`}
@@ -134,7 +190,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
             <Code2 className="w-2.5 h-2.5" />
             <span>源码</span>
           </button>
-          {viewMode === 'preview' && (
+          {mode === 'preview' && (
             <button
               type="button"
               onClick={() => setTall((v) => !v)}
@@ -144,14 +200,6 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
               <span>{tall ? '还原' : '放大'}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleOpenWindow}
-            className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
-          >
-            <ExternalLink className="w-2.5 h-2.5" />
-            <span>新窗口</span>
-          </button>
           <button
             type="button"
             onClick={handleDownload}
@@ -171,19 +219,12 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
         </div>
       </div>
 
-      {viewMode === 'preview' ? (
-        <iframe
-          key={srcDoc}
-          title="HTML/SVG 实时预览"
-          sandbox="allow-scripts"
-          src={PREVIEW_FRAME_PATH}
-          referrerPolicy="no-referrer"
-          onLoad={(event) =>
-            event.currentTarget.contentWindow?.postMessage({ type: 'af-preview', html: srcDoc }, '*')
-          }
-          style={{ height: tall ? '560px' : '380px' }}
-          className="w-full bg-white border-0 block"
-        />
+      {mode === 'preview' ? (
+        <PreviewFrame key={runId} srcDoc={srcDoc} tall={tall} onLeft={() => setLeft(true)} />
+      ) : mode === 'left' ? (
+        <p data-testid="preview-left" role="status" className="m-0 p-3 text-ao-caption text-ao-secondary leading-relaxed">
+          {PREVIEW_LEFT_NOTICE}
+        </p>
       ) : (
         <pre className="p-3 text-ao-caption leading-relaxed font-mono-tabular text-ao-secondary overflow-x-auto max-h-[380px] overflow-y-auto m-0">
           <code>{code}</code>

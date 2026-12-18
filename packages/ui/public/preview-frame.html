@@ -5,6 +5,12 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'" />
 <script>
   // Shows one HTML document sent by the embedding page. Runs in a sandboxed iframe with an opaque origin.
+  // connect-src does not cover WebRTC, and browsers ignore a CSP webrtc directive, so remove the
+  // WebRTC constructors before the document runs (document.open keeps this window and its globals).
+  // Child frames cannot hand them back: each sandboxed document gets its own opaque origin.
+  Object.getOwnPropertyNames(window).forEach(function (name) {
+    if (/^(webkit)?RTC/.test(name)) delete window[name];
+  });
   addEventListener('message', function show(event) {
     var data = event.data;
     if (event.source !== parent || !data || data.type !== 'af-preview' || typeof data.html !== 'string') return;

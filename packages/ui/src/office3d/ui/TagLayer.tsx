@@ -6,6 +6,7 @@ import type { OfficeMember } from '../logic/members.ts';
 import type { MemberProfile } from '../logic/profile.ts';
 import { nameWithTool } from '../logic/profile.ts';
 import { Avatar } from './Avatar';
+import { StatusBadge } from './Lists';
 
 export interface TagLayerHandle {
   place: (anchors: TagInput[], view: { width: number; height: number }) => void;
@@ -20,6 +21,9 @@ interface TagLayerProps {
   impacted: ReadonlySet<string>;
   onOpen: (id: string) => void;
 }
+
+/** Caption size (class) like the line; the waiting colour comes from the badge itself. */
+const TAG_STATUS = { flex: 'none', fontWeight: 600, color: 'var(--ao-text-secondary)' } as const;
 
 /** Gap between the head point and the bottom of the tag. */
 const HEAD_GAP = 6;
@@ -80,6 +84,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             data-testid="desk-tag"
             data-member={m.id}
             data-desk-action={m.action?.type}
+            data-status={m.phase ?? m.activity}
             data-impacted={impacted.has(m.id) || undefined}
             data-selected={selectedId === m.id || undefined}
             data-focused={focusedId === m.id || undefined}
@@ -91,7 +96,11 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             <Avatar profile={profile} />
             <span className="o3d-tag__text">
               <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
-              {m.line && <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{m.line}</span>}
+              {/* State as icon + word (same word as the card and the lists), then the line the person says. */}
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <StatusBadge member={m} className="o3d-tag__status text-ao-caption" size={11} style={TAG_STATUS} />
+                {m.line && <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{m.line}</span>}
+              </span>
             </span>
           </button>
         );
