@@ -605,10 +605,17 @@ export async function tryRunCliPlanner(this: Port,
       },
     });
 
+    let stopping = false;
     const cancel = () => {
-      if (settled) return;
+      if (settled || stopping) return;
+      stopping = true;
+      // Settle only once the program has really exited, so it no longer holds its folder or pipes.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish(null);
+        return;
+      }
+      child.once('exit', () => finish(null));
       child.kill('SIGKILL');
-      finish(null);
     };
     const timer = setTimeout(() => {
       timedOut = true;
