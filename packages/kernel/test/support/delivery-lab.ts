@@ -35,8 +35,8 @@ export function request(p: RecoveryPreview, action: 'resume' | 'prepare' | 'publ
 // Unless told otherwise, the user confirms the workspace commands when first shown.
 export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] = ['test'], options: { confirmCommands?: boolean } = {}) {
   if (options.confirmCommands !== false) confirmWorkspaceCommands(t);
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-delivery-')));
-  const prev = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'af-delivery-')));
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   const dir = join(root, 'repo');
   const dbPath = join(root, 'state.sqlite');
   let db = initDatabase(dbPath);
@@ -51,10 +51,14 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
       rmSync(root, { recursive: true, force: true });
     }
   });
-  process.env.HOME = process.env.TMPDIR = root;
+  process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
+  // Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
+  const show = (spec: string) => execFileSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
   git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
   const session = repo.createSession({}, dir, 'supervisor').id;
   repo.saveModelRoutingPolicy({ approvedVerificationChecksByWorkspace: { [dir]: checks } });
@@ -93,7 +97,7 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
   const snapshot = () => repo.getManagedRun(runId)!;
   const messages = () => repo.listMessagesBySession(session);
   return {
-    root, dir, session, git, adapters, calls, reviews, snapshot, get service(){return service;}, get database(){return db;}, get repo(){return repo;},
+    root, dir, session, git, show, adapters, calls, reviews, snapshot, get service(){return service;}, get database(){return db;}, get repo(){return repo;},
     async begin(proposedTasks: ProposedTask[], waiting = false) {
       tasks = proposedTasks;
       git('add','.'); git('commit','-qm','baseline');

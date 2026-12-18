@@ -19,11 +19,12 @@ const KEY = 'sk-test-0123456789abcdefPLAINTEXTMARKER';
 const posix = process.platform !== 'win32';
 
 function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-secrets-')));
-  const home = process.env.HOME;
-  process.env.HOME = join(root, 'home');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'af-secrets-')));
+  const home = process.env.HOME, userProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = join(root, 'home');
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   const dataDir = join(root, 'data');

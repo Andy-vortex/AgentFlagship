@@ -46,6 +46,8 @@ function fixture(root, scenario) {
   const cwd = join(root, scenario);
   mkdirSync(cwd);
   git(cwd, 'init', '-b', 'main');
+  git(cwd, 'config', 'core.autocrlf', 'false');
+  git(cwd, 'config', 'core.eol', 'lf');
   git(cwd, 'config', 'user.name', 'Recovery Fixture');
   git(cwd, 'config', 'user.email', 'fixture@example.test');
   writeFileSync(join(cwd, 'user.txt'), 'baseline\n');
