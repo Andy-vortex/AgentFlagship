@@ -1,24 +1,39 @@
 //! The forced read-back of a worker's delivery (`readback` of readback.ts) and the comparison of
 //! the staged commit with what was read (`readbackBlobs` of run-integration.ts).
 //!
-//! The functions are called from fixed points of `receipt.rs`, `worker.rs` and `git_run.rs`;
-//! the read-back itself comes later (stage 1 gaps, block G2). For now nothing is read and no
-//! blob is kept, so staging compares nothing. `prior_files` is complete.
+//! `readback` runs from `receipt.rs` after the delivery check: every target file must be written
+//! by the attempt (or kept from an earlier passed attempt), and every file the attempt wrote must
+//! be a readable regular file of the work tree whose content passes [`invalid`]. The Git blob id
+//! of each file read is kept per thread until `worker.rs` stages the attempt; `git_run.rs` then
+//! has `verify_staged` compare the staged commit with them, so a file changed between the
+//! read-back and the commit never reaches the candidate.
 
-#![allow(unused_variables)]
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
-use std::collections::BTreeMap;
-use std::path::Path;
-
+use regex::Regex;
 use serde_json::Value;
+use sha1::Digest;
 
 use super::git_run::GitError;
+use super::js_syntax;
 use super::managed::Run;
 use super::receipt::ReceiptInput;
-use crate::worktree::Context;
+use super::text::{js_trim, re};
+use crate::worktree::{self, Context};
 
 /// Git blob id of each file a task delivered, or `deleted` (`Map<string,string>` of readback.ts).
 pub type Blobs = BTreeMap<String, String>;
+
+const FILE_LIMIT: u64 = 16 * 1024 * 1024;
+const TOTAL_LIMIT: u64 = 64 * 1024 * 1024;
+const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
+/// Threads whose blobs are kept at most; a thread that never stages its attempt (its receipt did
+/// not pass) leaves its entry behind until it is pushed out.
+const KEPT_THREADS: usize = 1024;
 
 /// Files earlier attempts of the task delivered and the candidate holds (attempts with a commit
 /// and a `PASSED` receipt).
@@ -35,20 +50,455 @@ fn prior_in(attempts: &[Value], task_id: &str) -> Vec<String> {
         .collect()
 }
 
+#[derive(Default)]
+struct Kept {
+    next: u64,
+    threads: HashMap<String, (u64, Blobs)>,
+}
+
+static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+
+fn keep(thread_id: &str, blobs: Option<Blobs>) {
+    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(blobs) = blobs else {
+        kept.threads.remove(thread_id);
+        return;
+    };
+    kept.next += 1;
+    let turn = kept.next;
+    kept.threads.insert(thread_id.to_string(), (turn, blobs));
+    if kept.threads.len() > KEPT_THREADS
+        && let Some(oldest) = kept.threads.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone())
+    {
+        kept.threads.remove(&oldest);
+    }
+}
+
 /// Reads back what the attempt wrote; an error message makes the delivery check fail. On success
-/// the blobs are kept for `take_blobs`.
+/// the blobs are kept for `take_blobs`. As in ops-receipts.ts, a task that only reads (`verify`,
+/// or an empty write scope), a thread with no assigned task and a work tree without a base commit
+/// are not read back.
 pub async fn readback(input: &ReceiptInput<'_>, ctx: &Context, files: &[Value]) -> Result<(), String> {
-    Ok(())
+    let thread_id = input.thread["id"].as_str().unwrap_or_default().to_string();
+    let task = input.task;
+    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
+    let base = ctx.base_commit.clone().filter(|b| !b.is_empty());
+    let (Some(base), true, false) = (base, task.is_object(), read_only) else {
+        keep(&thread_id, None);
+        return Ok(());
+    };
+    let delivered: Vec<(String, bool)> =
+        files.iter().filter_map(|f| f["path"].as_str().map(|p| (p.to_string(), f["status"] == "deleted"))).collect();
+    let (root, task, prior) = (ctx.execution_path.clone(), task.clone(), input.prior.to_vec());
+    let read = tokio::task::spawn_blocking(move || read_back(&root, &task, &delivered, &base, &prior))
+        .await
+        .unwrap_or_else(|_| Err("工作树回读中断".to_string()));
+    match read {
+        Ok(blobs) => {
+            keep(&thread_id, Some(blobs));
+            Ok(())
+        }
+        Err(error) => {
+            keep(&thread_id, None);
+            Err(error)
+        }
+    }
 }
 
 /// The blobs the last successful read-back of a thread kept, taken for staging.
 pub fn take_blobs(thread_id: &str) -> Option<Blobs> {
+    KEPT.lock().unwrap_or_else(|p| p.into_inner()).threads.remove(thread_id).map(|(_, blobs)| blobs)
+}
+
+fn strings(value: &Value) -> Option<Vec<String>> {
+    value.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
+fn within(file: &str, dir: &str) -> bool {
+    file == dir || file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `readback(root, task, files, base, priorFiles)`: `files` are the attempt's changed paths, each
+/// with whether it was deleted.
+pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str, prior: &[String]) -> Result<Blobs, String> {
+    let mut blobs = Blobs::new();
+    let scope = strings(&task["writeScope"]);
+    let role = task["role"].as_str().unwrap_or_default();
+    if role == "verify" || role == "design" || scope.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(blobs);
+    }
+    let targets: Vec<String> = strings(&task["targetFiles"])
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| scope.as_ref().is_none_or(|s| s.iter().any(|dir| within(name, dir))))
+        .collect();
+    let writes: Vec<&str> = files.iter().filter(|(_, deleted)| !deleted).map(|(p, _)| p.as_str()).collect();
+    let mut inherited: Vec<String> = Vec::new();
+    for (path, deleted) in files {
+        if *deleted {
+            blobs.insert(path.clone(), "deleted".into());
+        }
+    }
+    for target in &targets {
+        if writes.iter().any(|f| within(f, target)) {
+            continue;
+        }
+        let retained: Vec<&String> = prior.iter().filter(|name| within(name, target) && !files.iter().any(|(p, _)| p == *name)).collect();
+        if retained.is_empty() {
+            return Err(format!("{target} 未落盘或与本次基线相同，请补齐指定文件"));
+        }
+        for name in retained {
+            if !inherited.contains(name) {
+                inherited.push(name.clone());
+            }
+        }
+    }
+    if files.is_empty() && scope.as_ref().is_some_and(|s| !s.is_empty()) && (role == "implement" || role == "docs") {
+        return Err("未检测到本次写入，请在授权范围内提交实际文件变更".into());
+    }
+    let dir = super::git_run::realpath(root).map_err(|_| "执行工作树无法回读".to_string())?;
+    let mut total = 0u64;
+    for name in writes.iter().map(|w| w.to_string()).chain(inherited.iter().cloned()) {
+        if scope.as_ref().is_some_and(|s| !s.iter().any(|dir| within(&name, dir))) {
+            return Err("文件超出本次授权写入范围".into());
+        }
+        if name.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p == ".git") || name.chars().any(|c| c == '\\' || c < '\u{20}')
+        {
+            return Err("文件名不可核对".into());
+        }
+        let path = name.split('/').fold(dir.clone(), |p, part| p.join(part));
+        let data = read_file(&path, &name, &mut total)?;
+        if let Some(issue) = invalid(&name, &data) {
+            return Err(format!("{name}{}{issue}", if issue.starts_with(':') { "" } else { " " }));
+        }
+        if !inherited.contains(&name) {
+            blobs.insert(name, blob_id(base, &data));
+        }
+    }
+    Ok(blobs)
+}
+
+/// Reads one delivered file: a regular file at its own real path (no link on the way), within the
+/// size limits, unchanged while it was read.
+fn read_file(path: &PathBuf, name: &str, total: &mut u64) -> Result<Vec<u8>, String> {
+    let unreadable = || format!("{name} 无法回读，请确认文件在本次工作树内且可读取");
+    let real = super::git_run::realpath(path).map_err(|_| unreadable())?;
+    if &real != path {
+        return Err(format!("{name} 不是工作树内的普通文件"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits());
+    }
+    // Windows has no O_NOFOLLOW; the real path equals the asked one, so no link was followed.
+    let mut file = options.open(path).map_err(|_| unreadable())?;
+    let meta = file.metadata().map_err(|_| unreadable())?;
+    let size = meta.len();
+    if !meta.is_file() || size > FILE_LIMIT || {
+        *total += size;
+        *total > TOTAL_LIMIT
+    } {
+        return Err(format!("{name} 不是可回读的常规交付或超出回读上限"));
+    }
+    let mut data = Vec::with_capacity(size as usize + 1);
+    (&mut file).take(size + 1).read_to_end(&mut data).map_err(|_| unreadable())?;
+    if data.len() as u64 != size {
+        return Err(format!("{name} 回读期间内容已变化"));
+    }
+    Ok(data)
+}
+
+/// The Git object id of a blob: SHA-256 when the base commit id has 64 digits, SHA-1 otherwise.
+fn blob_id(base: &str, data: &[u8]) -> String {
+    let header = format!("blob {}\0", data.len());
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if base.len() == 64 {
+        let mut h = sha2::Sha256::new();
+        h.update(header.as_bytes());
+        h.update(data);
+        hex(&h.finalize())
+    } else {
+        let mut h = sha1::Sha1::new();
+        h.update(header.as_bytes());
+        h.update(data);
+        hex(&h.finalize())
+    }
+}
+
+static CONFIG_JSON: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(?:^|/)(?:tsconfig[^/]*|jsconfig)\.json$"));
+static TEXT_FILE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\.(?:txt|md|css|html|py|sh|xml|ya?ml|csv|sql|rs|go|java|c|cpp|vue)$"));
+
+/// `invalid(name, bytes)`: why a delivered file cannot be accepted, if it cannot. Code, JSON and
+/// text files must be UTF-8, not blank and without NUL; JSON must parse (`tsconfig*.json` and
+/// `jsconfig.json` may hold comments and are not parsed), JavaScript and TypeScript must have no
+/// syntax error. Nothing is run.
+pub fn invalid(name: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some("文件为空".into());
+    }
+    let code = js_syntax::is_code(name);
+    let json = name.to_ascii_lowercase().ends_with(".json") && !CONFIG_JSON.is_match(name);
+    if !code && !json && !TEXT_FILE.is_match(name) {
+        return None;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else { return Some("不是有效的 UTF-8 文本".into()) };
+    // TextDecoder drops a leading byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if js_trim(text).is_empty() || text.contains('\0') {
+        return Some("内容为空白或含空字符".into());
+    }
+    if json && let Some(at) = json_error(text) {
+        return Some(match at {
+            Some(offset) => {
+                let (line, column) = json_line_column(text, offset);
+                format!(":{line}:{column} JSON 语法错误")
+            }
+            None => "JSON 语法错误".into(),
+        });
+    }
+    if code {
+        return js_syntax::check(name, text);
+    }
     None
+}
+
+/// Whether `JSON.parse` refuses `text`: `Some(Some(offset))` where V8 reports a position,
+/// `Some(None)` where it does not (an unexpected token or end where a value should start, a
+/// misspelt literal). Iterative, so nesting has no limit; numbers have no range and escaped lone
+/// surrogates are accepted, as in V8.
+pub fn json_error(text: &str) -> Option<Option<usize>> {
+    json_scan(text).err()
+}
+
+fn json_scan(text: &str) -> Result<(), Option<usize>> {
+    let b = text.as_bytes();
+    let len = b.len();
+    let mut i = 0;
+    let ws = |i: &mut usize| {
+        while *i < len && matches!(b[*i], b' ' | b'\t' | b'\n' | b'\r') {
+            *i += 1;
+        }
+    };
+    // Each open container: true for an object.
+    let mut open: Vec<bool> = Vec::new();
+    ws(&mut i);
+    loop {
+        // A value starts at `i`.
+        match b.get(i) {
+            None => return Err(None),
+            Some(b'{') => {
+                i += 1;
+                ws(&mut i);
+                if b.get(i) == Some(&b'}') {
+                    i += 1;
+                } else {
+                    if b.get(i) != Some(&b'"') {
+                        return Err(Some(i));
+                    }
+                    i = json_string(b, i)?;
+                    ws(&mut i);
+                    if b.get(i) != Some(&b':') {
+                        return Err(Some(i));
+                    }
+                    i += 1;
+                    ws(&mut i);
+                    open.push(true);
+                    continue;
+                }
+            }
+            Some(b'[') => {
+                i += 1;
+                ws(&mut i);
+                if b.get(i) == Some(&b']') {
+                    i += 1;
+                } else {
+                    open.push(false);
+                    continue;
+                }
+            }
+            Some(b'"') => i = json_string(b, i)?,
+            Some(b'-' | b'0'..=b'9') => i = json_number(b, i)?,
+            Some(b't' | b'f' | b'n') => {
+                let word: &[u8] = match b[i] {
+                    b't' => b"true",
+                    b'f' => b"false",
+                    _ => b"null",
+                };
+                if !b[i..].starts_with(word) {
+                    return Err(None);
+                }
+                i += word.len();
+            }
+            Some(_) => return Err(None),
+        }
+        // After a value: close containers or move to the next member.
+        loop {
+            ws(&mut i);
+            match open.last() {
+                None => return if i == len { Ok(()) } else { Err(Some(i)) },
+                Some(false) => match b.get(i) {
+                    Some(b',') => {
+                        i += 1;
+                        ws(&mut i);
+                        break;
+                    }
+                    Some(b']') => {
+                        i += 1;
+                        open.pop();
+                    }
+                    _ => return Err(Some(i)),
+                },
+                Some(true) => match b.get(i) {
+                    Some(b',') => {
+                        i += 1;
+                        ws(&mut i);
+                        if b.get(i) != Some(&b'"') {
+                            return Err(Some(i));
+                        }
+                        i = json_string(b, i)?;
+                        ws(&mut i);
+                        if b.get(i) != Some(&b':') {
+                            return Err(Some(i));
+                        }
+                        i += 1;
+                        ws(&mut i);
+                        break;
+                    }
+                    Some(b'}') => {
+                        i += 1;
+                        open.pop();
+                    }
+                    _ => return Err(Some(i)),
+                },
+            }
+        }
+    }
+}
+
+/// A JSON string starting at the quote at `i`: the index after it, or the position V8 reports.
+fn json_string(b: &[u8], mut i: usize) -> Result<usize, Option<usize>> {
+    i += 1;
+    loop {
+        match b.get(i) {
+            None => return Err(Some(b.len())),
+            Some(b'"') => return Ok(i + 1),
+            Some(b'\\') => match b.get(i + 1) {
+                Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => i += 2,
+                Some(b'u') => {
+                    for k in 0..4 {
+                        match b.get(i + 2 + k) {
+                            Some(c) if c.is_ascii_hexdigit() => {}
+                            _ => return Err(Some((i + 2 + k).min(b.len()))),
+                        }
+                    }
+                    i += 6;
+                }
+                None => return Err(Some(b.len())),
+                Some(_) => return Err(Some(i + 1)),
+            },
+            Some(c) if *c < 0x20 => return Err(Some(i)),
+            Some(_) => i += 1,
+        }
+    }
+}
+
+/// A JSON number starting at `i`: the index after it.
+fn json_number(b: &[u8], mut i: usize) -> Result<usize, Option<usize>> {
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while b.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+        }
+        *i > start
+    };
+    if b[i] == b'-' {
+        i += 1;
+    }
+    match b.get(i) {
+        Some(b'0') => {
+            i += 1;
+            if b.get(i).is_some_and(u8::is_ascii_digit) {
+                return Err(Some(i));
+            }
+        }
+        Some(b'1'..=b'9') => {
+            digits(&mut i);
+        }
+        _ => return Err(Some(i)),
+    }
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        if !digits(&mut i) {
+            return Err(Some(i));
+        }
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if !digits(&mut i) {
+            return Err(Some(i));
+        }
+    }
+    Ok(i)
+}
+
+/// V8's line and column of a JSON position: lines end at `\n`, `\r\n` and `\r`; columns count
+/// UTF-16 code units.
+fn json_line_column(text: &str, offset: usize) -> (usize, usize) {
+    let (mut line, mut start) = (1, 0);
+    for (i, c) in text[..offset].char_indices() {
+        if c == '\r' && text.as_bytes().get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        if c == '\n' || c == '\r' {
+            line += 1;
+            start = i + 1;
+        }
+    }
+    (line, text[start..offset].encode_utf16().count() + 1)
 }
 
 /// The staged commit `snapshot` must change exactly the files that were read back, with the same
 /// content (`DeliveryChangedError` otherwise). Read-only Git calls in `cwd`.
 pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blobs: &Blobs) -> Result<(), GitError> {
+    let git = |args: Vec<String>| async move {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = worktree::git_limited(cwd, &args, GIT_TIME_LIMIT).await;
+        if out.ok {
+            Ok(out.stdout)
+        } else {
+            let detail = out.stderr.trim();
+            Err(GitError::Failed(if detail.is_empty() {
+                format!("git {} failed", args.first().unwrap_or(&""))
+            } else {
+                detail.to_string()
+            }))
+        }
+    };
+    let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let changed = git(owned(&["diff", "--no-renames", "--name-only", "-z", expected_base, snapshot, "--"])).await?;
+    let actual: Vec<String> = changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    if actual.len() != blobs.len() {
+        return Err(GitError::DeliveryChanged(actual));
+    }
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"^100(?:644|755) blob ([a-f0-9]+)\t"));
+    for file in actual {
+        let entry = git(owned(&["--literal-pathspecs", "ls-tree", "-z", snapshot, "--", &file])).await?;
+        let expected = blobs.get(&file).map(String::as_str);
+        if entry.is_empty() && expected == Some("deleted") {
+            continue;
+        }
+        let blob = ENTRY.captures(&entry).map(|c| c[1].to_string());
+        if blob.is_none() || blob.as_deref() != expected {
+            return Err(GitError::DeliveryChanged(vec![file]));
+        }
+    }
     Ok(())
 }
 
@@ -69,5 +519,191 @@ mod tests {
         ];
         assert_eq!(prior_in(&attempts, "t1"), ["a.ts", "b.ts"]);
         assert!(prior_in(&attempts, "t3").is_empty());
+    }
+
+    #[test]
+    fn files_are_judged_as_in_readback_ts() {
+        let cases: &[(&str, &[u8], Option<&str>)] = &[
+            ("a.png", b"", Some("文件为空")),
+            ("a.png", b"\x89PNG\x00\xff", None),
+            ("bin.dat", b"\xff\x00", None),
+            ("a.ts", b"\xff\xfe", Some("不是有效的 UTF-8 文本")),
+            ("notes.md", b" \n\t\r\n", Some("内容为空白或含空字符")),
+            ("notes.MD", "\u{feff}\u{3000}".as_bytes(), Some("内容为空白或含空字符")),
+            ("a.txt", b"a\0b", Some("内容为空白或含空字符")),
+            ("a.txt", b"plain", None),
+            ("a.vue", b"<template></template>", None),
+            ("data.json", b"{\"a\": 1,}", Some(":1:9 JSON 语法错误")),
+            ("data.json", b"{\n  \"a\": [1 2]\n}", Some(":2:11 JSON 语法错误")),
+            ("data.json", b"[1, 2", Some(":1:6 JSON 语法错误")),
+            ("data.json", b"[1,", Some("JSON 语法错误")),
+            ("Data.JSON", b"{\"a\":}", Some("JSON 语法错误")),
+            ("data.json", "\u{feff}{\"a\": [\"\\ud800\", 1e400]}".as_bytes(), None),
+            ("tsconfig.json", b"{ // comment\n \"compilerOptions\": {}, }", None),
+            ("pkg/tsconfig.build.json", b"{ /* c */ }", None),
+            ("jsconfig.json", b"{,}", None),
+            ("jsconfig.base.json", b"{,}", Some(":1:2 JSON 语法错误")),
+            ("a.cjs", b"const a = 1;\\nconst b = 2;\\n", Some(":1:13 语法错误，请核对该位置的字符、转义与括号")),
+            ("src/a.tsx", b"export const A = () => <div>{'x'}</div>;\n", None),
+            ("src/a.ts", b"export const a = (1;\n", Some(":1:20 语法错误，请核对该位置的字符、转义与括号")),
+            ("a.py", b"print('x'\n", None),
+        ];
+        for (name, bytes, expected) in cases {
+            assert_eq!(invalid(name, bytes).as_deref(), *expected, "{name} {:?}", String::from_utf8_lossy(bytes));
+        }
+    }
+
+    #[test]
+    fn json_positions_follow_v8() {
+        // (text, V8's "line column", or "none" where its message gives no position)
+        for (text, at) in [
+            ("{\"a\":1,}", "1:8"),
+            ("[1 2]", "1:4"),
+            ("\"a\\x\"", "1:4"),
+            ("\"a\\u12g4\"", "1:7"),
+            ("\"a\tb\"", "1:3"),
+            ("01", "1:2"),
+            ("{}x", "1:3"),
+            ("[1]\r\n\r\n x", "3:2"),
+            ("[1]\r\r x", "3:2"),
+            ("[\"😀\" x]", "1:7"),
+            ("-", "1:2"),
+            ("1.", "1:3"),
+            ("1e+", "1:4"),
+            ("\"abc", "1:5"),
+            ("{", "1:2"),
+            ("{\"a\"", "1:5"),
+            ("{\"a\":1", "1:7"),
+            ("[1,2", "1:5"),
+            ("{\"a\":1,", "1:8"),
+            ("[", "none"),
+            ("{\"a\":", "none"),
+            ("[1,", "none"),
+            ("tru", "none"),
+            ("trux", "none"),
+            ("[1,]", "none"),
+            ("[1,,]", "none"),
+            ("NaN", "none"),
+            ("+1", "none"),
+            ("\u{feff}{}", "none"),
+        ] {
+            let found = match json_error(text) {
+                Some(Some(offset)) => {
+                    let (line, column) = json_line_column(text, offset);
+                    format!("{line}:{column}")
+                }
+                Some(None) => "none".into(),
+                None => panic!("{text:?} parsed"),
+            };
+            assert_eq!(found, at, "{text:?}");
+        }
+        for text in ["{}", "[]", " [1, -0.5e+3, \"x\\n\\u00e9\", true, false, null, {\"a\": {\"b\": []}}] ", "\"\\ud800\"", "1E400"] {
+            assert_eq!(json_error(text), None, "{text:?}");
+        }
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        assert_eq!(json_error(&deep), None);
+    }
+
+    #[test]
+    fn blob_ids_are_git_object_ids_by_the_length_of_the_base() {
+        assert_eq!(blob_id(&"a".repeat(40), b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+        assert_eq!(blob_id(&"a".repeat(64), b"hello\n"), "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4");
+    }
+
+    fn task(role: &str, scope: Option<&[&str]>, targets: &[&str]) -> Value {
+        let mut t = json!({"id": "t1", "role": role, "targetFiles": targets});
+        if let Some(scope) = scope {
+            t["writeScope"] = json!(scope);
+        }
+        t
+    }
+
+    fn changed(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+        list.iter().map(|(p, d)| (p.to_string(), *d)).collect()
+    }
+
+    #[test]
+    fn the_read_back_follows_readback_ts() {
+        let dir = crate::util::test_dir("readback");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.ts"), "export const a = 1;\n").unwrap();
+        std::fs::write(dir.join("src/b.json"), "{\"b\": 1 }}").unwrap();
+        std::fs::write(dir.join("notes.md"), "hello\n").unwrap();
+        let base = "0".repeat(40);
+        let implement = task("implement", Some(&["src"]), &["src/a.ts"]);
+        let read = |task: &Value, files: &[(&str, bool)], prior: &[&str]| {
+            let prior: Vec<String> = prior.iter().map(|p| p.to_string()).collect();
+            read_back(&dir, task, &changed(files), &base, &prior)
+        };
+
+        let blobs = read(&implement, &[("src/a.ts", false), ("src/gone.ts", true)], &[]).unwrap();
+        assert_eq!(blobs.get("src/gone.ts").map(String::as_str), Some("deleted"));
+        assert_eq!(blobs.get("src/a.ts"), Some(&blob_id(&base, b"export const a = 1;\n")));
+        // A target nobody wrote, unless an earlier passed attempt left it.
+        assert_eq!(read(&implement, &[("src/c.ts", false)], &[]).unwrap_err(), "src/a.ts 未落盘或与本次基线相同，请补齐指定文件");
+        std::fs::write(dir.join("src/c.ts"), "export const c = 1;\n").unwrap();
+        let kept = read(&implement, &[("src/c.ts", false)], &["src/a.ts", "other.ts"]).unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["src/c.ts"], "a kept file is read but has no blob");
+        assert_eq!(
+            read(&implement, &[], &[]).unwrap_err(),
+            "src/a.ts 未落盘或与本次基线相同，请补齐指定文件",
+            "targets come before the empty write"
+        );
+        let no_targets = task("docs", Some(&["src"]), &[]);
+        assert_eq!(read(&no_targets, &[], &[]).unwrap_err(), "未检测到本次写入，请在授权范围内提交实际文件变更");
+        assert_eq!(read(&task("other", Some(&["src"]), &[]), &[], &[]).unwrap(), Blobs::new());
+        // Outside the scope, unreadable names, broken content.
+        assert_eq!(read(&no_targets, &[("notes.md", false)], &[]).unwrap_err(), "文件超出本次授权写入范围");
+        let anywhere = task("implement", None, &[]);
+        for bad in ["src//a.ts", "./a.ts", "src/../a.ts", ".git/config", "a\\b.ts", "a\u{1}.ts"] {
+            assert_eq!(read(&anywhere, &[(bad, false)], &[]).unwrap_err(), "文件名不可核对", "{bad:?}");
+        }
+        assert_eq!(read(&anywhere, &[("src/b.json", false)], &[]).unwrap_err(), "src/b.json:1:10 JSON 语法错误");
+        assert_eq!(read(&anywhere, &[("missing.ts", false)], &[]).unwrap_err(), "missing.ts 无法回读，请确认文件在本次工作树内且可读取");
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let folder = read(&anywhere, &[("folder", false)], &[]).unwrap_err();
+        assert!(
+            folder == "folder 不是可回读的常规交付或超出回读上限" || folder == "folder 无法回读，请确认文件在本次工作树内且可读取",
+            "{folder}"
+        );
+        std::fs::write(dir.join("empty.png"), "").unwrap();
+        assert_eq!(read(&anywhere, &[("empty.png", false)], &[]).unwrap_err(), "empty.png 文件为空");
+        // Read-only roles read nothing.
+        for role in ["verify", "design"] {
+            assert_eq!(read(&task(role, None, &["x.ts"]), &[("missing.ts", false)], &[]).unwrap(), Blobs::new());
+        }
+        assert_eq!(read(&task("implement", Some(&[]), &["x.ts"]), &[], &[]).unwrap(), Blobs::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_read_back() {
+        let dir = crate::util::test_dir("readback-link");
+        let outside = crate::util::test_dir("readback-outside");
+        std::fs::write(outside.join("a.ts"), "export {};\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("a.ts"), dir.join("a.ts")).unwrap();
+        std::os::unix::fs::symlink(&*outside, dir.join("sub")).unwrap();
+        for name in ["a.ts", "sub/a.ts"] {
+            let found = read_back(&dir, &task("implement", None, &[]), &changed(&[(name, false)]), "", &[]).unwrap_err();
+            assert_eq!(found, format!("{name} 不是工作树内的普通文件"));
+        }
+    }
+
+    #[test]
+    fn blobs_are_kept_per_thread_until_taken() {
+        let mut one = Blobs::new();
+        one.insert("a".into(), "1".into());
+        keep("thread-keep-a", Some(one.clone()));
+        keep("thread-keep-b", Some(Blobs::new()));
+        keep("thread-keep-b", None);
+        assert_eq!(take_blobs("thread-keep-a"), Some(one));
+        assert_eq!(take_blobs("thread-keep-a"), None);
+        assert_eq!(take_blobs("thread-keep-b"), None);
+        for i in 0..KEPT_THREADS + 5 {
+            keep(&format!("thread-keep-many-{i}"), Some(Blobs::new()));
+        }
+        assert!(KEPT.lock().unwrap().threads.len() <= KEPT_THREADS);
+        assert_eq!(take_blobs("thread-keep-many-0"), None, "the oldest is pushed out");
+        assert!(take_blobs(&format!("thread-keep-many-{}", KEPT_THREADS + 4)).is_some());
     }
 }

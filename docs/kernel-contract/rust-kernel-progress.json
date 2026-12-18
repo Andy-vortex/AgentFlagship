@@ -19,7 +19,7 @@
     "flow-answers.test.ts": { "status": "not-yet" },
     "flow-api-worker.test.ts": { "status": "not-yet" },
     "flow-approval.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
-    "flow-delivery.test.ts": { "status": "not-yet" },
+    "flow-delivery.test.ts": { "status": "pass" },
     "flow-insights.test.ts": { "status": "not-yet" },
     "flow-plan.test.ts": { "status": "pass" },
     "flow-review-integrity.test.ts": { "status": "not-yet" },
