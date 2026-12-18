@@ -23,7 +23,8 @@ fn answers() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
 }
 
 /// One piece of a worker's terminal output. `Some(text)` replaces the text broadcast as
-/// `PTY_DATA`; the thread's log keeps the raw output. Runs on the terminal's reader thread.
+/// `PTY_DATA`; the thread's log keeps the raw output. Runs on the terminal's reader thread:
+/// async work (the feedback message) goes through `worker_tap::spawn`.
 pub fn on_worker_chunk(state: &Shared, worker: &Worker, data: &str) -> Option<String> {
     None
 }

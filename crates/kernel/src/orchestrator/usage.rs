@@ -24,7 +24,7 @@ pub struct ParsedTokens {
 }
 
 /// Raw terminal output of a worker (`ingestPtyChunk` and the estimate of unparsed CLIs). Runs on
-/// the terminal's reader thread.
+/// the terminal's reader thread: async work goes through `worker_tap::spawn`.
 pub fn on_worker_chunk(state: &Shared, worker: &Worker, data: &str) {}
 
 /// What the live parser (`live.rs`) made of a structured CLI's output: the terminal text it

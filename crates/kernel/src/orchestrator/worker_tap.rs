@@ -24,6 +24,7 @@ pub struct Worker {
 
 static WORKERS: LazyLock<Mutex<HashMap<String, Worker>>> = LazyLock::new(Mutex::default);
 static STATE: OnceLock<Weak<AppState>> = OnceLock::new();
+static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 fn workers() -> std::sync::MutexGuard<'static, HashMap<String, Worker>> {
     WORKERS.lock().unwrap_or_else(|p| p.into_inner())
@@ -33,10 +34,26 @@ fn bound() -> Option<Shared> {
     STATE.get().and_then(Weak::upgrade)
 }
 
-/// Records the kernel state the hooks receive. The terminal manager is part of that state, so
-/// only a weak reference is kept.
+/// Records the kernel state the hooks receive, and the async runtime it runs on. The terminal
+/// manager is part of that state, so only a weak reference is kept.
 pub fn bind(state: &Shared) {
     let _ = STATE.set(Arc::downgrade(state));
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let _ = RUNTIME.set(runtime);
+    }
+}
+
+/// Starts async work from a hook. The output hooks run on a terminal's reader thread, where
+/// `tokio::spawn` panics (and a panic stops the kernel); this goes through the bound runtime. Without
+/// one (unit tests) the work is dropped.
+#[allow(dead_code)]
+pub fn spawn<F>(work: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(work);
+    }
 }
 
 /// Taps the terminal output of `worker.thread_id` until `unregister`.
@@ -180,6 +197,11 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), ["data tap-reg-a codex r1", "exit tap-reg-a codex r1"]);
         assert_eq!(seen.lock().unwrap().len(), 5, "every event is passed on");
         unregister("tap-reg-a");
+    }
+
+    #[test]
+    fn work_from_a_reader_thread_without_a_bound_runtime_is_dropped_not_a_panic() {
+        std::thread::spawn(|| spawn(async {})).join().expect("no panic outside the runtime");
     }
 
     #[test]
