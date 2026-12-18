@@ -15,12 +15,6 @@ function alive(pid: number): boolean {
   try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
 }
 
-// The first kernel is stopped cleanly, as SIGTERM does on POSIX. Windows has no SIGTERM, so there a
-// kernel that announces exit-when-stdin-closes is started to exit when its stdin closes.
-const cleanStop = process.platform === 'win32' && (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim()).includes('exit-when-stdin-closes')
-  ? { args: ['--exit-when-stdin-closes'], stdinPipe: true }
-  : {};
-
 type Recovery = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; reason?: string; tasks: Array<{ id: string }> };
 
 describe('interrupted run: restart on the same data folder, then resume', () => {
@@ -33,7 +27,6 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
   before(async () => {
     first = await startFlowKernel(t, {
-      ...cleanStop,
       script: { plan: { tasks: [task('resumed', 'src/resumed.ts')] }, workers: [{ match: '[执行单] resumed ', hang: true, lines: ['运行到一半'] }] },
     });
   });
