@@ -475,6 +475,14 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   const calls:string[]=[];
   let peak=0, rss=process.memoryUsage.rss();
   const sample=setInterval(()=>{rss=Math.max(rss,process.memoryUsage.rss());},25);
+  // Worktree creation is serialized per repository, so on a slow runner the first workers start
+  // further apart than one short worker runs, and the overlap seen would depend on that timing.
+  // The first `limit` workers therefore hold until `limit` of them run at once. A scheduler that
+  // runs fewer at a time never gets there: the guard opens the gate and the test fails below.
+  let waiting=0, waveTimedOut=false, open!:()=>void;
+  const wave=new Promise<void>(resolve=>{open=resolve;});
+  const guard=setTimeout(()=>{waveTimedOut=true;open();},15_000);
+  t.after(()=>clearTimeout(guard));
   // Real child process + Git; deterministic work replaces the model, not the scheduler.
   Object.assign(orchestrator,{
     getAgents:()=>[...members,'supervisor'].map(agent),
@@ -484,6 +492,7 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
       assert.ok(busy.size<=limit);
       dirs.add(dir); calls.push(th.title);
       try{
+        if (waiting<limit) { waiting++; if (busy.size===limit) { clearTimeout(guard); open(); } await wave; }
         await promisify(execFile)(process.execPath,['-e',
           "setTimeout(()=>require('node:fs').writeFileSync(process.argv[1]+'.txt',process.argv[1]),300)",th.title],{cwd:dir,timeout:5000});
         runtime.assistantOutput='已写入指定文件并完成独立工作树检查。';
@@ -505,6 +514,7 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   assert.equal(run.calls?.length,12);
   assert.equal(dirs.size,12);
   assert.equal(new Set(calls).size,12);
+  assert.equal(waveTimedOut,false,`the first ${limit} workers never ran at the same time`);
   assert.ok(peak>=Math.min(2,limit) && peak<=limit);
   assert.equal(git(root,'rev-parse','HEAD'),base);
   for(const job of tasks) assert.equal(git(root,'show',run.candidateSha+':'+job.id+'.txt'),job.id);
