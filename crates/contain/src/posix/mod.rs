@@ -209,13 +209,30 @@ impl Pinned {
     /// Pins `pid`, which must be an unreaped child of this process (else `ECHILD`). Records
     /// whether it leads its own process group (`getpgid(pid) == pid`), which decides whether
     /// [`Pinned::signal_group`] may be used. Call it right after spawning, before anyone could
-    /// reap the child.
+    /// reap the child. A child that already exited cannot be asked on macOS (`getpgid` of a
+    /// zombie fails there) and counts as not leading a group; when the caller made the child a
+    /// group leader itself, use [`Pinned::group_leader`].
     pub fn new(pid: Pid) -> io::Result<Self> {
         let target = nix_pid(pid)?;
         // Our unreaped child? `waitid` on anything else fails with ECHILD.
         sys::peek_exit(pid, false)?;
         let leads_group = nix::unistd::getpgid(Some(target)).is_ok_and(|g| g == target);
         Ok(Self { pid, leads_group, state: Mutex::new(PinState::Pinned) })
+    }
+
+    /// Pins `pid` like [`Pinned::new`], for a child the caller started as the leader of its own
+    /// process group or session (`process_group(0)`, `setsid`, portable-pty's `setsid`): that is
+    /// done before `spawn` returns, so the group id is the pid even if the child already exited.
+    /// Refused (`InvalidInput`) when the child is still readable and leads no group.
+    pub fn group_leader(pid: Pid) -> io::Result<Self> {
+        let target = nix_pid(pid)?;
+        sys::peek_exit(pid, false)?;
+        match nix::unistd::getpgid(Some(target)) {
+            Ok(group) if group != target => {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, format!("pid {pid} is in process group {group}, it leads none")))
+            }
+            _ => Ok(Self { pid, leads_group: true, state: Mutex::new(PinState::Pinned) }),
+        }
     }
 
     pub fn pid(&self) -> Pid {
