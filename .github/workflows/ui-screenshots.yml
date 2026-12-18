@@ -1,12 +1,17 @@
 name: UI screenshots
 
 # Real-Chrome screenshots of the main screen and the 3D office against the isolated fixture
-# kernel, plus the 3D desk browser check. Manual dispatch, plus pushes to this one tooling
-# branch only: GitHub does not register a dispatch-only workflow that is not on the default
-# branch, so the first run has to come from a push here. Never runs on PRs or other branches.
+# kernel, the conversation-header checks in split view (scripts/ui-screenshots.py; any problem
+# fails the run), plus this branch's 3D desk browser check. Manual dispatch, plus pushes to the
+# branch ci/ui-screenshots only: GitHub does not register a dispatch-only workflow that is not on
+# the default branch, so the first run has to come from a push there. Never runs on PRs or on
+# pushes to other branches; a dispatch may still pick any ref that carries this file.
 # The same job also runs the base branch's own verify-desk-browser (default ui/office-3d-rewrite,
-# a read-only checkout of that branch), then commits the PNGs and an index.md to the orphan
-# branch ci/ui-screenshots-output with the built-in token: one new commit per run, never forced.
+# a read-only checkout of that branch; that check's outcome is recorded but never fails the job,
+# while a failed install or build of the base branch does), then
+# commits the PNGs, logs, report.json, results.txt and an index.md to the orphan branch
+# ci/ui-screenshots-output with the built-in token: one new commit per run on top of the last,
+# never forced, but each commit replaces the whole tree, so the tip holds the latest run only.
 on:
   push:
     branches: [ci/ui-screenshots]
@@ -143,7 +148,7 @@ jobs:
           else
             git checkout -q --orphan "$OUTPUT"
           fi
-          copy() { # copy() <from> <to>: PNGs, logs and report.json only
+          copy() { # copy() <from> <to>: PNGs, logs, report.json and results.txt only
             [ -d "$1" ] || return 0
             (cd "$1" && find . -type f \( -name '*.png' -o -name '*.log' -o -name 'report.json' -o -name 'results.txt' \) -print0) |
               while IFS= read -r -d '' f; do mkdir -p "$2/$(dirname "$f")"; cp "$1/$f" "$2/$f"; done
