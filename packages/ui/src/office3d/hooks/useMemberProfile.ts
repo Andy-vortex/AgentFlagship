@@ -39,11 +39,13 @@ export function setWorldLooks(profiles: readonly WorldMemberProfile[], catalog?:
 
 /**
  * Back to no world looks: the world became unavailable, or the 3D office closed. Members then get the
- * default look again (or the test/demo global, see currentLooks).
+ * default look again (or the test/demo global, see currentLooks). A try-on is dropped as well.
  */
 export function clearWorldLooks(): void {
-  if (worldLooks === null) return;
+  // A try-on (setLookPreview) belongs to the world it was tried on in: it goes too.
+  if (worldLooks === null && preview === null) return;
   worldLooks = null;
+  preview = null;
   for (const l of listeners) l();
 }
 
@@ -53,13 +55,52 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** World looks when set; otherwise the test/demo global `__AO_OFFICE3D_LOOKS__` (read once); otherwise none. */
-function currentLooks(): Looks {
+function baseLooks(): Looks {
   if (worldLooks) return worldLooks;
   if (!demoLooks) {
     const demo = typeof window === 'undefined' ? null : looksOverride(window);
     demoLooks = demo ? { profiles: new Map(demo.map(p => [p.agentId, p])) } : EMPTY;
   }
   return demoLooks;
+}
+
+// ---- Trying on (换装, block B15) ----------------------------------------------------------------
+
+/** One item tried on by one member: shown in the 3D office only, never stored or sent. */
+export interface LookPreview { agentId: string; place: LookPlace; assetKey: string }
+
+let preview: LookPreview | null = null;
+let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
+
+/**
+ * Shows `assetKey` in `place` on member `agentId` until cleared (null), on top of whatever the world
+ * says; the world data is not touched. One preview at a time; a new one replaces the last.
+ */
+export function setLookPreview(next: LookPreview | null): void {
+  if (next === preview || (next && preview && next.agentId === preview.agentId && next.place === preview.place && next.assetKey === preview.assetKey)) return;
+  preview = next;
+  for (const l of listeners) l();
+}
+
+function withPreview(base: Looks, p: LookPreview): Looks {
+  const before = base.profiles.get(p.agentId);
+  const look: LookProfile = {
+    characterKey: before?.characterKey ?? null,
+    equipment: { ...(before?.equipment ?? {}) },
+  };
+  if (p.place === 'character') look.characterKey = p.assetKey;
+  else look.equipment[p.place] = { ownedId: 'preview', itemId: p.assetKey, assetKey: p.assetKey };
+  const profiles = new Map(base.profiles);
+  profiles.set(p.agentId, look);
+  return { ...base, profiles };
+}
+
+/** The looks to draw: the base looks with the try-on on top (the same object while neither changes). */
+function currentLooks(): Looks {
+  const base = baseLooks();
+  if (!preview) return base;
+  if (!previewed || previewed.base !== base || previewed.preview !== preview) previewed = { base, preview, looks: withPreview(base, preview) };
+  return previewed.looks;
 }
 
 const warned = new Set<string>();

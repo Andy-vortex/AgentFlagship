@@ -138,3 +138,23 @@ test('looks: the last view to close unsubscribes and drops the world looks; a se
   disconnect = connectWorldLooks();
   assert.equal(look('a').character, 'character.male-a.default');
 });
+
+test('looks: trying on (B15 wardrobe) changes only the picture, and goes when the world goes', async () => {
+  const { setLookPreview } = await vite.ssrLoadModule('/src/office3d/hooks/useMemberProfile.ts');
+  disconnect = connectWorldLooks();
+  await loadWorld();
+  setLookPreview({ agentId: 'a', place: 'head', assetKey: 'head.party-hat.yellow' });
+  assert.equal(look('a').head, 'head.party-hat.yellow');
+  assert.equal(look('b').head, null, 'only the member trying it on');
+  assert.deepEqual((store().members.a as WorldMemberProfile | undefined)?.equipment ?? {}, {}, 'nothing written to the world');
+  setLookPreview({ agentId: 'a', place: 'character', assetKey: 'character.female-c.default' });
+  assert.equal(look('a').character, 'character.female-c.default');
+  assert.equal(look('a').head, null, 'one try-on at a time');
+  setLookPreview(null);
+  assert.deepEqual(look('a'), defaultAppearance('a'));
+  // A try-on is dropped with the world looks (world unavailable, or the last 3D view closed).
+  setLookPreview({ agentId: 'a', place: 'face', assetKey: 'face.glasses.round' });
+  fx.setUnavailable(404);
+  await store().load();
+  assert.deepEqual(look('a'), defaultAppearance('a'));
+});

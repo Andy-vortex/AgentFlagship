@@ -529,6 +529,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       const data = await apiClient.bootstrap();
       get().resetRecoveries();
+      // A rename still in flight keeps its new title over the list the kernel sent (sessionRename.ts).
+      data.sessions = get().absorbSessionList(data.sessions);
+      data.activeSession.session = get().absorbSessionUpdate(data.activeSession.session);
       const sessionPatch = applySessionDetail(data.activeSession);
       const nextPolicy = data.routingPolicy ?? get().routingPolicy;
       const nextPool =

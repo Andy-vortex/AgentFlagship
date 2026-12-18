@@ -18,14 +18,17 @@
 | `logic/tags.ts` | 名牌防重叠、名牌颜色。 |
 | `logic/lighting.ts` | 按本地时间算光线；`lightingMode`（自动 / 开灯 / 关灯）。 |
 | `logic/furniture.ts` | 可选摆件、模型白名单、读写 `/api/office3d/diy-config`。 |
+| `logic/appearance.ts`、`logic/catalogArt.ts` | 外观键注册表和默认外观；商店目录里每件商品界面能画成什么（人物、颜色、配件、家具模型，或占位）。 |
+| `logic/furnitureGrid.ts`、`logic/companyFurniture.ts` | 「布置办公室」的格子版：公司家具按格子摆的校验、存储和要画的件。 |
+| `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
 | `logic/legacy.ts` | 清掉旧版本留在本地存储里的 3D 主题和画质键。 |
 | `logic/quality.ts` | 自动画质：按设备选起点，帧慢了往下降一档。 |
 | `logic/profile.ts`、`hooks/useMemberProfile.ts` | 成员的显示名、头像颜色、人物模型。以后“改资料”接到这里。 |
 | `logic/contrast.ts`、`logic/motion.ts` | 对比度计算；缓动和走路时长。 |
-| `hooks/` | 从现有 store 取数据（`useOfficeData`）、布置的读写（`useArrangement`）、时间和“减少动态效果”（`useEnvironment`）。 |
-| `scene/` | three 部分：`OfficeCanvas`（画布、按需渲染、清理）、`Room`、`Person`、`Lights`、`CameraRig`、`Model` 和 `modelCache`（模型只加载一次，卸载时释放）。 |
-| `ui/` | 网页部分：`TagLayer` 名牌、`MemberCard` 卡片、`Lists` 键盘列表和退回列表、`ArrangePanel` 布置面板、`ShortcutHelp` 快捷键说明、`DeskInbox`、`ErrorBoundary`。 |
+| `hooks/` | 从现有 store 取数据（`useOfficeData`）、布置的读写（`useArrangement`）、时间和“减少动态效果”（`useEnvironment`）；世界资料到外观的接线（`useWorldLooks`）、试穿（`useMemberProfile` 的 `setLookPreview`）、公司家具（`useCompanyFurniture`）。 |
+| `scene/` | three 部分：`OfficeCanvas`（画布、按需渲染、清理）、`Room`、`Person`、`Lights`、`CameraRig`、`Accessories` 和 `DeskOrnaments`（配件、工位摆件）、`useLoadedModel` 和 `modelCache`（模型只加载一次，卸载时释放；家具都走 `InstancedFurniture` 的实例化批次）。 |
+| `ui/` | 网页部分：`TagLayer` 名牌、`MemberCard` 卡片、`Lists` 键盘列表和退回列表、`ArrangePanel` 布置面板、`WardrobePanel` 换装、`ShortcutHelp` 快捷键说明、`DeskInbox`、`ErrorBoundary`。商店面板在 `components/world/ShopPanel.tsx`，由本视图挂。 |
 | `office3d.css` | 本视图全部样式。字号用全局的四级字号（`index.css` 的 `--ao-fs-*`）；间距在文件开头定义一次。 |
 
 ## 状态怎么变成画面
@@ -58,6 +61,7 @@
 - 每张桌子有键盘、鼠标和一两样按成员 id 固定的小物件（书、杯子、台灯、小盆栽，或显示器旁再放一台笔记本）。屏幕颜色按 `screenToneFor`：在做亮（混入成员品牌色），验收中蓝、返工中琥珀、出错了红，等你和等同事暗一档，歇着黑；离线和不在的人屏幕一律黑，不管停在哪一步（名牌上仍写验收中、返工中或出错了）；颜色都在同一个实例化屏幕面上按实例写，不多一次绘制，也只是辅助，名牌上另有图标和字。在做的人身体轻轻前后动（减少动态效果时不动）；没人坐的桌子屏幕黑，椅子推进去。
 - 白板上只有便签的颜色块，不写字；有人等你时边框和图钉变成琥珀色，每个等你的人一颗图钉（最多 4 颗，白板前现在有 6 个站位）。
 - 灯（工位上方、休息区、门边各一盏，加落地灯和台灯）按时间自动亮，也可在“布置办公室”里设成一直开/一直关。
+- 公司的家具（金库在商店里买的）按 0.4 的格子摆（`logic/furnitureGrid.ts`）：只有已拥有、并且界面有模型的家具能摆；桌椅、座位、站位、走道、沙发地毯落地灯等都占着格子，别的家具也占着，摆不上去会说原因。房间变小后放不下的件不画，面板里提示重摆。房间和摆放的正式接口属于存档 v8，在那之前摆放存进 `/api/office3d/diy-config`，每件一项，id 是 `af-office:grid:<物品 id>`，x、z 是左后角的格子（0.4 + 格号 × 0.4），rotationY 是转的角度；别的项一律不动。
 - 可选摆件（绿植、小熊、一摞书、衣帽架、音箱、垃圾桶）存的还是第一版的固定坐标；读的时候按最近的那个预设位置认，再画到当前房间里对应的位置（`OPTIONAL_PIECES[].anchors` → `RoomPlan.anchors`），所以房间变了摆件也在合理的地方。
 
 光照用 three 的物理单位：漫反射亮度 = 颜色 × 照度 / π，所以 `logic/lighting.ts` 里的强度是按这个算的（第一版的强度低了约 π 倍，墙发灰发褐就是这个原因）。深色主题下光照不变，只把曝光降到 0.86，背后加一圈很淡的暖光，免得亮房间直接贴在黑底上。
@@ -91,6 +95,7 @@
 3. 要让用户在“布置办公室”里摆，就在 `OPTIONAL_PIECES` 里加一项，给中文名、存储用的预设坐标（`spots`）和对应的房间位置名（`anchors`，在 `logic/officePlan.ts` 的 `planOfficeRoom` 里按房间算）。
 4. 在 `packages/ui/public/models/LICENSE-CC0.txt` 和 `THIRD-PARTY-NOTICES.md` 第 2 节登记文件名和来源。
 5. 跑 `pnpm test`：`settings.test.ts` 会检查模型目录里的文件和白名单完全一致。
+6. 要在商店里卖：目录（内核内置）里这件的 `assetKey` 写成 `furniture.<文件名的连字符写法>.default`（例如 `coatRackStanding.glb` → `furniture.coat-rack-standing.default`），`logic/catalogArt.ts` 就会认出它（同时在 `ASSETS.json` 的 `assetKeys` 里登记这个键，测试会核对）；认不出的商品照样上架，显示占位图，买来后留在仓库，不能摆。
 
 布置写回内核时只写 `shape: 'glb'` 加白名单里的 `glbUrl`，配置结构不变。旧版本的方块、远程模型和 `avatarGlbUrl` 不画也不删。
 
@@ -102,5 +107,15 @@
 - 视图被隐藏时不渲染；卸载时释放模型、贴图、阴影、人物骨骼贴图，并让 WebGL 上下文主动丢弃。开发时可以在控制台看 `window.__AO_OFFICE3D_STATS__`（`renderer.info` 在挂载、释放前、释放后、卸载后 50 ms、上下文丢弃后的数字）。卸载后几何体和贴图都是 0；`programs` 还剩 3 个，是 three 阴影贴图内部缓存的深度材质（`WebGLShadowMap` 不提供释放方法，应用拿不到），随上下文一起消失，只是计数没清零。
 
 测试时可以用 `window.__AO_OFFICE3D_CLOCK__ = 1230`（午夜起的分钟数，这里是 20:30）固定光线用的时间。
+
+## 外观、换装和商店（`logic/appearance.ts`、`ui/WardrobePanel.tsx`、`components/world/ShopPanel.tsx`）
+
+- 每位成员的样子 = 人物底模 + 五个位置（上衣、下装、头饰、眼镜、工位摆件）。世界资料里没装备的位置、或装的东西界面还不认识（目录比界面新），都退回由成员 id 算出的默认样子，开发时在控制台提醒一次，不报错。工位摆件立在自己桌子靠前、远离鼠标的那个角上。
+- 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
+- 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
+- 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位。价格、余额、能不能买都以内核为准。
+- 世界没准备好（内核没有世界接口，或还在加载、加载失败）时，商店和换装两个按钮都不出现，「布置办公室」也只有自带小物件和灯。
+
+测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
 截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。

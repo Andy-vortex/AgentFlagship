@@ -1,6 +1,5 @@
 import { useEnabledSkills } from '../store/useEnabledSkills';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   Command,
@@ -13,14 +12,18 @@ import {
   Plus,
   Puzzle,
   Search,
+  ShoppingBag,
   Terminal,
   Box,
 } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
-import { MOTION_FAST } from '../utils/motion';
+import { useWorldStore } from '../world/store.ts';
+import { Dialog, dialogReturnTarget } from './Dialog';
+import { paletteMemberName, paletteMemberSubtitle } from './commandPaletteNames.ts';
 import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
+import { goToShop } from './world/shopEntry.ts';
 
 interface PaletteActionItem {
   id: string;
@@ -34,7 +37,9 @@ interface PaletteActionItem {
 }
 
 /**
- * 全局 ⌘K 快捷指令与主控热切换浮层（对应 Figma 02 · High-Interaction States）
+ * 全局 ⌘K 快捷指令与主控热切换浮层（对应 Figma 02 · High-Interaction States）。
+ * 输入框是 combobox：↑↓ 在列表里移动（读屏经 aria-activedescendant 读出当前项），回车执行，Esc 关闭；
+ * 关闭后焦点回到打开它的控件。成员的名字用小世界里的显示名（世界没加载时就是工具名）。
  */
 export const CommandPaletteModal: React.FC = () => {
   const open = useOfficeStore((s) => s.commandPaletteOpen);
@@ -59,6 +64,19 @@ export const CommandPaletteModal: React.FC = () => {
   const activeId = activeSession?.id;
   const activeTitle = activeSession?.title;
   const profileCommands = useProfileCommands();
+  const worldMembers = useWorldStore((s) => (s.status === 'ready' ? s.members : null));
+  const listId = useId();
+  const optionId = (index: number) => `${listId}-option-${index}`;
+  const openProfileFromPalette = useCallback(
+    (agentId: string) => {
+      // The palette goes away and the profile panel takes its place; when that closes, focus goes back
+      // to whatever opened the palette (B12 had it land nowhere).
+      const back = dialogReturnTarget(document.activeElement);
+      setCommandPaletteOpen(false);
+      openMemberProfile(agentId, back);
+    },
+    [setCommandPaletteOpen],
+  );
 
   const [query, setQuery] = useState('');
   const [highlightIndex, setHighlightIndex] = useState(0);
@@ -68,8 +86,6 @@ export const CommandPaletteModal: React.FC = () => {
     if (!open) return;
     setQuery('');
     setHighlightIndex(0);
-    const raf = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(raf);
   }, [open]);
 
   const actions = useMemo<PaletteActionItem[]>(() => {
@@ -80,13 +96,14 @@ export const CommandPaletteModal: React.FC = () => {
     for (const agent of agents.filter((a) => a.installed)) {
       const cliTheme = getCliTheme(agent.id || agent.name, agent.kind);
       const isCurrent = agent.id === currentSup;
+      const name = paletteMemberName(worldMembers, agent.id, agent.displayName);
       list.push({
         id: `sup-${agent.id}`,
         group: '切换主控',
         title: isCurrent
-          ? `当前主控：${agent.displayName}`
-          : `切换主控 → ${agent.displayName}`,
-        subtitle: `@${agent.name}`,
+          ? `当前主控：${name}`
+          : `切换主控 → ${name}`,
+        subtitle: paletteMemberSubtitle(name, agent.displayName, agent.name),
         hint: isCurrent ? 'ACTIVE' : 'MCP ↵',
         hintColor: cliTheme.brandColor,
         icon: (
@@ -106,11 +123,12 @@ export const CommandPaletteModal: React.FC = () => {
     // 2. 直达线程终端与 Diff 回执
     for (const t of threads) {
       const meta = getThreadStatusMeta(t.status);
+      const who = paletteMemberName(worldMembers, t.agentId, t.agentName);
       if (t.receipt) {
         list.push({
           id: `diff-${t.id}`,
           group: '直达代码回执 / 实时终端',
-          title: `查看 ${t.agentName} 代码 Diff：${t.title}`,
+          title: `查看 ${who} 代码 Diff：${t.title}`,
           subtitle: t.receipt.summary || `${t.receipt.filesChanged} 个文件`,
           hint: `+${t.receipt.additions}/-${t.receipt.deletions}`,
           hintColor: '#10B981',
@@ -124,7 +142,7 @@ export const CommandPaletteModal: React.FC = () => {
       list.push({
         id: `term-${t.id}`,
         group: '直达代码回执 / 实时终端',
-        title: `聚焦 ${t.agentName} 终端流：${t.title}`,
+        title: `聚焦 ${who} 终端流：${t.title}`,
         subtitle: meta.label,
         hint: `${Math.round(t.progress)}%`,
         hintColor: meta.color,
@@ -284,9 +302,22 @@ export const CommandPaletteModal: React.FC = () => {
         subtitle: member.known ? member.tool : `${member.tool} · 已卸载`,
         hint: '资料',
         icon: <Pencil className="w-3 h-3 text-ao-muted" />,
+        run: () => openProfileFromPalette(member.agentId),
+      });
+    }
+
+    // 6. 商店（小世界加载后才有，block B15）：打开 3D 办公室和右侧的商店面板
+    if (worldMembers) {
+      list.push({
+        id: 'open-shop',
+        group: '成员资料',
+        title: '打开商店',
+        subtitle: '给成员买衣服，给公司买家具、装修和扩建',
+        hint: '商店',
+        icon: <ShoppingBag className="w-3 h-3 text-ao-muted" />,
         run: () => {
           setCommandPaletteOpen(false);
-          openMemberProfile(member.agentId, null);
+          goToShop();
         },
       });
     }
@@ -296,7 +327,7 @@ export const CommandPaletteModal: React.FC = () => {
       list.push({
         id: 'mention-first',
         group: '工作台视图与控制',
-        title: `快速 @点名 ${firstReady.displayName}`,
+        title: `快速 @点名 ${paletteMemberName(worldMembers, firstReady.id, firstReady.displayName)}`,
         hint: `@${firstReady.name}`,
         icon: <Crown className="w-3 h-3 text-ao-muted" />,
         run: () => {
@@ -328,6 +359,8 @@ export const CommandPaletteModal: React.FC = () => {
     startRename,
     setCommandPaletteOpen,
     profileCommands,
+    worldMembers,
+    openProfileFromPalette,
   ]);
 
   const filtered = useMemo(() => {
@@ -346,19 +379,26 @@ export const CommandPaletteModal: React.FC = () => {
     setHighlightIndex(0);
   }, [query]);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      setCommandPaletteOpen(false);
-      return;
-    }
-    if (filtered.length === 0) return;
+  // Keep the highlighted entry in view while moving through the list with the arrow keys.
+  useEffect(() => {
+    if (!open) return;
+    document.getElementById(`${listId}-option-${highlightIndex}`)?.scrollIntoView({ block: 'nearest' });
+  }, [open, highlightIndex, listId]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (filtered.length === 0 || e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightIndex((i) => (i + 1) % filtered.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlightIndex((i) => (i - 1 + filtered.length) % filtered.length);
+    } else if (e.key === 'Home' && e.ctrlKey) {
+      e.preventDefault();
+      setHighlightIndex(0);
+    } else if (e.key === 'End' && e.ctrlKey) {
+      e.preventDefault();
+      setHighlightIndex(filtered.length - 1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const target = filtered[highlightIndex];
@@ -366,99 +406,106 @@ export const CommandPaletteModal: React.FC = () => {
     }
   };
 
+  const activeOption = filtered.length > 0 ? optionId(Math.min(highlightIndex, filtered.length - 1)) : undefined;
+  const typed = query.trim();
+
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="global-command-palette-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={MOTION_FAST}
-          onClick={() => setCommandPaletteOpen(false)}
-          className="fixed inset-0 z-50 ao-frost-scrim flex items-start justify-center pt-[12vh] px-4"
-        >
-          <div
-            data-testid="global-command-palette"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={handleKeyDown}
-            className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal overflow-hidden"
-          >
-            {/* 搜索栏 */}
-            <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
-              <Search className="w-3.5 h-3.5 text-ao-accent shrink-0" />
-              <input
-                ref={inputRef}
-                data-testid="command-palette-input"
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="切换主控、查看代码改动、挂载 Skill、切换视图……"
-                className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
-              />
-              <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">
-                ESC
-              </kbd>
-            </div>
+    <Dialog
+      open={open}
+      onClose={() => setCommandPaletteOpen(false)}
+      title="快捷指令"
+      placement="top"
+      initialFocus={inputRef}
+      testId="global-command-palette"
+      className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal overflow-hidden"
+    >
+      {/* 搜索栏 */}
+      <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
+        <Search className="w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          data-testid="command-palette-input"
+          type="text"
+          role="combobox"
+          aria-label="搜索指令"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeOption}
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="切换主控、查看代码改动、挂载 Skill、切换视图……"
+          className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
+        />
+        <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">
+          Esc 关闭
+        </kbd>
+      </div>
 
-            {/* 动作列表 */}
-            <div className="max-h-[340px] overflow-y-auto p-1 space-y-0.5">
-              {filtered.length === 0 ? (
-                <div className="py-9 text-center text-ao-body text-ao-muted">
-                  未匹配到相关指令，尝试输入 Agent 名称、Skill 或视图关键词
-                </div>
-              ) : (
-                filtered.map((item, idx) => {
-                  const active = idx === highlightIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`command-item-${item.id}`}
-                      onMouseEnter={() => setHighlightIndex(idx)}
-                      onClick={() => void item.run()}
-                      className={`w-full px-3 py-2 rounded-md flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                        active ? 'bg-ao-elevated' : 'hover:bg-ao-hover'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-5 h-5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center justify-center shrink-0">
-                          {item.icon}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-ao-body font-medium text-ao-primary truncate">
-                            {item.title}
-                          </div>
-                          {item.subtitle && (
-                            <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
-                              {item.subtitle}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <span
-                        className="text-ao-caption font-mono-tabular font-semibold shrink-0 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
-                        style={{ color: item.hintColor || 'var(--ao-text-muted)' }}
-                      >
-                        {item.hint}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {/* 底部提示栏 */}
-            <div className="px-3 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
-              <span className="flex items-center gap-1">
-                <Command className="w-2.5 h-2.5 text-ao-accent" />
-                <span>全局指挥棒控制中心</span>
-              </span>
-              <span>↑↓ 选择 · ↵ 执行 · ⌘K 关闭</span>
-            </div>
+      {/* 动作列表 */}
+      <div id={listId} role="listbox" aria-label="指令" className="max-h-[340px] overflow-y-auto p-1 space-y-0.5">
+        {filtered.length === 0 ? (
+          <div role="status" data-testid="command-palette-empty" className="py-9 px-4 text-center text-ao-body text-ao-muted">
+            没有和「{typed}」有关的指令。可以换个说法，比如成员的名字、「主控」「视图」「技能」。
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        ) : (
+          filtered.map((item, idx) => {
+            const active = idx === highlightIndex;
+            return (
+              <button
+                key={item.id}
+                id={optionId(idx)}
+                type="button"
+                role="option"
+                aria-selected={active}
+                tabIndex={-1}
+                data-testid={`command-item-${item.id}`}
+                onMouseEnter={() => setHighlightIndex(idx)}
+                // Keep focus (and typing) in the search box; the click still runs the entry.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void item.run()}
+                className={`w-full px-3 py-2 rounded-md flex items-center justify-between gap-3 text-left transition-colors cursor-pointer border-l-2 ${
+                  active ? 'bg-ao-elevated border-ao-accent' : 'border-transparent hover:bg-ao-hover'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span aria-hidden="true" className="w-5 h-5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center justify-center shrink-0">
+                    {item.icon}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-ao-body font-medium text-ao-primary truncate">
+                      {item.title}
+                    </div>
+                    {item.subtitle && (
+                      <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
+                        {item.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span
+                  className="text-ao-caption font-mono-tabular font-semibold shrink-0 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
+                  style={{ color: item.hintColor || 'var(--ao-text-muted)' }}
+                >
+                  {item.hint}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* 底部提示栏 */}
+      <div className="px-3 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
+        <span className="flex items-center gap-1">
+          <Command className="w-2.5 h-2.5 text-ao-accent" aria-hidden="true" />
+          <span>全局指挥棒控制中心</span>
+        </span>
+        <span>↑↓ 选择 · 回车执行 · Esc 关闭</span>
+      </div>
+    </Dialog>
   );
 };

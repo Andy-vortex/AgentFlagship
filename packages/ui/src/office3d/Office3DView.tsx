@@ -2,7 +2,7 @@
 // The scene (three.js through React Three Fiber) is a separate chunk again, so the DOM part — names,
 // card, lists — appears first and stays usable when WebGL is not.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutGrid, LocateFixed } from 'lucide-react';
+import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
@@ -30,12 +30,22 @@ import { DeskInbox } from './ui/DeskInbox';
 import { useProfileEditor, useWorldMemberNames } from '../components/world/memberProfileEntry.ts';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import { ShortcutHelp } from './ui/ShortcutHelp';
+// Shop and wardrobe (block B15).
+import { WardrobePanel } from './ui/WardrobePanel';
+import { ShopPanel } from '../components/world/ShopPanel';
+import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
+import { useWorldStore } from '../world/store.ts';
+import { useCompanyFurniture } from './hooks/useCompanyFurniture';
+import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
 const PANEL_INSET = 324;
+/** The shop and the wardrobe are 360 wide; below WIDE_MIN view width they cover the room instead (design 6.8). */
+const WIDE_INSET = 384;
+const WIDE_MIN = 900;
 
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
@@ -92,6 +102,14 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [arranging, setArranging] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [pokes, setPokes] = useState(0);
+  // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
+  const worldReady = useWorldStore(s => s.status === 'ready');
+  const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
+  const shopSeq = useShopEntry(s => s.seq);
+  const [wardrobeId, setWardrobeId] = useState<string | null>(null);
+  const shopBtnRef = useRef<HTMLButtonElement>(null);
+  const wardrobeBtnRef = useRef<HTMLButtonElement>(null);
+  const viewWidth = useWidth(rootRef);
   const [quality, setQuality] = useState<Quality>(() => initialQuality({
     devicePixelRatio: window.devicePixelRatio || 1,
     hardwareConcurrency: navigator.hardwareConcurrency,
@@ -122,8 +140,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     };
   }), [layout, members, profiles]);
 
-  const pieces = useMemo(() => activePieces(arrangement.pieces, layout.plan)
-    .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), [arrangement.pieces, layout.plan]);
+  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
+    .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode), [minutes, arrangement.config.lightingMode]);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
@@ -143,6 +162,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const openCard = useCallback((id: string, opener?: HTMLElement) => {
     openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setArranging(false);
+    closeShop();
+    setWardrobeId(null);
     setSelectedId(id);
   }, []);
 
@@ -153,6 +174,24 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
   }, []);
+
+  const wardrobeMember = wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
+  const openWardrobe = useCallback((id: string | null) => {
+    setSelectedId(null);
+    setArranging(false);
+    closeShop();
+    setWardrobeId(id);
+  }, []);
+  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
+  const [shopSeen, setShopSeen] = useState(shopSeq);
+  if (shopOpen && shopSeen !== shopSeq) {
+    setShopSeen(shopSeq);
+    setSelectedId(null);
+    setArranging(false);
+    setWardrobeId(null);
+  }
+  useShopHost();
+  const sidePanel = shopOpen || !!wardrobeMember;
 
   const onAnchors = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
     tagsRef.current?.place(anchors, view);
@@ -264,7 +303,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       ref={rootRef}
       className="o3d"
       data-testid="office3d"
-      data-handles-escape={selected || arranging ? '' : undefined}
+      data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
       tabIndex={-1}
       data-camera-zone={cameraReport?.focus ?? 'home'}
       data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
@@ -288,9 +327,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               quality={quality}
               visible={visible}
               reducedMotion={reducedMotion}
-              selectedId={openId}
+              selectedId={openId ?? wardrobeMember}
               resetToken={resetToken}
-              insetRight={selected || arranging ? PANEL_INSET : 0}
+              insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET : 0}
               cameraCommand={cameraCommand}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
@@ -332,9 +371,21 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               className="o3d-btn"
               data-testid="office3d-arrange-btn"
               aria-pressed={arranging}
-              onClick={() => { setSelectedId(null); setArranging(v => !v); }}
+              onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(v => !v); }}
             >
               <LayoutGrid size={13} aria-hidden="true" />布置办公室
+            </button>
+          )}
+          {worldReady && (
+            <button ref={shopBtnRef} type="button" className="o3d-btn" data-testid="office3d-shop-btn" aria-pressed={shopOpen} aria-haspopup="dialog"
+              onClick={() => (shopOpen ? closeShop() : openShop({ memberId: openId }))}>
+              <ShoppingBag size={13} aria-hidden="true" />商店
+            </button>
+          )}
+          {worldReady && !broken && (
+            <button ref={wardrobeBtnRef} type="button" className="o3d-btn" data-testid="office3d-wardrobe-btn" aria-pressed={!!wardrobeMember} aria-haspopup="dialog"
+              disabled={shown.length === 0} onClick={() => openWardrobe(wardrobeMember ? null : openId ?? shown[0]?.id ?? null)}>
+              <Shirt size={13} aria-hidden="true" />换装
             </button>
           )}
         </div>
@@ -391,7 +442,18 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
 
       {card}
-      {arranging && !card && <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} />}
+      {arranging && !card && (
+        <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null}
+          onOpenShop={() => openShop({ tab: 'furniture' })} />
+      )}
+      {shopOpen && (
+        <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={() => { closeShop(); setArranging(true); }} />
+      )}
+      {wardrobeMember && !broken && (
+        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
+          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} />
+      )}
       <DeskInbox actions={signals.actions} connected={connected} />
       {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>
