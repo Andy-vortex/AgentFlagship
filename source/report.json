@@ -7,6 +7,97 @@
   "themes": {
     "light": {
       "data_theme": "light",
+      "header": {
+        "main-1440": {
+          "layout": "full",
+          "width": 1180,
+          "labels": [
+            "流程",
+            "办公室",
+            "名单",
+            "分屏",
+            "过程"
+          ],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "split-1440": {
+          "layout": "tight",
+          "width": 374,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "split-1920": {
+          "layout": "full",
+          "width": 585,
+          "labels": [
+            "流程",
+            "办公室",
+            "名单",
+            "分屏",
+            "过程"
+          ],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "split-1500": {
+          "layout": "tight",
+          "width": 400,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1500,
+            "height": 900
+          }
+        },
+        "split-1280": {
+          "layout": "icons",
+          "width": 511,
+          "labels": [],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          }
+        },
+        "split-1024": {
+          "layout": "tight",
+          "width": 399,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "split-inspector-1440": {
+          "layout": "tight",
+          "width": 374,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        }
+      },
       "desk_tag_visible": true,
       "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
       "office3d_canvas_count": 1,
@@ -15,6 +106,97 @@
     },
     "dark": {
       "data_theme": "dark",
+      "header": {
+        "main-1440": {
+          "layout": "full",
+          "width": 1180,
+          "labels": [
+            "流程",
+            "办公室",
+            "名单",
+            "分屏",
+            "过程"
+          ],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "split-1440": {
+          "layout": "tight",
+          "width": 374,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "split-1920": {
+          "layout": "full",
+          "width": 585,
+          "labels": [
+            "流程",
+            "办公室",
+            "名单",
+            "分屏",
+            "过程"
+          ],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "split-1500": {
+          "layout": "tight",
+          "width": 400,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1500,
+            "height": 900
+          }
+        },
+        "split-1280": {
+          "layout": "icons",
+          "width": 511,
+          "labels": [],
+          "avatars": true,
+          "problems": [],
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          }
+        },
+        "split-1024": {
+          "layout": "tight",
+          "width": 399,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "split-inspector-1440": {
+          "layout": "tight",
+          "width": 374,
+          "labels": [],
+          "avatars": false,
+          "problems": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        }
+      },
       "desk_tag_visible": true,
       "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
       "office3d_canvas_count": 1,

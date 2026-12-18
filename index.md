@@ -1,11 +1,11 @@
 # UI screenshots
 
 - Source branch: `ci/ui-screenshots`
-- Source SHA: `057ac08c97715994fcdd481742ef5a2530ee1d59`
+- Source SHA: `d4d58dd202d6cf8271e9959b4b096c29b55e9fbf`
 - Base branch (verify-desk-browser only): `ui/office-3d-rewrite` at `ecb97f4d303a7a5665a0b0fa6fe58839201a13c6`
-- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50291633051/attempts/1
+- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50307173616/attempts/1
 - Runner: ubuntu-24.04
-- Outcomes: screenshots=success, verify_desk=failure, base_build=success, base_verify_desk=failure
+- Outcomes: screenshots=success, verify_desk=success, base_build=success, base_verify_desk=failure
 
 ## Files
 
@@ -13,12 +13,40 @@
 - `base/verify-desk/TARGET_CHANGED-failed.png`
 - `source/console-dark.log`
 - `source/console-light.log`
+- `source/header-main-1440-dark.png`
+- `source/header-main-1440-light.png`
+- `source/header-split-1024-dark.png`
+- `source/header-split-1024-light.png`
+- `source/header-split-1280-dark.png`
+- `source/header-split-1280-light.png`
+- `source/header-split-1440-dark.png`
+- `source/header-split-1440-light.png`
+- `source/header-split-1500-dark.png`
+- `source/header-split-1500-light.png`
+- `source/header-split-1920-dark.png`
+- `source/header-split-1920-light.png`
+- `source/header-split-inspector-1440-dark.png`
+- `source/header-split-inspector-1440-light.png`
 - `source/main-dark.png`
 - `source/main-light.png`
 - `source/office3d-dark.png`
 - `source/office3d-light.png`
 - `source/report.json`
 - `source/results.txt`
+- `source/split-split-1024-dark.png`
+- `source/split-split-1024-light.png`
+- `source/split-split-1280-dark.png`
+- `source/split-split-1280-light.png`
+- `source/split-split-inspector-1440-dark.png`
+- `source/split-split-inspector-1440-light.png`
 - `source/ui-screenshots.log`
 - `source/verify-desk.log`
-- `source/verify-desk/TARGET_CHANGED-failed.png`
+- `source/verify-desk/ADVICE.png`
+- `source/verify-desk/AWAITING_MERGE.png`
+- `source/verify-desk/CHECK_PERMISSION.png`
+- `source/verify-desk/DESK_FAILURE.png`
+- `source/verify-desk/INCOMPLETE_DIFF.png`
+- `source/verify-desk/MERGED.png`
+- `source/verify-desk/MISSING_DEPENDENCY.png`
+- `source/verify-desk/TARGET_CHANGED.png`
+- `source/verify-desk/after-target-change.png`
