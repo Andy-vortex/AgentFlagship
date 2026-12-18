@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { describeWorldFailure } from '../../world/api.ts';
 import { useWorldStore } from '../../world/store.ts';
@@ -6,8 +6,14 @@ import {
   WORLD_NAME_FALLBACK,
   WORLD_NAME_MAX,
   canSave,
+  changedElsewhere,
+  followStore,
+  initialNameForm,
   nameDraft,
-  renameFeedback,
+  reloadLatest,
+  saveName,
+  typed,
+  type NameForm,
   type RenameFeedback,
 } from './worldName.ts';
 
@@ -56,25 +62,28 @@ export const WorldSettingsTab: React.FC = () => {
 
 const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
   const renameWorld = useWorldStore((s) => s.renameWorld);
-  const [draft, setDraft] = useState(current);
-  const [saving, setSaving] = useState(false);
+  // Draft and base rules live in worldName.ts: the draft follows the store only while untouched
+  // and not saving, so the optimistic write, its rollback and a conflict reload never eat it.
+  const [form, setForm] = useState<NameForm>(() => initialNameForm(current));
   const [feedback, setFeedback] = useState<RenameFeedback | null>(null);
   const [showProblem, setShowProblem] = useState(false);
-  // The name the draft started from: when the name changes elsewhere and nothing was typed, follow it.
-  const base = useRef(current);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inputId = useId();
   const hintId = useId();
+  const { draft, saving } = form;
 
-  useEffect(() => {
-    if (current === base.current) return;
-    setDraft((d) => (d === base.current ? current : d));
-    base.current = current;
-  }, [current]);
+  // When the store's name changes, let the draft follow it (followStore decides). Done while
+  // rendering, React's pattern for state that tracks a prop, instead of an effect.
+  const [seenCurrent, setSeenCurrent] = useState(current);
+  if (seenCurrent !== current) {
+    setSeenCurrent(current);
+    setForm((f) => followStore(f, current));
+  }
 
   const state = nameDraft(draft, current);
   const problem = state.problem;
   const invalid = problem !== null && (showProblem || draft.length > 0);
+  const elsewhere = changedElsewhere(form, current);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,17 +95,16 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
       inputRef.current?.focus();
       return;
     }
-    const sent = state.clean as string;
-    setSaving(true);
     setFeedback(null);
-    const outcome = await renameWorld(draft);
-    const latest = useWorldStore.getState().world?.displayName ?? null;
-    setSaving(false);
-    if (outcome.ok) {
-      base.current = sent;
-      setDraft(sent);
-    }
-    setFeedback(renameFeedback(outcome, sent, latest));
+    const result = await saveName(draft, setForm, renameWorld, () => useWorldStore.getState().world?.displayName ?? null);
+    setFeedback(result);
+  };
+
+  const startFromLatest = () => {
+    setForm(reloadLatest(current));
+    setFeedback(null);
+    setShowProblem(false);
+    inputRef.current?.focus();
   };
 
   const preview = state.clean ?? current;
@@ -119,7 +127,8 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
             aria-describedby={hintId}
             aria-invalid={invalid ? 'true' : undefined}
             onChange={(e) => {
-              setDraft(e.target.value);
+              const value = e.target.value;
+              setForm((f) => typed(f, value));
               setFeedback(null);
               setShowProblem(false);
             }}
@@ -149,7 +158,23 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
         <span role="alert" className="sr-only">{showProblem && problem ? `没有保存：${problem}` : ''}</span>
       </div>
 
-      {feedback && feedback.kind !== 'saved' && (
+      {feedback?.kind === 'conflict' ? (
+        <div role="alert" data-testid="world-name-conflict" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-1">
+          <p className="text-ao-body font-medium text-amber-700 dark:text-amber-300">{feedback.headline}</p>
+          <p className="text-ao-body text-ao-secondary">{feedback.hint}</p>
+          <button type="button" data-testid="world-name-reload" onClick={startFromLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
+            用最新的重新编辑
+          </button>
+        </div>
+      ) : elsewhere ? (
+        <div role="status" data-testid="world-name-elsewhere" className="rounded-lg border border-ao-hairline p-3 space-y-1">
+          <p className="text-ao-body text-ao-secondary">办公室名字刚在别处改成了「{current}」。你填的名字还在；也可以先看看最新的。</p>
+          <button type="button" data-testid="world-name-reload" onClick={startFromLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
+            用最新的重新编辑
+          </button>
+        </div>
+      ) : null}
+      {feedback?.kind === 'error' && (
         <div role="alert" data-testid="world-name-error" className="rounded-lg border border-ao-hairline p-3 space-y-1">
           <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
             <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
