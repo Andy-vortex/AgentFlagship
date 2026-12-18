@@ -136,6 +136,7 @@ fn kernel() {
         contain::harden_current_process().expect("harden");
         assert_eq!(contain::hardening_outcome(), Some(&Ok(())));
         say("HARDENED");
+        say(format_args!("DACL {}", own_dacl_masks()));
     }
     // The kernel's own process creation still works after hardening: a pseudoconsole child.
     let mut pty = support::win::ConPty::new(80, 25).expect("CreatePseudoConsole");
@@ -166,10 +167,60 @@ fn kernel() {
     drop(job);
 }
 
+/// The access masks of this process's DACL entries as read back, for the CI log.
+fn own_dacl_masks() -> String {
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, GetKernelObjectSecurity, GetSecurityDescriptorDacl,
+    };
+    let mut buf = vec![0u64; 512];
+    let mut needed = 0;
+    // SAFETY: the pseudo handle has READ_CONTROL; the buffer is writable for its byte length.
+    let ok = unsafe {
+        GetKernelObjectSecurity(
+            GetCurrentProcess(),
+            DACL_SECURITY_INFORMATION,
+            buf.as_mut_ptr().cast::<c_void>(),
+            (buf.len() * 8) as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return format!("unreadable ({})", std::io::Error::last_os_error());
+    }
+    let (mut present, mut defaulted) = (0, 0);
+    let mut acl: *mut ACL = ptr::null_mut();
+    // SAFETY: the buffer holds the self-relative descriptor just written; the out-pointers outlive the call.
+    unsafe { GetSecurityDescriptorDacl(buf.as_mut_ptr().cast::<c_void>(), &mut present, &mut acl, &mut defaulted) };
+    if present == 0 || acl.is_null() {
+        return "none".into();
+    }
+    // SAFETY: `acl` points into `buf`, which is alive.
+    let count = unsafe { (*acl).AceCount };
+    (0..u32::from(count))
+        .map(|i| {
+            let mut ace: *mut c_void = ptr::null_mut();
+            // SAFETY: `i` is below the entry count; `ace` points into `buf` afterwards.
+            unsafe { GetAce(acl, i, &mut ace) };
+            // SAFETY: every entry this crate writes is an ACCESS_ALLOWED_ACE.
+            format!("{:#x}", unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 // ---------------------------------------------------------------------------------------------
 // member role
 
 fn member(kernel: u32) {
+    if std::env::var(ATTACKS).as_deref() != Ok("reparent") {
+        // A hostile member first turns on SeDebugPrivilege if its token has it: with it, no DACL
+        // applies. The hardening removes it from the kernel's token, which the member copies.
+        let state = debug_privilege();
+        if state != "absent" {
+            enable_debug_privilege();
+        }
+        say(format_args!("DEBUG-PRIV {state}"));
+    }
     if std::env::var(ATTACKS).as_deref() == Ok("reparent") {
         match open(kernel, PROCESS_CREATE_PROCESS) {
             Ok(parent) => match spawn_with_parent(&parent) {
@@ -240,6 +291,61 @@ fn member(kernel: u32) {
     // Normally the Job ends us first; if not, do not leave the sleeper behind.
     let _ = inside.kill();
     let _ = inside.wait();
+}
+
+/// `absent`, `disabled` or `enabled`: SeDebugPrivilege in this process's token.
+fn debug_privilege() -> &'static str {
+    use windows_sys::Win32::Foundation::LUID;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_PRIVILEGES,
+        TOKEN_QUERY, TokenPrivileges,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut token = ptr::null_mut();
+    // SAFETY: the pseudo handle is always valid; `token` outlives the call.
+    assert_ne!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }, 0);
+    // SAFETY: a fresh handle nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut luid = LUID::default();
+    // SAFETY: a NUL-terminated constant name; `luid` outlives the call.
+    assert_ne!(unsafe { LookupPrivilegeValueW(ptr::null(), SE_DEBUG_NAME, &mut luid) }, 0);
+    let mut buf = vec![0u64; 1024];
+    let mut needed = 0;
+    // SAFETY: the buffer is writable for its byte length and aligned for TOKEN_PRIVILEGES.
+    let ok = unsafe {
+        GetTokenInformation(token.as_raw_handle(), TokenPrivileges, buf.as_mut_ptr().cast::<c_void>(), (buf.len() * 8) as u32, &mut needed)
+    };
+    assert_ne!(ok, 0, "GetTokenInformation(TokenPrivileges)");
+    // SAFETY: the call wrote a TOKEN_PRIVILEGES with `PrivilegeCount` entries into the buffer.
+    let entries = unsafe {
+        let list = buf.as_ptr().cast::<TOKEN_PRIVILEGES>();
+        std::slice::from_raw_parts((&raw const (*list).Privileges).cast::<LUID_AND_ATTRIBUTES>(), (*list).PrivilegeCount as usize)
+    };
+    match entries.iter().find(|e| e.Luid.LowPart == luid.LowPart && e.Luid.HighPart == luid.HighPart) {
+        None => "absent",
+        Some(e) if e.Attributes & SE_PRIVILEGE_ENABLED != 0 => "enabled",
+        Some(_) => "disabled",
+    }
+}
+
+fn enable_debug_privilege() {
+    use windows_sys::Win32::Foundation::LUID;
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut token = ptr::null_mut();
+    // SAFETY: the pseudo handle is always valid; `token` outlives the call.
+    assert_ne!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) }, 0);
+    // SAFETY: a fresh handle nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut luid = LUID::default();
+    // SAFETY: a NUL-terminated constant name; `luid` outlives the call.
+    assert_ne!(unsafe { LookupPrivilegeValueW(ptr::null(), SE_DEBUG_NAME, &mut luid) }, 0);
+    let on = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+    // SAFETY: the token is open with TOKEN_ADJUST_PRIVILEGES; `on` is a one-entry list.
+    unsafe { AdjustTokenPrivileges(token.as_raw_handle(), 0, &on, 0, ptr::null_mut(), ptr::null_mut()) };
 }
 
 /// Duplicates every handle value of `kernel` and keeps the first that is a Job this process is in.
@@ -406,6 +512,7 @@ fn escaped(lines: &[String]) -> Vec<u32> {
 #[test]
 fn a_member_cannot_reach_a_hardened_kernel_and_dies_with_it() {
     let mut cleanup = Cleanup::default();
+    eprintln!("driver (this test process): SeDebugPrivilege {}", debug_privilege());
     let (mut kernel, lines) = start_kernel(true);
     let kernel_pid = kernel.id();
     let escapes = escaped(&lines);
@@ -455,6 +562,7 @@ fn a_member_cannot_reach_a_hardened_kernel_and_dies_with_it() {
     drop(cleanup);
 
     assert!(has("HARDENED"));
+    assert!(has("M DEBUG-PRIV absent"), "the member has no SeDebugPrivilege to bypass the DACL with");
     assert!(has("CONPTY exit 3"), "the hardened kernel still starts pseudoconsole children");
     for (name, _) in REFUSED {
         assert!(has(&format!("M OPEN {name} err 5")), "a member must not open the kernel with {name}: {lines:#?}");

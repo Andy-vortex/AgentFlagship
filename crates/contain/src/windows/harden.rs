@@ -25,8 +25,14 @@
 //! implicitly granted `READ_CONTROL` and `WRITE_DAC`, and could simply write the old DACL back.
 //! With it, the owner gets exactly what the entry says. Taking ownership instead needs
 //! `WRITE_OWNER` (not granted) or `SeTakeOwnershipPrivilege` (administrators only, disabled by
-//! default even then). A process holding `SeDebugPrivilege` (an elevated administrator that enabled
-//! it, `SYSTEM`) ignores the DACL; that is outside what this can stop.
+//! default even then).
+//!
+//! A process with `SeDebugPrivilege` enabled is not checked against a DACL at all. An elevated
+//! kernel holds that privilege, and so do its workers, which start with a copy of the kernel's
+//! token (a worker can enable a privilege its token holds). So the hardening also removes
+//! `SeDebugPrivilege`, `SeTakeOwnershipPrivilege` and `SeRelabelPrivilege` from the kernel's own
+//! token (removed, not disabled: a disabled privilege can be enabled again). The kernel does not
+//! use them. Another process of the user that is elevated on its own is not affected.
 //!
 //! Handles opened before the change keep the rights they were opened with: access is checked
 //! when a handle is opened, not when it is used. The kernel's own pseudo handle
@@ -40,11 +46,13 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::OnceLock;
 
+use windows_sys::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, LUID};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetLengthSid,
-    GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, PSID, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
-    SetKernelObjectSecurity, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinCreatorOwnerRightsSid,
-    WinLocalSystemSid,
+    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, AdjustTokenPrivileges, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    GetLengthSid, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PSID,
+    SE_DEBUG_NAME, SE_PRIVILEGE_REMOVED, SE_RELABEL_NAME, SE_TAKE_OWNERSHIP_NAME, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+    SetKernelObjectSecurity, SetSecurityDescriptorDacl, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    WELL_KNOWN_SID_TYPE, WinCreatorOwnerRightsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -78,6 +86,7 @@ pub fn hardening_outcome() -> Option<&'static Result<(), String>> {
 }
 
 fn apply() -> io::Result<()> {
+    remove_privileges()?;
     let user = current_user_sid()?;
     let system = well_known_sid(WinLocalSystemSid)?;
     let owner_rights = well_known_sid(WinCreatorOwnerRightsSid)?;
@@ -114,6 +123,37 @@ fn apply() -> io::Result<()> {
     // SAFETY: the pseudo handle of the current process carries every access right, WRITE_DAC
     // included; the descriptor is valid (absolute form, DACL only).
     check(unsafe { SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, sd_ptr) })
+}
+
+/// Privileges that let a process ignore an object's DACL (`SeDebugPrivilege`) or take it over
+/// (`SeTakeOwnershipPrivilege`, `SeRelabelPrivilege`). They are removed (not just disabled: a
+/// disabled privilege can be enabled again) from the kernel's own token, so the workers, which
+/// start with a copy of it, cannot have them either. An elevated kernel holds them; an ordinary
+/// one does not, and then nothing changes.
+const REMOVED_PRIVILEGES: [*const u16; 3] = [SE_DEBUG_NAME, SE_TAKE_OWNERSHIP_NAME, SE_RELABEL_NAME];
+
+fn remove_privileges() -> io::Result<()> {
+    let mut token = ptr::null_mut();
+    // SAFETY: the pseudo handle of the current process is always valid; `token` outlives the call.
+    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &mut token) })?;
+    let token: OwnedHandle = owned(token)?;
+    for name in REMOVED_PRIVILEGES {
+        let mut luid = LUID::default();
+        // SAFETY: `name` is a NUL-terminated constant from windows-sys; `luid` outlives the call.
+        check(unsafe { LookupPrivilegeValueW(ptr::null(), name, &mut luid) })?;
+        let removal =
+            TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_REMOVED }] };
+        // SAFETY: the token is open with TOKEN_ADJUST_PRIVILEGES; `removal` is a valid one-entry
+        // TOKEN_PRIVILEGES; no previous state is requested.
+        check(unsafe { AdjustTokenPrivileges(token.as_raw_handle(), 0, &removal, 0, ptr::null_mut(), ptr::null_mut()) })?;
+        // Success with ERROR_NOT_ALL_ASSIGNED means the token did not hold it: nothing to remove.
+        // SAFETY: plain call.
+        let last = unsafe { GetLastError() };
+        if last != 0 && last != ERROR_NOT_ALL_ASSIGNED {
+            return Err(io::Error::from_raw_os_error(last as i32));
+        }
+    }
+    Ok(())
 }
 
 /// The `TOKEN_USER` of the current process's token, in a buffer aligned for it.
