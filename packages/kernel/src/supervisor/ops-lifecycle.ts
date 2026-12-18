@@ -29,6 +29,7 @@ type Port = Pick<OrchestrationPorts,
   'executeCliWorker' |
   'findAgentByIdOrName' |
   'flushThreadLog' |
+  'inFlight' |
   'lastThreadLogPersistAt' |
   'persistManagedRun' |
   'planThinkingMap' |
@@ -118,12 +119,17 @@ export async function shutdown(this: Port): Promise<void> {
     }
   }
   // 对正常关闭给出有限的回执窗口。未收到退出事件的实例继续视为未知。
-  if (exits.length) {
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.all(exits), new Promise<void>(resolve => { deadline = setTimeout(resolve, 2000); })]);
-    clearTimeout(deadline);
-  }
+  await settleWithin(exits, 2000);
+  // 已在运行的收尾（回读、集成、检查）在下一个检查点停止；等它们结束，调用方才可关闭数据库或删除目录。
+  await settleWithin([...this.inFlight], 10_000);
   this.activeThreads.clear();
+}
+
+async function settleWithin(work: readonly Promise<unknown>[], ms: number): Promise<void> {
+  if (!work.length) return;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(work), new Promise<void>(resolve => { deadline = setTimeout(resolve, ms); })]);
+  clearTimeout(deadline);
 }
 
 export async function interveneThread(this: Port,

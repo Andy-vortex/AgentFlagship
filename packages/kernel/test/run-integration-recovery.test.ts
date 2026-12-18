@@ -6,6 +6,9 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { DeliveryChangedError, RunIntegration, type RecoveryGitCandidate } from '../src/pty/run-integration.js';
 
+// Directory junctions need no extra privilege on Windows; elsewhere use a normal symlink.
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
@@ -18,9 +21,11 @@ function commit(cwd: string, file: string, value: string): string {
 }
 
 async function fixture(t: TestContext) {
-  const workspace = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'recovery-git-')));
+  const workspace = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'recovery-git-')));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   git(workspace, 'init', '-b', 'main');
+  git(workspace, 'config', 'core.autocrlf', 'false');
+  git(workspace, 'config', 'core.eol', 'lf');
   git(workspace, 'config', 'user.name', 'Recovery Test');
   git(workspace, 'config', 'user.email', 'recovery@example.test');
   git(workspace, 'config', 'commit.gpgsign', 'false');
@@ -56,7 +61,7 @@ test('reconnect preserves the registered candidate and distinguishes an already 
 test('target resolution accepts filesystem aliases of the same registered workspace root', async (t) => {
   const { input, workspace, candidatePath, originalSha } = await fixture(t);
   const alias = path.join(path.dirname(candidatePath), 'target');
-  symlinkSync(workspace, alias, 'dir');
+  symlinkSync(workspace, alias, dirLink);
   const aliased = { ...input, workspace: alias };
   assert.equal(await RunIntegration.checkTarget(aliased), originalSha);
   const recovered = await RunIntegration.reconnect(aliased);
@@ -81,7 +86,7 @@ test('target checks reject a different repository, branch or dirty workspace wit
 test('reconnect rejects substituted paths, branches, history and dirty or missing candidates', async (t) => {
   const { input, candidatePath, workspace, child, run } = await fixture(t);
   const alias = path.join(path.dirname(child), 'alias');
-  symlinkSync(candidatePath, alias, 'dir');
+  symlinkSync(candidatePath, alias, dirLink);
   const unrelated = commit(child, 'other', 'child');
   for (const patch of [
     { candidatePath: alias }, { candidatePath: child }, { candidateBranch: 'agentoffice/task' },
@@ -102,7 +107,7 @@ test('a replaced worktree directory cannot inherit the original candidate regist
   const { input, candidatePath, run } = await fixture(t);
   const moved = path.join(path.dirname(candidatePath), 'moved');
   renameSync(candidatePath, moved);
-  symlinkSync(moved, candidatePath, 'dir');
+  symlinkSync(moved, candidatePath, dirLink);
   await assert.rejects(RunIntegration.reconnect(input));
   await assert.rejects(run.assertReady());
   assert.equal(readFileSync(path.join(moved, 'base'), 'utf8'), 'original');

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lab, request, task } from './support/delivery-lab.js';
 import { projectDelivery } from '../src/supervisor/delivery.js';
+import { defaultNpmCache } from '../src/supervisor/preflight.js';
+import { npmCommand } from '../src/supervisor/run-review.js';
 
 // The reviewer double requests a field rename. Actual package scripts must validate each revision.
 test('压力 · 改契约时重跑依赖消费者与全部检查，保留独立文档',{timeout:120000},async t=>{
@@ -46,8 +48,8 @@ test('压力 · 改契约时重跑依赖消费者与全部检查，保留独立�
   assert.equal(run.impact?.[0]?.sha,f.reviews[0]);
   assert.equal(f.git('rev-parse','HEAD'),f.reviews[1]);
   assert.deepEqual(run.review?.checks?.slice().sort(),['test','typecheck']);
-  for (const sha of f.reviews) assert.equal(f.git('show',sha+':help.md'),help.trim());
-  assert.equal(readFileSync(join(f.dir,'help.md'),'utf8'),help);
+  for (const sha of f.reviews) assert.equal(f.show(sha+':help.md'),help);
+  assert.equal(readFileSync(join(f.dir,'help.md'),'utf8').replace(/\r\n/g,'\n'),help);
   // Negative control: run the unchanged old consumer against the new response.
   const old=f.git('show',f.reviews[0]+':consumer.cjs');
   const oldFile=join(f.root,'old.cjs'); writeFileSync(oldFile,old);
@@ -70,8 +72,13 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   const pack=join(f.root,'package'); mkdirSync(pack);
   writeFileSync(join(pack,'package.json'),JSON.stringify(pkg));
   writeFileSync(join(pack,'index.js'),'module.exports=42;');
-  const npm=(...args:string[])=>execFileSync('npm',args,{cwd:pack,encoding:'utf8',timeout:15000,
-    env:{PATH:process.env.PATH,HOME:f.root,npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_update_notifier:'false'}});
+  // Cache the package where the kernel's offline preparation looks for it.
+  const npm=(...args:string[])=>{
+    const command=npmCommand(args);
+    return execFileSync(command.file,command.args,{cwd:pack,encoding:'utf8',timeout:15000,windowsVerbatimArguments:command.windowsVerbatimArguments,
+      env:{PATH:process.env.PATH,HOME:f.root,USERPROFILE:f.root,npm_config_cache:defaultNpmCache(),
+        npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_update_notifier:'false'}});
+  };
   const filename=name+'-1.0.0.tgz'; npm('pack','--silent');
   const integrity='sha512-'+createHash('sha512').update(readFileSync(join(pack,filename))).digest('base64');
   const manifest={name:'prepared',devDependencies:{[name]:'1.0.0'},scripts:{test:'node check.cjs'}};
@@ -82,7 +89,7 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   }}));
   writeFileSync(join(f.dir,'.gitignore'),'node_modules/\n');
   writeFileSync(join(f.dir,'check.cjs'),"const n=require('af-local-stress');require('node:assert/strict').equal(n,42);"+
-    "require('node:assert/strict').equal(require('node:fs').readFileSync('api.txt','utf8'),'api verified\\n')");
+    "require('node:assert/strict').equal(require('node:fs').readFileSync('api.txt','utf8').replace(/\\r\\n/g,'\\n'),'api verified\\n')");
   const base=await f.begin([task('api')]); await f.feedback();
   const run=f.snapshot(), sha=run.candidateSha!;
   assert.equal(projectDelivery(run).reason,'MISSING_DEPENDENCY',run.summary);
@@ -97,7 +104,7 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   assert.deepEqual(f.calls,['api']); assert.deepEqual(f.reviews,[]);
   const req=request(p,'prepare'); await assert.rejects(f.confirm({...req,expectedSha:base}));
   // The same commit succeeds with a prepared environment. Keep this control outside the target worktree.
-  const prepared=join(f.root,'prepared'); f.git('clone','--local','--quiet',f.dir,prepared);
+  const prepared=join(f.root,'prepared'); f.git('clone','--local','--quiet','--config','core.autocrlf=false','--config','core.eol=lf',f.dir,prepared);
   const ctl=(...args:string[])=>execFileSync('git',args,{cwd:prepared,encoding:'utf8',stdio:'pipe'}).trim();
   ctl('checkout','--detach',sha); assert.equal(ctl('rev-parse','HEAD'),sha);
   const mod=join(prepared,'node_modules',name); mkdirSync(mod,{recursive:true});
