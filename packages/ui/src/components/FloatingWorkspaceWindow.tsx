@@ -78,8 +78,8 @@ const WorkspaceStageContent: React.FC<{ viewMode: ViewMode }> = ({ viewMode }) =
   </div>
 );
 
-// Only the floating window has its own view switch: a maximized float covers the top bar's tabs.
-// The docked panel sits next to the top bar, so a second switch there would only repeat it.
+// Only the floating window has its own view switch: a maximized float covers the view tabs in the
+// conversation header. The docked panel leaves those tabs on screen, so a second switch there would only repeat them.
 const StageViewSwitcher: React.FC = () => {
   const viewMode = useOfficeStore((s) => s.viewMode);
   const setViewMode = useOfficeStore((s) => s.setViewMode);
@@ -87,7 +87,7 @@ const StageViewSwitcher: React.FC = () => {
   return (
     <div
       data-no-drag="true"
-      className="h-7 p-0.5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center gap-0.5 relative overflow-x-auto no-scrollbar"
+      className="h-6 p-0.5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center gap-0.5 relative overflow-x-auto no-scrollbar"
     >
       {FLOAT_VIEW_TABS.map((tab) => {
         const Icon = tab.icon;
@@ -99,13 +99,13 @@ const StageViewSwitcher: React.FC = () => {
             data-testid={`float-tab-${tab.key}`}
             title={`切换至「${tab.label}」`}
             onClick={() => setViewMode(tab.key)}
-            className={`relative px-2 h-full rounded-[5px] text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
+            className={`relative px-2 h-full rounded text-ao-caption font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
-                ? 'bg-ao-elevated border-ao-accent text-ao-primary shadow-sm'
+                ? 'bg-ao-elevated border-ao-hairline text-ao-primary'
                 : 'border-transparent text-ao-muted hover:text-ao-secondary'
             }`}
           >
-            <Icon className="w-3 h-3 shrink-0" />
+            <Icon className="w-2.5 h-2.5 shrink-0" />
             <span>{tab.label}</span>
           </button>
         );
@@ -166,7 +166,7 @@ export const DockedWorkspacePanel: React.FC = () => {
       aria-label="侧边停靠工作台"
       style={{ width: `${stageDockedWidthPercent}%` }}
       className={`relative shrink-0 h-full min-h-0 min-w-[340px] max-w-[74%] bg-ao-surface border-l border-ao-hairline flex flex-col overflow-hidden ${
-        resizing ? '' : 'transition-[width] duration-150 ease-out'
+        resizing ? '' : 'transition-[width] duration-ao-fast ease-ao'
       }`}
     >
       {/* 左侧边缘宽度拉动条 */}
@@ -184,12 +184,12 @@ export const DockedWorkspacePanel: React.FC = () => {
       {/* 停靠工作台顶栏 */}
       <div className="h-[42px] shrink-0 px-3 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 select-none">
         <div className="flex items-center gap-2 min-w-0">
-          <PanelRight className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <span className="text-[12px] font-semibold text-ao-primary truncate">
+          <PanelRight className="w-3 h-3 text-ao-muted shrink-0" />
+          <span className="text-ao-body font-semibold text-ao-primary truncate">
             工作台 · 侧边铺满
           </span>
           {activeCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono-tabular text-emerald-500 shrink-0">
+            <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
               {activeCount} 运行中
             </span>
           )}
@@ -202,9 +202,9 @@ export const DockedWorkspacePanel: React.FC = () => {
             aria-label="弹出为可拉动独立浮窗"
             title="切换为可拖拽与自由缩放的独立浮窗"
             onClick={() => setStageDisplayMode('floating')}
-            className="h-7 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+            className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
-            <PictureInPicture2 className="w-3.5 h-3.5" />
+            <PictureInPicture2 className="w-3 h-3" />
             <span className="hidden xl:inline">弹出浮窗</span>
           </button>
 
@@ -214,9 +214,9 @@ export const DockedWorkspacePanel: React.FC = () => {
             aria-label="关闭工作台浮窗"
             title="收起工作台 (Esc)"
             onClick={closeStageFloat}
-            className="h-7 px-2 rounded-md bg-ao-surface hover:bg-red-500/15 border border-ao-hairline hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+            className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
             <span className="hidden xl:inline">关闭</span>
           </button>
         </div>
@@ -363,8 +363,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
         }
         className={
           stageFloatMaximized
-            ? 'pointer-events-auto relative w-full h-full rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal flex flex-col overflow-hidden'
-            : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-strong shadow-ao-modal flex flex-col overflow-hidden'
+            ? 'pointer-events-auto relative w-full h-full rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
+            : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
         }
       >
         {/* 浮窗可拖拽标题栏 + 四视图切换 */}
@@ -372,18 +372,18 @@ export const FloatingWorkspaceWindow: React.FC = () => {
           data-testid="float-title-bar"
           onPointerDown={handleTitlePointerDown}
           onDoubleClick={toggleStageFloatMaximized}
-          className={`h-[44px] shrink-0 px-3 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 select-none ${
+          className={`h-11 shrink-0 px-3 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 select-none ${
             stageFloatMaximized ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
           }`}
         >
           {/* 左侧标题与运行态指示 */}
           <div className="flex items-center gap-2 min-w-0">
-            <GripHorizontal className="w-4 h-4 text-ao-muted shrink-0" />
-            <span className="text-[12.5px] font-semibold text-ao-primary truncate">
+            <GripHorizontal className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <span className="text-ao-body font-semibold text-ao-primary truncate">
               工作台 · 独立浮窗
             </span>
             {activeCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono-tabular text-emerald-500 shrink-0">
+              <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
                 {activeCount} 线程执行中
               </span>
             )}
@@ -399,9 +399,9 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label="停靠回侧边铺满展示"
               title="收回到侧边自适应铺满展示"
               onClick={() => setStageDisplayMode('docked')}
-              className="h-7 px-2 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
-              <PanelRight className="w-3.5 h-3.5" />
+              <PanelRight className="w-3 h-3" />
               <span className="hidden sm:inline">停靠侧边</span>
             </button>
 
@@ -411,12 +411,12 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
               title={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
               onClick={toggleStageFloatMaximized}
-              className="h-7 w-7 rounded-md bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
+              className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn"
             >
               {stageFloatMaximized ? (
-                <Minimize2 className="w-3.5 h-3.5" />
+                <Minimize2 className="w-3 h-3" />
               ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-3 h-3" />
               )}
             </button>
 
@@ -426,9 +426,9 @@ export const FloatingWorkspaceWindow: React.FC = () => {
               aria-label="关闭工作台浮窗"
               title="关闭浮窗 (Esc)"
               onClick={closeStageFloat}
-              className="h-7 px-2 rounded-md bg-ao-surface hover:bg-red-500/15 border border-ao-hairline hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
               <span className="hidden sm:inline">关闭</span>
             </button>
           </div>
@@ -443,7 +443,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             aria-label="拉动调整浮窗尺寸"
             title="按住拖动缩放浮窗大小"
             onPointerDown={handleCornerResizeDown}
-            className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-ao-muted hover:text-ao-primary"
+            className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-ao-muted hover:text-ao-primary"
           >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
               <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />

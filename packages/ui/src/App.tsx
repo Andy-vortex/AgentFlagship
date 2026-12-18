@@ -1,4 +1,4 @@
-import { openProject, ProjectWorkbench } from './components/ProjectWorkbench';
+import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, RefreshCw, X } from 'lucide-react';
@@ -14,13 +14,13 @@ import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 
 import { TopBar } from './components/TopBar';
-import { WorkStatusFooter } from './components/WorkStatusFooter';
 import { useOfficeStore } from './store/useOfficeStore';
 import {
   initDesktopEnvironment,
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
+import { MOTION_BASE } from './utils/motion';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
@@ -34,14 +34,12 @@ function OnDemandSettings() {
 }
 
 /**
- * AgentOffice 桌面驾驶舱主布局：
- * - TopBar (40px)：沉浸式桌面标题栏（安全区 + 拖拽区）+ 按需浮窗入口 + 皇冠主控 + ⌘K + 监视栏
- * - 主工作区：
- *   1. LeftRail (52px / 244px)：⌘B 可折叠 IDE 双模式侧栏（会话切换 + 在岗 CLI 原生瓷砖 + 紧凑工具底条）
- *   2. CenterCockpitColumn：纯净全高主聊天窗口（主 Agent 对话与工作任务反馈）
- *   3. DockedTelemetryInspector：按需停靠右侧实时终端与代码监视栏（⌘J，支持调宽）
- * - FloatingWorkspaceWindow：可拖动、随时关闭的工作台与办公室多视图浮窗
- * - WorkStatusFooter (26px)：极简 IDE 底部状态栏（MCP 心跳 + 各 Agent 模型与用量遥测）
+ * 主界面布局：
+ * - TopBar：标题栏，只放项目
+ * - 左侧栏：你的团队（每人一句话说在干什么）+ 对话列表，⌘B 收起
+ * - 中间：和团队的对话（标题、消息、此刻在做的事、输入框）
+ * - 右侧：看过程（终端输出与改动的代码），⌘J 打开；窄窗口时变成抽屉
+ * - 流程、办公室、名单、分屏可以铺在侧边或变成小窗
  */
 const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
 const LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH = 1440;
@@ -58,6 +56,7 @@ export const App: React.FC = () => {
   const stageFloatOpen = useOfficeStore((s) => s.stageFloatOpen);
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
   const errorBanner = useOfficeStore((s) => s.errorBanner);
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
 
   const bootstrap = useOfficeStore((s) => s.bootstrap);
   const clearError = useOfficeStore((s) => s.clearError);
@@ -273,16 +272,15 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
-      {/* 顶部 52px 精密遥测指挥栏 */}
+    // data-kernel-status：与内核的连接状态，供端到端脚本判断「已连上」，不依赖界面文案
+    <div data-testid="app-shell" data-kernel-status={wsStatus} className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
       <TopBar />
-      {bootstrapped && <ProjectWorkbench />}
 
       {/* 极简系统错误 / 连接提示横幅 */}
       {errorBanner && (
-        <div className="shrink-0 px-4 py-1.5 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-[12px] text-red-600 dark:text-red-300">
+        <div role="alert" className="shrink-0 min-h-9 px-4 py-1 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-ao-body text-red-700 dark:text-red-300">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <AlertCircle className="w-3 h-3 shrink-0" />
             <span className="truncate">{errorBanner}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -290,10 +288,10 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void bootstrap()}
-                className="h-5 px-2 rounded bg-red-500/20 hover:bg-red-500/30 text-[11px] flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-red-500/20 hover:bg-red-500/30 text-ao-caption flex items-center gap-1 cursor-pointer"
               >
-                <RefreshCw className="w-3 h-3" />
-                <span>重连内核</span>
+                <RefreshCw className="w-2.5 h-2.5" />
+                <span>重新连接</span>
               </button>
             )}
             <button
@@ -302,7 +300,7 @@ export const App: React.FC = () => {
               onClick={clearError}
               className="p-0.5 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
             </button>
           </div>
         </div>
@@ -310,10 +308,10 @@ export const App: React.FC = () => {
 
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
-        <div className="flex-1 flex items-center justify-center bg-ao-canvas">
-          <div className="flex items-center gap-2.5 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-[12px] text-ao-muted font-mono-tabular shadow-ao-card">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
-            <span>正在连接 AgentFlagship 调度内核并恢复工作现场...</span>
+        <div className="flex-1 flex items-center justify-center ao-canvas">
+          <div role="status" className="flex items-center gap-2 text-ao-body text-ao-muted">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <span>正在连上本机内核，马上就好</span>
           </div>
         </div>
       ) : (
@@ -323,7 +321,7 @@ export const App: React.FC = () => {
             <div
               aria-hidden="true"
               onClick={() => setLeftRailExpanded(false, false)}
-              className="absolute inset-0 z-30 bg-black/25 dark:bg-black/40 backdrop-blur-[1px]"
+              className="absolute inset-0 z-30 ao-dim"
             />
           )}
           <LeftRail />
@@ -331,7 +329,7 @@ export const App: React.FC = () => {
           {/* 2. 中央主作业区：全高纯净主聊天窗（主 Agent 对话与工作任务反馈） */}
           <div
             data-testid="center-cockpit-column"
-            className="flex-1 min-w-0 flex flex-col overflow-hidden bg-ao-canvas"
+            className="flex-1 min-w-0 flex flex-col overflow-hidden ao-canvas"
           >
             <GroupChat key={activeId} />
           </div>
@@ -347,7 +345,7 @@ export const App: React.FC = () => {
                 data-mode="docked"
                 style={{ width: `${inspectorWidthPx}px` }}
                 className={`relative shrink-0 h-full bg-ao-surface border-l border-ao-hairline flex flex-col min-h-0 ${
-                  resizingInspector ? '' : 'transition-[width] duration-200 ease-out'
+                  resizingInspector ? '' : 'transition-[width] duration-ao-base ease-ao'
                 }`}
               >
                 {/* 左侧宽度拖拽条 */}
@@ -373,9 +371,9 @@ export const App: React.FC = () => {
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    transition={{ duration: 0.16 }}
+                    transition={MOTION_BASE}
                     onClick={() => setInspectorOpen(false)}
-                    className="absolute inset-0 z-30 bg-black/20 dark:bg-black/35 backdrop-blur-[1px]"
+                    className="absolute inset-0 z-30 ao-dim"
                   />
                   <motion.aside
                     key="inspector-drawer"
@@ -384,11 +382,11 @@ export const App: React.FC = () => {
                     initial={{ x: 540, opacity: 0.6 }}
                     animate={{ x: 0, opacity: 1 }}
                     exit={{ x: 540, opacity: 0 }}
-                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                    transition={MOTION_BASE}
                     style={{
                       width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px`,
                     }}
-                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-glass backdrop-blur-md border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
                   >
                     <InspectorPane />
                   </motion.aside>
@@ -398,9 +396,6 @@ export const App: React.FC = () => {
           )}
         </main>
       )}
-
-      {/* 工作窗口底部：各 Agent 当前使用模型与剩余额度精密状态栏 */}
-      <WorkStatusFooter />
 
       {/* 按需弹出浮窗：2D 拓扑路由 / 3D 办公室 / 完整办公列表 / 分屏协同 */}
       <FloatingWorkspaceWindow />

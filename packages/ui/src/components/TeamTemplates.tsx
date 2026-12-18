@@ -4,7 +4,7 @@ import { apiClient } from '../api/client';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
 const checks: CheckName[] = ['test','typecheck','build'];
-const button = 'px-2 py-1 text-xs rounded-md border border-ao-hairline hover:bg-ao-hover disabled:opacity-50';
+const button = 'ao-btn px-2 py-1 text-ao-body rounded-md disabled:opacity-50';
 
 function download(template:TeamTemplate) {
   const url=URL.createObjectURL(new Blob([JSON.stringify(template,null,2)+'\n'],{type:'application/json'}));
@@ -47,7 +47,7 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
     const preview=await apiClient.teamPreview(sessionId,planId,value);
     setDraft(preview.template); onChange(preview); onEditing(false);
   });
-  return <details data-testid="team-templates" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-xs leading-5 text-ao-secondary"
+  return <details data-testid="team-templates" className="mt-2 border border-ao-hairline rounded-lg p-2 text-ao-body leading-5 text-ao-secondary"
     onToggle={e=>{if(e.currentTarget.open && !catalog && !busy)void load();}}>
     <summary className="cursor-pointer text-ao-primary font-medium">团队模板 · {selected?.template.name ?? '可选'}</summary>
     <fieldset disabled={busy || disabled} className="min-w-0 space-y-2 mt-2">
@@ -66,17 +66,17 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
         <button type="button" className={button} onClick={()=>void load()}>刷新成员</button>
         {(draft || error) && <button type="button" className={button} onClick={()=>change()}>清除模板</button>}
       </div>
-      {draft && catalog && <div className="space-y-2 rounded-lg bg-ao-hover p-2.5">
+      {draft && catalog && <div className="space-y-2 rounded-lg bg-ao-hover p-2">
         <div className="flex flex-wrap gap-2">
-          <input aria-label="模板名称" className="min-w-0 w-40 rounded px-2 bg-ao-surface" value={draft.name} maxLength={48}
+          <input aria-label="模板名称" className="min-w-0 w-36 rounded-md px-2 bg-ao-surface" value={draft.name} maxLength={48}
             onChange={e=>change({...draft,name:e.target.value})}/>
-          <select aria-label="模板路由" className="bg-ao-surface rounded px-1" value={draft.routing}
+          <select aria-label="模板路由" className="bg-ao-surface rounded-md px-1" value={draft.routing}
             onChange={e=>change({...draft,routing:e.target.value==='balanced'?'balanced':'by-role'})}>
             <option value="by-role">按角色顺序</option><option value="balanced">同角色均衡分配</option>
           </select>
         </div>
         {draft.members.map((m,i)=><div key={i} className="flex flex-wrap items-center gap-2">
-          <select aria-label={'成员 '+(i+1)} value={m.id} className="rounded bg-ao-surface px-1"
+          <select aria-label={'成员 '+(i+1)} value={m.id} className="rounded-md bg-ao-surface px-1"
             onChange={e=>change({...draft,members:draft.members.map((v,j)=>i===j?{...v,id:e.target.value}:v)})}>
             {[...new Set([...catalog.candidates,m.id])].map(id=><option key={id}>{id}</option>)}
           </select>

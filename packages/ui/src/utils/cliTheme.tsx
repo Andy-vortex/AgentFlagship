@@ -442,21 +442,15 @@ export function getCliTheme(agentIdOrName?: string | null, kind?: 'cli' | 'api')
 }
 
 /**
- * 生成原生 App Icon 瓷砖容器样式；主控节点使用外圈金色隔离环而非挤压品牌边框
+ * 生成原生 App Icon 瓷砖容器样式
  */
 export function getCliTileStyle(
   theme: CliThemeMeta,
   options?: { isSupervisor?: boolean; supervisorGapBg?: string },
 ): React.CSSProperties {
+  // 主控身份已由皇冠角标表达，这里不再叠加金色外环
+  void options;
   const baseShadow = theme.tileShadow;
-  if (options?.isSupervisor) {
-    const gapBg = options.supervisorGapBg ?? 'var(--ao-bg-rail)';
-    return {
-      backgroundColor: theme.tileBg,
-      border: `1px solid ${theme.tileBorder}`,
-      boxShadow: `0 0 0 1.5px ${gapBg}, 0 0 0 3px #F59E0B, ${baseShadow}`,
-    };
-  }
   return {
     backgroundColor: theme.tileBg,
     border: `1px solid ${theme.tileBorder}`,

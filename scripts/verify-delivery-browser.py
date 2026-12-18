@@ -265,7 +265,7 @@ def verify(browser, case):
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
                 connect(page, temp)
-                page.get_by_text('内核已连接',exact=True).first.wait_for()
+                page.locator('[data-kernel-status=connected]').wait_for()
                 if case in ['QUALITY','QUALITY_PASS']:
                     verify_quality(page,case,width)
                     assert not issues,issues
@@ -301,8 +301,9 @@ def verify(browser, case):
                     assert page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']==[]
                     verify_dispatch(page,url,width)
                 else:
-                    expect(page.get_by_test_id('footer-agents-popover-trigger')).to_contain_text('0 人可用')
-                assert '运行 1/0' not in page.locator('body').inner_text()
+                    expect(page.get_by_test_id('footer-agents-popover-trigger')).to_have_attribute('data-ready','0')
+                team=page.get_by_test_id('footer-agents-popover-trigger')
+                assert int(team.get_attribute('data-busy'))<=int(team.get_attribute('data-ready'))
                 if case not in ('EMPTY','ADVICE'):
                     card=page.locator('[data-reason="'+case+'"]').first
                     card.wait_for()
@@ -349,7 +350,7 @@ def verify(browser, case):
                         page.get_by_test_id('view-tab-2d').click()
                         card.get_by_text('取消高亮',exact=False).first.click()
                         expect(page.locator('[data-impacted]')).to_have_count(0)
-                        draft=page.get_by_placeholder('输入研发指令').first
+                        draft=page.get_by_test_id('composer-textarea')
                         draft.fill('保留草稿')
                         card.get_by_text('带回原指令 · 不发送').click()
                         expect(draft).to_have_value('保留草稿 避免最后一个名额被重复预约')

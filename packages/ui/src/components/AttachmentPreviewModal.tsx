@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Copy, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { SPRING_CONFIG, formatBytes } from '../utils/format';
+import { formatBytes } from '../utils/format';
+import { MOTION_BASE } from '../utils/motion';
 
 /**
  * 多模态附件居中预览模态框
@@ -61,28 +62,28 @@ export const AttachmentPreviewModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => setPreviewAttachment(null)}
-          className="fixed inset-0 z-50 bg-ao-scrim backdrop-blur-md flex items-center justify-center p-6"
+          className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-5"
         >
           <motion.div
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.96, opacity: 0 }}
-            transition={SPRING_CONFIG}
+            transition={MOTION_BASE}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-strong rounded-lg shadow-ao-card flex flex-col overflow-hidden"
+            className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-modal flex flex-col overflow-hidden"
           >
             {/* 标题栏 */}
-            <div className="px-4 py-2.5 border-b border-ao-hairline flex items-center justify-between gap-3">
+            <div className="px-4 py-2 border-b border-ao-hairline flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 {attachment.kind === 'image' ? (
-                  <ImageIcon className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <ImageIcon className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                 ) : (
-                  <FileText className="w-4 h-4 text-ao-muted shrink-0" />
+                  <FileText className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                 )}
-                <span className="text-[13px] font-medium text-ao-primary truncate">
+                <span className="text-ao-body font-medium text-ao-primary truncate">
                   {attachment.originalName}
                 </span>
-                <span className="text-[11px] text-ao-muted font-mono-tabular shrink-0">
+                <span className="text-ao-caption text-ao-muted font-mono-tabular shrink-0">
                   {formatBytes(attachment.size)}
                 </span>
               </div>
@@ -92,16 +93,16 @@ export const AttachmentPreviewModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleCopyPath()}
-                    className="h-7 px-2.5 rounded-md bg-ao-elevated border border-ao-hairline hover:border-ao-strong text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer"
+                    className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer ao-btn"
                   >
                     {copied ? (
                       <>
-                        <Check className="w-3 h-3 text-emerald-500" />
+                        <Check className="w-2.5 h-2.5 text-emerald-500" />
                         <span>已复制路径</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3 h-3" />
+                        <Copy className="w-2.5 h-2.5" />
                         <span>复制本机路径</span>
                       </>
                     )}
@@ -111,16 +112,16 @@ export const AttachmentPreviewModal: React.FC = () => {
                   type="button"
                   aria-label="关闭附件预览"
                   onClick={() => setPreviewAttachment(null)}
-                  className="p-1 rounded text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+                  className="p-1 rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
             {/* 本机绝对路径展示条 */}
             {attachment.localPath && (
-              <div className="px-4 py-1.5 bg-ao-canvas border-b border-ao-hairline text-[11px] text-ao-muted font-mono-tabular truncate">
+              <div className="px-4 py-1 bg-ao-canvas border-b border-ao-hairline text-ao-caption text-ao-muted font-mono-tabular truncate">
                 {attachment.localPath}
               </div>
             )}
@@ -134,11 +135,11 @@ export const AttachmentPreviewModal: React.FC = () => {
                   className="max-w-full max-h-[65vh] object-contain rounded border border-ao-hairline"
                 />
               ) : loadingText ? (
-                <div className="text-[12px] text-ao-muted font-mono-tabular py-12">
+                <div className="text-ao-body text-ao-muted font-mono-tabular py-11">
                   正在读取文档内容...
                 </div>
               ) : (
-                <pre className="w-full h-full max-h-[65vh] overflow-auto text-[12px] leading-relaxed text-ao-secondary font-mono-tabular whitespace-pre-wrap break-words bg-ao-surface p-4 rounded-md border border-ao-hairline">
+                <pre className="w-full h-full max-h-[65vh] overflow-auto text-ao-body leading-relaxed text-ao-secondary font-mono-tabular whitespace-pre-wrap break-words bg-ao-surface p-4 rounded-md border border-ao-hairline">
                   {fetchedText || '无可用预览内容'}
                 </pre>
               )}

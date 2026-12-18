@@ -7,9 +7,9 @@ import { useOfficeStore } from '../store/useOfficeStore';
 const roles: Record<WorkRole,string> = { design:'设计', implement:'实现', verify:'验证', docs:'文档', other:'未分类' };
 const outcomes = { merged:'已合入', passed:'待合入', blocked:'受阻', rework:'待返工' };
 const card = 'rounded-xl border border-ao-hairline p-3 bg-ao-surface';
-const action = 'inline-flex items-center gap-1 rounded-md border border-ao-hairline px-2 py-1 text-ao-primary hover:bg-ao-hover disabled:opacity-50';
-const heading = 'text-sm font-semibold text-ao-primary';
-const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1.5 [&_th]:py-1';
+const action = 'ao-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
+const heading = 'text-ao-title font-semibold text-ao-primary';
+const table = 'w-full text-right whitespace-nowrap tabular-nums [&_th]:font-medium [&_tr]:border-b [&_tr]:border-ao-hairline [&_td]:py-1 [&_th]:py-1';
 function time(r: {medianMs:number|null; timed:number}, n:number) {
   const t = r.medianMs;
   if (t === null) return '—';
@@ -49,7 +49,7 @@ function ProjectLesson({workspace}:{workspace:string}) {
   return <details className={card} data-testid="project-lesson">
     <summary className="cursor-pointer font-medium text-ao-primary">记录项目经验</summary>
     <p>只保存你确认的经验。后续规划可能引用到模型上下文，请勿填写敏感内容。</p>
-    <textarea aria-label="本次交付经验" className="w-full bg-ao-canvas rounded border border-ao-hairline p-2 my-2" rows={2}
+    <textarea aria-label="本次交付经验" className="w-full bg-ao-canvas rounded-md border border-ao-hairline p-2 my-2" rows={2}
       placeholder="例如：预约接口修改后，先验证幂等和最后一席并发，再提交验收。" maxLength={400}
       value={note} disabled={status==='saving'} onChange={e=>{setNote(e.target.value);setStatus('idle');}}/>
     <button className={action} disabled={!note.trim() || status==='saving'} onClick={()=>void submit()}>保存到当前项目</button>
@@ -68,7 +68,7 @@ function Report({data}:{data:ProjectInsights}) {
     <div className="grid grid-cols-3 gap-2">{[
       ['纳入批次',n],['验收通过',single.passed+team.passed],['已合入',single.merged+team.merged],
     ].map(([name,value]) => <div key={name} className={card}>{name}
-      <div className="text-xl font-semibold tabular-nums text-ao-primary">{n ? value : '—'}</div></div>)}</div>
+      <div className="text-ao-heading font-semibold tabular-nums text-ao-primary">{n ? value : '—'}</div></div>)}</div>
     {data.decisions && <div className={card} data-testid="decision-totals">
       <h3 className={heading}>派工选择 · 按已确认任务</h3>
       <p>采纳 {data.decisions.accepted} · 改选 {data.decisions.changed} · 不采纳 {data.decisions.declined}</p>
@@ -83,7 +83,7 @@ function Report({data}:{data:ProjectInsights}) {
           <select className={action+' bg-ao-surface'} aria-label="筛选任务角色" value={role} onChange={e=>setRole(e.target.value)}>
             <option value="all">全部角色</option>{[...new Set(profiles.map(m=>m.role))].map(k=><option key={k} value={k}>{roles[k]}</option>)}
           </select></div>
-        <div className="overflow-auto max-h-52"><table className={table} data-testid="member-profiles">
+        <div className="overflow-auto max-h-44"><table className={table} data-testid="member-profiles">
           <thead><tr><th className="text-left">成员 / 角色</th><th>任务</th><th>一次回传</th><th>有效回传</th><th>重试</th><th>中位时长</th><th>随批通过</th><th>直接返工</th><th>依赖重验</th><th>可核算费用</th></tr></thead>
           <tbody>{visible.map(m => <tr key={m.member+':'+m.role}>
             <td className="text-left"><strong className="text-ao-primary">{m.member==='other'?'其他成员合计':m.member}</strong> · {roles[m.role]}</td>
@@ -99,12 +99,12 @@ function Report({data}:{data:ProjectInsights}) {
           {pair && <select aria-label="选择任务组合" value={index} onChange={e=>setIndex(Number(e.target.value))} className={action+' max-w-full bg-ao-surface'}>
             {matched.map((m,i)=><option key={i} value={i}>{m.roles.map(k=>roles[k]).join(' + ')}</option>)}
           </select>}</div>
-        {pair ? <><Comparison {...pair}/><p className="mt-2 text-teal-700 dark:text-teal-300">{Math.min(pair.single.runs,pair.team.runs)<5 ? '样本不足：至少一组少于 5 批。' : '角色及数量相同，任务难度仍可能不同。'}仅作观察，不推断收益。</p></> :
+        {pair ? <><Comparison {...pair}/><p className="mt-2 text-emerald-700 dark:text-emerald-300">{Math.min(pair.single.runs,pair.team.runs)<5 ? '样本不足：至少一组少于 5 批。' : '角色及数量相同，任务难度仍可能不同。'}仅作观察，不推断收益。</p></> :
           <p>尚无相同角色和任务数量的两组记录，暂不比较。</p>}
         <details className="mt-2"><summary className="cursor-pointer">全部批次 · 不区分任务难度</summary><Comparison {...data}/></details>
       </div>
       <div className={card}><h3 className={heading}>最近执行 · 按末次退出时间</h3>
-        <div className="mt-2 flex flex-wrap gap-1.5">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-teal-500/10 text-teal-700 dark:text-teal-300':'bg-ao-subtle')}>
+        <div className="mt-2 flex flex-wrap gap-1">{recent.map((r,i) => <span key={i} className={'rounded px-2 py-1 '+(r.outcome==='merged'?'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300':'bg-ao-subtle')}>
           {r.mode==='team'?'多人':'单人'} · {r.tasks} 任务 · {outcomes[r.outcome]}{r.retried?' · 重试':''}</span>)}{!recent.length && '暂无完整计时'}</div></div>
     </>}
     <p>执行时长从首次启动到最后退出，含重试和间隔，不累加并行时间。括号表示有效计时数 / 总数。这里不统计费用，也不代替受控评测。</p>
@@ -123,7 +123,7 @@ function SessionReport({id,workspace}:{id:string;workspace:string}) {
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   },[id,cycle]);
-  return <section data-testid="project-insights" className="space-y-3 text-xs leading-5 text-ao-secondary">
+  return <section data-testid="project-insights" className="space-y-3 text-ao-body leading-5 text-ao-secondary">
     <div className="flex justify-between items-center gap-2 flex-wrap"><strong>本机历史 · 只读</strong><div className="flex gap-2">
       <button className={action} disabled={!data && !error} onClick={()=>{setData(undefined);setError(false);refresh(c=>c+1);}}><RefreshCw size={13}/>刷新</button>
       <button className={action} disabled={!data || !data.profiles.length} onClick={()=>data && save(data)}><Download size={13}/>导出实绩摘要</button>

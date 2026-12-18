@@ -5,6 +5,49 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer components {
+  /* 三种按钮共用一套处理：细亮边 + 内高光；悬停只换底色，不加投影 */
+  .ao-btn,
+  .ao-btn-primary,
+  .ao-btn-quiet {
+    border-width: 1px;
+    border-style: solid;
+  }
+  .ao-btn {
+    background-color: var(--ao-bg-surface);
+    border-color: var(--ao-btn-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
+  }
+  .ao-btn:hover:not(:disabled) {
+    background-color: var(--ao-bg-elevated);
+  }
+  .ao-btn-primary {
+    background-color: var(--ao-btn-bg);
+    color: var(--ao-btn-text);
+    border-color: var(--ao-btn-primary-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-primary-highlight);
+  }
+  .ao-btn-primary:hover:not(:disabled) {
+    background-color: var(--ao-btn-bg-hover);
+  }
+  .ao-btn-quiet {
+    background-color: transparent;
+    border-color: transparent;
+  }
+  .ao-btn-quiet:hover:not(:disabled) {
+    background-color: var(--ao-bg-hover);
+    border-color: var(--ao-btn-edge);
+    box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
+  }
+  /* 发送按钮点不了时不再是变淡的实心按钮，而是空心的一圈细边，和能点时一眼分得开 */
+  .ao-btn-send:disabled {
+    background-color: transparent;
+    color: var(--ao-text-muted);
+    border-color: var(--ao-border-strong);
+    box-shadow: none;
+  }
+}
+
 @layer utilities {
   .bg-ao-canvas {
     background-color: var(--ao-bg-canvas);
@@ -29,9 +72,6 @@
   }
   .bg-ao-active {
     background-color: var(--ao-bg-active);
-  }
-  .bg-ao-glass {
-    background-color: var(--ao-bg-glass);
   }
   .bg-ao-btn {
     background-color: var(--ao-btn-bg);
@@ -98,10 +138,32 @@
   .shadow-ao-drawer {
     box-shadow: var(--ao-drawer-shadow);
   }
-  .ao-telemetry-glow {
-    box-shadow:
-      0 0 0 1px var(--ao-border-accent),
-      0 10px 28px -12px rgba(56, 189, 248, 0.28);
+  /* 玻璃：通透表面 + 一条细边 + 顶部一道内高光，不做模糊。用于停在画布/内容之上的常驻控件与抽屉 */
+  .ao-glass {
+    background-color: var(--ao-glass-bg);
+    border: 1px solid var(--ao-glass-edge);
+    box-shadow: inset 0 1px 0 var(--ao-glass-highlight);
+  }
+  /* 毛玻璃：磨砂模糊 + 更高不透明度。只用于临时浮层（弹窗遮罩、拖放提示），同一时刻屏幕上只有一层 */
+  .ao-frost {
+    background-color: var(--ao-frost-bg);
+    -webkit-backdrop-filter: blur(var(--ao-frost-blur));
+    backdrop-filter: blur(var(--ao-frost-blur));
+  }
+  .ao-frost-scrim {
+    background-color: var(--ao-frost-scrim);
+    -webkit-backdrop-filter: blur(var(--ao-frost-blur));
+    backdrop-filter: blur(var(--ao-frost-blur));
+  }
+  /* 抽屉背后的普通压暗层：不模糊，避免与上层材质叠加 */
+  .ao-dim {
+    background-color: var(--ao-dim);
+  }
+  /* 应用画布淡柔光 */
+  .ao-canvas {
+    background-color: var(--ao-bg-canvas);
+    background-image: var(--ao-canvas-light);
+    background-repeat: no-repeat;
   }
 
   /* 桌面客户端标题栏拖拽区与 macOS 交通灯安全区 */
@@ -112,11 +174,26 @@
     -webkit-app-region: no-drag;
   }
 
+  /* 成员状态小点：只在忙、等你、出错时出现；外圈与所在底色一致，让点和头像分开 */
+  .ao-dot {
+    box-shadow: 0 0 0 2px var(--ao-dot-ring, var(--ao-bg-canvas));
+  }
+  .bg-ao-accent-dot {
+    background-color: var(--ao-accent);
+  }
+  .ao-breathe {
+    animation: ao-breathe 2.4s var(--ao-ease) infinite;
+  }
+  /* 主色淡底：自己发出的消息与选中项，只用一种强调色 */
+  .bg-ao-accent-soft {
+    background-color: var(--ao-accent-soft);
+  }
+
   .ao-composer-shell {
     box-shadow: var(--ao-composer-shadow);
   }
   .ao-composer-shell:focus-within {
-    border-color: var(--ao-border-strong);
+    border-color: var(--ao-border-accent);
     box-shadow: var(--ao-composer-focus-shadow);
   }
 
@@ -126,6 +203,16 @@
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+}
+
+@keyframes ao-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
   }
 }
 
@@ -153,7 +240,6 @@
   --ao-bg-subtle: #e2e8f0;
   --ao-bg-hover: rgba(15, 23, 42, 0.045);
   --ao-bg-active: rgba(15, 23, 42, 0.08);
-  --ao-bg-glass: rgba(255, 255, 255, 0.92);
   --ao-border-hairline: rgba(15, 23, 42, 0.08);
   --ao-border-strong: rgba(15, 23, 42, 0.16);
   --ao-border-accent: rgba(2, 132, 199, 0.42);
@@ -161,21 +247,41 @@
   --ao-text-secondary: #334155;
   --ao-text-muted: #64748b;
   --ao-accent: #0284c7;
+  --ao-accent-soft: rgba(2, 132, 199, 0.08);
   --ao-btn-bg: #0f172a;
   --ao-btn-bg-hover: #1e293b;
   --ao-btn-text: #ffffff;
   --ao-scrim: rgba(15, 23, 42, 0.32);
-  --ao-card-shadow: 0 8px 24px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ao-card-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
   --ao-modal-shadow: 0 18px 48px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --ao-drawer-shadow: -12px 0 32px rgba(15, 23, 42, 0.08);
-  --ao-composer-shadow: 0 2px 10px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ao-composer-focus-shadow:
-    0 6px 24px rgba(15, 23, 42, 0.08),
-    0 0 0 3px rgba(2, 132, 199, 0.12);
+  --ao-composer-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+  --ao-composer-focus-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   --ao-scroll-thumb: rgba(15, 23, 42, 0.16);
   --ao-scroll-thumb-hover: rgba(15, 23, 42, 0.3);
   --ao-focus-ring: rgba(2, 132, 199, 0.45);
   --ao-xterm-bg: #0f172a;
+
+  /* 两种材质：玻璃（通透、细边、不模糊）与毛玻璃（磨砂、模糊、更不透明），一个元素只用其一，互不嵌套 */
+  --ao-glass-bg: rgba(255, 255, 255, 0.74);
+  --ao-glass-edge: rgba(15, 23, 42, 0.09);
+  --ao-glass-highlight: rgba(255, 255, 255, 0.85);
+  --ao-frost-bg: rgba(248, 250, 252, 0.86);
+  --ao-frost-scrim: rgba(15, 23, 42, 0.22);
+  --ao-frost-blur: 14px;
+  --ao-dim: rgba(15, 23, 42, 0.18);
+
+  /* 按钮细亮边：1px 细边 + 顶部一道内高光，取代粗边框与重投影 */
+  --ao-btn-edge: rgba(15, 23, 42, 0.12);
+  --ao-btn-highlight: rgba(255, 255, 255, 0.9);
+  --ao-btn-primary-edge: rgba(15, 23, 42, 0.9);
+  --ao-btn-primary-highlight: rgba(255, 255, 255, 0.16);
+  --ao-press-dim: 0.94;
+
+  /* 画布淡柔光：两处大范围低透明度的静态光晕 */
+  --ao-canvas-light:
+    radial-gradient(1100px 720px at 8% -12%, rgba(2, 132, 199, 0.045), rgba(2, 132, 199, 0) 70%),
+    radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 72%);
 }
 
 [data-theme='dark'] {
@@ -188,7 +294,6 @@
   --ao-bg-subtle: #141925;
   --ao-bg-hover: rgba(255, 255, 255, 0.055);
   --ao-bg-active: rgba(255, 255, 255, 0.095);
-  --ao-bg-glass: rgba(16, 19, 26, 0.92);
   --ao-border-hairline: rgba(255, 255, 255, 0.075);
   --ao-border-strong: rgba(255, 255, 255, 0.15);
   --ao-border-accent: rgba(56, 189, 248, 0.45);
@@ -196,22 +301,51 @@
   --ao-text-secondary: #cbd5e1;
   --ao-text-muted: #7c8799;
   --ao-accent: #38bdf8;
+  --ao-accent-soft: rgba(56, 189, 248, 0.1);
   --ao-btn-bg: #f1f5f9;
   --ao-btn-bg-hover: #ffffff;
   --ao-btn-text: #08090c;
   --ao-scrim: rgba(0, 0, 0, 0.62);
-  --ao-card-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ao-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   --ao-modal-shadow: 0 22px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --ao-drawer-shadow: -16px 0 40px rgba(0, 0, 0, 0.58);
-  --ao-composer-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --ao-composer-focus-shadow:
-    0 10px 30px rgba(0, 0, 0, 0.42),
-    0 0 0 2px rgba(56, 189, 248, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ao-composer-shadow: 0 8px 24px rgba(0, 0, 0, 0.26);
+  --ao-composer-focus-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
   --ao-scroll-thumb: rgba(255, 255, 255, 0.12);
   --ao-scroll-thumb-hover: rgba(255, 255, 255, 0.24);
   --ao-focus-ring: rgba(56, 189, 248, 0.45);
   --ao-xterm-bg: #06070a;
+
+  --ao-glass-bg: rgba(22, 26, 35, 0.72);
+  --ao-glass-edge: rgba(255, 255, 255, 0.09);
+  --ao-glass-highlight: rgba(255, 255, 255, 0.05);
+  --ao-frost-bg: rgba(18, 21, 29, 0.84);
+  --ao-frost-scrim: rgba(0, 0, 0, 0.48);
+  --ao-frost-blur: 14px;
+  --ao-dim: rgba(0, 0, 0, 0.36);
+
+  --ao-btn-edge: rgba(255, 255, 255, 0.1);
+  --ao-btn-highlight: rgba(255, 255, 255, 0.07);
+  --ao-btn-primary-edge: rgba(255, 255, 255, 0.7);
+  --ao-btn-primary-highlight: rgba(255, 255, 255, 0.9);
+  --ao-press-dim: 0.86;
+
+  --ao-canvas-light:
+    radial-gradient(1100px 720px at 8% -12%, rgba(56, 189, 248, 0.05), rgba(56, 189, 248, 0) 70%),
+    radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.022), rgba(255, 255, 255, 0) 72%);
+}
+
+/* 字号 4 级与动效：一条缓动曲线 + 三档时长，不回弹、不过冲 */
+:root {
+  --ao-fs-caption: 11px;
+  --ao-fs-body: 12.5px;
+  --ao-fs-title: 14px;
+  --ao-fs-heading: 16px;
+
+  --ao-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ao-dur-fast: 120ms;
+  --ao-dur-base: 180ms;
+  --ao-dur-slow: 240ms;
 }
 
 [data-desktop='macos'] .ao-macos-traffic-inset {
@@ -231,7 +365,7 @@ body,
   padding: 0;
   background-color: var(--ao-bg-canvas);
   color: var(--ao-text-primary);
-  font-size: 14px;
+  font-size: var(--ao-fs-title);
   line-height: 1.55;
   font-family:
     'Inter',
@@ -240,15 +374,70 @@ body,
     'Segoe UI',
     Roboto,
     sans-serif;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
   transition:
-    background-color 180ms ease,
-    color 180ms ease;
+    background-color var(--ao-dur-base) var(--ao-ease),
+    color var(--ao-dur-base) var(--ao-ease);
 }
 
+/* 点击手感：按下即时变暗并轻微缩小，松开按动效令牌平滑回弹；不改变布局 */
+button,
+[role='button'],
+summary {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform, filter;
+  transition-duration: var(--ao-dur-fast);
+  transition-timing-function: var(--ao-ease);
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled):active,
+[role='button']:not([aria-disabled='true']):active,
+summary:active {
+  filter: brightness(var(--ao-press-dim));
+  transition-duration: 0ms;
+}
+.ao-btn:not(:disabled):active,
+.ao-btn-primary:not(:disabled):active,
+.ao-btn-quiet:not(:disabled):active,
+button.h-6:not(:disabled):active,
+button.h-7:not(:disabled):active,
+button.w-7:not(:disabled):active {
+  transform: scale(0.97);
+}
+button:disabled,
+[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+button:disabled {
+  opacity: 0.5;
+}
+/* 紧凑按钮（24px）向外扩出 2px 的点击区域，命中区不小于 28px */
+button.h-6:not(.absolute):not(.fixed) {
+  position: relative;
+}
+button.h-6::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
+/* 键盘焦点：统一的清晰焦点环 */
 button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[role='button']:focus-visible,
+[role='tab']:focus-visible,
+[tabindex]:not([tabindex='-1']):focus-visible {
+  outline: 2px solid var(--ao-focus-ring) !important;
+  outline-offset: 2px;
+}
+/* 菜单和列表里的焦点环收在行内，不压到旁边的行 */
+[role='menu'] button:focus-visible,
+[role='listbox'] button:focus-visible {
+  outline-offset: -2px;
+}
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
@@ -341,7 +530,7 @@ select:focus-visible {
 
 /* 方案确认单 Markdown 精密排版 */
 .ao-markdown {
-  font-size: 14.5px;
+  font-size: var(--ao-fs-title);
   line-height: 1.72;
   color: var(--ao-text-secondary);
 }
@@ -357,20 +546,14 @@ select:focus-visible {
   letter-spacing: -0.015em;
 }
 
-.ao-markdown h1 {
-  font-size: 17.5px;
-}
-
+.ao-markdown h1,
 .ao-markdown h2 {
-  font-size: 16px;
+  font-size: var(--ao-fs-heading);
 }
 
-.ao-markdown h3 {
-  font-size: 15px;
-}
-
+.ao-markdown h3,
 .ao-markdown h4 {
-  font-size: 14.5px;
+  font-size: var(--ao-fs-title);
 }
 
 .ao-markdown p {
@@ -389,7 +572,7 @@ select:focus-visible {
 
 .ao-markdown code {
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
-  font-size: 13px;
+  font-size: var(--ao-fs-body);
   background: var(--ao-bg-elevated);
   border: 1px solid var(--ao-border-hairline);
   border-radius: 4px;
@@ -416,7 +599,7 @@ select:focus-visible {
   width: 100%;
   border-collapse: collapse;
   margin: 0.65em 0;
-  font-size: 13.5px;
+  font-size: var(--ao-fs-body);
 }
 
 .ao-markdown th,

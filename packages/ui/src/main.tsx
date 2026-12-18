@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { MotionConfig } from 'framer-motion';
 import { App } from './App';
 import { KernelStatusBanner } from './components/KernelStatusBanner';
 import { kernelFetch, setKernelSession } from './api/session';
@@ -7,7 +8,15 @@ import './index.css';
 
 const root = document.getElementById('root')!;
 function mount() {
-  ReactDOM.createRoot(root).render(<React.StrictMode><App /><KernelStatusBanner /></React.StrictMode>);
+  // 系统开启“减少动态效果”时，framer-motion 动画只保留透明度变化
+  ReactDOM.createRoot(root).render(
+    <React.StrictMode>
+      <MotionConfig reducedMotion="user">
+        <App />
+        <KernelStatusBanner />
+      </MotionConfig>
+    </React.StrictMode>,
+  );
 }
 
 async function start() {
@@ -22,7 +31,7 @@ async function start() {
   }
   // Web development only; no unauthenticated credential endpoint or persistent browser state.
   const form = document.createElement('form');
-  form.className = 'p-8 space-x-2';
+  form.className = 'p-7 space-x-2';
   const input = document.createElement('input');
   input.type = 'password';
   input.autocomplete = 'off';

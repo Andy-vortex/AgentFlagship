@@ -93,37 +93,34 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       data-testid={`agent-task-node-${thread.id}`}
       data-impacted={impacted || undefined}
       title={impacted ? '受影响 · '+hoverTitle : hoverTitle}
-      className="group relative w-[206px] min-h-[96px] rounded-[12px] bg-ao-surface/95 backdrop-blur-sm border transition-all duration-150 hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2.5 flex flex-col justify-between gap-2.5"
+      className="group relative w-[206px] min-h-[96px] rounded-xl bg-ao-surface border transition-all duration-ao-fast hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2 flex flex-col justify-between gap-2"
       style={
-        impacted ? {borderColor:'#f59e0b',boxShadow:'0 0 0 3px #f59e0b80'} : selected
-          ? {
-              borderColor: cliTheme.brandColor,
-              boxShadow: `0 0 0 1px ${cliTheme.brandColor}, 0 8px 24px -10px ${cliTheme.brandColor}70`,
-            }
+        impacted ? { borderColor: '#f59e0b', boxShadow: 'var(--ao-card-shadow)' } : selected
+          ? { borderColor: cliTheme.brandColor, boxShadow: 'var(--ao-card-shadow)' }
           : isRunningActive
             ? {
                 borderColor:
                   thread.status === 'REWORKING'
                     ? 'rgba(249, 115, 22, 0.55)'
                     : `${cliTheme.brandColor}66`,
-                boxShadow: `0 6px 20px -8px ${cliTheme.brandColor}55`,
+                boxShadow: 'var(--ao-card-shadow)',
               }
             : {
                 borderColor:
                   thread.status === 'FAILED'
                     ? 'rgba(239, 68, 68, 0.45)'
                     : 'var(--ao-border-hairline)',
-                boxShadow: '0 4px 14px rgba(0, 0, 0, 0.14)',
+                boxShadow: 'var(--ao-card-shadow)',
               }
       }
     >
-      {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1.5 text-[11px]">受影响 · {thread.title.slice(0,10)}</span>}
+      {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1 text-ao-caption">受影响 · {thread.title.slice(0,10)}</span>}
       <Handle type="target" position={Position.Top} />
 
       {/* 悬停右上角快捷操作坞 */}
       <div
         data-testid={`node-quick-actions-${thread.id}`}
-        className="nodrag nopan absolute -top-8 right-1.5 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-150 flex items-center gap-0.5 p-0.5 rounded-md bg-ao-elevated border border-ao-strong shadow-ao-card"
+        className="nodrag nopan absolute -top-7 right-1 z-20 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0 transition-all duration-ao-fast flex items-center gap-0.5 p-0.5 rounded-md bg-ao-surface border border-ao-hairline shadow-ao-card"
       >
         <button
           type="button"
@@ -134,9 +131,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             e.stopPropagation();
             selectThread(thread.id, true, true, 'terminal');
           }}
-          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-[11px] transition-colors cursor-pointer"
+          className="h-6 px-1 rounded-md hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-ao-caption transition-colors cursor-pointer"
         >
-          <Terminal className="w-3 h-3 text-ao-accent" />
+          <Terminal className="w-2.5 h-2.5 text-ao-accent" />
           <span>终端</span>
         </button>
 
@@ -149,9 +146,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             e.stopPropagation();
             selectThread(thread.id, true, true, 'receipt');
           }}
-          className="h-6 px-1.5 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-[11px] transition-colors cursor-pointer"
+          className="h-6 px-1 rounded-md hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-ao-caption transition-colors cursor-pointer"
         >
-          <FileDiff className="w-3 h-3 text-emerald-500" />
+          <FileDiff className="w-2.5 h-2.5 text-ao-muted" />
           <span>Diff</span>
         </button>
 
@@ -164,16 +161,16 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             e.stopPropagation();
             void replanFromRun(thread.runId, thread.title);
           }}
-          className="h-6 w-6 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
+          className="h-6 w-6 rounded-md hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
         >
-          <RotateCcw className="w-3 h-3" />
+          <RotateCcw className="w-2.5 h-2.5" />
         </button>
       </div>
 
       {/* 顶部主体：官方 Logo 瓷砖 + 消费模型 + Token 用量 */}
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
         <div
-          className="relative w-10 h-10 rounded-[11px] flex items-center justify-center shrink-0"
+          className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
           style={{
             ...getCliTileStyle(cliTheme),
             ...(isRunningActive
@@ -188,12 +185,12 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             onTile
           />
           <span
-            className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
+            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
             {isRunningActive ? (
               <Loader2
-                className="w-2.5 h-2.5 animate-spin"
+                className="w-2 h-2 animate-spin"
                 style={{ color: statusDotColor }}
               />
             ) : (
@@ -206,12 +203,12 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
         </div>
 
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-[13px] font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
+          <div className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
             {thread.status === 'PENDING' ? thread.agentName : formatShortModelName(thread.modelId ?? quota.modelId)}
           </div>
           <div
             data-testid={`node-model-quota-${thread.id}`}
-            className="text-[12px] font-mono-tabular font-medium truncate"
+            className="text-ao-body font-mono-tabular font-medium truncate"
             style={{ color: usageTone.color }}
           >
             {waitingForMember ? (
@@ -232,14 +229,14 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       <div className="flex items-center gap-2">
         <div className="flex-1 h-[4px] rounded-full bg-ao-elevated overflow-hidden">
           <div
-            className="h-full rounded-full transition-[width] duration-300 ease-out"
+            className="h-full rounded-full transition-[width] duration-ao-slow ease-ao"
             style={{
               width: `${progress}%`,
               backgroundColor: progressBarColor,
             }}
           />
         </div>
-        <span className="text-[12px] font-mono-tabular font-medium text-ao-secondary shrink-0">
+        <span className="text-ao-body font-mono-tabular font-medium text-ao-secondary shrink-0">
           {progress}%
         </span>
       </div>

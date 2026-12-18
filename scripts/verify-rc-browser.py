@@ -29,7 +29,7 @@ process.stdin.on('data', chunk=>{
    page=b.new_page(viewport={'width':1280,'height':860},locale='zh-CN');page.set_default_timeout(6000)
    page.route('**/*',lambda r:r.continue_() if r.request.url.startswith(url) else r.abort())
    page.add_init_script('''window.links=[];window.WebSocket=class extends WebSocket{constructor(...a){super(...a);window.links.push(this)}};
-   new MutationObserver(()=>{if(!window.readyAt && document.body?.innerText.includes('内核已连接'))window.readyAt=performance.now()}).observe(document,{subtree:true,childList:true,characterData:true})''')
+   new MutationObserver(()=>{if(!window.readyAt && document.querySelector('[data-kernel-status=connected]'))window.readyAt=performance.now()}).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-kernel-status']})''')
    page.goto(url,wait_until='domcontentloaded')
    connect(page, temp);page.wait_for_function('window.readyAt>0')
    js=page.evaluate('''performance.getEntriesByType('resource').filter(r=>r.name.endsWith('.js')).map(r=>[r.name.split('/').pop(),r.decodedBodySize])''')

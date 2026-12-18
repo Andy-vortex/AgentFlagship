@@ -14,8 +14,8 @@ const actionLabels = {
 const confirmations = {
   prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
-const button = 'min-h-7 px-2.5 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
-const primary = 'min-h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
+const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
+const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   const exits = tasks.filter(t => t.checkpoint);
@@ -50,7 +50,7 @@ function TaskEvidence({ task }: { task: RecoveryTask }) {
           <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
           {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
           {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
-          {task.diff && <pre className="mt-1 max-h-56 overflow-auto p-2 rounded bg-ao-subtle select-text text-[11px]">{task.diff}</pre>}
+          {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
         </details>
       )}
     </li>
@@ -128,16 +128,16 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   });
   const reviewOnly = tasks.length > 0 && tasks.every(task => task.status === 'reuse');
   return (
-    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-[12px] leading-5 text-ao-secondary [overflow-wrap:anywhere]">
+    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-ao-body leading-5 text-ao-secondary [overflow-wrap:anywhere]">
       <header className="flex items-start gap-2">
-        <History className="mt-0.5 w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <History className="mt-0.5 w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
         <div className="min-w-0 flex-1">
-          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          <h3 className="font-semibold text-ao-body text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
           {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
         </div>
         <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
           className="flex items-center gap-1 shrink-0 hover:text-ao-primary disabled:opacity-60">
-          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
+          <RefreshCw className={`w-2.5 h-2.5 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
         </button>
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
@@ -155,7 +155,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
-              disabled={disabled} className="mt-2 max-w-full min-h-7 bg-ao-surface border border-ao-hairline rounded-md p-1">
+              disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
               {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name === a.id ? a.name : `${a.name}（${a.id}）`}</option>)}
             </select>
@@ -190,7 +190,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const content = (
     <div className="space-y-2">
       {error && (
-        <div role="alert" className="bg-ao-surface rounded-md p-2 text-[12px] text-ao-primary break-words">
+        <div role="alert" className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}
@@ -200,8 +200,8 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   );
   if (!flow) return content;
   return (
-    <details className="absolute top-14 right-12 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
-      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
+    <details className="absolute top-12 right-11 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
+      <summary className="cursor-pointer px-2 py-1 text-ao-body text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
       {content}
     </details>
   );

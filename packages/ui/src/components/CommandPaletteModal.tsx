@@ -18,6 +18,7 @@ import {
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
+import { MOTION_FAST } from '../utils/motion';
 
 interface PaletteActionItem {
   id: string;
@@ -69,16 +70,16 @@ export const CommandPaletteModal: React.FC = () => {
     const list: PaletteActionItem[] = [];
     const currentSup = activeSession?.supervisorAgentId;
 
-    // 1. 切换皇冠主控大脑 (MCP)
+    // 1. 切换主控
     for (const agent of agents.filter((a) => a.installed)) {
       const cliTheme = getCliTheme(agent.id || agent.name, agent.kind);
       const isCurrent = agent.id === currentSup;
       list.push({
         id: `sup-${agent.id}`,
-        group: '切换皇冠主控大脑 (MCP)',
+        group: '切换主控',
         title: isCurrent
           ? `当前主控：${agent.displayName}`
-          : `切换主控大脑 → ${agent.displayName}`,
+          : `切换主控 → ${agent.displayName}`,
         subtitle: `@${agent.name}`,
         hint: isCurrent ? 'ACTIVE' : 'MCP ↵',
         hintColor: cliTheme.brandColor,
@@ -107,7 +108,7 @@ export const CommandPaletteModal: React.FC = () => {
           subtitle: t.receipt.summary || `${t.receipt.filesChanged} 个文件`,
           hint: `+${t.receipt.additions}/-${t.receipt.deletions}`,
           hintColor: '#10B981',
-          icon: <FileDiff className="w-3.5 h-3.5 text-emerald-500" />,
+          icon: <FileDiff className="w-3 h-3 text-ao-muted" />,
           run: () => {
             selectThread(t.id, true, true, 'receipt');
             setCommandPaletteOpen(false);
@@ -121,7 +122,7 @@ export const CommandPaletteModal: React.FC = () => {
         subtitle: meta.label,
         hint: `${Math.round(t.progress)}%`,
         hintColor: meta.color,
-        icon: <Terminal className="w-3.5 h-3.5 text-ao-accent" />,
+        icon: <Terminal className="w-3 h-3 text-ao-accent" />,
         run: () => {
           selectThread(t.id, true, true, 'terminal');
           setCommandPaletteOpen(false);
@@ -138,7 +139,7 @@ export const CommandPaletteModal: React.FC = () => {
         subtitle: sk.description,
         hint: 'SOP',
         hintColor: '#F59E0B',
-        icon: <Puzzle className="w-3.5 h-3.5 text-amber-500" />,
+        icon: <Puzzle className="w-3 h-3 text-ao-muted" />,
         run: () => {
           // 复用 pendingMentionInsert 机制，若为 /skill 需在消费端识别，这里直接触发自定义事件让 GroupChat 插入
           window.dispatchEvent(
@@ -157,7 +158,7 @@ export const CommandPaletteModal: React.FC = () => {
         title: '弹出浮窗 → 2D 编排拓扑（动态路由）',
         hint: '2D FLOAT',
         hintColor: '#38BDF8',
-        icon: <LayoutGrid className="w-3.5 h-3.5 text-ao-accent" />,
+        icon: <LayoutGrid className="w-3 h-3 text-ao-accent" />,
         run: () => {
           openStageFloat('2d');
           setCommandPaletteOpen(false);
@@ -169,7 +170,7 @@ export const CommandPaletteModal: React.FC = () => {
         title: '弹出浮窗 → 3D 沙盘办公室',
         hint: '3D FLOAT',
         hintColor: '#38BDF8',
-        icon: <Box className="w-3.5 h-3.5 text-ao-accent" />,
+        icon: <Box className="w-3 h-3 text-ao-accent" />,
         run: () => {
           openStageFloat('3d');
           setCommandPaletteOpen(false);
@@ -181,7 +182,7 @@ export const CommandPaletteModal: React.FC = () => {
         title: '弹出浮窗 → 办公室完整列表（成员与任务明细）',
         hint: 'LIST FLOAT',
         hintColor: '#10B981',
-        icon: <LayoutGrid className="w-3.5 h-3.5 text-emerald-500" />,
+        icon: <LayoutGrid className="w-3 h-3 text-ao-muted" />,
         run: () => {
           openStageFloat('list');
           setCommandPaletteOpen(false);
@@ -193,7 +194,7 @@ export const CommandPaletteModal: React.FC = () => {
         title: '弹出浮窗 → 2D + 3D 分屏协同',
         hint: 'SPLIT',
         hintColor: '#38BDF8',
-        icon: <Columns2 className="w-3.5 h-3.5 text-ao-accent" />,
+        icon: <Columns2 className="w-3 h-3 text-ao-accent" />,
         run: () => {
           openStageFloat('split');
           setCommandPaletteOpen(false);
@@ -206,7 +207,7 @@ export const CommandPaletteModal: React.FC = () => {
               group: '工作台浮窗与控制',
               title: '关闭当前工作台/办公室浮窗',
               hint: 'ESC',
-              icon: <LayoutGrid className="w-3.5 h-3.5 text-ao-muted" />,
+              icon: <LayoutGrid className="w-3 h-3 text-ao-muted" />,
               run: () => {
                 closeStageFloat();
                 setCommandPaletteOpen(false);
@@ -219,7 +220,7 @@ export const CommandPaletteModal: React.FC = () => {
         group: '工作台视图与控制',
         title: inspectorOpen ? '折叠右侧监视停靠栏（释放全宽画布）' : '展开右侧监视停靠栏',
         hint: 'PANEL',
-        icon: <PanelRight className="w-3.5 h-3.5 text-ao-muted" />,
+        icon: <PanelRight className="w-3 h-3 text-ao-muted" />,
         run: () => {
           toggleInspector();
           setCommandPaletteOpen(false);
@@ -232,7 +233,7 @@ export const CommandPaletteModal: React.FC = () => {
           themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色实验室' : '深色主战'
         }）`,
         hint: 'THEME',
-        icon: <Monitor className="w-3.5 h-3.5 text-ao-muted" />,
+        icon: <Monitor className="w-3 h-3 text-ao-muted" />,
         run: () => {
           const next = themeMode === 'dark' ? 'light' : themeMode === 'light' ? 'system' : 'dark';
           setThemeMode(next);
@@ -244,7 +245,7 @@ export const CommandPaletteModal: React.FC = () => {
         group: '工作台视图与控制',
         title: '新建空白编排会话',
         hint: 'NEW',
-        icon: <Plus className="w-3.5 h-3.5 text-emerald-500" />,
+        icon: <Plus className="w-3 h-3 text-ao-muted" />,
         run: () => {
           void createSession();
           setCommandPaletteOpen(false);
@@ -259,7 +260,7 @@ export const CommandPaletteModal: React.FC = () => {
         group: '工作台视图与控制',
         title: `快速 @点名 ${firstReady.displayName}`,
         hint: `@${firstReady.name}`,
-        icon: <Crown className="w-3.5 h-3.5 text-amber-500" />,
+        icon: <Crown className="w-3 h-3 text-ao-muted" />,
         run: () => {
           requestInsertMention(firstReady.name);
           setCommandPaletteOpen(false);
@@ -331,37 +332,37 @@ export const CommandPaletteModal: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          transition={MOTION_FAST}
           onClick={() => setCommandPaletteOpen(false)}
-          className="fixed inset-0 z-50 bg-ao-scrim backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-50 ao-frost-scrim flex items-start justify-center pt-[12vh] px-4"
         >
           <div
             data-testid="global-command-palette"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={handleKeyDown}
-            className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-accent ao-telemetry-glow shadow-ao-card overflow-hidden"
+            className="w-full max-w-[560px] rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal overflow-hidden"
           >
             {/* 搜索栏 */}
-            <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center gap-2.5">
-              <Search className="w-4 h-4 text-ao-accent shrink-0" />
+            <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
+              <Search className="w-3.5 h-3.5 text-ao-accent shrink-0" />
               <input
                 ref={inputRef}
                 data-testid="command-palette-input"
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="切换皇冠主控 / 跳转代码 Diff / 挂载 Skill / 切换 2D·3D·分屏..."
-                className="flex-1 bg-transparent text-[13px] text-ao-primary placeholder:text-ao-muted outline-none"
+                placeholder="切换主控、查看代码改动、挂载 Skill、切换视图……"
+                className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
               />
-              <kbd className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-[10px] font-mono-tabular text-ao-muted shrink-0">
+              <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">
                 ESC
               </kbd>
             </div>
 
             {/* 动作列表 */}
-            <div className="max-h-[340px] overflow-y-auto p-1.5 space-y-0.5">
+            <div className="max-h-[340px] overflow-y-auto p-1 space-y-0.5">
               {filtered.length === 0 ? (
-                <div className="py-10 text-center text-[12px] text-ao-muted">
+                <div className="py-9 text-center text-ao-body text-ao-muted">
                   未匹配到相关指令，尝试输入 Agent 名称、Skill 或视图关键词
                 </div>
               ) : (
@@ -374,27 +375,27 @@ export const CommandPaletteModal: React.FC = () => {
                       data-testid={`command-item-${item.id}`}
                       onMouseEnter={() => setHighlightIndex(idx)}
                       onClick={() => void item.run()}
-                      className={`w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      className={`w-full px-3 py-2 rounded-md flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                         active ? 'bg-ao-elevated' : 'hover:bg-ao-hover'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-6 h-6 rounded-md bg-ao-canvas border border-ao-hairline flex items-center justify-center shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-5 h-5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center justify-center shrink-0">
                           {item.icon}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-[12.5px] font-medium text-ao-primary truncate">
+                          <div className="text-ao-body font-medium text-ao-primary truncate">
                             {item.title}
                           </div>
                           {item.subtitle && (
-                            <div className="text-[10.5px] text-ao-muted font-mono-tabular truncate">
+                            <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
                               {item.subtitle}
                             </div>
                           )}
                         </div>
                       </div>
                       <span
-                        className="text-[10px] font-mono-tabular font-semibold shrink-0 px-1.5 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
+                        className="text-ao-caption font-mono-tabular font-semibold shrink-0 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
                         style={{ color: item.hintColor || 'var(--ao-text-muted)' }}
                       >
                         {item.hint}
@@ -406,9 +407,9 @@ export const CommandPaletteModal: React.FC = () => {
             </div>
 
             {/* 底部提示栏 */}
-            <div className="px-3.5 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-[10.5px] text-ao-muted font-mono-tabular">
-              <span className="flex items-center gap-1.5">
-                <Command className="w-3 h-3 text-ao-accent" />
+            <div className="px-3 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between text-ao-caption text-ao-muted font-mono-tabular">
+              <span className="flex items-center gap-1">
+                <Command className="w-2.5 h-2.5 text-ao-accent" />
                 <span>全局指挥棒控制中心</span>
               </span>
               <span>↑↓ 选择 · ↵ 执行 · ⌘K 关闭</span>

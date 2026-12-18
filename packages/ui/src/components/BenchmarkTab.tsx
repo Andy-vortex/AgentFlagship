@@ -11,11 +11,11 @@ const groups:Record<Group,string>={ABC:'实现合计',A:'基础',B:'跨层',C:'�
 const stages:Stage[]=['pilot','full'];
 const stageName={pilot:'试跑 · 15 次',full:'正式 · 180 次'};
 const fmt=(n:number|null)=>n===null?'—':n.toLocaleString('zh-CN',{maximumFractionDigits:8});
-const btn='inline-flex items-center justify-center gap-1.5 border border-ao-hairline rounded-md px-2.5 py-1.5 text-xs bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50';
-const box='border border-ao-hairline rounded-xl bg-ao-surface p-3.5';
+const btn='ao-btn inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-ao-body text-ao-primary disabled:opacity-50';
+const box='border border-ao-hairline rounded-xl bg-ao-surface p-3';
 const metrics=['calls','seconds','cost'] as const;
 const outcome:Record<Outcome,string>={pending:'—',passed:'通过',failed:'失败',aborted:'中止',unknown:'待核对'};
-const shade:Record<Outcome,string>={pending:'text-ao-muted',passed:'text-teal-700 dark:text-teal-300',
+const shade:Record<Outcome,string>={pending:'text-ao-muted',passed:'text-emerald-700 dark:text-emerald-300',
   failed:'text-red-700 dark:text-red-300',aborted:'text-amber-700 dark:text-amber-300',unknown:'text-ao-secondary'};
 const metricName={calls:'调用次数',seconds:'耗时（秒）',cost:'金额'};
 const blank=()=>({calls:'',seconds:'',cost:''});
@@ -61,7 +61,7 @@ function Template({stage}:{stage:Stage}){
       {arms.map(a=><div key={a} className="contents">
         <span>{label[a]}</span>
         {metrics.map(k=><input key={k} aria-label={label[a]+metricName[k]} type="number" min="0" step={k==='calls'?1:'any'}
-          placeholder="未填" className="w-full min-w-0 border border-ao-hairline bg-ao-canvas rounded-md p-1.5"
+          placeholder="未填" className="w-full min-w-0 border border-ao-hairline bg-ao-canvas rounded-md p-1"
           value={limits[a][k]} onChange={e=>setLimits({...limits,[a]:{...limits[a],[k]:e.target.value}})}/>)}
       </div>)}
     </div>
@@ -100,7 +100,7 @@ export function BenchmarkTab(){
       setError((e instanceof Error?e.message:'读取失败')+'。下方仍是上一次的视图。');
     }finally{setReading(false);}
   }
-  const choice=(active:boolean)=>'px-2.5 py-1.5 rounded-md '+(active?'bg-ao-surface shadow-sm text-ao-primary font-semibold':'hover:bg-ao-hover');
+  const choice=(active:boolean)=>'px-2 py-1 rounded-md '+(active?'bg-ao-surface shadow-sm text-ao-primary font-semibold':'hover:bg-ao-hover');
   const progress=100*v.attempted/v.expected;
   const stopped=v.decision==='stop';
   const hold=v.next.hold;
@@ -108,7 +108,7 @@ export function BenchmarkTab(){
   const next=v.next;
   const reason=next.hold ? v.issues.join('；')||v.reason :
     '下一条：'+next.id+' · '+label[next.arm]+' · 第 '+next.repeat+' 轮。仅提示顺序，实际执行须另行授权。';
-  return <section className="space-y-3 text-xs leading-5 text-ao-secondary" data-testid="bench-desk">
+  return <section className="space-y-3 text-ao-body leading-5 text-ao-secondary" data-testid="bench-desk">
     <div className="flex gap-2 flex-wrap justify-between items-center">
       <div className="rounded-lg p-0.5 bg-ao-subtle">
         {stages.map(stage=><button key={stage} className={choice(v.stage===stage)} disabled={reading||imported}
@@ -120,18 +120,18 @@ export function BenchmarkTab(){
         <input hidden type="file" ref={file} accept=".json,application/json" aria-label="选择试验记录" onChange={e=>{
           const f=e.target.files?.[0];e.target.value='';if(f)void load(f);
         }}/>
-        <button className={btn+' !bg-ao-btn !text-ao-btn-text'} disabled={reading} onClick={()=>file.current?.click()}>
+        <button className={btn.replace('ao-btn ','ao-btn-primary ').replace(' text-ao-primary','')} disabled={reading} onClick={()=>file.current?.click()}>
           <FileUp size={13}/>{reading?'读取中…':'导入记录'}</button>
       </div>
     </div>
     {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
     <div className={box}>
       <div className="flex justify-between items-center gap-2">
-        <strong className="text-ao-primary text-sm">{imported?(v.legacy?'Beta 1 · 只读归档':'已导入 · 本机视图'):'未启动 · 空白计划'}</strong>
+        <strong className="text-ao-primary text-ao-title">{imported?(v.legacy?'Beta 1 · 只读归档':'已导入 · 本机视图'):'未启动 · 空白计划'}</strong>
         <span className="font-mono-tabular">{v.attempted} / {v.expected} 已记录</span>
       </div>
       <div role="progressbar" aria-label="记录进度" aria-valuenow={v.attempted} aria-valuemax={v.expected} className="my-3 h-1.5 rounded-full bg-ao-subtle overflow-hidden">
-        <div className="h-full bg-teal-500" style={{width:progress+'%'}}/>
+        <div className="h-full bg-emerald-500" style={{width:progress+'%'}}/>
       </div>
       <div className={'flex items-start gap-2 '+(stopped?'rounded-md p-2 bg-red-500/10':'')}>
         <LockKeyhole size={15} className="mt-0.5 shrink-0"/>
@@ -140,7 +140,7 @@ export function BenchmarkTab(){
         </div>
       </div>
       {!!v.flagged.length && <details className="mt-2"><summary className="cursor-pointer">需核对 {v.flagged.length} 条记录</summary>
-        <ol className="max-h-36 overflow-y-auto mt-1">{v.flagged.map(r=><li key={r.row} className="py-1 border-t border-ao-hairline">
+        <ol className="max-h-32 overflow-y-auto mt-1">{v.flagged.map(r=><li key={r.row} className="py-1 border-t border-ao-hairline">
           #{r.row} · {r.id} · {label[r.arm]} · 第 {r.repeat} 轮：{r.reasons.join('，')}</li>)}</ol>
       </details>}
     </div>
@@ -151,7 +151,7 @@ export function BenchmarkTab(){
         <thead><tr><th className="py-2 text-left">试验组</th>{metrics.map(k=><th className="pl-2" key={k}>{metricName[k]}</th>)}</tr></thead>
         <tbody>{arms.map(a=>{
           const b=v.budgets[a];
-          return <tr key={a} className="border-t border-ao-hairline"><td className="py-1.5 text-left">{label[a]}</td>
+          return <tr key={a} className="border-t border-ao-hairline"><td className="py-1 text-left">{label[a]}</td>
             {metrics.map(k=><td key={k} className={'pl-2 font-mono-tabular '+(b.limit && b[k]!==null && b[k]>=b.limit[k]?'text-amber-700 dark:text-amber-300 font-semibold':'')}>{k==='cost'&&b.currency?b.currency+' ':''}
               {b[k]===null?'未知':k==='cost'&&!b.attempted?'—':fmt(b[k])} / {b.limit?fmt(b.limit[k]):'未设'}</td>)}</tr>;
         })}</tbody>
@@ -169,7 +169,7 @@ export function BenchmarkTab(){
         <tbody>{arms.map(a=>{
           const stats=v.groups[group][a];
           return <tr key={a} className="border-t border-ao-hairline font-mono-tabular">
-            <td className="py-1.5 text-left">{label[a]}</td><td>{stats.attempted} / {stats.expected}</td>
+            <td className="py-1 text-left">{label[a]}</td><td>{stats.attempted} / {stats.expected}</td>
             <td>{stats.attempted?stats.firstPass:'—'}</td><td>{stats.attempted?stats.pass:'—'}</td>
             <td>{fmt(stats.minutes)}</td><td>{stats.costPerPass===null?'—':stats.currency+' '+fmt(stats.costPerPass)}</td></tr>;
         })}</tbody>
@@ -182,7 +182,7 @@ export function BenchmarkTab(){
       <div className="overflow-x-auto"><table data-testid="bench-matrix" className="w-full whitespace-nowrap text-left">
         <thead><tr><th className="py-2">题目</th>{arms.map(a=><th className="pl-2" key={a}>{label[a]}</th>)}</tr></thead>
         <tbody>{v.matrix.map(c=><tr key={c.id} className="border-t border-ao-hairline">
-          <td className="py-1.5"><code>{c.id}</code> · {c.name}</td>
+          <td className="py-1"><code>{c.id}</code> · {c.name}</td>
           {arms.map(a=><td key={a} className="pl-2">{c.arms[a].map((s,i)=>
             <span className={'mr-1 '+shade[s]} key={i} title={'第 '+(i+1)+' 轮'}>{outcome[s]}</span>)}</td>)}
         </tr>)}</tbody>

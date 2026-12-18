@@ -37,7 +37,6 @@ import {
 import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore } from '../store/useOfficeStore';
 import {
-  SPRING_CONFIG,
   formatDuration,
   getThreadStatusMeta,
 } from '../utils/format';
@@ -56,6 +55,7 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { MOTION_BASE } from '../utils/motion';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -121,21 +121,21 @@ const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> =
       >
         <div className="flex items-center gap-2 min-w-0">
           {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <ChevronDown className="w-3 h-3 text-ao-muted shrink-0" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <ChevronRight className="w-3 h-3 text-ao-muted shrink-0" />
           )}
           <span
-            className={`text-[10px] px-1 rounded border font-mono-tabular shrink-0 ${badge.cls}`}
+            className={`text-ao-caption px-1 rounded border font-mono-tabular shrink-0 ${badge.cls}`}
           >
             {badge.text}
           </span>
-          <span className="text-[12px] text-ao-primary font-mono-tabular truncate">
+          <span className="text-ao-body text-ao-primary font-mono-tabular truncate">
             {file.path}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular shrink-0">
+        <div className="flex items-center gap-1 text-ao-caption font-mono-tabular shrink-0">
           <span className="text-emerald-600 dark:text-emerald-400">+{file.additions}</span>
           <span className="text-red-600 dark:text-red-400">-{file.deletions}</span>
         </div>
@@ -147,15 +147,15 @@ const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> =
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            transition={MOTION_BASE}
             className="border-t border-ao-hairline overflow-x-auto max-h-[280px] overflow-y-auto bg-ao-canvas"
           >
             {diffLines.length === 0 ? (
-              <div className="px-3 py-2.5 text-[11.5px] text-ao-muted font-mono-tabular">
+              <div className="px-3 py-2 text-ao-caption text-ao-muted font-mono-tabular">
                 （无 Unified Diff 补丁文本）
               </div>
             ) : (
-              <div className="py-1.5 font-mono-tabular text-[11.5px] leading-[1.6]">
+              <div className="py-1 font-mono-tabular text-ao-caption leading-[1.6]">
                 {diffLines.map((line, idx) => {
                   let lineCls = 'text-ao-secondary';
                   if (line.startsWith('+') && !line.startsWith('+++')) {
@@ -201,17 +201,17 @@ const WorktreeTreeBranch: React.FC<{
                 type="button"
                 onClick={() => onToggleDir(node.path)}
                 style={{ paddingLeft: `${8 + depth * 14}px` }}
-                className="w-full py-1 pr-2 rounded hover:bg-ao-hover flex items-center gap-1.5 text-left text-[11.5px] transition-colors cursor-pointer"
+                className="w-full py-1 pr-2 rounded-md hover:bg-ao-hover flex items-center gap-1 text-left text-ao-caption transition-colors cursor-pointer"
               >
                 {isOpen ? (
-                  <ChevronDown className="w-3 h-3 text-ao-muted shrink-0" />
+                  <ChevronDown className="w-2.5 h-2.5 text-ao-muted shrink-0" />
                 ) : (
-                  <ChevronRight className="w-3 h-3 text-ao-muted shrink-0" />
+                  <ChevronRight className="w-2.5 h-2.5 text-ao-muted shrink-0" />
                 )}
                 {isOpen ? (
-                  <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <FolderOpen className="w-3 h-3 text-ao-muted shrink-0" />
                 ) : (
-                  <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                  <Folder className="w-3 h-3 text-ao-muted shrink-0" />
                 )}
                 <span className="font-mono-tabular text-ao-primary truncate flex-1">
                   {node.name}
@@ -252,7 +252,7 @@ const WorktreeTreeBranch: React.FC<{
               ? 'text-red-600 dark:text-red-400 border-red-500/35 bg-red-500/10'
               : statusLetter === 'M'
                 ? 'text-amber-600 dark:text-amber-400 border-amber-500/35 bg-amber-500/10'
-                : 'text-ao-accent border-ao-accent/40 bg-ao-active';
+                : 'text-ao-accent border-ao-accent bg-ao-active';
 
         return (
           <button
@@ -261,15 +261,15 @@ const WorktreeTreeBranch: React.FC<{
             data-testid={`worktree-file-${node.path}`}
             onClick={() => onSelectFile(node)}
             style={{ paddingLeft: `${22 + depth * 14}px` }}
-            className={`w-full py-1 pr-2 rounded flex items-center justify-between gap-2 text-left text-[11.5px] transition-colors cursor-pointer ${
+            className={`w-full py-1 pr-2 rounded-md flex items-center justify-between gap-2 text-left text-ao-caption transition-colors cursor-pointer ${
               isSelected ? 'bg-ao-active text-ao-primary' : 'hover:bg-ao-hover text-ao-secondary'
             }`}
           >
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <FileCode2 className="w-3.5 h-3.5 text-ao-muted shrink-0" />
+            <div className="flex items-center gap-1 min-w-0 flex-1">
+              <FileCode2 className="w-3 h-3 text-ao-muted shrink-0" />
               <span className="font-mono-tabular truncate">{node.name}</span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0 font-mono-tabular text-[10.5px]">
+            <div className="flex items-center gap-1 shrink-0 font-mono-tabular text-ao-caption">
               {diff && (
                 <>
                   <span className="text-emerald-600 dark:text-emerald-400">+{diff.additions}</span>
@@ -277,7 +277,7 @@ const WorktreeTreeBranch: React.FC<{
                 </>
               )}
               {statusLetter && (
-                <span className={`px-1 rounded border text-[9.5px] leading-tight ${statusCls}`}>
+                <span className={`px-1 rounded border text-ao-caption leading-tight ${statusCls}`}>
                   {statusLetter}
                 </span>
               )}
@@ -450,9 +450,9 @@ const CodeWorktreeView: React.FC<{
     >
       {/* 顶部 Worktree 状态与汇总 */}
       <div className="shrink-0 p-3 border-b border-ao-hairline bg-ao-rail space-y-2">
-        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
-          <div className="flex items-center gap-1.5 min-w-0 text-ao-secondary">
-            <GitBranch className="w-3.5 h-3.5 text-ao-accent shrink-0" />
+        <div className="flex items-center justify-between gap-2 text-ao-caption font-mono-tabular">
+          <div className="flex items-center gap-1 min-w-0 text-ao-secondary">
+            <GitBranch className="w-3 h-3 text-ao-accent shrink-0" />
             <span className="truncate" title={displayRootPath}>
               {displayRootPath}
             </span>
@@ -461,15 +461,15 @@ const CodeWorktreeView: React.FC<{
             type="button"
             onClick={() => void loadFullTree()}
             title="刷新代码工作树"
-            className="h-5 w-5 rounded hover:bg-ao-hover text-ao-muted hover:text-ao-primary flex items-center justify-center shrink-0 cursor-pointer"
+            className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center shrink-0 cursor-pointer ao-btn-quiet"
           >
-            <RefreshCw className={`w-3 h-3 ${loadingTree ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-2.5 h-2.5 ${loadingTree ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
         {receipt && (
           <div className="p-2 rounded bg-ao-surface border border-ao-hairline space-y-1">
-            <div className="text-[11.5px] font-mono-tabular flex flex-wrap items-center gap-2 text-ao-secondary">
+            <div className="text-ao-caption font-mono-tabular flex flex-wrap items-center gap-2 text-ao-secondary">
               <span
                 className={
                   receipt.status === 'PASSED'
@@ -498,14 +498,14 @@ const CodeWorktreeView: React.FC<{
               </span>
             </div>
             {receipt.summary && (
-              <p className="text-[11.5px] text-ao-primary leading-snug">{receipt.summary}</p>
+              <p className="text-ao-caption text-ao-primary leading-snug">{receipt.summary}</p>
             )}
             {receipt.deliveryCheck && (
               <div
                 data-testid="inspector-delivery-check"
-                className="pt-1.5 mt-1.5 border-t border-ao-hairline/70 space-y-1.5"
+                className="pt-1 mt-1 border-t border-ao-hairline space-y-1"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-ao-caption">
                   <span
                     className={`inline-flex items-center gap-1 font-medium ${
                       receipt.deliveryCheck.passed
@@ -514,9 +514,9 @@ const CodeWorktreeView: React.FC<{
                     }`}
                   >
                     {receipt.deliveryCheck.passed ? (
-                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <ShieldCheck className="w-3 h-3 shrink-0" />
                     ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
                     )}
                     <span>
                       {receipt.deliveryCheck.passed ? '交付落地核验通过' : '交付落地存在缺失'}
@@ -529,12 +529,12 @@ const CodeWorktreeView: React.FC<{
                     .map((c) => (
                       <div
                         key={c.kind}
-                        className="flex items-start gap-1.5 text-[11px] leading-snug"
+                        className="flex items-start gap-1 text-ao-caption leading-snug"
                       >
                         {c.ok ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                          <Check className="w-3 h-3 text-emerald-500 shrink-0 mt-0.5" />
                         ) : (
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
                         )}
                         <div className="min-w-0">
                           <span className="font-medium text-ao-primary">{c.label}</span>
@@ -543,13 +543,13 @@ const CodeWorktreeView: React.FC<{
                               ({c.count})
                             </span>
                           )}
-                          <span className="text-ao-secondary ml-1.5">{c.detail}</span>
+                          <span className="text-ao-secondary ml-1">{c.detail}</span>
                         </div>
                       </div>
                     ))}
                 </div>
                 {receipt.deliveryCheck.landedAssets.some((a) => a.kind !== 'file') && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
                     {receipt.deliveryCheck.landedAssets
                       .filter((a) => a.kind !== 'file')
                       .map((asset) => {
@@ -565,10 +565,10 @@ const CodeWorktreeView: React.FC<{
                             href={`/api/workspace/asset?${params.toString()}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 text-[10.5px] font-mono-tabular"
+                            className="inline-flex items-center gap-1 px-1 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 text-ao-caption font-mono-tabular"
                           >
                             <span className="truncate max-w-[160px]">{asset.path}</span>
-                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                            <ExternalLink className="w-2 h-2 shrink-0" />
                           </a>
                         );
                       })}
@@ -581,12 +581,12 @@ const CodeWorktreeView: React.FC<{
 
         {/* 切换：任务变更代码树 vs 完整工作区树 */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 p-0.5 rounded bg-ao-surface border border-ao-hairline text-[11px]">
+          <div className="flex items-center gap-1 p-0.5 rounded bg-ao-surface border border-ao-hairline text-ao-caption">
             <button
               type="button"
               data-testid="worktree-scope-changed"
               onClick={() => setTreeScope('changed')}
-              className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+              className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
                 treeScope === 'changed'
                   ? 'bg-ao-active text-ao-primary font-medium'
                   : 'text-ao-muted hover:text-ao-primary'
@@ -598,7 +598,7 @@ const CodeWorktreeView: React.FC<{
               type="button"
               data-testid="worktree-scope-full"
               onClick={() => setTreeScope('full')}
-              className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+              className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
                 treeScope === 'full'
                   ? 'bg-ao-active text-ao-primary font-medium'
                   : 'text-ao-muted hover:text-ao-primary'
@@ -615,17 +615,17 @@ const CodeWorktreeView: React.FC<{
         {/* 目录树列表 */}
         <div className="max-h-[44%] min-h-[110px] overflow-y-auto p-2 border-b border-ao-hairline bg-ao-canvas">
           {treeHint && (
-            <div className="mb-2 px-2.5 py-1.5 rounded bg-ao-elevated border border-ao-hairline text-[11px] text-ao-muted">
+            <div className="mb-2 px-2 py-1 rounded bg-ao-elevated border border-ao-hairline text-ao-caption text-ao-muted">
               {treeHint}
             </div>
           )}
 
           {loadingTree ? (
-            <div className="py-6 text-center text-[11.5px] text-ao-muted font-mono-tabular">
+            <div className="py-5 text-center text-ao-caption text-ao-muted font-mono-tabular">
               正在读取工作区代码树...
             </div>
           ) : activeTreeNodes.length === 0 ? (
-            <div className="py-6 text-center text-[11.5px] text-ao-muted">
+            <div className="py-5 text-center text-ao-caption text-ao-muted">
               {treeScope === 'changed'
                 ? '本轮任务暂无文件变更，可点击上方「完整工作树」浏览项目目录。'
                 : '当前工作区目录为空。'}
@@ -649,7 +649,7 @@ const CodeWorktreeView: React.FC<{
               <FileDiffViewer key={selectedDiff.path} file={selectedDiff} defaultOpen />
             </div>
           ) : loadingFile ? (
-            <div className="py-8 text-center text-[11.5px] text-ao-muted font-mono-tabular">
+            <div className="py-7 text-center text-ao-caption text-ao-muted font-mono-tabular">
               正在加载 {selectedPath}...
             </div>
           ) : previewContent ? (
@@ -657,18 +657,18 @@ const CodeWorktreeView: React.FC<{
               data-testid="worktree-file-preview"
               className="border border-ao-hairline rounded-md bg-ao-canvas overflow-hidden"
             >
-              <div className="px-3 py-1.5 border-b border-ao-hairline flex items-center justify-between text-[11px] font-mono-tabular text-ao-secondary">
+              <div className="px-3 py-1 border-b border-ao-hairline flex items-center justify-between text-ao-caption font-mono-tabular text-ao-secondary">
                 <span className="truncate">{previewContent.path}</span>
                 {previewContent.truncated && (
                   <span className="text-amber-500 shrink-0">已截断前 40KB</span>
                 )}
               </div>
-              <pre className="p-3 text-[11.5px] leading-[1.55] font-mono-tabular text-ao-primary overflow-x-auto whitespace-pre">
+              <pre className="p-3 text-ao-caption leading-[1.55] font-mono-tabular text-ao-primary overflow-x-auto whitespace-pre">
                 {previewContent.content}
               </pre>
             </div>
           ) : (
-            <div className="py-6 text-center text-[11.5px] text-ao-muted">
+            <div className="py-5 text-center text-ao-caption text-ao-muted">
               {fileHint || '点击上方代码工作树中的任意文件查看具体变更 Diff 或源码。'}
             </div>
           )}
@@ -678,17 +678,17 @@ const CodeWorktreeView: React.FC<{
               <button
                 type="button"
                 onClick={() => setTestOutputOpen((v) => !v)}
-                className="text-[11.5px] text-ao-muted hover:text-ao-primary font-mono-tabular flex items-center gap-1 cursor-pointer"
+                className="text-ao-caption text-ao-muted hover:text-ao-primary font-mono-tabular flex items-center gap-1 cursor-pointer"
               >
                 {testOutputOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown className="w-3 h-3" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight className="w-3 h-3" />
                 )}
                 <span>查看自动验收测试输出</span>
               </button>
               {testOutputOpen && (
-                <pre className="mt-2 p-3 rounded-md bg-ao-canvas border border-ao-hairline text-[11px] text-ao-secondary font-mono-tabular whitespace-pre-wrap max-h-[180px] overflow-y-auto">
+                <pre className="mt-2 p-3 rounded-md bg-ao-canvas border border-ao-hairline text-ao-caption text-ao-secondary font-mono-tabular whitespace-pre-wrap max-h-[180px] overflow-y-auto">
                   {receipt.testOutput}
                 </pre>
               )}
@@ -1019,10 +1019,10 @@ export const InspectorPane: React.FC = () => {
 
   if (isSupervisorStreamSelected) {
     const supLines = supervisorBuffer ? supervisorBuffer.split(/\r?\n/).filter(Boolean).length : 0;
-    const supName = supervisorAgent?.displayName || '皇冠主控';
+    const supName = supervisorAgent?.displayName || '主控';
     return (
       <div className="h-full flex flex-col overflow-hidden">
-        <div className="shrink-0 border-b border-ao-hairline px-4 py-2.5">
+        <div className="shrink-0 border-b border-ao-hairline px-4 py-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <span
@@ -1035,7 +1035,7 @@ export const InspectorPane: React.FC = () => {
                   aria-label="切换监视线程"
                   value={SUPERVISOR_STREAM_THREAD_ID}
                   onChange={(e) => selectThread(e.target.value, true, false)}
-                  className="min-w-0 max-w-[260px] bg-transparent text-[13px] font-medium text-ao-primary outline-none cursor-pointer truncate"
+                  className="min-w-0 max-w-[260px] bg-transparent text-ao-body font-medium text-ao-primary outline-none cursor-pointer truncate"
                 >
                   <option value={SUPERVISOR_STREAM_THREAD_ID} className="bg-ao-surface text-ao-primary">
                     👑 {supName} · 实时输出流
@@ -1047,9 +1047,9 @@ export const InspectorPane: React.FC = () => {
                   ))}
                 </select>
               ) : (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span className="text-[13px] font-medium text-ao-primary truncate">
+                <div className="flex items-center gap-1 min-w-0">
+                  <Crown className="w-3 h-3 text-ao-muted shrink-0" />
+                  <span className="text-ao-body font-medium text-ao-primary truncate">
                     {supName} · 实时输出流
                   </span>
                 </div>
@@ -1061,14 +1061,14 @@ export const InspectorPane: React.FC = () => {
               aria-label="折叠监视停靠栏"
               onClick={() => setInspectorOpen(false)}
               title="折叠监视停靠栏 (Esc)"
-              className="h-7 w-7 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover shrink-0 cursor-pointer"
+              className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary shrink-0 cursor-pointer ao-btn-quiet"
             >
-              <PanelRightClose className="w-4 h-4" />
+              <PanelRightClose className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-5 bg-ao-surface">
+        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
           {(
             [
               { id: 'terminal', label: '实时终端' },
@@ -1082,7 +1082,7 @@ export const InspectorPane: React.FC = () => {
                 type="button"
                 data-testid={`inspector-tab-${tab.id}`}
                 onClick={() => setInspectorTab(tab.id)}
-                className={`relative py-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                className={`relative py-2 text-ao-body font-medium transition-colors cursor-pointer ${
                   active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
                 }`}
               >
@@ -1102,7 +1102,7 @@ export const InspectorPane: React.FC = () => {
           <div className="flex-1 min-h-0 flex flex-col">
             <div
               data-testid="terminal-live-status"
-              className="shrink-0 px-4 py-1.5 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-[11px] text-ao-muted font-mono-tabular"
+              className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-muted font-mono-tabular"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <span
@@ -1133,18 +1133,18 @@ export const InspectorPane: React.FC = () => {
     return (
       <div className="h-full flex flex-col select-none">
         <div className="h-[46px] px-4 border-b border-ao-hairline flex items-center justify-between">
-          <span className="text-[12.5px] font-medium text-ao-primary">实时终端与代码工作树</span>
+          <span className="text-ao-body font-medium text-ao-primary">实时终端与代码工作树</span>
           <button
             type="button"
             aria-label="折叠监视停靠栏"
             onClick={() => setInspectorOpen(false)}
-            className="h-7 w-7 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary cursor-pointer ao-btn-quiet"
           >
-            <PanelRightClose className="w-4 h-4" />
+            <PanelRightClose className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-5 bg-ao-surface">
+        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
           {(
             [
               { id: 'terminal', label: '实时终端' },
@@ -1158,7 +1158,7 @@ export const InspectorPane: React.FC = () => {
                 type="button"
                 data-testid={`inspector-tab-${tab.id}`}
                 onClick={() => setInspectorTab(tab.id)}
-                className={`relative py-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                className={`relative py-2 text-ao-body font-medium transition-colors cursor-pointer ${
                   active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
                 }`}
               >
@@ -1175,10 +1175,10 @@ export const InspectorPane: React.FC = () => {
             workspacePath={activeSession?.workspacePath || workspacePath}
           />
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-            <TerminalIcon className="w-6 h-6 text-ao-muted mb-2.5" />
-            <p className="text-[13px] text-ao-primary font-medium">暂无执行中的实时终端</p>
-            <p className="text-[12px] text-ao-muted mt-1 max-w-[260px]">
+          <div className="flex-1 flex flex-col items-center justify-center p-5 text-center">
+            <TerminalIcon className="w-5 h-5 text-ao-muted mb-2" />
+            <p className="text-ao-body text-ao-primary font-medium">暂无执行中的实时终端</p>
+            <p className="text-ao-body text-ao-muted mt-1 max-w-[260px]">
               在主聊天窗下达任务后，这里将实时呈现执行终端流；也可切换到上方「代码工作树」浏览当前项目代码。
             </p>
           </div>
@@ -1225,7 +1225,7 @@ export const InspectorPane: React.FC = () => {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* 抽屉顶栏：线程标题/切换 + 控制微按钮 + 关闭 */}
-      <div className="shrink-0 border-b border-ao-hairline px-4 py-2.5">
+      <div className="shrink-0 border-b border-ao-hairline px-4 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
@@ -1237,11 +1237,11 @@ export const InspectorPane: React.FC = () => {
                 aria-label="切换监视线程"
                 value={activeThread.id}
                 onChange={(e) => selectThread(e.target.value, true, false)}
-                className="min-w-0 max-w-[240px] bg-transparent text-[13px] font-medium text-ao-primary outline-none cursor-pointer truncate"
+                className="min-w-0 max-w-[240px] bg-transparent text-ao-body font-medium text-ao-primary outline-none cursor-pointer truncate"
               >
                 {hasSupervisorStream && (
                   <option value={SUPERVISOR_STREAM_THREAD_ID} className="bg-ao-surface text-ao-primary">
-                    👑 {supervisorAgent?.displayName || '皇冠主控'} · 实时输出流
+                    👑 {supervisorAgent?.displayName || '主控'} · 实时输出流
                   </option>
                 )}
                 {threads.map((t) => (
@@ -1251,7 +1251,7 @@ export const InspectorPane: React.FC = () => {
                 ))}
               </select>
             ) : (
-              <span className="text-[13px] font-medium text-ao-primary truncate">
+              <span className="text-ao-body font-medium text-ao-primary truncate">
                 {activeThread.title}
               </span>
             )}
@@ -1262,17 +1262,17 @@ export const InspectorPane: React.FC = () => {
             aria-label="折叠监视停靠栏"
             onClick={() => setInspectorOpen(false)}
             title="折叠监视停靠栏 (Esc)"
-            className="h-7 w-7 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary hover:bg-ao-hover shrink-0 cursor-pointer"
+            className="h-6 w-6 flex items-center justify-center rounded-md text-ao-muted hover:text-ao-primary shrink-0 cursor-pointer ao-btn-quiet"
           >
-            <PanelRightClose className="w-4 h-4" />
+            <PanelRightClose className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* 次行：Agent 状态信息 + 思考强度 + 人工干预按钮组 */}
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex flex-wrap items-center gap-1 text-ao-caption min-w-0">
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono-tabular whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-1 py-0.5 rounded border font-mono-tabular whitespace-nowrap shrink-0"
               style={{
                 color: cliTheme.brandColor,
                 backgroundColor: cliTheme.softBg,
@@ -1299,9 +1299,9 @@ export const InspectorPane: React.FC = () => {
               )} / 输出 ${formatTokenCount(
                 activeThread.completionTokens ?? activeQuota.completionTokens ?? 0,
               )}`}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-[10.5px] font-mono-tabular min-w-0 max-w-[196px]"
+              className="inline-flex items-center gap-1 px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular min-w-0 max-w-[196px]"
             >
-              <Cpu className="w-2.5 h-2.5 text-ao-accent shrink-0" />
+              <Cpu className="w-2 h-2 text-ao-accent shrink-0" />
               <span className="text-ao-primary truncate">
                 {formatShortModelName(activeQuota.modelId)}
               </span>
@@ -1330,14 +1330,14 @@ export const InspectorPane: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {isRunning ? (
               <button
                 type="button"
                 onClick={() => void interveneThread(activeThread.id, { action: 'pause' })}
-                className="h-6 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
               >
-                <Pause className="w-3 h-3" />
+                <Pause className="w-2.5 h-2.5" />
                 <span>暂停</span>
               </button>
             ) : (
@@ -1348,16 +1348,16 @@ export const InspectorPane: React.FC = () => {
                     ? void interveneThread(activeThread.id, {action:'resume'})
                     : replanFromRun(activeThread.runId, activeThread.title)
                 }
-                className="h-6 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
               >
                 {activeThread.status === 'PENDING' ? (
                   <>
-                    <Play className="w-3 h-3" />
+                    <Play className="w-2.5 h-2.5" />
                     <span>恢复</span>
                   </>
                 ) : (
                   <>
-                    <RotateCcw className="w-3 h-3" />
+                    <RotateCcw className="w-2.5 h-2.5" />
                     <span>重新规划</span>
                   </>
                 )}
@@ -1367,13 +1367,13 @@ export const InspectorPane: React.FC = () => {
             <button
               type="button"
               onClick={() => setInterveneOpen((v) => !v)}
-              className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 transition-colors cursor-pointer ${
+              className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ${
                 interveneOpen
                   ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
                   : 'bg-ao-elevated hover:bg-ao-active border-ao-hairline text-ao-secondary hover:text-ao-primary'
               }`}
             >
-              <MessageSquarePlus className="w-3 h-3" />
+              <MessageSquarePlus className="w-2.5 h-2.5" />
               <span>纠偏</span>
             </button>
 
@@ -1383,9 +1383,9 @@ export const InspectorPane: React.FC = () => {
                 aria-label="中止当前线程"
                 onClick={() => void interveneThread(activeThread.id, { action: 'abort' })}
                 title="中止当前线程"
-                className="h-6 px-1.5 rounded bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-red-400 flex items-center cursor-pointer"
+                className="h-6 px-1 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-red-400 flex items-center cursor-pointer"
               >
-                <Square className="w-2.5 h-2.5 fill-current" />
+                <Square className="w-2 h-2 fill-current" />
               </button>
             )}
           </div>
@@ -1398,22 +1398,22 @@ export const InspectorPane: React.FC = () => {
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={SPRING_CONFIG}
+              transition={MOTION_BASE}
               onSubmit={handleInterveneSubmit}
-              className="mt-2.5 pt-2.5 border-t border-ao-hairline flex items-center gap-1.5 overflow-hidden"
+              className="mt-2 pt-2 border-t border-ao-hairline flex items-center gap-1 overflow-hidden"
             >
               <input
                 type="text"
                 value={interveneText}
                 onChange={(e) => setInterveneText(e.target.value)}
                 placeholder="输入纠偏指令，直接注入该智能体终端上下文..."
-                className="flex-1 h-7 px-2.5 rounded bg-ao-canvas border border-ao-strong focus:border-amber-500/60 outline-none text-[12px] text-ao-primary"
+                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary"
                 autoFocus
               />
               <button
                 type="submit"
                 disabled={!interveneText.trim()}
-                className="h-7 px-2.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
+                className="h-6 px-2 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-ao-caption font-medium disabled:opacity-40 cursor-pointer"
               >
                 注入
               </button>
@@ -1423,7 +1423,7 @@ export const InspectorPane: React.FC = () => {
       </div>
 
       {/* 三段式清爽 Tab 导航：实时终端 | 代码工作树 | 任务指令 */}
-      <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-5 bg-ao-surface">
+      <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
         {(
           [
             { id: 'terminal', label: '实时终端' },
@@ -1439,14 +1439,14 @@ export const InspectorPane: React.FC = () => {
               data-testid={`inspector-tab-${tab.id}`}
               data-active={active ? 'true' : 'false'}
               onClick={() => setInspectorTab(tab.id)}
-              className={`relative py-2.5 text-[12px] font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
+              className={`relative py-2 text-ao-body font-medium transition-colors flex items-center gap-1 cursor-pointer ${
                 active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
               }`}
             >
               <span>{tab.label}</span>
               {tab.id === 'receipt' && receipt && (
                 <span
-                  className="px-1.5 py-0.2 rounded text-[10px] font-mono-tabular bg-ao-elevated border border-ao-hairline"
+                  className="px-1  rounded text-ao-caption font-mono-tabular bg-ao-elevated border border-ao-hairline"
                   style={{
                     color: receipt.status === 'PASSED' ? '#10B981' : '#F59E0B',
                   }}
@@ -1469,7 +1469,7 @@ export const InspectorPane: React.FC = () => {
             <div className="flex-1 min-h-0 flex flex-col">
               <div
                 data-testid="terminal-live-status"
-                className="shrink-0 px-4 py-1.5 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-[11px] text-ao-muted font-mono-tabular"
+                className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-muted font-mono-tabular"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
@@ -1523,7 +1523,7 @@ export const InspectorPane: React.FC = () => {
                 });
                 setQuickInjectText('');
               }}
-              className="shrink-0 px-3.5 py-2.5 bg-ao-surface border-t border-ao-hairline flex items-center gap-2"
+              className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex items-center gap-2"
             >
               <input
                 type="text"
@@ -1531,13 +1531,13 @@ export const InspectorPane: React.FC = () => {
                 value={quickInjectText}
                 onChange={(e) => setQuickInjectText(e.target.value)}
                 placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
-                className="flex-1 h-8 px-2.5 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-accent outline-none text-[11.5px] text-ao-primary placeholder:text-ao-muted"
+                className="flex-1 h-7 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-accent outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
               />
               <button
                 type="submit"
                 data-testid="terminal-quick-inject-submit"
                 disabled={!quickInjectText.trim()}
-                className="h-8 px-3 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-accent text-ao-accent text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+                className="h-7 px-3 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-accent text-ao-accent text-ao-caption font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
               >
                 注入
               </button>
@@ -1549,33 +1549,33 @@ export const InspectorPane: React.FC = () => {
         {activeTab === 'spec' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {activeThread.reworkReason && (
-              <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-[12px] text-red-700 dark:text-red-300 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>返工原因：{activeThread.reworkReason}</span>
               </div>
             )}
 
             <div>
-              <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
+              <div className="text-ao-caption font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
                 Execution Spec
               </div>
-              <div className="p-3 rounded-lg bg-ao-canvas border border-ao-hairline text-[12.5px] text-ao-primary leading-relaxed whitespace-pre-wrap break-words">
+              <div className="p-3 rounded-lg bg-ao-canvas border border-ao-hairline text-ao-body text-ao-primary leading-relaxed whitespace-pre-wrap break-words">
                 {activeThread.executionSpec || '（无附加规范文本）'}
               </div>
             </div>
 
             {activeThread.targetFiles.length > 0 && (
               <div>
-                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
+                <div className="text-ao-caption font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
                   Target Files
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1">
                   {activeThread.targetFiles.map((file) => (
                     <span
                       key={file}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-ao-canvas border border-ao-hairline text-[11.5px] text-ao-secondary font-mono-tabular"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-ao-canvas border border-ao-hairline text-ao-caption text-ao-secondary font-mono-tabular"
                     >
-                      <FileCode2 className="w-3.5 h-3.5 text-ao-muted" />
+                      <FileCode2 className="w-3 h-3 text-ao-muted" />
                       {file}
                     </span>
                   ))}
@@ -1585,21 +1585,21 @@ export const InspectorPane: React.FC = () => {
 
             {activeThread.attachments.length > 0 && (
               <div>
-                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
+                <div className="text-ao-caption font-mono-tabular uppercase tracking-wider text-ao-muted mb-2">
                   Attachments
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1">
                   {activeThread.attachments.map((att) => (
                     <button
                       key={att.id}
                       type="button"
                       onClick={() => setPreviewAttachment(att)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ao-surface border border-ao-hairline hover:border-ao-strong text-[11.5px] text-ao-primary cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-ao-caption text-ao-primary cursor-pointer ao-btn"
                     >
                       {att.kind === 'image' ? (
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
+                        <ImageIcon className="w-3 h-3 text-ao-muted" />
                       ) : (
-                        <FileText className="w-3.5 h-3.5 text-ao-muted" />
+                        <FileText className="w-3 h-3 text-ao-muted" />
                       )}
                       <span>{att.originalName}</span>
                     </button>
