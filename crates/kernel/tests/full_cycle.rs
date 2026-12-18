@@ -21,6 +21,20 @@ impl Drop for TempRoot {
     }
 }
 
+/// The real path as the kernel's own `realpath` gives it: on Windows without the `\\?\` prefix
+/// of `canonicalize`, which git cannot use and the desktop app never passes.
+fn real(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    let text = real.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return Ok(PathBuf::from(format!(r"\\{rest}")));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(real)
+}
+
 fn find_on_path(name: &str) -> PathBuf {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ""] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -71,7 +85,7 @@ fn prepare(root: &Path) -> Folders {
     let node = find_on_path("node");
     let git_exe = find_on_path("git");
     let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kernel-conformance/stubs/scripted-cli.mjs");
-    let stub = stub.canonicalize().expect("the conformance suite's scripted CLI");
+    let stub = real(&stub).expect("the conformance suite's scripted CLI");
     for name in ["claude", "codex"] {
         write_stub(&bin, name, &node, &stub);
     }
@@ -247,9 +261,9 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let root = TempRoot(std::env::temp_dir().join(format!("af-kernel-rs-cycle-{}-{nanos}", std::process::id())));
     std::fs::create_dir_all(&root.0).unwrap();
-    let root_path = root.0.canonicalize().unwrap();
+    let root_path = real(&root.0).unwrap();
     let folders = prepare(&root_path);
-    let workspace = folders.workspace.canonicalize().unwrap();
+    let workspace = real(&folders.workspace).unwrap();
     let ws = workspace.to_string_lossy().to_string();
 
     let first = Kernel::start(&folders, 1);
@@ -257,18 +271,20 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let session_id = boot["activeSession"]["session"]["id"].as_str().unwrap().to_string();
     let policy =
         json!({ "enabled": false, "approvedVerificationChecksByWorkspace": { &ws: ["test"] }, "cliReviewByWorkspace": { &ws: true } });
-    assert_eq!(first.call(reqwest::Method::PUT, "/api/routing-policy", Some(policy)).await.0, 200);
+    let (status, body) = first.call(reqwest::Method::PUT, "/api/routing-policy", Some(policy)).await;
+    assert_eq!(status, 200, "{body}");
     let detail_path = format!("/api/sessions/{session_id}");
     let messages_path = format!("/api/sessions/{session_id}/messages");
     let approve_path = format!("/api/sessions/{session_id}/plan/approve");
 
     // 0. Setup, as a user does it once per project: the first run stops before the project's
     // `test` script, which nobody has approved yet; the user approves it.
-    let (status, _) = first.call(reqwest::Method::POST, &messages_path, Some(json!({ "content": GOAL }))).await;
-    assert_eq!(status, 201);
+    let (status, body) = first.call(reqwest::Method::POST, &messages_path, Some(json!({ "content": GOAL }))).await;
+    assert_eq!(status, 201, "{body}");
     let card = pending_card(&first, &detail_path).await;
     let approve = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
-    assert_eq!(first.call(reqwest::Method::POST, &approve_path, Some(approve)).await.0, 200);
+    let (status, body) = first.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
+    assert_eq!(status, 200, "{body}");
     let commands_path = format!("/api/workspace-commands?workspacePath={}", urlencode(&ws));
     let request = until("the check approval request", Duration::from_secs(120), async || {
         let list = first.get(&commands_path).await;
@@ -277,7 +293,8 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     .await;
     let decision = json!({ "decision": "approve", "contentHash": request["contentHash"] });
     let path = format!("/api/workspace-commands/{}/decision", request["id"].as_str().unwrap());
-    assert_eq!(first.call(reqwest::Method::POST, &path, Some(decision)).await.0, 200);
+    let (status, body) = first.call(reqwest::Method::POST, &path, Some(decision)).await;
+    assert_eq!(status, 200, "{body}");
     assert_eq!(git(&workspace, &["rev-list", "--count", "main"]), "1", "the setup run merged nothing");
     let plans_before = stub_calls(&root_path).iter().filter(|c| c["event"] == "plan").count();
 
@@ -335,7 +352,7 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let calls = stub_calls(&root_path);
     let worker = calls.iter().rfind(|c| c["event"] == "worker").expect("the worker ran");
     let worker_cwd = PathBuf::from(worker["cwd"].as_str().unwrap());
-    assert_ne!(worker_cwd.canonicalize().unwrap_or(worker_cwd.clone()), workspace, "the worker ran in its own work tree");
+    assert_ne!(real(&worker_cwd).unwrap_or(worker_cwd.clone()), workspace, "the worker ran in its own work tree");
     assert_eq!(calls.iter().filter(|c| c["event"] == "plan").count(), plans_before + 1, "planned once, before the restart");
     assert!(calls.iter().any(|c| c["event"] == "review"), "the supervisor reviewed the candidate");
     let merged =
