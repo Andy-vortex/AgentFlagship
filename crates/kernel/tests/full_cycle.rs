@@ -398,7 +398,11 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let merged =
         until("the merged file", Duration::from_secs(60), async || std::fs::read_to_string(workspace.join("src").join("core.ts")).ok())
             .await;
-    assert_eq!(merged, "export const core = 1;\n");
+    // The work tree follows the user's own line-ending settings (Git for Windows checks out CRLF by
+    // default); the merged commit itself must hold the worker's text exactly, LF included.
+    assert_eq!(merged.replace("\r\n", "\n"), "export const core = 1;\n");
+    assert_eq!(git(&workspace, &["show", "main:src/core.ts"]), "export const core = 1;");
+    assert!(git(&workspace, &["ls-files", "--eol", "src/core.ts"]).starts_with("i/lf "), "the merged blob keeps LF line endings");
     assert_eq!(git(&workspace, &["rev-list", "--count", "main"]), "2", "one merge commit on top of the fixture");
     let view = until("the merged delivery receipt", Duration::from_secs(60), async || {
         let (_, view) = second
