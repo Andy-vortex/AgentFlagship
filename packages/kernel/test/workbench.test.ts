@@ -14,7 +14,7 @@ import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
 
 function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(),'af-tabs-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(),'af-tabs-')));
   const path = join(root,'history.db');
   const db = initDatabase(path);
   const repo = new KernelRepository(db);
@@ -99,12 +99,12 @@ test('usage scoped by session + path; repeated call ids, mismatched runs, missin
 for (const count of [2,8]) test(count+' same-name Git projects share two workers; switch, close, review and restart never cross sessions',async t=>{
   const { root,path,db,repo,board,a,b,focus }=fixture(t);
   const projects=[a,b,...Array.from({length:count-2},(_,i)=>repo.createSession({},join(root,'queued-'+i,'repo'),'supervisor'))];
-  const previous={HOME:process.env.HOME,TMPDIR:process.env.TMPDIR};
-  process.env.HOME=process.env.TMPDIR=root;
+  const previous={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP};
+  process.env.HOME=process.env.USERPROFILE=process.env.TMPDIR=process.env.TEMP=process.env.TMP=root;
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   for(const s of projects) {
     const cwd=s.workspacePath;
-    mkdirSync(cwd,{recursive:true}); git(cwd,'init','-qb','main');
+    mkdirSync(cwd,{recursive:true}); git(cwd,'init','-qb','main'); git(cwd,'config','core.autocrlf','false'); git(cwd,'config','core.eol','lf');
     git(cwd,'config','user.name','Selftest'); git(cwd,'config','user.email','test@example.invalid');
     writeFileSync(join(cwd,'owner'),s.id);
     writeFileSync(join(cwd,'package.json'),JSON.stringify({name:'test',scripts:{test:'node check.cjs'}}));
