@@ -166,6 +166,7 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     let snapshot = Value::Object(snapshot);
     repo::write_setting(conn, &run_key(run_id), &snapshot)?;
     let changed = |key: &dyn Fn(&Value) -> Value| prev.map(key) != Some(key(&snapshot));
+    let receipt = delivery::project(&snapshot);
     if repo::get_session(conn, session)?.is_some()
         && (changed(&|v| v["phase"].clone())
             || changed(&|v| v["candidateSha"].clone())
@@ -173,7 +174,6 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
             || changed(&|v| v["cancelled"].clone())
             || changed(&|v| v["settled"].clone()))
     {
-        let receipt = delivery::project(&snapshot);
         conn.execute(
             "INSERT INTO delivery_events (run_id, revision, session_id, phase, candidate, reason, checked_json, recorded_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -188,6 +188,10 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
                 util::now_ms()
             ],
         )?;
+    }
+    // Every path that merges a run ends here, in its caller's transaction; payroll is idempotent.
+    if receipt["reason"] == "MERGED" {
+        crate::world::payroll::on_merged(conn, run_id, &snapshot, &receipt);
     }
     Ok(snapshot)
 }

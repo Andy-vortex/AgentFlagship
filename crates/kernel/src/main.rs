@@ -49,6 +49,7 @@ mod uploads;
 mod util;
 mod workbench;
 mod workspace_files;
+mod world;
 // Work trees are prepared by worker runs, a later kernel stage.
 #[allow(dead_code)]
 mod worktree;
@@ -340,6 +341,11 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(n) => logging::info("RUN", "已标记中断的运行", json!({ "count": n })),
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     }
+    // Small world: balances are checked against the ledger and missed salaries are paid. A failure
+    // here never stops the kernel; a corrupt ledger only stops the world routes.
+    if let Err(error) = database.call(|conn: &mut rusqlite::Connection| world::startup(conn)).await {
+        logging::warn("WORLD", "小世界启动核对失败", json!({ "error": error.message }));
+    }
     // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
@@ -377,6 +383,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    // Salaries written inside other jobs reach sockets as LEDGER_APPENDED once committed.
+    world::events::start(&state);
     containment::start(&state).await;
     // In the background, quarantined work trees are reclaimed first; then leftover work trees of
     // sessions that no longer exist are removed.

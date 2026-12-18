@@ -83,11 +83,16 @@ describe('process and data directory', () => {
     await first.stop();
     const db = new DatabaseSync(path.join(first.home, '.agenthub', 'history.db'), { readOnly: true });
     try {
-      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 6);
+      // The repository's TypeScript kernel (AO_KERNEL_CMD unset) stays at version 6; the Rust
+      // kernel, the kernel run through AO_KERNEL_CMD, adds version 7 (the small world).
+      const latest = process.env.AO_KERNEL_CMD ? 7 : 6;
+      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), latest);
       const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r => Number((r as { version: number }).version));
-      assert.deepEqual(versions, [1, 2, 3, 4, 5, 6]);
+      assert.deepEqual(versions, latest === 7 ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6]);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => (r as { name: string }).name);
+      const world = ['world_profile', 'member_profiles', 'world_ledger', 'world_balances', 'world_owned_items', 'member_equipment'];
       for (const table of ['external_source_consents', 'workspace_command_approvals']) assert.ok(tables.includes(table), table);
+      for (const table of world) assert.equal(tables.includes(table), latest === 7, table);
     } finally { db.close(); }
     const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
     const found = await second.api<any>('GET /api/sessions/{id}', { params: { id } });
