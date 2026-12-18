@@ -556,7 +556,7 @@ export function verifyTaskDelivery(params: {
   const fileCount = Math.max(nonDeletedDiffFiles.length, landedAssets.length);
   if (fileRequired || fileCount > 0 || missingClaimedPaths.length > 0) {
     const ok = fileCount > 0 && missingClaimedPaths.length === 0;
-    let detail = ok
+    const detail = ok
       ? `已在磁盘核实 ${fileCount} 个落地文件`
       : missingClaimedPaths.length > 0
         ? `文本声称已保存文件（${missingClaimedPaths.join(', ')}），但磁盘与 Diff 中均未找到真实文件`

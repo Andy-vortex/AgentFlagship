@@ -120,7 +120,7 @@ export async function buildPlanDraft(this: Port, params: {
   const diagnostics = budget.diagnostics;
   const parseResponse = (text: string) => parsePlanJson(text, workers);
 
-  let blueprintBlock = '';
+  let blueprintBlock: string;
   try {
     const bp = await this.blueprintService.getOrBuildBlueprint(params.session.workspacePath);
     blueprintBlock = formatBlueprintPromptBlock(bp, false);
