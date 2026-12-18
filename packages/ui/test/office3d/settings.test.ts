@@ -183,6 +183,44 @@ const registry = {
 };
 const clone = <T>(v: T): T => structuredClone(v);
 
+// Block B9 compared every file with the official kenney.nl zips (downloaded 2026-12-18). A file is
+// "official" when it is byte-identical to a file in an official zip; the files below are not, so they stay
+// mirror copies until the planner decides whether to switch to the official files. One more or one fewer
+// mirror file than this list turns the test red.
+const MIRROR_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries([
+  ...['female-a', 'female-b', 'female-c', 'female-d', 'male-a', 'male-b', 'male-c', 'male-d'].map(c => [
+    `characters/character-${c}.glb`,
+    'Mini Characters 2.0 (official zip of 2026-12-18) has a rebuilt model: different body mesh and UVs, no TEXCOORD_1, some animation tracks changed',
+  ]),
+  ['characters/Textures/colormap.png', 'Mini Characters 2.0 has a repainted colour map (same 512x512 size, about two thirds of the pixels differ)'],
+]));
+
+type ManifestEntry = { file: string; provenance?: unknown; official?: { evidence?: string }; evidence?: string[] };
+/** Every file is official (pointing at a recorded official-pack download) or a listed mirror exception. */
+function provenanceProblems(m: { files: ManifestEntry[]; evidence: Record<string, { kind?: string }> },
+  exceptions: Readonly<Record<string, string>>): string[] {
+  const problems: string[] = [];
+  const files = new Set(m.files.map(e => e.file));
+  for (const e of m.files) {
+    if (e.provenance === 'official') {
+      const id = e.official?.evidence;
+      const ev = typeof id === 'string' && Object.hasOwn(m.evidence, id) ? m.evidence[id] : undefined;
+      if (ev?.kind !== 'official-pack') problems.push(`${e.file}: official but official.evidence ${id} is not a recorded official-pack download`);
+      else if (!e.evidence?.includes(id!)) problems.push(`${e.file}: official.evidence ${id} is not in its evidence list`);
+      if (Object.hasOwn(exceptions, e.file)) problems.push(`${e.file}: official but still in the mirror-exception list`);
+    } else if (e.provenance === 'mirror') {
+      if (!Object.hasOwn(exceptions, e.file)) problems.push(`${e.file}: mirror but not in the mirror-exception list`);
+    } else {
+      problems.push(`${e.file}: provenance ${JSON.stringify(e.provenance)} is neither official nor mirror`);
+    }
+  }
+  for (const [f, why] of Object.entries(exceptions)) {
+    if (!files.has(f)) problems.push(`${f}: in the mirror-exception list but not in the manifest`);
+    if (!why.trim()) problems.push(`${f}: a mirror exception needs a reason`);
+  }
+  return problems;
+}
+
 test('the model folder, ASSETS.json and the allow-list agree; every asset is verified CC0 with recorded evidence', () => {
   assert.deepEqual(assets.checkAssets(manifest, actualAssets, registry), []);
   assert.equal(manifest.files.length, actualAssets.size);
@@ -190,6 +228,7 @@ test('the model folder, ASSETS.json and the allow-list agree; every asset is ver
     assert.equal(e.license, 'CC0-1.0', e.file);
     assert.equal(e.licenseStatus, 'verified', e.file);
   }
+  assert.deepEqual(provenanceProblems(manifest, MIRROR_EXCEPTIONS), []);
   // Only the manifest itself and the human-readable licence note are not assets.
   const all = assets.listFiles(assets.MODELS_DIR);
   assert.deepEqual(all.filter((f: string) => !actualAssets.has(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
@@ -249,6 +288,76 @@ test('the asset check turns red for an extra file, a missing file, a changed fil
   const keyProblems = red(badKey, actualAssets).join('\n');
   assert.match(keyProblems, /asset key furniture\/desk: not <category>\.<item>\.<variant>/);
   assert.match(keyProblems, /asset key character\.ghost\.default: file characters\/ghost\.glb is not in the manifest/);
+});
+
+test('official files must point at a recorded kenney.nl download; mirror files must be listed exceptions with the official difference', () => {
+  const desk = 'furniture/desk.glb';
+  const male = 'characters/character-male-a.glb';
+  const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
+  const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
+
+  // The exact set of mirror files is pinned: 16 furniture files official, the 9 character files mirror.
+  assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
+    Object.keys(MIRROR_EXCEPTIONS).sort());
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 16);
+  for (const e of manifest.files) {
+    if (e.provenance !== 'official') continue;
+    const ev = manifest.evidence[e.official.evidence];
+    assert.equal(ev.kind, 'official-pack', e.file);
+    assert.equal(new URL(ev.downloadUrl).hostname, 'kenney.nl', e.file);
+    assert.match(ev.zipSha256, /^[0-9a-f]{64}$/, e.file);
+  }
+
+  // A file turned back to mirror: red in the provenance check and in the asset check (no officialComparison).
+  const back = clone(manifest);
+  pick(back, desk).provenance = 'mirror';
+  assert.match(provenanceProblems(back, MIRROR_EXCEPTIONS).join('\n'), /desk\.glb: mirror but not in the mirror-exception list/);
+  assert.match(red(back), /desk\.glb: a mirror copy needs officialComparison/);
+
+  // The exception list may not grow or shrink.
+  const { [male]: _dropped, ...fewer } = MIRROR_EXCEPTIONS;
+  assert.match(provenanceProblems(manifest, fewer).join('\n'), /character-male-a\.glb: mirror but not in the mirror-exception list/);
+  assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, [desk]: 'x' }).join('\n'), /desk\.glb: official but still in the mirror-exception list/);
+  assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, 'furniture/sofa.glb': 'x' }).join('\n'), /sofa\.glb: in the mirror-exception list but not in the manifest/);
+  assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, [male]: ' ' }).join('\n'), /male-a\.glb: a mirror exception needs a reason/);
+  const odd = clone(manifest);
+  pick(odd, desk).provenance = 'copied';
+  assert.match(provenanceProblems(odd, MIRROR_EXCEPTIONS).join('\n'), /desk\.glb: provenance "copied" is neither official nor mirror/);
+
+  // Official evidence that does not exist, is not an official-pack record, or is the wrong pack.
+  const gone = clone(manifest);
+  pick(gone, desk).official.evidence = 'kenney-furniture-kit-nowhere';
+  assert.match(provenanceProblems(gone, MIRROR_EXCEPTIONS).join('\n'), /desk\.glb: official but official\.evidence kenney-furniture-kit-nowhere/);
+  assert.match(red(gone), /desk\.glb: official\.evidence kenney-furniture-kit-nowhere is not recorded/);
+  const pageOnly = clone(manifest);
+  pick(pageOnly, desk).official.evidence = 'kenney-furniture-kit-page';
+  assert.match(red(pageOnly), /desk\.glb: official\.evidence kenney-furniture-kit-page is not an official-pack record/);
+  const wrongPack = clone(manifest);
+  pick(wrongPack, desk).official.evidence = 'kenney-mini-characters-official-zip';
+  pick(wrongPack, desk).evidence.push('kenney-mini-characters-official-zip');
+  assert.match(red(wrongPack), /desk\.glb: official\.evidence kenney-mini-characters-official-zip is the Mini Characters pack, not Furniture Kit/);
+  const unlisted = clone(manifest);
+  pick(unlisted, desk).evidence = pick(unlisted, desk).evidence.filter((id: string) => id !== 'kenney-furniture-kit-official-zip');
+  assert.match(red(unlisted), /desk\.glb: official\.evidence kenney-furniture-kit-official-zip is not in its evidence list/);
+  const escape = clone(manifest);
+  pick(escape, desk).official.pathInZip = '../desk.glb';
+  assert.match(red(escape), /desk\.glb: official\.pathInZip must be a relative path inside the zip/);
+
+  // The download record itself: kenney.nl only, with the zip's size and sha256.
+  const elsewhere = clone(manifest);
+  elsewhere.evidence['kenney-furniture-kit-official-zip'].downloadUrl = 'https://github.com/someone/kenney/raw/main/furniture.zip';
+  elsewhere.evidence['kenney-furniture-kit-official-zip'].zipSha256 = 'abc';
+  const els = red(elsewhere);
+  assert.match(els, /kenney-furniture-kit-official-zip: an official pack's downloadUrl must be on kenney\.nl/);
+  assert.match(els, /kenney-furniture-kit-official-zip: zipSha256 is not 64 hex digits/);
+
+  // A mirror file whose recorded official counterpart is identical should have been made official.
+  const same = clone(manifest);
+  pick(same, male).officialComparison.sha256 = pick(same, male).sha256;
+  assert.match(red(same), /character-male-a\.glb: the official file is identical, so provenance must be official/);
+  const noWhy = clone(manifest);
+  delete pick(noWhy, male).officialComparison;
+  assert.match(red(noWhy), /character-male-a\.glb: a mirror copy needs officialComparison/);
 });
 
 test('every asset key of a catalog must be in the manifest or the UI registry, and file-backed keys must be CC0', () => {
