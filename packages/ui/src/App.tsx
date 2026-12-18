@@ -15,6 +15,7 @@ import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 import { MemberProfileHost } from './components/world/MemberProfilePanel';
+import { PayrollToasts } from './components/world/PayrollToasts';
 
 import { TopBar } from './components/TopBar';
 import { useOfficeStore } from './store/useOfficeStore';
@@ -387,6 +388,7 @@ export const App: React.FC = () => {
       <OnDemandSettings />
       <AttachmentPreviewModal />
       <UndoDeleteToast />
+      <PayrollToasts />
     </div>
   );
 };
