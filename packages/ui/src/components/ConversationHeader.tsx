@@ -75,7 +75,7 @@ export const ConversationHeader: React.FC = () => {
           <p
             data-testid="conversation-subtitle"
             title={project ? `${who} · ${session?.workspacePath}` : who}
-            className="h-4 leading-4 overflow-hidden flex flex-wrap text-ao-caption text-ao-muted"
+            className="h-4 leading-[16px] overflow-hidden flex flex-wrap text-ao-caption text-ao-muted"
           >
             <span className="min-w-0 max-w-full truncate">{who}</span>
             {project && <span className="whitespace-pre">{` · ${project}`}</span>}

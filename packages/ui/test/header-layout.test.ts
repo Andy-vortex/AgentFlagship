@@ -54,7 +54,7 @@ test('header: a subtitle that does not fit drops the project name whole instead 
   const subtitle = src.match(/<p\s[^>]*data-testid="conversation-subtitle"[^>]*>([\s\S]*?)<\/p>/);
   assert.ok(subtitle, 'subtitle element');
   const [open, body] = [subtitle[0].slice(0, subtitle[0].indexOf('>') + 1), subtitle[1]];
-  for (const cls of ['h-4', 'leading-4', 'overflow-hidden', 'flex', 'flex-wrap']) assert.match(open, new RegExp(`[" ]${cls}[" ]`), cls);
+  for (const cls of ['h-4', 'leading-[16px]', 'overflow-hidden', 'flex', 'flex-wrap']) assert.match(open, new RegExp(`[" ]${cls.replace(/[[\]]/g, '\\$&')}[" ]`), cls);
   assert.doesNotMatch(open, /\btruncate\b/, 'no ellipsis over the whole subtitle');
   assert.match(open, /title=\{project \? `\$\{who\} · \$\{session\?\.workspacePath\}` : who\}/);
   assert.match(body, /<span className="min-w-0 max-w-full truncate">\{who\}<\/span>/);
