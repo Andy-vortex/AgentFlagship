@@ -91,6 +91,16 @@ export class KernelRestarter<T> {
     return true;
   }
 
+  /**
+   * 内核退出时不自动重启、直接进入“已放弃”状态（例如系统正在注销或关机），之后仍可手动重试。
+   * 不报告状态，由调用方决定怎么提示。返回是否进入了该状态。
+   */
+  suspend(): boolean {
+    if (this.stopped || this.busy || this.pending || this.givenUp) return false;
+    this.givenUp = true;
+    return true;
+  }
+
   /** 主动退出应用时调用，之后不再重启 */
   stop(): void {
     this.stopped = true;

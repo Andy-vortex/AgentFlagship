@@ -178,3 +178,30 @@ test('放弃后的手动重试清空计数：之后又要连续失败满上限�
   assert.equal(h.statuses.at(-1).attempts, 3);
   assert.equal(h.calls, 6);
 });
+
+test('暂停自动重启（系统结束会话）：不重启、不报告，之后仍可手动重试；退出应用后不能', async () => {
+  const h = harness();
+  assert.equal(h.restarter.suspend(), true);
+  assert.equal(h.timers.length, 0);
+  assert.deepEqual(h.statuses, []);
+  h.restarter.handleUnexpectedExit('code=1');
+  assert.equal(h.timers.length, 0, 'a suspended restarter does not restart on its own');
+  assert.equal(h.restarter.suspend(), false, 'already suspended');
+  assert.equal(h.restarter.retry(), true);
+  await h.fire();
+  assert.equal(h.statuses.at(-1).state, 'restarted');
+
+  const quitting = harness();
+  quitting.restarter.suspend();
+  quitting.restarter.stop();
+  assert.equal(quitting.restarter.canRetry, false);
+  assert.equal(quitting.restarter.retry(), false);
+  assert.equal(quitting.timers.length, 0);
+});
+
+test('暂停只在内核本来该运行时生效：重启进行中不打断', () => {
+  const h = harness();
+  h.restarter.handleUnexpectedExit('code=1');
+  assert.equal(h.restarter.suspend(), false, 'a pending restart is left alone');
+  assert.equal(h.timers.length, 1);
+});

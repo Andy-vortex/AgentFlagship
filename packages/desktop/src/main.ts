@@ -55,7 +55,13 @@ function kernelNoticeText(status: KernelRestartStatus): string {
 // 放弃后能再试的入口：状态条和弹框上的“重试”按钮、菜单“视图 → 重新启动后台服务”。
 const RESTART_MENU_LABEL = '重新启动后台服务';
 const RETRY_HINT = `可以点“重试”，或在菜单“视图 → ${RESTART_MENU_LABEL}”中再启动一次；`;
+const SESSION_END_NOTICE = `系统正在注销或关机，后台服务已停止，不会自动重新启动。如果系统并没有注销或关机，${RETRY_HINT.replace(/；$/, '。')}`;
 
+// Windows 注销或关机时，系统会先后发出 query-session-end 和 session-end，并可能在应用退出前
+// 先结束内核进程。收到前者后的这段时间内内核退出，不当成意外崩溃去重启；如果注销被取消，
+// 用户仍可用上面的入口手动重试。
+const SESSION_END_GRACE_MS = 60_000;
+let sessionEndingAt = 0;
 let giveUpDialog: AbortController | null = null;
 
 const kernelRestarter = new KernelRestarter<KernelStartResult>({
@@ -64,6 +70,14 @@ const kernelRestarter = new KernelRestarter<KernelStartResult>({
   onStatus: (status, result) => handleKernelStatus(status, result),
 });
 kernelManager.onUnexpectedExit = (reason) => {
+  if (sessionEndingAt && Date.now() - sessionEndingAt < SESSION_END_GRACE_MS) {
+    logMain('WARN', 'KERNEL', `内核在系统结束会话期间退出（${reason}），不自动重启`);
+    if (kernelRestarter.suspend()) {
+      sendKernelNotice({ state: 'gave-up', message: SESSION_END_NOTICE });
+      updateRestartMenuItem();
+    }
+    return;
+  }
   logMain('ERROR', 'KERNEL', `内核意外退出（${reason}），准备自动重启`);
   kernelRestarter.handleUnexpectedExit(reason);
 };
@@ -357,6 +371,17 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
 
   win.webContents.on('render-process-gone', (_event, details) => {
     logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
+  });
+
+  // Windows only: the session is about to end (shutdown, restart or log-off).
+  win.on('query-session-end', (event) => {
+    sessionEndingAt = Date.now();
+    logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
+  });
+  win.on('session-end', (event) => {
+    sessionEndingAt = Date.now();
+    logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
+    kernelRestarter.stop();
   });
 
   win.on('closed', () => {
