@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
 import { appendKernelLog } from '../utils/logger.js';
+import { resolveProgramLaunch, type ProgramLaunch } from './cli-launch.js';
 import { closeExitedConpty } from './conpty-close.js';
 import { workerEnv } from './worker-env.js';
 import { groupMembers } from './process-probe.js';
@@ -178,11 +179,19 @@ export class PtyManager {
       env.TERM = 'xterm-256color';
     }
 
+    // No shell anywhere: on Windows an npm shim starts as node plus its script, any other batch
+    // file only with arguments cmd.exe cannot change, and anything else is refused here (the
+    // caller reports the error) rather than handed to cmd.exe.
+    const launch = resolveProgramLaunch(options.command, args, process.platform, env);
+
     const nodePty = this.usePty ? await this.loadNodePty() : null;
     options.signal?.throwIfAborted();
     if (nodePty) {
       try {
-        const ptyProc = nodePty.spawn(options.command, args, {
+        // On Windows node-pty takes a string as the finished command line. Its own quoting of an
+        // array leaves an argument that starts and ends with a quote, or has a line break but no
+        // space, unquoted, so the program would not get it back as sent.
+        const ptyProc = nodePty.spawn(launch.file, launch.commandLine ?? launch.args, {
           name: 'xterm-256color',
           cols,
           rows,
@@ -251,22 +260,25 @@ export class PtyManager {
       }
     }
 
-    return this.spawnWithChildProcess(id, options.command, args, options.cwd, env, options);
+    return this.spawnWithChildProcess(id, launch, options.cwd, env, options);
   }
 
   private spawnWithChildProcess(
     id: string,
-    command: string,
-    args: string[],
+    launch: ProgramLaunch,
     cwd: string,
     env: Record<string, string>,
     options: SpawnPtyOptions
   ): ManagedProcessHandle {
-    const child = cpSpawn(command, args, {
+    // The cmd.exe path (a batch file that is not an npm shim) carries its own finished command
+    // line; everything else is an argv array that Node quotes for the program.
+    const child = cpSpawn(launch.file, launch.args, {
       cwd,
       env,
       stdio: [options.closeStdin ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32',
+      shell: false,
+      windowsHide: true,
+      windowsVerbatimArguments: launch.viaCmd === true,
       // 独立进程组，停止时可连同孙进程一起结束。
       detached: posix,
     });

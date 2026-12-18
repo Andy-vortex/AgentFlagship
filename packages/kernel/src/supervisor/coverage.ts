@@ -42,7 +42,7 @@ export function readableDiff(data: Buffer) {
 export async function collectDiff(cwd: string, base: string, sha: string, constraints: string[], signal?: AbortSignal) {
   const coverage: DiffCoverage = {sha, files:[], inventoryComplete:false, readable:false, blocks:[], expected:0, constraints};
   const git = async (...args: string[]) => (await exec('git', args, {
-    cwd, signal, encoding:'buffer', timeout:15000, maxBuffer:LIMIT,
+    cwd, signal, encoding:'buffer', timeout:15000, maxBuffer:LIMIT, windowsHide:true,
   })).stdout;
   const args = ['diff','--src-prefix=a/','--dst-prefix=b/','--no-ext-diff','--no-textconv','--no-color','--submodule=short','--find-renames'];
   let text = '';

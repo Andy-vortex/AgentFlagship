@@ -100,7 +100,10 @@ for (const usePty of [true, false]) {
   });
 }
 
-test('writing to a child that has closed its input does not raise an uncaught error', {timeout:10000}, async t => {
+// The child's code as an inline -e script (spaces, quotes, parentheses and "=>": what cmd.exe split
+// and redirected when the child-process path went through a shell on Windows) and as a script file.
+const CLOSED_STDIN = "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500);";
+for (const shape of ['inline script', 'script file'] as const) test(`writing to a child that has closed its input does not raise an uncaught error (${shape})`, {timeout:10000}, async t => {
   // The warning goes to the kernel log under HOME; keep it in a temp folder.
   const home = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-stdin-'));
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -117,12 +120,10 @@ test('writing to a child that has closed its input does not raise an uncaught er
   t.after(() => { process.off('uncaughtException', record); });
   const ready = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  // The child's code goes in a file: on Windows the child-process path starts it through cmd.exe,
-  // which splits an inline script at its spaces.
   const script = path.join(home, 'closed-stdin.cjs');
-  writeFileSync(script, "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500);\n");
-  const handle = await pool.spawnProcess({ command: process.execPath, args: [script],
-    cwd: process.cwd(), onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
+  writeFileSync(script, CLOSED_STDIN + '\n');
+  const handle = await pool.spawnProcess({ command: process.execPath, args: shape === 'script file' ? [script] : ['-e', CLOSED_STDIN],
+    cwd: home, onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
   await ready.promise;
   for (let i = 0; i < 50; i++) {
     pool.write(handle.id, 'x'.repeat(65536));

@@ -15,7 +15,7 @@ const managers: Record<string,string> = {
 
 export async function preflight(cwd: string, base: string, sha: string, signal?: AbortSignal) {
   const plan: VerificationPlan = {sha, manager:'未知', scripts:[], locks:[], eligible:false, note:'缺少可核对的可信清单，需人工准备'};
-  const git = async (...args: string[]) => (await exec('git', args, {cwd,signal,timeout:8000,maxBuffer:2**21})).stdout;
+  const git = async (...args: string[]) => (await exec('git', args, {cwd,signal,timeout:8000,maxBuffer:2**21,windowsHide:true})).stdout;
   try {
     const files = (await git('ls-tree','-z','--name-only',base)).split('\0');
     plan.locks = files.filter(f => Object.hasOwn(managers,f));
@@ -64,7 +64,7 @@ export async function preparedChecks(input: RunTrustedChecksInput & {trustedBase
     const env = {PATH:process.env.PATH, HOME:home, USERPROFILE:home, TMPDIR:home, CI:'1',
       SYSTEMROOT:process.env.SYSTEMROOT, GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0',
       npm_config_cache:defaultNpmCache(), npm_config_update_notifier:'false'};
-    const opts = {cwd:copy, signal, env, timeout:90000};
+    const opts = {cwd:copy, signal, env, timeout:90000, windowsHide:true};
     await exec('git',['clone','--no-local','--no-checkout','--',cwd,copy],{...opts,cwd:home});
     await exec('git',['checkout','--detach',sha],opts);
     const plan = await preflight(copy,base,sha,signal);
