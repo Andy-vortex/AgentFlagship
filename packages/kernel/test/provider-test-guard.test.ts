@@ -13,11 +13,12 @@ import type { UploadManager } from '../src/uploads/upload-manager.js';
 const KEY = 'sk-test-provider-guard-0123456789';
 
 async function kernelFixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-provtest-')));
-  const home = process.env.HOME;
-  process.env.HOME = root;
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'af-provtest-')));
+  const home = process.env.HOME, userProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = root;
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);

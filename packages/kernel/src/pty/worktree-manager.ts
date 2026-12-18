@@ -1,10 +1,14 @@
-import { withWorktreeMetadata } from './worktree-queue.js';
+import { deleteBranch, withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { FileDiffEntry, WorkspaceCommand, WorkspaceCommandStatus } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
+import { appendKernelLog } from '../utils/logger.js';
+import { processesInside } from './process-probe.js';
+import { isRunCandidatePath } from './run-integration.js';
+import { WorktreeQuarantine, type QuarantineEntry } from './worktree-quarantine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,11 +60,16 @@ async function runGit(cwd: string, args: string[]): Promise<ExecResult> {
     }));
     return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
   } catch (err) {
-    const error = err as { stdout?: string; stderr?: string; message?: string };
+    const error = err as { stdout?: string; stderr?: string; message?: string; code?: unknown; signal?: unknown };
+    // A Git process that is ended from outside, or that fails without writing anything, leaves
+    // stderr empty; report the exit status instead so the failure still explains itself.
+    const stderr = error.stderr?.trim()
+      ? error.stderr
+      : `${error.message?.trim() || 'git failed'} (exit ${String(error.code)}${error.signal ? `, signal ${String(error.signal)}` : ''})`;
     return {
       ok: false,
       stdout: error.stdout ?? '',
-      stderr: error.stderr ?? error.message ?? '',
+      stderr,
     };
   }
 }
@@ -148,19 +157,103 @@ function setupCommandList(commands?: unknown): WorkspaceCommand[] {
     .flatMap((command, i) => (command ? [{ name: `setup ${i + 1}`, command }] : []));
 }
 
+export interface WorktreeManagerOptions {
+  /** 隔离清单；默认只在内存中保存。 */
+  quarantine?: WorktreeQuarantine;
+  /** 返回用户对这组工作区命令的确认状态；未提供时一律视为未确认，不执行任何工作区命令。 */
+  confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus;
+}
+
+/** 需要隔离的工作树位置。 */
+export interface QuarantineTarget {
+  executionPath: string;
+  workspacePath: string;
+  branchName?: string;
+}
+
+/** 同一线程最多尝试多少个候选目录（原目录被隔离时改用带序号的新目录）。 */
+const MAX_SLOT_CANDIDATES = 50;
+
 /**
  * Git Worktree 隔离与 Diff 收集管理器
  */
 export class WorktreeManager {
-  /**
-   * confirmCommands 返回用户对这组命令的确认状态；未提供时一律视为未确认，不执行任何工作区命令。
-   */
-  constructor(
-    private readonly confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus,
-  ) {}
+  readonly quarantine: WorktreeQuarantine;
+  private readonly confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus;
+
+  constructor(options: WorktreeManagerOptions = {}) {
+    this.quarantine = options.quarantine ?? new WorktreeQuarantine();
+    this.confirmCommands = options.confirmCommands;
+  }
 
   private getWorktreesBaseDir(): string {
     return path.join(getAgentHubRootDir(), 'worktrees');
+  }
+
+  /**
+   * 只有内核托管目录（worktrees 根目录之下）才会被隔离、清理或复用；
+   * 运行集成的候选工作树（系统临时目录下 agentoffice-run-*\/checkout）也可被隔离。
+   */
+  private isManagedPath(target: string): boolean {
+    const base = path.resolve(this.getWorktreesBaseDir());
+    return path.resolve(target).startsWith(`${base}${path.sep}`) || isRunCandidatePath(target);
+  }
+
+  isQuarantined(target: string): boolean {
+    return this.quarantine.has(target);
+  }
+
+  /** 把工作树加入隔离清单：此后不再清理或复用，返工改用新目录。 */
+  quarantineWorktree(target: QuarantineTarget, reason: string, pids: number[]): boolean {
+    if (!this.isManagedPath(target.executionPath)) return false;
+    const entry: QuarantineEntry = {
+      path: target.executionPath, workspacePath: target.workspacePath,
+      ...(target.branchName ? { branchName: target.branchName } : {}),
+      reason, pids, at: Date.now(),
+    };
+    this.quarantine.add(entry);
+    appendKernelLog('WARN', 'WORKTREE', `工作树已隔离：${target.executionPath}；${reason}；存活 PID：${pids.join(', ') || '无'}`);
+    return true;
+  }
+
+  /**
+   * 清理或准备工作树之前检查是否仍有进程停留在其中：只报告，从不结束这些进程，
+   * 发现时按退出未确认处理并隔离该目录。返回 true 表示目录已被隔离、不能使用。
+   */
+  private async guardOccupied(target: QuarantineTarget, action: string): Promise<boolean> {
+    if (this.isQuarantined(target.executionPath)) {
+      appendKernelLog('WARN', 'WORKTREE', `工作树处于隔离中，跳过${action}：${target.executionPath}`);
+      return true;
+    }
+    const pids = await processesInside(target.executionPath);
+    if (pids === null) {
+      appendKernelLog('WARN', 'WORKTREE', `无法检查工作树内的进程，按原流程${action}：${target.executionPath}`);
+      return false;
+    }
+    if (pids.length === 0) return false;
+    appendKernelLog('WARN', 'WORKTREE', `${action}前发现进程仍停留在工作树内（仅报告，未结束）：PID ${pids.join(', ')}`);
+    return this.quarantineWorktree(target, `${action}前发现进程仍停留在工作树内`, pids);
+  }
+
+  /**
+   * 运行集成移除候选工作树之前的占用检查（与清理托管工作树同一规则）：
+   * 目录内仍有进程时只报告、不结束，并隔离该目录。返回 true 表示已隔离、不得移除。
+   */
+  guardCandidateRemoval(target: { executionPath: string; workspacePath: string }): Promise<boolean> {
+    return this.guardOccupied(target, '移除候选工作树');
+  }
+
+  /** 选出可用的执行目录：跳过已隔离或仍有进程停留的目录。 */
+  private async pickSlot(workspacePath: string, sessionId: string, threadId: string): Promise<{ dir: string; branchName: string }> {
+    for (let i = 1; i <= MAX_SLOT_CANDIDATES; i++) {
+      const id = i === 1 ? threadId : `${threadId}-r${i}`;
+      const dir = path.join(this.getWorktreesBaseDir(), sessionId, id);
+      const branchName = `agentoffice/${id}`;
+      if (this.isQuarantined(dir)) continue;
+      if (fs.existsSync(dir) && await this.guardOccupied({ executionPath: dir, workspacePath, branchName }, '准备')) continue;
+      return { dir, branchName };
+    }
+    throw new Error('同一线程的工作树目录均处于隔离中');
   }
 
   /**
@@ -195,8 +288,7 @@ export class WorktreeManager {
       const base = await runGit(workspacePath, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`]);
       if (!base.ok) throw new Error(`Invalid Git worktree base ref: ${base.stderr.trim()}`);
       const baseCommit = base.stdout.trim();
-      const executionPath = path.join(this.getWorktreesBaseDir(), sessionId, threadId);
-      const branchName = `agentoffice/${threadId}`;
+      const { dir: executionPath, branchName } = await this.pickSlot(workspacePath, sessionId, threadId);
       if (fs.existsSync(executionPath)) throw new Error('The managed Git worktree already exists');
       fs.mkdirSync(path.dirname(executionPath), { recursive: true });
       const added = await runGit(workspacePath, ['worktree', 'add', '-b', branchName, executionPath, baseCommit]);
@@ -215,7 +307,7 @@ export class WorktreeManager {
           executionPath: workspacePath,
         };
       }
-      const sandboxDir = path.join(this.getWorktreesBaseDir(), sessionId, threadId);
+      const { dir: sandboxDir } = await this.pickSlot(workspacePath, sessionId, threadId);
       fs.mkdirSync(sandboxDir, { recursive: true });
       return {
         isGitWorktree: false,
@@ -224,8 +316,7 @@ export class WorktreeManager {
       };
     }
 
-    const worktreeDir = path.join(this.getWorktreesBaseDir(), sessionId, threadId);
-    const branchName = `agentoffice/${threadId}`;
+    const { dir: worktreeDir, branchName } = await this.pickSlot(workspacePath, sessionId, threadId);
 
     // 若之前存在残留 worktree，先安全清理
     if (fs.existsSync(worktreeDir)) {
@@ -234,7 +325,7 @@ export class WorktreeManager {
         await fs.promises.rm(worktreeDir, { recursive: true, force: true });
       }
     }
-    await runGit(workspacePath, ['branch', '-D', branchName]);
+    await deleteBranch(workspacePath, branchName).catch(() => {});
 
     fs.mkdirSync(path.dirname(worktreeDir), { recursive: true });
     const added = await runGit(workspacePath, [
@@ -365,7 +456,7 @@ export class WorktreeManager {
     return notes;
   }
 
-  private async unlinkSharedDirs(ctx: WorktreeContext): Promise<void> {
+  private async unlinkSharedDirs(ctx: Pick<WorktreeContext, 'executionPath' | 'sharedLinks'>): Promise<void> {
     if (!ctx.sharedLinks || ctx.sharedLinks.length === 0) return;
     const resolvedExec = path.resolve(ctx.executionPath);
     for (const rel of ctx.sharedLinks) {
@@ -536,17 +627,24 @@ export class WorktreeManager {
   }
 
   /**
-   * 仅清理临时 worktree 与分支（任务失败或终止时调用）
+   * 仅清理临时 worktree 与分支（任务失败或终止时调用）。
+   * 已隔离或仍有进程停留的目录不清理，返回 false。
    */
-  async cleanupWorktree(ctx: WorktreeContext): Promise<void> {
-    if (!ctx.isGitWorktree) return;
+  async cleanupWorktree(ctx: WorktreeContext): Promise<boolean> {
+    if (!ctx.isGitWorktree) return true;
+    if (await this.guardOccupied(ctx, '清理')) return false;
+    await this.removeWorktree(ctx);
+    return true;
+  }
+
+  private async removeWorktree(ctx: Pick<WorktreeContext, 'workspacePath' | 'executionPath' | 'branchName' | 'sharedLinks'>): Promise<void> {
     await this.unlinkSharedDirs(ctx);
     await runGit(ctx.workspacePath, ['worktree', 'remove', '--force', ctx.executionPath]);
     if (fs.existsSync(ctx.executionPath)) {
       await fs.promises.rm(ctx.executionPath, { recursive: true, force: true }).catch(() => {});
     }
     if (ctx.branchName) {
-      await runGit(ctx.workspacePath, ['branch', '-D', ctx.branchName]);
+      await deleteBranch(ctx.workspacePath, ctx.branchName).catch(() => {});
     }
   }
 
@@ -564,17 +662,70 @@ export class WorktreeManager {
 
     try {
       const entries = await fs.promises.readdir(sessionDir, { withFileTypes: true });
+      const kept: string[] = [];
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         const threadDir = path.join(sessionDir, entry.name);
+        // 隔离中或仍有进程停留的目录保持原样。
+        if (await this.guardOccupied({ executionPath: threadDir, workspacePath: threadDir }, '清理')) {
+          kept.push(entry.name);
+          continue;
+        }
         if (fs.existsSync(path.join(threadDir, '.git'))) {
           await runGit(threadDir, ['worktree', 'remove', '--force', threadDir]).catch(() => {});
         }
       }
-      await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+      if (kept.length === 0) {
+        await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+      } else {
+        for (const entry of entries) {
+          if (kept.includes(entry.name)) continue;
+          await fs.promises.rm(path.join(sessionDir, entry.name), { recursive: true, force: true }).catch(() => {});
+        }
+      }
     } catch {
       // 忽略单次清理异常
     }
+  }
+
+  /**
+   * 内核启动时检查隔离清单：目录内已无进程的回收清理并移出清单，其余继续隔离。
+   */
+  async reclaimQuarantined(): Promise<{ reclaimed: string[]; kept: string[] }> {
+    const reclaimed: string[] = [];
+    const kept: string[] = [];
+    for (const entry of this.quarantine.list()) {
+      if (!fs.existsSync(entry.path)) {
+        this.quarantine.remove(entry.path);
+        reclaimed.push(entry.path);
+        appendKernelLog('INFO', 'WORKTREE', `隔离目录已不存在，移出清单：${entry.path}`);
+        continue;
+      }
+      const pids = await processesInside(entry.path);
+      if (pids === null || pids.length > 0) {
+        kept.push(entry.path);
+        appendKernelLog('WARN', 'WORKTREE', pids === null
+          ? `无法检查隔离目录内的进程，继续隔离：${entry.path}`
+          : `隔离目录内仍有进程（仅报告，未结束），继续隔离：${entry.path}；PID ${pids.join(', ')}`);
+        continue;
+      }
+      if (fs.existsSync(entry.workspacePath)) {
+        await this.removeWorktree({ workspacePath: entry.workspacePath, executionPath: entry.path, branchName: entry.branchName });
+      } else {
+        await fs.promises.rm(entry.path, { recursive: true, force: true }).catch(() => {});
+      }
+      if (fs.existsSync(entry.path)) {
+        kept.push(entry.path);
+        appendKernelLog('WARN', 'WORKTREE', `隔离目录回收失败，继续隔离：${entry.path}`);
+        continue;
+      }
+      // 候选工作树位于专用临时目录中，回收后一并移除已空的临时目录（非空时保留）。
+      if (isRunCandidatePath(entry.path)) await fs.promises.rmdir(path.dirname(entry.path)).catch(() => {});
+      this.quarantine.remove(entry.path);
+      reclaimed.push(entry.path);
+      appendKernelLog('INFO', 'WORKTREE', `隔离目录内已无进程，已回收：${entry.path}`);
+    }
+    return { reclaimed, kept };
   }
 
   /**
