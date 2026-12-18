@@ -4,6 +4,7 @@ import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
 import { layoutTags, type PreviousTag, type TagInput } from '../logic/tags.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { MemberProfile } from '../logic/profile.ts';
+import type { ZoneId } from '../logic/officePlan.ts';
 import { nameWithTool } from '../logic/profile.ts';
 import { Avatar } from './Avatar';
 import { StatusBadge } from './Lists';
@@ -14,6 +15,8 @@ export interface TagLayerHandle {
 
 interface TagLayerProps {
   members: readonly OfficeMember[];
+  /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
+  zones?: ReadonlyMap<string, ZoneId>;
   profiles: ReadonlyMap<string, MemberProfile>;
   connected: boolean;
   selectedId: string | null;
@@ -31,7 +34,7 @@ const HEAD_GAP = 6;
 const TOP_RESERVED = 52;
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, profiles, connected, selectedId, focusedId, impacted, onOpen }, ref,
+  { members, zones, profiles, connected, selectedId, focusedId, impacted, onOpen }, ref,
 ) {
   const nodes = useRef(new Map<string, HTMLButtonElement>());
   const previous = useRef(new Map<string, PreviousTag>());
@@ -85,6 +88,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             data-member={m.id}
             data-desk-action={m.action?.type}
             data-status={m.phase ?? m.activity}
+            data-zone={zones?.get(m.id)}
             data-impacted={impacted.has(m.id) || undefined}
             data-selected={selectedId === m.id || undefined}
             data-focused={focusedId === m.id || undefined}

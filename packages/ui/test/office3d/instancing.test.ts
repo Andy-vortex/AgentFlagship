@@ -37,11 +37,30 @@ function watch(objects: readonly { addEventListener: (t: 'dispose', f: () => voi
 test('screen look: lit screens take the member colour, waiting ones are dimmed, the others dark', () => {
   assert.deepEqual(screenLook('dim', '#ff0000'), { color: '#9aa9ba', intensity: 0.28 });
   assert.deepEqual(screenLook('off', '#ff0000'), { color: '#2b313b', intensity: 0 });
-  const on = screenLook('on', '#ff0000');
+  const on = screenLook('brand', '#ff0000');
   assert.equal(on.intensity, 1.6);
   assert.notEqual(on.color, '#ffffff');
   assert.equal(on.color.slice(0, 3), '#ff', 'tinted towards the brand colour');
-  assert.notEqual(screenLook('on', '#0000ff').color, on.color, 'each member has their own screen colour');
+  assert.notEqual(screenLook('brand', '#0000ff').color, on.color, 'each member has their own screen colour');
+});
+
+test('screen look: review blue, rework amber, failure red, lit and the same for every member', () => {
+  const tones = ['blue', 'amber', 'red'] as const;
+  for (const tone of tones) {
+    const a = screenLook(tone, '#ff0000');
+    assert.deepEqual(screenLook(tone, '#0000ff'), a, `${tone} does not depend on the member colour`);
+    assert.ok(a.intensity > 1, `${tone} is lit`);
+  }
+  const hue = (hex: string) => new THREE.Color(hex).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+  const blue = hue(screenLook('blue', '#000000').color);
+  const amber = hue(screenLook('amber', '#000000').color);
+  const red = hue(screenLook('red', '#000000').color);
+  assert.ok(blue.h > 0.55 && blue.h < 0.7, 'blue: ' + blue.h);
+  assert.ok(amber.h > 0.08 && amber.h < 0.14, 'amber: ' + amber.h);
+  assert.ok(red.h < 0.03 || red.h > 0.97, 'red: ' + red.h);
+  for (const c of [blue, amber, red]) assert.ok(c.s > 0.8, 'saturated, so the three read apart from the white-ish brand screens');
+  const colours = new Set((['brand', 'dim', 'off', ...tones] as const).map(t => screenLook(t, '#00aaff').color));
+  assert.equal(colours.size, 6, 'six screen states, six colours');
 });
 
 test('layout to instances: one matrix per desk for desk, screen, keyboard, mouse, chair and screen face', () => {
@@ -194,17 +213,23 @@ test('part batches and screens free what they made, once', () => {
   }
 });
 
-test('screens: one draw call, colour and glow per desk', () => {
-  const batch = screenBatch(3);
-  batch.setMatrices([new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()]);
-  batch.setLooks([screenLook('on', '#00aaff'), screenLook('dim', '#00aaff'), screenLook('off', '#00aaff')]);
+test('screens: one draw call, colour and glow per desk, for all six states', () => {
+  const tones = ['brand', 'dim', 'off', 'blue', 'amber', 'red'] as const;
+  const batch = screenBatch(tones.length);
+  batch.setMatrices(tones.map(() => new THREE.Matrix4()));
+  const looks = tones.map(t => screenLook(t, '#00aaff'));
+  batch.setLooks(looks);
   const mesh = batch.meshes[0];
   assert.equal(batch.meshes.length, 1);
+  assert.equal(batch.owned.materials.length, 1, 'one material for every state');
   const c = new THREE.Color();
-  mesh.getColorAt(1, c);
-  const dim = new THREE.Color('#9aa9ba');
-  assert.ok(close(c.r, dim.r) && close(c.g, dim.g) && close(c.b, dim.b), 'linear colour of the dimmed screen');
+  looks.forEach((look, i) => {
+    mesh.getColorAt(i, c);
+    const want = new THREE.Color(look.color);
+    assert.ok(close(c.r, want.r) && close(c.g, want.g) && close(c.b, want.b), `linear colour of the ${tones[i]} screen`);
+  });
   const glow = mesh.geometry.getAttribute(GLOW_ATTRIBUTE);
+  assert.deepEqual(tones.map((_, i) => Math.round(glow.getX(i) * 100) / 100), looks.map(l => Math.round(l.intensity * 100) / 100));
   assert.deepEqual([glow.getX(0), glow.getX(1), glow.getX(2)].map(v => Math.round(v * 100) / 100), [1.6, 0.28, 0]);
   batch.dispose();
 });

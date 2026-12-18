@@ -75,6 +75,36 @@ async function waitFor(what, check, timeout = TIMEOUT_MS) {
   }
 }
 
+/** Resolves when the process has exited, or after `ms` (false then). */
+function exited(p, ms) {
+  if (!p || p.exitCode !== null || p.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), ms);
+    p.once('exit', () => { clearTimeout(timer); resolve(true); });
+  });
+}
+
+/**
+ * Removes the scratch folder. On Windows Chrome's helper processes can hold files in the profile for a
+ * moment after the browser process itself has exited (EPERM / EBUSY), so this tries again with growing
+ * pauses and in the end only warns: what is left is scratch, and the measurement has already decided.
+ */
+async function removeScratch(dir) {
+  const tries = 8;
+  for (let i = 1; ; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (i >= tries) {
+        console.warn(`office3d perf: warning: could not remove the scratch folder ${dir} (${error.code ?? error.message}); left behind`);
+        return;
+      }
+      await sleep(250 * i);
+    }
+  }
+}
+
 /** Minimal DevTools protocol client over one browser WebSocket, flat sessions. */
 class Cdp {
   constructor(url) {
@@ -222,12 +252,13 @@ try {
     failed = false;
   }
 } finally {
-  await cdp?.send('Browser.close').catch(() => {});
+  // Ask Chrome to close and give it time to leave the profile before killing it.
+  if (cdp) await Promise.race([cdp.send('Browser.close').catch(() => {}), sleep(5000)]);
   cdp?.close();
-  if (chrome && chrome.exitCode === null) chrome.kill();
+  if (chrome && !(await exited(chrome, 10000))) chrome.kill();
   if (kernel.exitCode === null) kernel.kill('SIGTERM');
-  await Promise.all([chrome, kernel].filter(p => p && p.exitCode === null && p.signalCode === null).map(p => new Promise(r => p.once('exit', r))));
+  await Promise.all([chrome, kernel].map(p => exited(p, 30000)));
   // The fixture's home and Chrome's profile are scratch; only the report and the screenshot stay.
-  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await removeScratch(home);
 }
 process.exitCode = failed ? 1 : 0;

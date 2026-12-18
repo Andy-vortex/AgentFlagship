@@ -3,6 +3,7 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
+import type { ZoneId } from './officePlan.ts';
 
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
 export type Activity = 'working' | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
@@ -116,17 +117,28 @@ export function memberStatus(m: Pick<OfficeMember, 'activity' | 'phase'>): Membe
 }
 
 /**
- * Area of the office a member belongs in. Output only: the layout (block B2) decides the seat and
- * falls back to the desk when the area is not built or is full. `none` = not in the room.
+ * Area of the office a member belongs in, named as the layout names its zones (logic/officePlan.ts,
+ * the camera's zone keys 1–5). `none` = not in the room. The layout decides the seat and falls back to
+ * the desk when the area is locked (meeting without the hall) or full. Members never go to `shop`.
  */
-export type OfficeZone = 'desk' | 'whiteboard' | 'meeting' | 'lounge' | 'none';
+export type OfficeZone = ZoneId | 'none';
 
 export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): OfficeZone {
   if (m.activity === 'absent') return 'none';
-  if (m.activity === 'waitingUser') return 'whiteboard'; // includes `failed`
+  if (m.activity === 'waitingUser') return 'board'; // includes `failed`
   if (m.phase === 'reviewing') return 'meeting';
   if (m.activity === 'resting') return 'lounge';
-  return 'desk'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
+  return 'desks'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
+}
+
+/**
+ * `zoneFor` as the layout's `zoneOf`. The layout leaves absent members out before it asks for a zone
+ * (planOffice: "Absent members are not placed"), so `none` never reaches it; should it ever, the
+ * member is kept at their desk like every other place the layout cannot give.
+ */
+export function memberZoneOf(m: Pick<OfficeMember, 'activity' | 'phase'>): ZoneId {
+  const zone = zoneFor(m);
+  return zone === 'none' ? 'desks' : zone;
 }
 
 /**

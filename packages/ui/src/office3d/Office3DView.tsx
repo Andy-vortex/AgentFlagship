@@ -8,7 +8,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { createOfficePlanner } from './logic/officePlan.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
-import type { OfficeMember } from './logic/members.ts';
+import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
@@ -16,7 +16,7 @@ import { useOfficeData } from './hooks/useOfficeData';
 import { useMemberProfiles } from './hooks/useMemberProfile';
 import { useArrangement } from './hooks/useArrangement';
 import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
-import type { DeskView, ScreenState } from './scene/Room';
+import type { DeskView } from './scene/Room';
 import type { ScenePerson } from './scene/OfficeCanvas';
 import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
 import { MemberCard } from './ui/MemberCard';
@@ -46,12 +46,6 @@ function webglAvailable(): boolean {
   } catch {
     return false;
   }
-}
-
-function screenFor(m: OfficeMember): ScreenState {
-  if (m.activity === 'working') return 'on';
-  if (m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
-  return 'off';
 }
 
 export interface Office3DViewProps {
@@ -91,8 +85,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
 
-  // Remembers the last seating, so people keep their desks while others come and go.
-  const [planner] = useState(() => createOfficePlanner<OfficeMember>());
+  // Remembers the last seating, so people keep their desks while others come and go. Each member goes to
+  // the zone of their state (logic/members.ts zoneFor); a locked or full zone keeps them at their desk.
+  const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
   const layout = useMemo(() => planner(null, members), [planner, members]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
@@ -107,7 +102,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     const profile = profiles.get(d.memberId);
     return {
       ...d,
-      screen: m ? screenFor(m) : 'off',
+      screen: m ? screenToneFor(m) : 'off',
       color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
     };
   }), [layout, members, profiles]);
@@ -119,7 +114,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
   const activityToken = [
-    members.map(m => `${m.id}:${m.activity}:${m.line ?? ''}`).join('|'),
+    members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
     pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
     light.phase, pokes,
   ].join('#');
@@ -218,6 +213,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <TagLayer
             ref={tagsRef}
             members={shown}
+            zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
             selectedId={openId}
