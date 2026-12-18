@@ -1,11 +1,13 @@
 // The 3D view: one office where every member is a person. Loaded lazily by FloatingWorkspaceWindow.
 // The scene (three.js through React Three Fiber) is a separate chunk again, so the DOM part — names,
 // card, lists — appears first and stays usable when WebGL is not.
-import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, LocateFixed } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { createOfficePlanner } from './logic/officePlan.ts';
+import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
+import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
+import { ZONE_LABEL, keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
@@ -18,12 +20,14 @@ import { useArrangement } from './hooks/useArrangement';
 import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
 import type { DeskView } from './scene/Room';
 import type { ScenePerson } from './scene/OfficeCanvas';
+import type { CameraReport } from './scene/CameraRig';
 import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
 import { MemberCard } from './ui/MemberCard';
 import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
 import { ArrangePanel } from './ui/ArrangePanel';
 import { DeskInbox } from './ui/DeskInbox';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
+import { ShortcutHelp } from './ui/ShortcutHelp';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
@@ -156,6 +160,73 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     setSceneKey(k => k + 1);
   }, []);
 
+  // ---- Camera keys, zone buttons and the 「?」 help (logic/shortcuts.ts, logic/cameraControl.ts) ----
+  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
+  const [cameraReport, setCameraReport] = useState<CameraReport | null>(null);
+  const [cameraNote, setCameraNote] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpOpenerRef = useRef<HTMLElement | null>(null);
+  const helpButtonRef = useRef<HTMLButtonElement>(null);
+  const lockedZones = useMemo(() => new Set(ZONE_IDS.filter(z => !layout.plan.zones[z])), [layout.plan]);
+
+  const moveCamera = useCallback((move: CameraMove) => {
+    setCameraCommand(c => ({ seq: (c?.seq ?? 0) + 1, move }));
+  }, []);
+
+  const goToZone = useCallback((zone: ZoneId) => {
+    const bounds = zoneBounds(layout.plan, zone);
+    if (!bounds) {
+      setCameraNote(zoneLockedNote(zone));
+      return;
+    }
+    setCameraNote('');
+    moveCamera({ kind: 'zone', zone, bounds });
+  }, [layout.plan, moveCamera]);
+
+  const openHelp = useCallback((opener: HTMLElement | null) => {
+    helpOpenerRef.current = opener;
+    setHelpOpen(true);
+  }, []);
+
+  const closeHelp = useCallback(() => {
+    setHelpOpen(false);
+    const opener = helpOpenerRef.current;
+    helpOpenerRef.current = null;
+    const back = opener && opener.isConnected ? opener : helpButtonRef.current;
+    back?.focus({ preventScroll: true });
+  }, []);
+
+  const runShortcut = useCallback((action: ShortcutAction, opener: HTMLElement | null) => {
+    if (action.kind === 'zone') goToZone(action.zone);
+    else if (action.kind === 'home') {
+      setCameraNote('');
+      setResetToken(t => t + 1);
+    } else if (action.kind === 'help') openHelp(opener);
+    else moveCamera(action);
+  }, [goToZone, moveCamera, openHelp]);
+
+  // Keys work while focus is inside the view (a click on the picture focuses it), never while typing in a
+  // field or inside the card, a panel or the help, and never with Ctrl, ⌘ or Alt (the app's shortcuts).
+  const keyState = useRef({ runShortcut, live: !broken && !helpOpen });
+  useEffect(() => {
+    keyState.current = { runShortcut, live: !broken && !helpOpen };
+  }, [runShortcut, broken, helpOpen]);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !keyState.current.live) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (keyIsForSomethingElse(target, el => el !== root && root.contains(el as Node))) return;
+      const shortcut = shortcutFor(e);
+      if (!shortcut?.action) return;
+      e.preventDefault();
+      keyState.current.runShortcut(shortcut.action, target ?? root);
+    };
+    root.addEventListener('keydown', onKey);
+    return () => root.removeEventListener('keydown', onKey);
+  }, []);
+
   const card = selected && profiles.get(selected.id) ? (
     <MemberCard
       member={selected}
@@ -180,6 +251,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       className="o3d"
       data-testid="office3d"
       data-handles-escape={selected || arranging ? '' : undefined}
+      tabIndex={-1}
+      data-camera-zone={cameraReport?.focus ?? 'home'}
+      data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
+      data-camera-distance={cameraReport?.distance}
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
@@ -202,6 +277,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               selectedId={openId}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : 0}
+              cameraCommand={cameraCommand}
+              onCameraReport={setCameraReport}
               activityToken={activityToken}
               onPick={id => openCard(id)}
               onAnchors={onAnchors}
@@ -229,7 +306,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         <div className="o3d-toolbar__group">
           <span className="o3d-toolbar__count">{shownCount} 位成员</span>
           {!broken && (
-            <button type="button" className="o3d-btn" data-testid="office3d-reset-view" onClick={() => setResetToken(t => t + 1)}>
+            <button type="button" className="o3d-btn" data-testid="office3d-reset-view" aria-keyshortcuts="0"
+              onClick={() => runShortcut({ kind: 'home' }, null)}>
               <LocateFixed size={13} aria-hidden="true" />回到默认视角
             </button>
           )}
@@ -245,6 +323,45 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             </button>
           )}
         </div>
+        {!broken && (
+          <div className="o3d-toolbar__group" role="group" aria-label="看哪个区">
+            {ZONE_IDS.map((zone, i) => {
+              const locked = lockedZones.has(zone);
+              return (
+                <button
+                  key={zone}
+                  type="button"
+                  className="o3d-btn"
+                  data-testid={`office3d-zone-${zone}`}
+                  aria-keyshortcuts={String(i + 1)}
+                  aria-current={cameraReport?.focus === zone ? 'true' : undefined}
+                  aria-disabled={locked ? 'true' : undefined}
+                  title={locked ? zoneLockedNote(zone) : `看${ZONE_LABEL[zone]}区（${i + 1}）`}
+                  onClick={() => goToZone(zone)}
+                >
+                  {ZONE_LABEL[zone]}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {!broken && (
+          <button
+            ref={helpButtonRef}
+            type="button"
+            className="o3d-btn o3d-btn--icon"
+            data-testid="office3d-shortcuts-btn"
+            aria-label="快捷键"
+            aria-haspopup="dialog"
+            aria-expanded={helpOpen}
+            aria-keyshortcuts="?"
+            title="快捷键（?）"
+            onClick={e => openHelp(e.currentTarget)}
+          >
+            ?
+          </button>
+        )}
+        <p className="o3d-toolbar__note" role="status" data-testid="office3d-camera-note" style={{ margin: 0 }}>{cameraNote}</p>
         {layout.offscreen.length > 0 && (
           <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
             还有 {layout.offscreen.length} 位在走廊，看列表
@@ -261,6 +378,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       {card}
       {arranging && !card && <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} />}
       <DeskInbox actions={signals.actions} connected={connected} />
+      {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>
   );
 }

@@ -14,6 +14,7 @@
 | `logic/members.ts` | 成员状态 → 在做什么、说哪句话（见下表）。 |
 | `logic/officePlan.ts` | 大办公室（`planOffice`）：固定分区按 0.4 的格子摆，谁坐哪张桌、谁去白板 / 休息区 / 会议桌，L 形走廊，格子占用。视图用它。 |
 | `logic/layout.ts` | 共用的位置类型、座位和走路路线（`deskSeat`、`walkPath`）、每张桌上的小物件；还有旧的按人数缩放的房间（`planRoom`、`layoutOffice`，最多 12 人），只留给测试和摆件的旧坐标。 |
+| `logic/cameraControl.ts`、`logic/shortcuts.ts` | 镜头的转动、平移、缩放上下限和跳区取景；快捷键表和“这次按键归不归 3D 视图”的判定（见下文“镜头和快捷键”）。 |
 | `logic/tags.ts` | 名牌防重叠、名牌颜色。 |
 | `logic/lighting.ts` | 按本地时间算光线；`lightingMode`（自动 / 开灯 / 关灯）。 |
 | `logic/furniture.ts` | 可选摆件、模型白名单、读写 `/api/office3d/diy-config`。 |
@@ -24,7 +25,7 @@
 | `logic/contrast.ts`、`logic/motion.ts` | 对比度计算；缓动和走路时长。 |
 | `hooks/` | 从现有 store 取数据（`useOfficeData`）、布置的读写（`useArrangement`）、时间和“减少动态效果”（`useEnvironment`）。 |
 | `scene/` | three 部分：`OfficeCanvas`（画布、按需渲染、清理）、`Room`、`Person`、`Lights`、`CameraRig`、`Model` 和 `modelCache`（模型只加载一次，卸载时释放）。 |
-| `ui/` | 网页部分：`TagLayer` 名牌、`MemberCard` 卡片、`Lists` 键盘列表和退回列表、`ArrangePanel` 布置面板、`DeskInbox`、`ErrorBoundary`。 |
+| `ui/` | 网页部分：`TagLayer` 名牌、`MemberCard` 卡片、`Lists` 键盘列表和退回列表、`ArrangePanel` 布置面板、`ShortcutHelp` 快捷键说明、`DeskInbox`、`ErrorBoundary`。 |
 | `office3d.css` | 本视图全部样式。字号用全局的四级字号（`index.css` 的 `--ao-fs-*`）；间距在文件开头定义一次。 |
 
 ## 状态怎么变成画面
@@ -62,6 +63,26 @@
 光照用 three 的物理单位：漫反射亮度 = 颜色 × 照度 / π，所以 `logic/lighting.ts` 里的强度是按这个算的（第一版的强度低了约 π 倍，墙发灰发褐就是这个原因）。深色主题下光照不变，只把曝光降到 0.86，背后加一圈很淡的暖光，免得亮房间直接贴在黑底上。
 
 动作用的是人物模型自带的三段：`idle`（站着）、`walk`（走路）、`sit`（坐下）。模型里没有打字和挥手，所以没有这两种动作。打开“减少动态效果”后，人直接出现在目的地，镜头直接切过去。
+
+## 镜头和快捷键（`logic/cameraControl.ts`、`logic/shortcuts.ts`、`scene/CameraRig.tsx`、`ui/ShortcutHelp.tsx`）
+
+- 默认是四分之三俯视，自动取景整间房。鼠标拖动转视角（往下看 25°–70°，左右各 50°），右键或按住 Shift 拖动平移，滚轮缩放（最近 3.5 或默认距离的 0.45 倍，最远默认距离的 1.35 倍）。平移时画面中心始终在房间地板上，所以房间不会被整个移出画面。这些上下限和每一步走多少都是 `logic/cameraControl.ts` 里的纯函数（`clampTarget`、`zoomRange`、`orbitStep`、`panStep`、`zoneView`），有单测。
+- 快捷键只有一张表 `SHORTCUTS`（`logic/shortcuts.ts`）：视图按它绑定按键，「?」帮助按它列出来，所以两边不会对不上。
+
+| 键 | 作用 |
+| --- | --- |
+| `0` | 回到默认视角（同工具栏「回到默认视角」） |
+| `1`–`5` | 看工位 / 白板 / 会议 / 休息 / 商店区（顺序就是 `ZONE_IDS`；工具栏有同样五个按钮）。会议区没解锁时镜头不动，工具栏下写「会议区还没解锁……」 |
+| `+` / `-` | 拉近 / 拉远 |
+| 方向键 | 转视角（左右转、上下俯仰） |
+| `Shift` + 方向键 | 平移（不出房间） |
+| `?` | 打开快捷键说明（工具栏「?」按钮也行） |
+| `Tab`、`Enter`、`Esc` | 名牌间移动、开名片、关名片或面板（原来就有，只在说明里列出） |
+
+- 什么时候生效：焦点在 3D 视图里（点一下画面、名牌或工具栏都算）。焦点在输入框、文本域、可编辑文字里，或在名片、布置面板、快捷键说明这些对话框里时一律不拦截；按着 Ctrl、⌘ 或 Alt 时也不拦截，所以应用自己的 ⌘/Ctrl + K、B、J、逗号、N 和浏览器的 Ctrl + 0、+、- 照旧。
+- 快捷键说明是一个模态对话框：打开时焦点进去，Tab 在里面转，Esc 或「知道了」关闭后焦点回到打开它的按钮（用 `?` 键打开的回到原来的位置）；Esc 只关说明，不关后面的名片或浮窗。
+- 镜头每次移动结束后，视图根元素上写 `data-camera-zone`（`home`、五个区名、`person`、`free`）、`data-camera-target`（画面中心在地板上的 x,z）和 `data-camera-distance`，浏览器脚本靠它们断言，不比像素。
+- 减少动态效果打开时，跳区、按键和推近都直接切过去，拖动松手后也不再惯性滑动。
 
 ## 加一件家具
 
