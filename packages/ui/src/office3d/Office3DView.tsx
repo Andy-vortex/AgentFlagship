@@ -16,6 +16,7 @@ import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useMemberProfiles } from './hooks/useMemberProfile';
+import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
 import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
 import type { DeskView } from './scene/Room';
@@ -59,6 +60,8 @@ export interface Office3DViewProps {
 }
 
 export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
+  // Looks (character, clothes, headwear, glasses, desk ornament) follow the world profiles (B12b).
+  useWorldLooks();
   const data = useOfficeData();
   const { signals, connected, impacted } = data;
   // Test-only: a stand-in team of another size, set by the screenshot driver before the view opens.
@@ -71,7 +74,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const ids = useMemo(() => members.map(m => m.id), [members]);
   // World display names on the name tags, card and lists (design 6.1); the editor behind 「改资料」 (B12).
   const profiles = useWorldMemberNames(useMemberProfiles(ids, demoNames));
-  const editProfile = useProfileEditor();
   const arrangement = useArrangement();
   const minutes = useLocalMinutes();
   const reducedMotion = useReducedMotion();
@@ -128,6 +130,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // A member that left the office closes its card.
   const selected = selectedId ? members.find(m => m.id === selectedId) : undefined;
+  // 「改资料」 only for a member with a world profile (not the stand-in team), like the roster and the rail.
+  const editProfile = useProfileEditor(selected?.id);
   const openId = selected ? selected.id : null;
 
   const openCard = useCallback((id: string, opener?: HTMLElement) => {

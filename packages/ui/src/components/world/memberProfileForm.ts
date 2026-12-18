@@ -5,7 +5,7 @@
 // The rules are the kernel's (world/model.ts cleanText): text is trimmed and its limit applies to
 // the trimmed text. An empty display name is allowed here and means "use the tool's own name" (sent
 // as null); the other two texts may be empty.
-import type { AgentInfo, TonePreset, UpdateMemberProfileRequest, WorldMemberProfile } from '@agent-office/shared';
+import type { AgentInfo, TonePreset, UpdateMemberProfileRequest, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 // A runtime constant: imported from world.ts by path, like world/api.ts does, so the unit tests can
 // load this file under `node --experimental-strip-types`.
 import { TONE_PRESETS } from '../../../../shared/src/world.ts';
@@ -37,6 +37,8 @@ export interface ProfileDraft {
   tonePreset: TonePreset;
   toneText: string;
   catchphrase: string;
+  /** The character: a catalog item id of category 'character', or null for the default one. */
+  characterKey: string | null;
 }
 
 export type DraftTextKey = 'displayName' | 'toneText' | 'catchphrase';
@@ -58,11 +60,13 @@ export function draftFromProfile(profile: WorldMemberProfile | null): ProfileDra
     tonePreset: profile?.tonePreset ?? 'default',
     toneText: profile?.toneText ?? '',
     catchphrase: profile?.catchphrase ?? '',
+    characterKey: profile?.characterKey ?? null,
   };
 }
 
 export function sameDraft(a: ProfileDraft, b: ProfileDraft): boolean {
-  return a.displayName === b.displayName && a.tonePreset === b.tonePreset && a.toneText === b.toneText && a.catchphrase === b.catchphrase;
+  return a.displayName === b.displayName && a.tonePreset === b.tonePreset && a.toneText === b.toneText && a.catchphrase === b.catchphrase
+    && a.characterKey === b.characterKey;
 }
 
 /** Most characters a field takes (after trimming). */
@@ -106,7 +110,38 @@ export function profilePatch(base: WorldMemberProfile, draft: ProfileDraft): Pro
   if (draft.tonePreset !== base.tonePreset) patch.tonePreset = draft.tonePreset;
   if (draft.toneText.trim() !== base.toneText) patch.toneText = draft.toneText.trim();
   if (draft.catchphrase.trim() !== base.catchphrase) patch.catchphrase = draft.catchphrase.trim();
+  if (draft.characterKey !== (base.characterKey ?? null)) patch.characterKey = draft.characterKey;
   return patch;
+}
+
+// ---- character -----------------------------------------------------------------------------
+
+/** One choice of the 「人物」 field: a catalog character, or the default (key null). */
+export interface CharacterChoice {
+  key: string | null;
+  name: string;
+  /** The catalog item's assetKey (null for the default): the panel's small preview uses it. */
+  assetKey: string | null;
+}
+
+export const DEFAULT_CHARACTER_NAME = '默认';
+
+/**
+ * The choices of the 「人物」 field: 「默认」 first, then the catalog's characters in catalog order.
+ * Empty — and the field does not show — while the catalog is not loaded or has no character. Retired
+ * characters are left out unless it is the member's current one, which also stays listed when the
+ * catalog no longer has it, so opening the panel never changes it by itself.
+ */
+export function characterChoices(
+  catalog: readonly Pick<WorldCatalogItem, 'id' | 'category' | 'name' | 'assetKey' | 'retired'>[] | null | undefined,
+  current: string | null,
+): CharacterChoice[] {
+  const items = (catalog ?? []).filter((i) => i.category === 'character' && (!i.retired || i.id === current));
+  if (!items.length) return [];
+  const out: CharacterChoice[] = [{ key: null, name: DEFAULT_CHARACTER_NAME, assetKey: null }];
+  for (const i of items) out.push({ key: i.id, name: i.name, assetKey: i.assetKey });
+  if (current !== null && !items.some((i) => i.id === current)) out.push({ key: current, name: '现在用的人物', assetKey: null });
+  return out;
 }
 
 export function isDirty(base: WorldMemberProfile, draft: ProfileDraft): boolean {
@@ -129,9 +164,13 @@ export function closeNeedsConfirm({ base, draft, saving }: FormState): boolean {
   return saving || isDirty(base, draft);
 }
 
-/** The profile changed somewhere else since editing started (an event, or the reload after a conflict). */
-export function changedElsewhere(base: WorldMemberProfile, current: WorldMemberProfile | null): boolean {
-  return !!current && current.revision !== base.revision;
+/**
+ * The profile changed somewhere else since editing started (an event, or the reload after a conflict).
+ * Not while this panel's own save is on its way: the stored copy moves on to the saved revision before
+ * the panel takes it as its new starting point, and that change is ours, not someone else's.
+ */
+export function changedElsewhere(base: WorldMemberProfile, current: WorldMemberProfile | null, saving = false): boolean {
+  return !saving && !!current && current.revision !== base.revision;
 }
 
 // ---- entry points ------------------------------------------------------------------------

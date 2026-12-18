@@ -6,12 +6,14 @@ import type { FixtureWorldOptions } from '../src/world/fixture.ts';
 import type { ProfileDraft } from '../src/components/world/memberProfileForm.ts';
 import { createHttpWorldAdapter, describeWorldFailure, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld } from '../src/world/fixture.ts';
-import { selectMemberDisplayName } from '../src/world/model.ts';
+import { memberNameText, selectMemberDisplayName, selectMemberName } from '../src/world/model.ts';
+import { FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
 import {
   canEditProfile,
   canSave,
   changedElsewhere,
+  characterChoices,
   closeNeedsConfirm,
   draftFromProfile,
   draftProblems,
@@ -83,7 +85,7 @@ test('profile form: live checks per field; an empty display name is allowed (bac
   assert.equal(fieldProblem('toneText', '先说\u200b结论'), '不能包含换行或不可见的控制字符');
   assert.equal(fieldProblem('displayName', '小\u0007林'), '不能包含换行或不可见的控制字符');
   assert.equal(fieldProblem('toneText', ''), null);
-  assert.deepEqual(Object.keys(draftProblems({ displayName: '字'.repeat(17), tonePreset: 'warm', toneText: '', catchphrase: 'x'.repeat(21) })), ['displayName', 'catchphrase']);
+  assert.deepEqual(Object.keys(draftProblems({ displayName: '字'.repeat(17), tonePreset: 'warm', toneText: '', catchphrase: 'x'.repeat(21), characterKey: null })), ['displayName', 'catchphrase']);
 });
 
 test('profile form: the patch holds only changed fields, trimmed; a cleared name is null', () => {
@@ -264,4 +266,78 @@ test('profile entries: a kernel without world routes hides every entry and nothi
   const result = await submitProfile(update, 'a', profile(), edit(profile(), { catchphrase: 'x' }));
   assert.equal(result.kind, 'failed');
   assert.equal(fx.requests.filter((r) => r.method === 'PATCH').length, 0);
+});
+
+// ---- character (B12b) ------------------------------------------------------------------
+
+test('profile character: choices are 「默认」 plus the catalog characters; none (no field) without a catalog or characters', () => {
+  assert.deepEqual(characterChoices(null, null), []);
+  assert.deepEqual(characterChoices(undefined, 'character.male-a'), []);
+  assert.deepEqual(characterChoices(FIXTURE_CATALOG.items.filter((i) => i.category !== 'character'), null), [], 'no character in the catalog');
+  const choices = characterChoices(FIXTURE_CATALOG.items, null);
+  assert.deepEqual(choices[0], { key: null, name: '默认', assetKey: null });
+  assert.equal(choices.length, 9);
+  assert.deepEqual(choices[1], { key: 'character.male-a', name: '人物 MALE-A', assetKey: 'character.male-a.default' });
+  assert.ok(choices.every((c) => c.key === null || c.key.startsWith('character.')), 'apparel and furniture are not characters');
+  // Retired characters are offered only to the member already wearing one; an id the catalog lost stays listed.
+  const retired = [{ id: 'character.old', category: 'character' as const, name: '旧人物', assetKey: 'character.old.default', retired: true }];
+  assert.deepEqual(characterChoices(retired, null), []);
+  assert.deepEqual(characterChoices(retired, 'character.old').map((c) => c.key), [null, 'character.old']);
+  assert.deepEqual(characterChoices(FIXTURE_CATALOG.items, 'character.gone').at(-1), { key: 'character.gone', name: '现在用的人物', assetKey: null });
+});
+
+test('profile character: only a changed character goes into the patch; back to 「默认」 sends null', () => {
+  const base = profile({ characterKey: 'character.male-a' });
+  assert.equal(draftFromProfile(base).characterKey, 'character.male-a');
+  assert.deepEqual(profilePatch(base, draftFromProfile(base)), {});
+  assert.deepEqual(profilePatch(base, edit(base, { characterKey: 'character.female-b' })), { characterKey: 'character.female-b' });
+  assert.deepEqual(profilePatch(base, edit(base, { characterKey: null })), { characterKey: null });
+  assert.equal(isDirty(profile(), edit(profile(), { characterKey: 'character.male-b' })), true);
+  assert.equal(canSave({ base, draft: edit(base, { characterKey: null }), saving: false }), true);
+});
+
+test('profile character: saving sends just characterKey; a kernel 400 is shown with the shared failure copy and rolled back', async () => {
+  const { fx } = await install();
+  const base = member('a');
+  assert.equal((await submitProfile(update, 'a', base, edit(base, { characterKey: 'character.female-d' }))).kind, 'saved');
+  assert.deepEqual(patches(fx).at(-1)?.body, { characterKey: 'character.female-d', revision: 0 });
+  assert.equal(member('a').characterKey, 'character.female-d');
+  // Not a character (the fake kernel answers like the real one: 400).
+  const now = member('a');
+  const result = await submitProfile(update, 'a', now, edit(now, { characterKey: 'apparel.top.shirt-red' }));
+  assert.equal(result.kind, 'failed');
+  assert.equal(member('a'), now, 'rolled back');
+  if (result.kind === 'failed') {
+    assert.equal(result.error.kind === 'world' ? result.error.status : 0, 400);
+    assert.match(describeWorldFailure('updateMemberProfile', result.error).headline, /^保存成员资料失败：/);
+  }
+});
+
+// ---- member names outside the 3D office (B12b, ruling 28) ---------------------------------------
+
+test('member names: world name with the tool name, else the tool name alone; text form like the 3D lists', async () => {
+  await install();
+  assert.deepEqual(selectMemberName(store(), 'a', AGENTS), { name: 'Claude Code', tool: null });
+  assert.equal(memberNameText(selectMemberName(store(), 'a', AGENTS)), 'Claude Code');
+  await update('a', { displayName: '小林' });
+  assert.deepEqual(selectMemberName(store(), 'a', AGENTS), { name: '小林', tool: 'Claude Code' });
+  assert.equal(memberNameText(selectMemberName(store(), 'a', AGENTS)), '小林（Claude Code）');
+  assert.deepEqual(selectMemberName(store(), 'gone', AGENTS), { name: 'gone', tool: null }, 'unknown id: the id');
+  await update('b', { displayName: 'Codex' });
+  assert.deepEqual(selectMemberName(store(), 'b', AGENTS), { name: 'Codex', tool: null }, 'a world name equal to the tool name shows once');
+});
+
+test('profile panel: its own save is not "changed elsewhere"; a change from elsewhere is', async () => {
+  await install();
+  const base = member('a');
+  // The panel's save: the store moves to the saved revision before the panel takes it as its base.
+  const pending = submitProfile(update, 'a', base, edit(base, { displayName: '小林' }));
+  const result = await pending;
+  assert.equal(result.kind, 'saved');
+  assert.equal(member('a').revision, base.revision + 1);
+  assert.equal(changedElsewhere(base, member('a'), true), false, 'while the panel is still saving: no notice');
+  // Once the panel has taken the saved copy as its base, nothing is pending either.
+  assert.equal(changedElsewhere(member('a'), member('a')), false);
+  // A change made elsewhere while nothing is being saved shows.
+  assert.equal(changedElsewhere(base, member('a'), false), true);
 });
