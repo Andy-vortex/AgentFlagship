@@ -1,0 +1,31 @@
+{
+  "about": "Caps for scripts/verify-office3d-perf.mjs: 20 stand-in people (__AO_OFFICE3D_TEAM__ = 20), clock 12:00, 1440x900 page, 3D view in the side dock, headless Chrome. Counts per rendered frame. Change a cap only with a reason in the PR.",
+  "stage": "wide: recorded values plus a margin below 100 draw calls per pass, so 100 extra draw calls still fail. world-rulings 19: tighten to the targets once the instanced room (B3) lands; for a key whose recorded value is already below its target, keep the tighter cap.",
+  "limits": {
+    "mainCalls": 560,
+    "shadowCalls": 440,
+    "mainTriangles": 45000,
+    "geometries": 320,
+    "textures": 64,
+    "programs": 16,
+    "textureBytes": 12582912
+  },
+  "targets": {
+    "mainCalls": 160,
+    "shadowCalls": 100,
+    "mainTriangles": 120000,
+    "geometries": 150,
+    "textures": 40,
+    "programs": 25,
+    "textureBytes": 8388608
+  },
+  "recorded": {
+    "mainCalls": 487,
+    "shadowCalls": 364,
+    "mainTriangles": 34731,
+    "geometries": 258,
+    "textures": 50,
+    "programs": 10,
+    "textureBytes": 10264573
+  }
+}

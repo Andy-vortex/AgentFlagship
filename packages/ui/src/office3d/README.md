@@ -77,4 +77,4 @@
 
 测试时可以用 `window.__AO_OFFICE3D_CLOCK__ = 1230`（午夜起的分钟数，这里是 20:30）固定光线用的时间。
 
-截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–12 的整数），让 3D 视图画一组替身成员，用来看 2、8、12 人的房间。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
+截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
