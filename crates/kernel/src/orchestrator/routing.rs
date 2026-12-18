@@ -281,6 +281,18 @@ pub fn exhausted_by_usage(quota: &Value, policy: &Value) -> Option<String> {
     None
 }
 
+/// Whether the candidate a route names is exhausted (`buildRoutingCandidates(...).some(c =>
+/// c.key === key && c.exhausted)` of the scheduler): such a route starts nothing.
+pub fn route_exhausted(route: &Value, agents: &[Value], providers: &[Value], policy: &Value) -> bool {
+    let key = format!(
+        "{}:{}:{}",
+        route["targetKind"].as_str().unwrap_or_default(),
+        route["agentId"].as_str().unwrap_or_default(),
+        route["modelId"].as_str().unwrap_or_default()
+    );
+    candidates(agents, providers, policy, &HashSet::new(), None).iter().any(|c| c["key"] == key.as_str() && c["exhausted"] == true)
+}
+
 /// `usedTokens` and `remainingPercent` of a candidate, and why its usage exhausts it.
 fn usage_fields(c: &mut Map<String, Value>, quota: &Value, policy: &Value) -> Option<String> {
     c.insert("usedTokens".into(), quota.get("usedTokens").filter(|u| u.is_number()).cloned().unwrap_or(json!(0)));
@@ -729,6 +741,19 @@ mod tests {
         assert!(candidates(&agents, &[], &open, &HashSet::new(), None).iter().all(|c| c["exhausted"] == false));
         assert_eq!(exhausted_by_usage(&json!({"remainingPercent": 1, "source": "rate-limit-header"}), &policy), None);
         assert_eq!(exhausted_by_usage(&Value::Null, &policy), None);
+    }
+
+    #[test]
+    fn a_route_to_an_exhausted_candidate_is_recognised() {
+        let policy = json!({"enabled": false, "workerCliOnly": true, "maxTokensPerModel": 1000});
+        let agents = vec![cli("codex", "o4-mini", json!({"modelId": "o4-mini", "usedTokens": 5000, "source": "pty-parsed"}))];
+        // With routing off the scheduler still routes to the member; its usage exhausts it.
+        let route = worker_route("claude", &agents, &[], &policy, Some("codex"), &HashSet::new());
+        assert_eq!(route["agentId"], "codex");
+        assert!(route_exhausted(&route, &agents, &[], &policy));
+        let open = json!({"enabled": false, "workerCliOnly": true, "maxTokensPerModel": 0});
+        assert!(!route_exhausted(&route, &agents, &[], &open));
+        assert!(!route_exhausted(&json!({"targetKind": "cli", "agentId": "gemini", "modelId": "x"}), &agents, &[], &policy));
     }
 
     #[test]

@@ -499,12 +499,7 @@ async fn run_claude_metered(
 /// The batch review through the tool-free Claude CLI (`getBatchReviewModel`): the system prompt
 /// as an argument, the review input on standard input, an empty scratch folder as working folder
 /// so neither the candidate nor project instructions become context.
-pub async fn review_call(executable: &str, model: Option<&str>, system: &str, prompt: &str, limit: Duration) -> Result<String, String> {
-    review_call_metered(executable, model, system, prompt, limit, None).await
-}
-
-/// [`review_call`] with its usage recorded for `meter`'s agent (the quota; the call entry and
-/// telemetry stay with the caller).
+/// Its usage is recorded for `meter`'s agent (the quota; the call entry stays with the caller).
 pub async fn review_call_metered(
     executable: &str,
     model: Option<&str>,

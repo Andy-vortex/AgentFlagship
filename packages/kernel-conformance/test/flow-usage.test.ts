@@ -159,7 +159,7 @@ describe('usage: a usage limit exhausts routing candidates', () => {
 });
 
 describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
-  it('a valid rate prices the planning call; a rate dated in the future is not taken', { timeout: 150_000 }, async t => {
+  it('a valid rate prices the planning and review calls; a rate dated in the future is not taken', { timeout: 360_000 }, async t => {
     const plan = { planMarkdown: '## 方案\n\n按任务逐项交付。', proposedTasks: [task('priced', 'src/priced.ts')] };
     const provider = await startFakeProvider(t, { chat: { text: JSON.stringify(plan), promptTokens: 17, completionTokens: 5 } });
     const prices = {
@@ -196,16 +196,45 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
     assert.equal(usage.output, 5);
     assert.ok(provider.chatRequests.length >= 1);
 
-    // Approved, the run's calls are priced on the workbench card of the project.
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: priced }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
-    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    // Approved, the task is delivered; the first run stops at the workspace-command consent, which
+    // is approved. The next run is reviewed by the API supervisor through the same provider: the
+    // review call is metered like the planning call (its answer is no verdict, the call still
+    // completed).
+    // Each task writes only its own file (the second prompt may mention the first task).
+    kernel.setScript({ workers: [
+      { match: 'src/priced2.ts', write: { 'src/priced2.ts': 'export const priced2 = 2;\n' } },
+      { match: 'src/priced.ts', write: { 'src/priced.ts': 'export const priced = 1;\n' } },
+    ] });
+    const approve = async (planCard: typeof card) => {
+      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: priced }, body: { planId: planCard.message.planPayload.planId, messageId: planCard.message.id } });
+      assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    };
+    await approve(card);
+    const pending = await until(async () => {
+      const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
+      return (commands.body.requests ?? []).find((r: { status: string }) => r.status === 'pending');
+    }, 'the workspace-command request' + kernelLogTail(kernel), 120_000);
+    const decided = await kernel.api<any>('POST /api/workspace-commands/{id}/decision', {
+      params: { id: pending.id }, body: { decision: 'approve', contentHash: pending.contentHash } });
+    assert.equal(decided.status, 200, JSON.stringify(decided.body));
+    provider.setChat({ text: JSON.stringify({ ...plan, proposedTasks: [task('priced2', 'src/priced2.ts')] }), promptTokens: 17, completionTokens: 5 });
+    const second = await requestPlan(kernel, events, priced);
+    await approve(second);
+    const review = await until(async () => {
+      const view = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: priced }, headers: { 'X-Delivery-View': '1' } });
+      const delivery = (view.body.deliveries as Array<{ runId: string; usage?: { rows: Array<Record<string, any>> } }>)
+        .find(d => d.runId === 'run_' + second.message.planPayload.planId);
+      return delivery?.usage?.rows.find(r => r.role === 'review' && r.status !== 'pending');
+    }, 'the metered review call' + kernelLogTail(kernel), 150_000);
+    assert.deepEqual([review.channel, review.source, review.status, review.input, review.output], ['api', 'api', 'completed', 17, 5], JSON.stringify(review));
+    assert.deepEqual(review.rate, prices.prov_g4priced['stub-model']);
     const project = await until(async () => {
       const board = (await kernel.api<any>('GET /api/workbench')).body;
       const p = (board.projects as Array<{ path: string; usage: { amounts: Record<string, number> } }>).find(x => x.path === kernel.workspace);
-      return p && p.usage.amounts.USD !== undefined ? p : undefined;
+      return p && p.usage.amounts.USD !== undefined && p.usage.amounts.USD > 200e-6 ? p : undefined;
     }, 'a priced project card');
-    // (2 × 17 + 8 × 5) / 1e6
-    assert.ok(Math.abs(project.usage.amounts.USD - 74e-6) < 1e-9, JSON.stringify(project.usage));
+    // Two planning calls and one review: 3 × (2 × 17 + 8 × 5) / 1e6
+    assert.ok(Math.abs(project.usage.amounts.USD - 222e-6) < 1e-9, JSON.stringify(project.usage));
 
     // The API planner's telemetry row and quota: the provider's figures.
     const summary = await efficiency(kernel, priced);
@@ -218,5 +247,69 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
     assert.equal(later.source, 'api');
     assert.equal(later.rate, undefined, 'a rate dated after today is refused');
     assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});
+
+describe('usage: a member whose usage is exhausted is not started', () => {
+  it('the route lands on a member past maxTokensPerModel: its task ends unstarted', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, {
+      prepare({ home }) {
+        mkdirSync(path.join(home, '.agenthub'), { recursive: true });
+        writeFileSync(path.join(home, '.agenthub', 'quota-usage.json'), JSON.stringify({
+          codex: { modelId: 'o4-mini', usedTokens: 5000, promptTokens: 4000, completionTokens: 1000, source: 'pty-parsed', updatedAt: 1 },
+        }));
+      },
+    });
+    const events = await kernel.ws<any>();
+    const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    // Routing off: the route keeps the member the plan names, so only its usage can stop it.
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 1000 } })).status, 200);
+    kernel.setScript({ plan: { tasks: [task('spent', 'src/spent.ts')] }, workers: [{ write: { 'src/spent.ts': 'x\n' } }] });
+    const card = await requestPlan(kernel, events, sessionId);
+    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const ended = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'FAILED', 60_000);
+    assert.equal(ended.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
+    assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 0, 'no worker was started');
+  });
+});
+
+// New black-box cases are required of the Rust kernel only (they run against the kernel
+// AO_KERNEL_CMD names and are skipped when the suite falls back to the TypeScript kernel).
+const rustOnly = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+
+describe('usage: an API worker\'s call', { skip: rustOnly }, () => {
+  it('is metered from the provider\'s figures: quota, telemetry row with cached tokens, dispatch transcript with its system prompt', { timeout: 120_000 }, async t => {
+    const provider = await startFakeProvider(t, { chat: { text: 'API 成员的结论：无需改动。', promptTokens: 17, completionTokens: 5, cachedTokens: 4 } });
+    const kernel = await startFlowKernel(t);
+    const events = await kernel.ws<any>();
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), workerCliOnly: false } })).status, 200);
+    const saved = await kernel.api<any>('POST /api/providers', { body: {
+      name: 'usage worker', type: 'openai-compatible', baseUrl: provider.baseUrl, apiKey: 'sk-usage-worker-0001', models: ['stub-model'], selectedModel: 'stub-model',
+    } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const created = await kernel.api<any>('POST /api/custom-agents', { body: {
+      name: 'meterworker', displayName: '计量成员', providerId: saved.body.provider.id, modelId: 'stub-model', roleTag: '审阅', systemPrompt: '只做审阅',
+    } });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const agentId = created.body.customAgent.id as string;
+    const session = await kernel.api<any>('POST /api/sessions', { body: { title: 'API 计量', workspacePath: kernel.workspace } });
+    const sessionId = session.body.session.session.id as string;
+    const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '@meterworker 请阅读项目结构并给出一句结论，不要修改任何文件。' } });
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    const done = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.agentId === agentId && e.thread.status === 'DONE', 90_000)
+      .catch(error => { throw new Error(String(error) + kernelLogTail(kernel)); });
+
+    const quota = (await agents(kernel)).find(a => a.id === agentId)?.quota;
+    assert.deepEqual([quota?.promptTokens, quota?.usedTokens, quota?.modelId], [17, 22, 'stub-model'], JSON.stringify(quota));
+    const summary = await efficiency(kernel, sessionId);
+    const row = (summary.recent as Array<Record<string, any>>).find(r => r.agentId === agentId);
+    assert.deepEqual([row?.phase, row?.promptTokens, row?.completionTokens, row?.cachedPromptTokens, row?.threadId],
+      ['worker', 17, 5, 4, done.thread.id], JSON.stringify(summary.recent));
+    assert.equal((summary.recent as Array<{ agentId: string }>).filter(r => r.agentId === agentId).length, 1, 'one row per answered call');
+    const logs = (await kernel.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId } })).body.logs as Array<Record<string, unknown>>;
+    const transcript = logs.find(l => l.workerAgentId === agentId && !String(l.id).startsWith('legacy_'));
+    assert.equal(transcript?.systemPrompt, '只做审阅');
+    assert.equal(transcript?.isDirectMention, true);
   });
 });

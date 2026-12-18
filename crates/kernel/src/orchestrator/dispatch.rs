@@ -413,7 +413,12 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             end_unstarted(state, &mut run, &id, "没有符合当前配置的可用执行成员").await;
             continue;
         }
-        let free: Vec<Value> = pool.iter().filter(|a| !registry.busy(a["id"].as_str().unwrap_or_default())).map(|a| (*a).clone()).collect();
+        // `isBusy(agent.id, agent.providerId)`: one member per provider at a time.
+        let free: Vec<Value> = pool
+            .iter()
+            .filter(|a| !registry.busy_with(a["id"].as_str().unwrap_or_default(), a["providerId"].as_str()))
+            .map(|a| (*a).clone())
+            .collect();
         if free.is_empty() {
             continue;
         }
@@ -435,7 +440,10 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             .or_else(|| task["agentId"].as_str().map(str::to_string));
         let free_providers: Vec<Value> = providers.iter().filter(|p| free.iter().any(|a| a["providerId"] == p["id"])).cloned().collect();
         let route = routing::worker_route(&run.supervisor_id, &free, &free_providers, &policy, preferred.as_deref(), &HashSet::new());
-        let Some(agent) = free.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).cloned() else {
+        // A route whose candidate is exhausted (usage limits) starts nothing, as an unknown member.
+        let exhausted = routing::route_exhausted(&route, &free, &free_providers, &policy);
+        let found = free.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).filter(|_| !exhausted);
+        let Some(agent) = found.cloned() else {
             if locked.is_some() {
                 let line = wait_line("模型配置或额度不可用");
                 update_thread(state, &tid, json!({"latestLine": line})).await;
@@ -450,7 +458,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         let agent_id = agent["id"].as_str().unwrap_or_default().to_string();
         let repository = run.integration.as_ref().map(|i| i.repository.clone()).unwrap_or_default();
         let limit = policy_now["workerConcurrency"].as_i64().unwrap_or(3);
-        let Some(slot) = registry.try_acquire(&repository, &agent_id, limit) else { continue };
+        let Some(slot) = registry.try_acquire(&repository, &agent_id, limit, agent["providerId"].as_str()) else { continue };
         let base = run.candidate_sha.clone();
         let mut deps = Vec::new();
         let mut missing = None;

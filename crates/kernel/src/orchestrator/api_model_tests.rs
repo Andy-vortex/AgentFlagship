@@ -219,12 +219,14 @@ fn the_usage_of_a_call_mixes_reported_figures_and_estimates() {
         finish: Finish::Complete,
         prompt_tokens: prompt,
         completion_tokens: completion,
+        cached_prompt_tokens: Some(3),
         headers: vec![("x-ratelimit-limit-tokens".into(), "100".into())],
     };
     let reported = usage_of(&done(Some(17), Some(5)), "sys", "prompt");
     assert_eq!((reported.prompt_tokens, reported.completion_tokens, reported.total_tokens), (Some(17), Some(5), Some(22)));
     assert_eq!(reported.measurement.as_deref(), Some("api"));
     assert_eq!(reported.headers.len(), 1);
+    assert_eq!(reported.cached_prompt_tokens, Some(3));
     let partial = usage_of(&done(Some(17), Some(0)), "sys", "prompt");
     assert_eq!(
         (partial.completion_tokens, partial.measurement.as_deref()),

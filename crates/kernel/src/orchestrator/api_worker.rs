@@ -218,10 +218,16 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
         return Exit { code: Some(1), timed_out: false, started: false };
     }
     let limit = if timeout_s > 0 { Duration::from_secs(timeout_s as u64) } else { DEFAULT_LIMIT };
-    // G4b: the usage of this call (`completion.prompt_tokens`, `completion.completion_tokens`, the
-    // effective `model`) is metered from the `Outcome::Answer` arm below; a failed call rolls the
-    // prompt estimate back (`reconcileApiTelemetry` with zeros).
-    match call(&target, &model, &system, &text, limit, &rt.abort).await {
+    super::usage::api_started(state, job, &target.provider_id, &model);
+    let outcome = call(&target, &model, &system, &text, limit, &rt.abort).await;
+    // `onTelemetry` for an answer; a call without one takes its prompt estimate back.
+    match &outcome {
+        Outcome::Answer(completion) => {
+            super::usage::api_answered(state, job, thread, &super::api_model::usage_of(completion, &system, &text)).await;
+        }
+        _ => super::usage::api_failed(state, job, thread).await,
+    }
+    match outcome {
         Outcome::Answer(completion) if completion.finish != Finish::Truncated => {
             rt.append(state, js_tail(&completion.text.replace('\n', "\r\n"), LOG_PIECE_CHARS));
             super::live::set_assistant_text(&rt.thread_id, &answer_text(&completion.text));

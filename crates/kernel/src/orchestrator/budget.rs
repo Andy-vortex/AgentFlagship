@@ -50,6 +50,9 @@ pub struct Budget {
     pub meter: Option<super::usage::PlanMeter>,
     /// The stable prefix of the planning prompt, for the telemetry rows.
     pub prefix: super::usage::PromptPrefix,
+    /// The prompt estimate a generator records before it sends a request (`meter.input`), kept for
+    /// the attempt's call entry even when the request fails; -1 for none.
+    pub sent_input: std::sync::Arc<std::sync::atomic::AtomicI64>,
     repair_used: bool,
 }
 
@@ -71,6 +74,7 @@ impl Budget {
             attempts: Vec::new(),
             meter: None,
             prefix: Default::default(),
+            sent_input: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             repair_used: false,
         }
     }
@@ -136,8 +140,13 @@ impl Budget {
                 json!({"source": source, "model": probe.model(), "repair": repair, "elapsedMs": 0, "result": "failed", "usage": usage}),
             );
             let limit = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(u64::MAX));
+            self.sent_input.store(-1, std::sync::atomic::Ordering::SeqCst);
             let answer = tokio::time::timeout(limit, generate(text.clone(), limit)).await;
             let timed_out = answer.is_err();
+            let sent = self.sent_input.load(std::sync::atomic::Ordering::SeqCst);
+            if sent >= 0 {
+                self.attempts[index]["usage"]["input"] = json!(sent);
+            }
             let raw = answer.ok().flatten();
             let elapsed = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
             let mut outcome = None;
@@ -330,6 +339,29 @@ mod tests {
         let usage = &planned.info["attempts"][0]["usage"];
         assert_eq!((usage["input"].as_i64(), usage["output"].as_i64(), usage["source"].as_str()), (Some(9), Some(1), Some("estimated")));
         assert!(usage.get("rate").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_the_prompt_estimate_the_generator_recorded() {
+        let mut budget = Budget::new(limits(), Level::Medium);
+        let sent = budget.sent_input.clone();
+        let planned = budget
+            .request(
+                "api",
+                "P",
+                &Fixed("x"),
+                |_, _| {
+                    sent.store(42, std::sync::atomic::Ordering::SeqCst);
+                    async { None }
+                },
+                parse,
+            )
+            .await
+            .unwrap();
+        assert!(planned.is_none());
+        assert_eq!(budget.attempts[0]["usage"]["input"], json!(42));
+        assert_eq!(budget.attempts[0]["usage"]["status"], json!("failed"));
+        assert!(budget.attempts[0]["usage"].get("output").is_none());
     }
 
     #[tokio::test]

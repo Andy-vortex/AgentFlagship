@@ -433,6 +433,7 @@ impl Tracker {
 
     /// [`Tracker::reconcile_telemetry`] with only prompt and completion figures and no estimate of
     /// the completion.
+    #[cfg(test)]
     pub fn reconcile(&self, agent: &str, model: &str, prompt: Option<u64>, completion: Option<u64>, estimated_prompt: u64) {
         let telemetry = Telemetry { prompt_tokens: prompt, completion_tokens: completion, ..Telemetry::default() };
         self.reconcile_telemetry(agent, model, &telemetry, estimated_prompt, 0);

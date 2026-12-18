@@ -194,6 +194,7 @@ pub fn describe(error: &CallError) -> String {
 }
 
 /// One non-streaming call within `limit`. A truncated answer is an error.
+#[cfg(test)]
 pub async fn generate(target: &ApiTarget, model: &str, system: &str, prompt: &str, limit: Duration) -> Result<String, String> {
     generate_with_usage(target, model, system, prompt, limit).await.map(|g| g.text)
 }
@@ -220,7 +221,7 @@ pub fn usage_of(done: &call::Completion, system: &str, prompt: &str) -> crate::q
         prompt_tokens: Some(prompt_tokens),
         completion_tokens: Some(completion_tokens),
         total_tokens: Some(prompt_tokens + completion_tokens),
-        cached_prompt_tokens: None,
+        cached_prompt_tokens: done.cached_prompt_tokens,
         headers: done.headers.clone(),
         measurement: Some(crate::accounting::classify(as_i64(done.prompt_tokens), as_i64(done.completion_tokens)).to_string()),
     }
@@ -284,12 +285,13 @@ pub(super) async fn plan(
         .unwrap_or_else(|| format!("{persona}\n\n当前请输出完整可执行蓝图与文件边界，再交给子 Agent 落地，严格输出 JSON 格式。"));
     let probe = ApiProbe(model.clone());
     let parse = |raw: &str| super::plan_json::parse(raw, workers);
-    let (meter, prefix) = (budget.meter.clone(), budget.prefix.clone());
+    let (meter, prefix, sent) = (budget.meter.clone(), budget.prefix.clone(), budget.sent_input.clone());
     let level = input.assessment.level.as_str();
     let supervisor_name = super::plans::display_name(&input.agents, &input.supervisor_id);
     let generate = |text: String, limit: Duration| {
         let (model, system, out, meter, prefix, supervisor_name) =
             (model.clone(), system.clone(), out.clone(), meter.clone(), prefix.clone(), supervisor_name.clone());
+        let sent = sent.clone();
         async move {
             let agent = target.agent_id.as_str();
             let full = format!("{system}\n{text}");
@@ -297,6 +299,8 @@ pub(super) async fn plan(
                 Some(m) => m.prompt(agent, &full, Some(&target.model)),
                 None => super::text::estimate_tokens(&full).max(0) as u64,
             };
+            // `meter.input` is set before the request, so a failed request keeps it too.
+            sent.store(i64::try_from(est).unwrap_or(i64::MAX), std::sync::atomic::Ordering::SeqCst);
             if let Some(m) = &meter {
                 // `onEffectiveModel`: the adaptive model chosen for the thinking level.
                 m.thinking(agent, level, Some(&model));

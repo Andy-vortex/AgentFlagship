@@ -2,6 +2,7 @@
 //! preflight and coverage, the consent gate for workspace commands, the trusted checks and the
 //! supervisor's verdict.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -23,6 +24,20 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 enum Reviewer {
     Cli(String),
     Api(super::api_model::ApiTarget),
+}
+
+/// What the review's model call used (`meter` of `callModel` in finishManagedRun).
+#[derive(Debug, Default)]
+struct ReviewCall {
+    called: bool,
+    started: i64,
+    finished: i64,
+    /// The estimate of the system prompt and the prompt sent.
+    input: i64,
+    /// The provider's figures (API reviewer).
+    counts: Option<crate::accounting::Counts>,
+    /// The estimate of the answer, when there was one.
+    output: Option<i64>,
 }
 
 pub(super) fn review_event(state: &Shared, run: &Run, status: &str, reason: Option<String>) {
@@ -159,6 +174,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     if let Some(Reviewer::Api(target)) = &reviewer {
         meter["channel"] = json!("api");
         meter["model"] = json!(target.model);
+        crate::accounting::set_rate(&mut meter, crate::accounting::snapshot_rate(Some(&target.provider_id), &target.model));
     }
     let current = current_checks(state, &key).await;
     if !eligible {
@@ -268,21 +284,51 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         required: approved.clone(),
         checks: checks.clone(),
     };
-    let started = util::now_ms();
     let mut abort = run.abort.clone();
     let reviewer = reviewer.expect("checked above");
     let model = supervisor.as_ref().and_then(|a| a["modelId"].as_str()).map(str::to_string);
-    // The meter is recorded before the call, like the TypeScript kernel's `calls.push`.
-    meter["input"] = json!(super::text::estimate_tokens(&format!("{}\n{}", review::REVIEW_SYSTEM, "")));
+    // The pending entry is kept while the review runs; it stays only if the model is called
+    // (`calls.push` in `callModel`), with the estimate of what is sent.
     let mut list = calls.clone();
     list.push(meter.clone());
     run.evidence.insert("calls".into(), json!(list));
     persist_logged(state, run, "REVIEWING").await;
-    let call = |system: &'static str, prompt: String| async move {
-        let limit = Duration::from_secs(120);
-        match &reviewer {
-            Reviewer::Cli(executable) => super::planner::review_call(executable, model.as_deref(), system, &prompt, limit).await,
-            Reviewer::Api(target) => super::api_model::generate(target, &target.model, system, &prompt, limit).await,
+    let metered: Arc<Mutex<ReviewCall>> = Arc::default();
+    let cli_meter = super::usage::CliMeter { plan: super::usage::PlanMeter::new(state, &run.session_id), agent: run.supervisor_id.clone() };
+    let call = {
+        let metered = metered.clone();
+        |system: &'static str, prompt: String| async move {
+            let limit = Duration::from_secs(120);
+            {
+                let mut m = metered.lock().unwrap_or_else(|p| p.into_inner());
+                m.called = true;
+                m.started = util::now_ms();
+                m.input = super::text::estimate_tokens(&format!("{system}\n{prompt}"));
+            }
+            let answer = match &reviewer {
+                Reviewer::Cli(executable) => {
+                    super::planner::review_call_metered(executable, model.as_deref(), system, &prompt, limit, Some(&cli_meter)).await
+                }
+                Reviewer::Api(target) => match super::api_model::generate_with_usage(target, &target.model, system, &prompt, limit).await {
+                    Ok(generated) => {
+                        let as_i64 = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+                        let usage = &generated.usage;
+                        metered.lock().unwrap_or_else(|p| p.into_inner()).counts = Some(crate::accounting::Counts {
+                            prompt_tokens: as_i64(usage.prompt_tokens),
+                            completion_tokens: as_i64(usage.completion_tokens),
+                            measurement: usage.measurement.clone(),
+                        });
+                        Ok(generated.text)
+                    }
+                    Err(error) => Err(error),
+                },
+            };
+            if let Ok(text) = &answer {
+                let mut m = metered.lock().unwrap_or_else(|p| p.into_inner());
+                m.output = Some(super::text::estimate_tokens(text));
+                m.finished = util::now_ms();
+            }
+            answer
         }
     };
     let mut verdict: Verdict = tokio::select! {
@@ -290,16 +336,34 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         _ = abort.wait_for(|a| *a) => Verdict { verdict: "BLOCKED", reasons: vec![Reason { message: "审核已取消。".into(), evidence: vec![], tasks: vec![], criteria: vec![] }], partial: None },
     };
     let aborted = run.aborted();
-    let status = if verdict.reasons.first().is_some_and(|r| r.message == "审核模型调用失败、超时或返回了无效 JSON。") || aborted
-    {
-        if aborted { "interrupted" } else { "failed" }
-    } else {
-        "completed"
-    };
-    if let Some(m) = run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|c| c.iter_mut().find(|c| c["id"] == meter["id"]))
-    {
-        m["status"] = json!(status);
-        m["elapsedMs"] = json!(util::now_ms() - started);
+    let used = std::mem::take(&mut *metered.lock().unwrap_or_else(|p| p.into_inner()));
+    if let Some(list) = run.evidence.get_mut("calls").and_then(Value::as_array_mut) {
+        if used.called {
+            if let Some(m) = list.iter_mut().find(|c| c["id"] == meter["id"]) {
+                m["input"] = json!(used.input);
+                if let Some(counts) = &used.counts {
+                    crate::accounting::measure(m, counts, "estimated");
+                }
+                let completed = used.output.is_some() && !aborted;
+                if completed {
+                    // `meter.output ??= estimateTokenCount(response)`.
+                    if m.get("output").is_none_or(Value::is_null) {
+                        m["output"] = json!(used.output);
+                    }
+                    m["elapsedMs"] = json!(used.finished - used.started);
+                }
+                m["status"] = json!(if completed {
+                    "completed"
+                } else if aborted {
+                    "interrupted"
+                } else {
+                    "failed"
+                });
+            }
+        } else {
+            // No model call: no call entry (the TypeScript kernel records one only in `callModel`).
+            list.retain(|c| c["id"] != meter["id"]);
+        }
     }
     // A failed check that points at one delivered file goes back to that file's task, except
     // after a prepared review, which only checks the same commit again.

@@ -223,6 +223,20 @@ pub fn on_worker_exit(state: &Shared, worker: &Worker, _exit: &PtyExit) {
     }
 }
 
+/// Ends the attempt's stream now (`finalizeCliOutputs` in `onExit`), before its exit is metered:
+/// the totals the stream read reach the usage meter first. The answer stays for
+/// [`assistant_text`]; the exit event that follows finds the stream ended and does nothing.
+pub fn end_stream(state: &Shared, thread_id: &str) {
+    let ending = {
+        let mut attempts = lock(&ATTEMPTS);
+        let Some(attempt) = attempts.get_mut(thread_id) else { return };
+        attempt.finish().map(|ending| (ending, attempt.worker.clone()))
+    };
+    if let Some((ending, worker)) = ending {
+        ended(state, &worker, ending);
+    }
+}
+
 /// The thread's output is no longer tapped (`worker_tap::unregister`).
 pub fn released(_state: &Shared, worker: &Worker) {
     lock(&ATTEMPTS).remove(&worker.thread_id);

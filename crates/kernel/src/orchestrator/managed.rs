@@ -199,13 +199,22 @@ impl RunCtl {
 #[derive(Default)]
 struct Slots {
     agents: HashSet<String>,
+    /// Providers whose member is running: one call per provider at a time.
+    providers: HashSet<String>,
     workspaces: HashMap<String, i64>,
+}
+
+impl Slots {
+    fn busy(&self, agent: &str, provider: Option<&str>) -> bool {
+        self.agents.contains(agent) || provider.is_some_and(|p| !p.is_empty() && self.providers.contains(p))
+    }
 }
 
 /// Releases a slot when dropped.
 pub struct SlotGuard {
     registry: Arc<Registry>,
     agent: String,
+    provider: Option<String>,
     workspace: String,
 }
 
@@ -213,6 +222,9 @@ impl Drop for SlotGuard {
     fn drop(&mut self) {
         let mut slots = self.registry.slots.lock().unwrap_or_else(|p| p.into_inner());
         slots.agents.remove(&self.agent);
+        if let Some(p) = &self.provider {
+            slots.providers.remove(p);
+        }
         let left = slots.workspaces.get(&self.workspace).copied().unwrap_or(1) - 1;
         if left > 0 {
             slots.workspaces.insert(self.workspace.clone(), left);
@@ -287,19 +299,30 @@ impl Registry {
         lock(&self.runtimes).values().cloned().collect()
     }
 
-    pub(crate) fn try_acquire(self: &Arc<Self>, workspace: &str, agent: &str, limit: i64) -> Option<SlotGuard> {
+    /// `tryAcquire`: a slot for `agent` (and its `provider`, when it has one).
+    pub(crate) fn try_acquire(self: &Arc<Self>, workspace: &str, agent: &str, limit: i64, provider: Option<&str>) -> Option<SlotGuard> {
         let mut slots = lock(&self.slots);
         let count = slots.workspaces.get(workspace).copied().unwrap_or(0);
-        if slots.agents.len() >= 6 || count >= limit.clamp(1, 6) || slots.agents.contains(agent) {
+        if slots.agents.len() >= 6 || count >= limit.clamp(1, 6) || slots.busy(agent, provider) {
             return None;
         }
         slots.agents.insert(agent.into());
+        let provider = provider.filter(|p| !p.is_empty()).map(str::to_string);
+        if let Some(p) = &provider {
+            slots.providers.insert(p.clone());
+        }
         slots.workspaces.insert(workspace.into(), count + 1);
-        Some(SlotGuard { registry: self.clone(), agent: agent.into(), workspace: workspace.into() })
+        Some(SlotGuard { registry: self.clone(), agent: agent.into(), provider, workspace: workspace.into() })
     }
 
+    /// `isBusy(agentId)`: the member runs a task.
     pub(crate) fn busy(&self, agent: &str) -> bool {
-        lock(&self.slots).agents.contains(agent)
+        lock(&self.slots).busy(agent, None)
+    }
+
+    /// `isBusy(agentId, providerId)`: the member, or another member of its provider, runs a task.
+    pub(crate) fn busy_with(&self, agent: &str, provider: Option<&str>) -> bool {
+        lock(&self.slots).busy(agent, provider)
     }
 
     pub fn track(&self, handle: tokio::task::JoinHandle<()>) {
@@ -430,13 +453,29 @@ mod tests {
     #[tokio::test]
     async fn slots_limit_members_and_workspaces() {
         let r = Arc::new(Registry::default());
-        let a = r.try_acquire("/w", "codex", 2).unwrap();
-        assert!(r.try_acquire("/w", "codex", 2).is_none(), "one task per member");
-        let b = r.try_acquire("/w", "claude", 2).unwrap();
-        assert!(r.try_acquire("/w", "gemini", 2).is_none(), "workspace limit");
-        assert!(r.try_acquire("/x", "gemini", 2).is_some());
+        let a = r.try_acquire("/w", "codex", 2, None).unwrap();
+        assert!(r.try_acquire("/w", "codex", 2, None).is_none(), "one task per member");
+        let b = r.try_acquire("/w", "claude", 2, None).unwrap();
+        assert!(r.try_acquire("/w", "gemini", 2, None).is_none(), "workspace limit");
+        assert!(r.try_acquire("/x", "gemini", 2, None).is_some());
         drop(a);
-        assert!(r.try_acquire("/w", "codex", 2).is_some());
+        assert!(r.try_acquire("/w", "codex", 2, None).is_some());
+        drop(b);
+    }
+
+    #[tokio::test]
+    async fn one_member_per_provider_runs_at_a_time() {
+        let r = Arc::new(Registry::default());
+        let a = r.try_acquire("/w", "api_a", 6, Some("prov_1")).unwrap();
+        assert!(r.busy_with("api_b", Some("prov_1")), "another member of the same provider waits");
+        assert!(!r.busy_with("api_b", Some("prov_2")));
+        assert!(!r.busy_with("codex", None) && !r.busy("api_b"));
+        assert!(r.try_acquire("/w", "api_b", 6, Some("prov_1")).is_none());
+        let b = r.try_acquire("/w", "api_c", 6, Some("prov_2")).unwrap();
+        assert!(r.try_acquire("/w", "codex", 6, Some("")).is_some(), "no provider, no provider lock");
+        drop(a);
+        assert!(!r.busy_with("api_b", Some("prov_1")));
+        assert!(r.try_acquire("/w", "api_b", 6, Some("prov_1")).is_some());
         drop(b);
     }
 }

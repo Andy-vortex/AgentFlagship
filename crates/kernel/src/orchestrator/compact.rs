@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::direct::{Live, cli_args, run_cli};
+use super::direct::{CliUsage, Live, cli_args, run_cli};
 use super::memory::{self, CHECKPOINT_SYSTEM_PROMPT, Role};
 use super::planner::find_agent;
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of};
@@ -168,10 +168,10 @@ pub async fn fast_inference(
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
-    state.quotas.record_prompt(&id, &prompt, model.as_deref());
+    let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
     agents_updated(state, supervisor_id).await;
     let mut live = Live::quiet(state, session_id);
-    let out = run_cli(state, &id, executable, args, workspace, limit, &mut live).await;
+    let out = run_cli(state, &id, executable, args, &mut live, &CliUsage { cwd: workspace, limit, est_prompt, model }).await;
     agents_updated(state, supervisor_id).await;
     let text = super::cleaner::extract(&id, &out?, "", 1200);
     (!text.is_empty()).then_some(text)

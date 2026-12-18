@@ -81,6 +81,14 @@ struct Attempt {
     context_pack_tokens: i64,
     prefix_hash: String,
     last_broadcast: Option<Instant>,
+    /// An API worker's attempt: its call is metered by `api_answered` / `api_failed`.
+    api: bool,
+    /// The unit rate of an API call (`snapshotRate`).
+    rate: Option<Value>,
+    /// The provider answered (`telemetryReconciled`).
+    reconciled: bool,
+    /// The thread's usage before this attempt (`prevThreadUsage`).
+    before: ThreadUsage,
 }
 
 static ATTEMPTS: LazyLock<Mutex<HashMap<String, Attempt>>> = LazyLock::new(Mutex::default);
@@ -301,6 +309,7 @@ pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &s
         attempt.structured = structured_cli(agent);
         attempt.prompt_recorded = true;
         attempt.prompt_est = est;
+        attempt.before = thread_usage(&job.thread_id).unwrap_or_default();
         if attempt.prefix_hash.is_empty() && attempt.static_prefix_tokens == 0 {
             // Called without a transcript: the prefix is the part before the separator.
             let prefix = prompt.split_once("\n\n---\n\n").map_or("", |(p, _)| p);
@@ -392,7 +401,9 @@ pub fn call_started(_call: &mut Value, _state: &Shared, _job: &Job, _thread: &Va
 
 /// The call entry once the attempt's process exited: input, output, source and model. Runs while
 /// the run is locked.
-pub fn call_finished(call: &mut Value, _state: &Shared, job: &Job, exit: &Exit, aborted: bool) {
+pub fn call_finished(call: &mut Value, state: &Shared, job: &Job, exit: &Exit, aborted: bool) {
+    // The stream ends before the exit is metered (`finalizeCliOutputs` runs first in `onExit`).
+    super::live::end_stream(state, &job.thread_id);
     let all = attempts();
     let Some(attempt) = all.get(&job.thread_id) else { return };
     if attempt.prompt_recorded {
@@ -400,6 +411,7 @@ pub fn call_finished(call: &mut Value, _state: &Shared, job: &Job, exit: &Exit, 
         call["source"] = json!("estimated");
         call["model"] = json!(if attempt.model.is_empty() { "unknown" } else { attempt.model.as_str() });
     }
+    accounting::set_rate(call, attempt.rate.clone());
     if let Some((counts, source)) = &attempt.stream {
         accounting::measure(call, counts, source);
     }
@@ -419,8 +431,10 @@ pub fn call_finished(call: &mut Value, _state: &Shared, job: &Job, exit: &Exit, 
 /// One attempt ended: the telemetry row of phase `worker` or `rework` (not for an attempt that was
 /// stopped, timed out or never started, as in the TypeScript kernel).
 pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt_no: i64, exit: &Exit, aborted: bool) {
+    super::live::end_stream(state, &job.thread_id);
     let Some(attempt) = attempts().remove(&job.thread_id) else { return };
-    if aborted || exit.timed_out || !exit.started || !attempt.prompt_recorded {
+    // An API worker's row is written when its provider answers (`onTelemetry`), never at exit.
+    if aborted || exit.timed_out || !exit.started || !attempt.prompt_recorded || attempt.api {
         return;
     }
     let prompt = attempt.aggregate.and_then(|a| a.input).map_or(attempt.prompt_est as f64, |n| n as f64);
@@ -445,6 +459,96 @@ pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
     }
     agents_updated(state, &attempt.session_id).await;
+}
+
+/// An API worker calls its provider with `model` (the adaptive choice): the call's model, its
+/// unit rate and the agent's thinking level (`onEffectiveModel` of `executeApiWorker`).
+pub fn api_started(state: &Shared, job: &Job, provider_id: &str, model: &str) {
+    state.quotas.set_thinking_level(s(&job.agent, "id"), job.level.as_str(), Some(model));
+    let mut all = attempts();
+    let attempt = all.entry(job.thread_id.clone()).or_default();
+    attempt.api = true;
+    attempt.model = model.to_string();
+    attempt.rate = accounting::snapshot_rate(Some(provider_id), model);
+}
+
+/// The provider answered an API worker (`onTelemetry`): the quota, the call entry and the
+/// thread's usage take the provider's figures, and the attempt's telemetry row is written.
+pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Telemetry) {
+    let row = {
+        let mut all = attempts();
+        let Some(attempt) = all.get_mut(&job.thread_id) else { return };
+        attempt.reconciled = true;
+        let (est_p, est_c) = (attempt.prompt_est, attempt.est_completion);
+        let as_i64 = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        let counts = Counts {
+            prompt_tokens: as_i64(usage.prompt_tokens),
+            completion_tokens: as_i64(usage.completion_tokens),
+            measurement: usage.measurement.clone(),
+        };
+        attempt.stream = Some((counts, "estimated"));
+        state.quotas.reconcile_telemetry(&attempt.agent_id, &attempt.model, usage, est_p, est_c);
+        let prompt = usage.prompt_tokens.unwrap_or(est_p);
+        let completion = usage.completion_tokens.unwrap_or(est_c);
+        let total = usage.total_tokens.unwrap_or(prompt + completion);
+        let reported: &'static str = match usage.measurement.as_deref() {
+            Some("api") => "api",
+            Some("mixed") => "mixed",
+            _ => "estimated",
+        };
+        let before = attempt.before.clone();
+        update_thread_usage(&job.thread_id, |cur| {
+            let moved = |current: u64, by: i128| (current as i128 + by).max(0) as u64;
+            ThreadUsage {
+                prompt: moved(cur.prompt, prompt as i128 - est_p as i128),
+                completion: moved(cur.completion, completion as i128 - est_c as i128),
+                used: moved(cur.used, total as i128 - (est_p + est_c) as i128),
+                source: if before.used > 0 && before.source != reported { "mixed" } else { reported },
+            }
+        });
+        TelemetryRow {
+            session_id: s(thread, "sessionId").to_string(),
+            thread_id: Some(job.thread_id.clone()),
+            agent_id: attempt.agent_id.clone(),
+            agent_name: attempt.agent_name.clone(),
+            model_id: attempt.model.clone(),
+            phase: if thread["attempt"].as_i64().unwrap_or(1) > 1 { "rework" } else { "worker" }.into(),
+            attempt: thread["attempt"].as_i64().unwrap_or(1),
+            prompt_tokens: prompt as f64,
+            completion_tokens: completion as f64,
+            cached_prompt_tokens: usage.cached_prompt_tokens.unwrap_or(0) as f64,
+            static_prefix_tokens: attempt.static_prefix_tokens as f64,
+            context_pack_tokens: attempt.context_pack_tokens as f64,
+            prefix_hash: attempt.prefix_hash.clone(),
+            ..TelemetryRow::default()
+        }
+    };
+    if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
+        crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
+    }
+    agents_updated(state, s(thread, "sessionId")).await;
+}
+
+/// An API worker's call failed, timed out or was stopped before any answer (`catch` of
+/// `executeApiWorker`): the prompt estimate is taken back from the quota and the thread's usage.
+pub async fn api_failed(state: &Shared, job: &Job, thread: &Value) {
+    {
+        let all = attempts();
+        let Some(attempt) = all.get(&job.thread_id) else { return };
+        if attempt.reconciled || attempt.est_completion > 0 || attempt.prompt_est == 0 {
+            return;
+        }
+        let zero = Telemetry { prompt_tokens: Some(0), completion_tokens: Some(0), total_tokens: Some(0), ..Telemetry::default() };
+        state.quotas.reconcile_telemetry(&attempt.agent_id, &attempt.model, &zero, attempt.prompt_est, 0);
+        let (est, before) = (attempt.prompt_est, if attempt.before.source.is_empty() { "estimated" } else { attempt.before.source });
+        update_thread_usage(&job.thread_id, |cur| ThreadUsage {
+            prompt: cur.prompt.saturating_sub(est),
+            completion: cur.completion,
+            used: cur.used.saturating_sub(est),
+            source: before,
+        });
+    }
+    agents_updated(state, s(thread, "sessionId")).await;
 }
 
 /// The kernel stops: usage not yet written is written now (`flushPersistence`).
