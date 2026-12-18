@@ -317,7 +317,7 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let card = pending_card(&first, &detail_path).await;
     let approve = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
     let (status, body) = first.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200, "{body}\nplan card: {card}");
     let commands_path = format!("/api/workspace-commands?workspacePath={}", urlencode(&ws));
     let request = until("the check approval request", Duration::from_secs(120), async || {
         let list = first.get(&commands_path).await;
