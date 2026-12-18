@@ -647,6 +647,17 @@ test('自愈边界：不得把类型检查缺依赖当成可重写的实现问�
   assert.deepEqual(reasons,[]);
 });
 
+test('自愈定位：Windows 堆栈中的检出目录可写作短名或长名、任一分隔符和盘符大小写，其他目录不算',async()=>{
+  const {checkoutPrefix}=await import('../src/supervisor/repair.js');
+  const prefix=new RegExp('^'+checkoutPrefix('C:\\Users\\RUNNER~1\\Temp\\co','win32',()=>'C:\\Users\\runneradmin\\Temp\\co'));
+  for (const seen of ['C:\\Users\\runneradmin\\Temp\\co\\','c:\\Users\\RUNNER~1\\Temp\\co\\','C:/Users/runneradmin/Temp/co/'])
+    assert.match(seen,prefix,seen);
+  for (const other of ['C:\\Users\\runneradmin\\Temp\\co2\\','D:\\Users\\runneradmin\\Temp\\co\\','C:\\Users\\runneradmin\\Temp\\co.txt'])
+    assert.doesNotMatch(other,prefix,other);
+  assert.match('/work/tree/',new RegExp('^'+checkoutPrefix('/work/tree','linux',p=>p)));
+  assert.doesNotMatch('C:\\work\\tree\\',new RegExp('^'+checkoutPrefix('/work/tree','linux',p=>p)));
+});
+
 test('派工阶段：漏写后仍交当前阶段，已交付的复核修订才更新候选', async t=>{
   const f=fixture(t);const prompts:string[]=[];let reviews=0;
   Object.assign((f.orchestrator as any).deps,{uploadManager:{formatAttachmentsForCli:()=>''}});
