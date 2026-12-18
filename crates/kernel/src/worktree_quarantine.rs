@@ -825,7 +825,9 @@ pub(crate) mod tests {
             let missing = dir.join("Missing");
             assert_eq!(path_key(Path::new(&format!(r"\\?\{}", text(&missing).to_uppercase()))), path_key(&missing));
             assert!(!resolve(Path::new(&format!(r"\\?\{shown}"))).to_string_lossy().starts_with(r"\\?\"));
-        } else {
+        } else if cfg!(target_os = "linux") {
+            // Case matters on Linux. (macOS folders are usually not case sensitive: an existing
+            // folder resolves to its real case there, so no assertion either way.)
             assert_ne!(path_key(Path::new(&shown.to_uppercase())), path_key(&inner));
         }
         assert_eq!(path_key(&inner.join("x").join("..")), path_key(&inner));
