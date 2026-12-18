@@ -1,17 +1,12 @@
 /*
- * Styles of the 3D office. Colours, borders, shadows and the focus ring come from the app's design
- * variables (--ao-*, index.css). The values below are new and defined here once, because the app has no
- * shared type scale or spacing scale yet:
- *   - four text sizes: 11 / 12 / 13 / 15 px (small note, body, emphasis, card title);
+ * Styles of the 3D office. Colours, borders, shadows, the focus ring and the four text sizes come from
+ * the app's design variables (--ao-*, index.css): small notes use caption, names, rows and body text use
+ * body, card titles use heading. The values below are new and defined here once:
  *   - spacing in steps of 4 px;
  *   - one surface per element: name tags are frosted (blur over the scene), the card and the lists are
  *     solid surfaces, the toolbar is clear glass without blur. No element stacks two of them.
  */
 .o3d {
-  --o3d-text-xs: 11px;
-  --o3d-text-sm: 12px;
-  --o3d-text-md: 13px;
-  --o3d-text-lg: 15px;
   --o3d-space-1: 4px;
   --o3d-space-2: 8px;
   --o3d-space-3: 12px;
@@ -32,7 +27,7 @@
   overflow: hidden;
   background: var(--o3d-backdrop);
   color: var(--ao-text-primary);
-  font-size: var(--o3d-text-sm);
+  font-size: var(--ao-fs-body);
   user-select: none;
 }
 
@@ -60,7 +55,7 @@
   box-shadow: inset 0 1px 0 var(--o3d-edge);
   background: transparent;
   color: var(--ao-text-primary);
-  font-size: var(--o3d-text-sm);
+  font-size: var(--ao-fs-body);
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
@@ -103,7 +98,7 @@
 .o3d-toolbar__group .o3d-btn:hover:not(:disabled),
 .o3d-toolbar__group .o3d-btn[aria-pressed='true'],
 .o3d-btn[aria-checked='true'] { border-color: var(--ao-border-accent); }
-.o3d-toolbar__count { padding: 0 var(--o3d-space-2); color: var(--ao-text-secondary); font-size: var(--o3d-text-sm); }
+.o3d-toolbar__count { padding: 0 var(--o3d-space-2); color: var(--ao-text-secondary); font-size: var(--ao-fs-body); }
 .o3d-spacer { flex: 1; }
 
 /* ---------- name tags (frosted) ---------- */
@@ -124,7 +119,11 @@
   backdrop-filter: blur(10px) saturate(1.2);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
   color: var(--ao-text-primary);
-  font: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+  line-height: inherit;
   text-align: left;
   cursor: pointer;
   pointer-events: auto;
@@ -148,8 +147,8 @@
 .o3d-tag[data-impacted] { border-color: #d97706; }
 .o3d-tag[data-hidden] { visibility: hidden; }
 .o3d-tag__text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-.o3d-tag__name { font-size: var(--o3d-text-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.o3d-tag__line { font-size: var(--o3d-text-xs); color: var(--ao-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o3d-tag__name { font-size: var(--ao-fs-body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o3d-tag__line { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .o3d-tag__line[data-wait] { color: var(--o3d-wait); font-weight: 600; }
 .o3d-avatar {
   flex: none;
@@ -180,8 +179,8 @@
   user-select: text;
 }
 .o3d-card__head { display: flex; align-items: center; gap: var(--o3d-space-3); }
-.o3d-card__title { font-size: var(--o3d-text-lg); font-weight: 600; line-height: 1.3; }
-.o3d-card__tool { font-size: var(--o3d-text-xs); color: var(--ao-text-muted); }
+.o3d-card__title { font-size: var(--ao-fs-heading); font-weight: 600; line-height: 1.3; }
+.o3d-card__tool { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); }
 .o3d-card__close { margin-left: auto; width: 28px; padding: 0; justify-content: center; border-color: transparent; box-shadow: none; }
 .o3d-chip {
   display: inline-flex;
@@ -190,13 +189,13 @@
   padding: 0 var(--o3d-space-2);
   border-radius: var(--o3d-radius-pill);
   border: 1px solid var(--ao-border-hairline);
-  font-size: var(--o3d-text-xs);
+  font-size: var(--ao-fs-caption);
   color: var(--ao-text-secondary);
 }
 .o3d-chip[data-wait] { color: var(--o3d-wait); border-color: currentColor; }
-.o3d-card__doing { font-size: var(--o3d-text-md); line-height: 1.5; }
+.o3d-card__doing { font-size: var(--ao-fs-body); line-height: 1.5; }
 .o3d-card__detail {
-  font-size: var(--o3d-text-xs);
+  font-size: var(--ao-fs-caption);
   color: var(--ao-text-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   white-space: nowrap;
@@ -223,9 +222,9 @@
   flex-direction: column;
   gap: var(--o3d-space-3);
 }
-.o3d-panel__title { font-size: var(--o3d-text-md); font-weight: 600; }
-.o3d-panel__note { font-size: var(--o3d-text-xs); color: var(--ao-text-muted); line-height: 1.5; }
-.o3d-row { display: flex; align-items: center; gap: var(--o3d-space-2); min-height: 28px; font-size: var(--o3d-text-sm); }
+.o3d-panel__title { font-size: var(--ao-fs-body); font-weight: 600; }
+.o3d-panel__note { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); line-height: 1.5; }
+.o3d-row { display: flex; align-items: center; gap: var(--o3d-space-2); min-height: 28px; font-size: var(--ao-fs-body); }
 .o3d-row__label { flex: 1; }
 .o3d-check { width: 14px; height: 14px; accent-color: var(--ao-accent); }
 
@@ -238,7 +237,7 @@
   padding: 64px var(--o3d-space-4) var(--o3d-space-4);
 }
 .o3d-fallback__box { width: min(520px, 100%); display: flex; flex-direction: column; gap: var(--o3d-space-3); }
-.o3d-fallback__note { font-size: var(--o3d-text-md); color: var(--ao-text-secondary); line-height: 1.5; }
+.o3d-fallback__note { font-size: var(--ao-fs-body); color: var(--ao-text-secondary); line-height: 1.5; }
 .o3d-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--o3d-space-2); }
 .o3d-list__item {
   display: flex;
@@ -250,7 +249,11 @@
   border: 1px solid var(--ao-border-hairline);
   background: var(--ao-bg-surface);
   color: inherit;
-  font: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+  line-height: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -272,7 +275,7 @@
   background: var(--ao-bg-surface);
   border: 1px solid var(--ao-border-hairline);
   box-shadow: var(--ao-card-shadow);
-  font-size: var(--o3d-text-sm);
+  font-size: var(--ao-fs-body);
   white-space: nowrap;
 }
 .o3d-inbox__title { padding: 0 var(--o3d-space-1); font-weight: 600; }

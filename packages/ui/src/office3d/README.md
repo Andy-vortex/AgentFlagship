@@ -24,7 +24,7 @@
 | `hooks/` | 从现有 store 取数据（`useOfficeData`）、布置的读写（`useArrangement`）、时间和“减少动态效果”（`useEnvironment`）。 |
 | `scene/` | three 部分：`OfficeCanvas`（画布、按需渲染、清理）、`Room`、`Person`、`Lights`、`CameraRig`、`Model` 和 `modelCache`（模型只加载一次，卸载时释放）。 |
 | `ui/` | 网页部分：`TagLayer` 名牌、`MemberCard` 卡片、`Lists` 键盘列表和退回列表、`ArrangePanel` 布置面板、`DeskInbox`、`ErrorBoundary`。 |
-| `office3d.css` | 本视图全部样式。4 级字号和间距在文件开头定义一次。 |
+| `office3d.css` | 本视图全部样式。字号用全局的四级字号（`index.css` 的 `--ao-fs-*`）；间距在文件开头定义一次。 |
 
 ## 状态怎么变成画面
 

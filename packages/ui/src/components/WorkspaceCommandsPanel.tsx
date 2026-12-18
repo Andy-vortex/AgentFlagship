@@ -48,31 +48,31 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
   return (
     <div className="mt-3 space-y-2" data-testid="workspace-commands-panel">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-[12px] font-medium text-ao-primary">工作区命令</div>
+        <div className="text-ao-body font-medium text-ao-primary">工作区命令</div>
         <button
           type="button"
           onClick={() => void refresh()}
-          className="h-6 px-2 rounded-md border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary cursor-pointer"
+          className="h-6 px-2 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer"
         >
           刷新
         </button>
       </div>
-      <p className="text-[11px] text-ao-muted">
+      <p className="text-ao-caption text-ao-muted">
         项目里写好的命令（例如 package.json 的 test）第一次要执行、或内容有变化时，会先停下来等你在这里看过原文再决定。撤销后，下次遇到会重新询问。
       </p>
-      {error && <div className="text-[11px] text-red-600 dark:text-red-400">{error}</div>}
+      {error && <div className="text-ao-caption text-red-600 dark:text-red-400">{error}</div>}
       {requests.length === 0 ? (
-        <div className="text-[11px] text-ao-muted">还没有遇到需要确认的命令。</div>
+        <div className="text-ao-caption text-ao-muted">还没有遇到需要确认的命令。</div>
       ) : (
         requests.map((request) => {
           const status = STATUS_LABEL[request.status];
           return (
             <div key={request.id} className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                <span className={`px-1.5 py-0.5 rounded text-[10px] border ${status.cls}`}>{status.text}</span>
+              <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
+                <span className={`px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>{status.text}</span>
                 <span className="text-ao-secondary">来自 {request.origin}</span>
               </div>
-              <pre className="text-[11px] font-mono text-ao-primary whitespace-pre-wrap break-all bg-ao-canvas border border-ao-hairline rounded p-2">
+              <pre className="text-ao-caption font-mono text-ao-primary whitespace-pre-wrap break-all bg-ao-canvas border border-ao-hairline rounded p-2">
                 {request.commands.map((c) => `${c.name}: ${c.command}`).join('\n')}
               </pre>
               <div className="flex flex-wrap gap-2">
@@ -81,7 +81,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
                     type="button"
                     disabled={busy === request.id}
                     onClick={() => void act(request, 'approve')}
-                    className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+                    className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
                   >
                     允许执行
                   </button>
@@ -91,7 +91,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
                     type="button"
                     disabled={busy === request.id}
                     onClick={() => void act(request, 'refuse')}
-                    className="h-6 px-2.5 rounded-md border border-ao-hairline text-[11px] text-ao-secondary cursor-pointer disabled:opacity-50"
+                    className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
                   >
                     不执行
                   </button>
@@ -100,7 +100,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
                   type="button"
                   disabled={busy === request.id}
                   onClick={() => void act(request, 'revoke')}
-                  className="h-6 px-2.5 rounded-md border border-ao-hairline text-[11px] text-ao-muted cursor-pointer disabled:opacity-50"
+                  className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
                 >
                   撤销
                 </button>
