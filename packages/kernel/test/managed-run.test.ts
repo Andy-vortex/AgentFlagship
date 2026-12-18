@@ -18,7 +18,13 @@ function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe']}).trim();
 }
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
-function fixture(t: TestContext, supervisorId = 'supervisor') {
+/**
+ * `reportWithinMs`: wait for feedback until this long after the fixture was made, then fail
+ * with the thread states. Pass it with a test timeout a little longer, so a stuck run names its
+ * step before the runner cancels the test. Without it, keep the old poll count.
+ */
+function fixture(t: TestContext, supervisorId = 'supervisor', reportWithinMs?: number) {
+  const deadline = reportWithinMs === undefined ? undefined : Date.now() + reportWithinMs;
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
   const cwd = realpathSync.native(root);
   const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
@@ -35,12 +41,12 @@ function fixture(t: TestContext, supervisorId = 'supervisor') {
     scanner:{setAgentRuntimeOverlay() {}}, broadcast() {}, getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
   Object.assign(orchestrator, {getAgents:()=>['worker1','worker2','worker3','worker4','supervisor'].map(agent), broadcastAgentsUpdated() {}, listPrerequisiteSkills:()=>[]});
   async function report(index = 0) {
-    for (let i=0; i<(supervisorId === 'claude' ? 12000 : 1500); i++) {
+    for (let i=0; deadline === undefined ? i<(supervisorId === 'claude' ? 12000 : 1500) : Date.now()<deadline; i++) {
       const message=repo.listMessagesBySession(session.id).filter(m=>m.type==='EXECUTION_FEEDBACK')[index];
       if (message) return message;
       await new Promise(r=>setTimeout(r,20));
     }
-    assert.fail(JSON.stringify(repo.listThreadsBySession(session.id).map(th=>[th.title, th.status, th.latestLine])));
+    assert.fail('feedback '+index+' not received: '+JSON.stringify(repo.listThreadsBySession(session.id).map(th=>[th.title, th.status, th.latestLine])));
   }
   t.after(async () => {
     await orchestrator.shutdown(); db.close();
@@ -285,12 +291,21 @@ test('重启只补等待项，双窗口只派一次，复核后须单独确认�
 import { projectDelivery, liveDelivery } from '../src/supervisor/delivery.js';
 import { readFileSync, unlinkSync } from 'node:fs';
 
+// Hang guards only; no assertion here is about speed. The slowest case, prepare, runs
+// npm pack/cache add, a clone, npm ci and the checks twice. Measured on CI (100+ runs each):
+// macOS Intel median 10.5 s, p99 22.5 s, max 30.1 s (hit the old 30 s guard); Windows max
+// 20.8 s; Ubuntu max 5.6 s. The kernel gives each of these steps 90-120 s, and the same flow in
+// delivery-stress.test.ts has a 120 s guard.
+const HANDOFF_TIMEOUT_MS = 120_000;
+const HANDOFF_REPORT_MS = HANDOFF_TIMEOUT_MS - 10_000;
 for (const [scenario, reason] of [
   ['normal','MERGED'], ['unauthorized','CHECK_PERMISSION'], ['draft','AWAITING_MERGE'],
   ['missing','MISSING_DEPENDENCY'], ['prepare','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
 ] as const) {
-  test('交接单 · 两阶段 ' + scenario, {timeout:30000}, async t => {
-    const f = fixture(t);
+  test('交接单 · 两阶段 ' + scenario, {timeout:HANDOFF_TIMEOUT_MS}, async t => {
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    const f = fixture(t, 'supervisor', HANDOFF_REPORT_MS);
     const {repo,orchestrator,root,session:{id:sessionId}} = f;
     if (['prepare','missing','assertion'].includes(scenario)) {
       writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'example', scripts:{test:'node check.cjs'},
@@ -341,8 +356,10 @@ for (const [scenario, reason] of [
     const plan=await orchestrator.proposeExecutionPlan({sessionId,planMarkdown:'保密样本需求',proposedTasks:[task('api')],
       graphVersion:1,planningInfo:{source:'cli',stage:1,stageCount:2,elapsedMs:1,repair:false,attempts:[]},
       remainingStages:[[task('docs',['docs.txt'],['api'])]]});
+    const setupMs = elapsed();
     await orchestrator.approvePlan(sessionId,{planId:plan.planId});
     await f.report();
+    const firstStageMs = elapsed() - setupMs;
     const runId='run_'+plan.planId;
     const get=()=>repo.getManagedRun(runId)!;
     const cards=()=>repo.listMessagesBySession(sessionId).filter(m=>m.planPayload?.previousPlanId===plan.planId);
@@ -369,8 +386,10 @@ for (const [scenario, reason] of [
       assert.ok(preview?.actions.includes('prepare'),JSON.stringify({preview,plan:receipt.preflight,summary:get().summary}));
       const request = {action:'prepare',revision:preview.revision,expectedSha:sha,idempotencyKey:'offline-test'};
       await assert.rejects(orchestrator.confirmRecovery(sessionId,runId,{...request,expectedSha:base}));
+      const prepareFrom = elapsed();
       await orchestrator.confirmRecovery(sessionId,runId,request);
       await f.report(1);
+      const prepareMs = elapsed() - prepareFrom;
       assert.equal(get().phase,'REVIEWED',JSON.stringify([get().summary,get().preflight]));
       assert.equal(get().review?.sha,sha);
       assert.equal(git(root,'rev-parse','HEAD'),base);
@@ -381,6 +400,8 @@ for (const [scenario, reason] of [
       const entries=projectDelivery(get()).usage!.rows;
       assert.deepEqual(entries.map(e=>e.role),['worker','review']);
       console.log('AF13',JSON.stringify({sha,phase:get().phase,writes,reviews,checks:get().preflight?.results}));
+      // Where the time went, so a slow runner can be told from a slow step.
+      console.log('AF13_MS',JSON.stringify({setup:setupMs,firstStage:firstStageMs,prepare:prepareMs,total:elapsed()}));
     }
     if (scenario !== 'draft') return;
     const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
