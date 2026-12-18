@@ -1,5 +1,7 @@
 // Member identity: display name, real tool name, avatar and the character model of the person.
-// Today everything is derived from the tool itself; a later profile editor will feed the same shape.
+// Today the name is derived from the tool itself; a later profile editor will feed the same shape. The
+// look (character, clothes colours, headwear, glasses, desk ornament) comes from logic/appearance.ts.
+import type { Appearance } from './appearance.ts';
 
 /** The 8 character models shipped in public/models/characters (Kenney, CC0). */
 export const CHARACTER_MODELS = [
@@ -29,6 +31,8 @@ export interface MemberProfile {
   toolName: string;
   avatar: MemberAvatar;
   characterModel: CharacterModel;
+  /** The resolved look; characterModel is its character's model file. Absent only where no look was resolved. */
+  appearance?: Appearance;
   /** A line the member says about themselves; set by the future profile editor, never invented here. */
   voiceLine?: string;
 }
@@ -79,12 +83,13 @@ export interface ProfileSource {
 }
 
 /** Profile of one member. Until profiles exist the display name is the tool's own name. */
-export function buildProfile(source: ProfileSource, model: CharacterModel, theme: ThemeLike): MemberProfile {
+export function buildProfile(source: ProfileSource, model: CharacterModel, theme: ThemeLike, appearance?: Appearance): MemberProfile {
   return {
     displayName: source.toolName,
     toolName: source.toolName,
     avatar: { brand: `${source.id} ${source.toolName}`, kind: source.kind, tileBg: theme.tileBg, tileBorder: theme.tileBorder },
     characterModel: model,
+    ...(appearance ? { appearance } : {}),
   };
 }
 

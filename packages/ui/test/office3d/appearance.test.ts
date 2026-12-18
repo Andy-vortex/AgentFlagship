@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import * as THREE from 'three';
+import type { EquippedItem, WorldMemberProfile } from '@agent-office/shared';
+import {
+  APPEARANCE_REGISTRY, ASSET_KEY_MAX, BOTTOM_COLORS, SLOTS, TOP_COLORS, characterKeyOf, characterModelOf, defaultAppearance,
+  defaultAppearances, isAssetKey, lookupAsset, looksOverride, paletteColor, placeOfKey, resolveAppearance, resolveAppearances,
+  type LookPlace, type LookProfile,
+} from '../../src/office3d/logic/appearance.ts';
+import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logic/profile.ts';
+import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
+
+const TEAM = ['claude', 'codex', 'gemini', 'qwen', 'cursor', 'kimi', 'copilot', 'opencode', 'aider', 'goose', 'grok', 'codebuddy'];
+
+function equip(assetKey: string): EquippedItem {
+  return { ownedId: 'own-' + assetKey, itemId: 'item-' + assetKey, assetKey };
+}
+
+function profile(over: Partial<LookProfile> = {}): LookProfile {
+  return { characterKey: null, equipment: {}, ...over };
+}
+
+test('the default look of an id is locked: the same on every machine and in every session', () => {
+  // If this changes, every member's clothes change on screen; change it only on purpose.
+  assert.deepEqual(defaultAppearance('claude'), {
+    character: 'kenney.character.female-d', top: 'top.shirt.orange', bottom: 'bottom.pants.khaki', head: null, face: null, desk: null,
+  });
+  assert.deepEqual(defaultAppearance('codex'), {
+    character: 'kenney.character.male-c', top: 'top.shirt.purple', bottom: 'bottom.pants.brown', head: null, face: null, desk: null,
+  });
+  assert.deepEqual(defaultAppearance('opencode'), {
+    character: 'kenney.character.male-a', top: 'top.shirt.red', bottom: 'bottom.pants.denim', head: null, face: null, desk: null,
+  });
+  for (const id of TEAM) assert.deepEqual(defaultAppearance(id), defaultAppearance(id));
+});
+
+test('default characters are exactly the ones assignCharacterModels gives, member by member', () => {
+  const sets: string[][] = [
+    TEAM, TEAM.slice(0, 1), TEAM.slice(0, 4), TEAM.slice(0, 8), TEAM.slice(3, 11), [...TEAM].reverse(),
+    Array.from({ length: 20 }, (_, i) => 'member-' + i), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'],
+  ];
+  for (const ids of sets) {
+    const models = assignCharacterModels(ids);
+    const looks = defaultAppearances(ids);
+    assert.equal(looks.size, models.size);
+    for (const [id, model] of models) {
+      assert.equal(looks.get(id)!.character, characterKeyOf(model), `${id} in [${ids.join(',')}]`);
+      assert.equal(characterModelOf(looks.get(id)!, id), model);
+    }
+  }
+  // A member alone gets the model its id prefers, which is what defaultAppearance gives.
+  for (const id of TEAM) assert.equal(defaultAppearance(id).character, characterKeyOf(assignCharacterModels([id]).get(id)!));
+  // The clothes do not depend on who else is in the room.
+  const alone = defaultAppearance('gemini');
+  const inTeam = defaultAppearances(TEAM).get('gemini')!;
+  assert.deepEqual({ ...inTeam, character: alone.character }, alone);
+});
+
+test('a missing profile, a null characterKey and an empty equipment all mean the default look', () => {
+  const fallback = defaultAppearance('claude');
+  assert.deepEqual(resolveAppearance(undefined, 'claude'), fallback);
+  assert.deepEqual(resolveAppearance(null, 'claude'), fallback);
+  assert.deepEqual(resolveAppearance(profile(), 'claude'), fallback);
+});
+
+test('a profile with only some slots changes those and keeps the default for the rest', () => {
+  const look = resolveAppearance(profile({ equipment: { head: equip('head.cap.blue'), bottom: equip('bottom.pants.olive') } }), 'codex');
+  assert.deepEqual(look, { ...defaultAppearance('codex'), head: 'head.cap.blue', bottom: 'bottom.pants.olive' });
+  const full = resolveAppearance(profile({
+    characterKey: 'kenney.character.female-b',
+    equipment: { top: equip('top.shirt.teal'), bottom: equip('bottom.pants.black'), head: equip('head.headphones.black'),
+      face: equip('face.glasses.round'), desk: equip('desk.duck.yellow') },
+  }), 'codex');
+  assert.deepEqual(full, { character: 'kenney.character.female-b', top: 'top.shirt.teal', bottom: 'bottom.pants.black',
+    head: 'head.headphones.black', face: 'face.glasses.round', desk: 'desk.duck.yellow' });
+});
+
+test('keys the registry does not know, or that belong to another place, fall back to the default without an error', () => {
+  const unknown: Array<[string, LookPlace]> = [];
+  const look = resolveAppearance(profile({
+    characterKey: 'kenney.character.robot-z',
+    equipment: {
+      top: equip('top.hoodie.rainbow'), bottom: equip('head.cap.blue'), head: equip('face.glasses.round'), face: equip(''),
+      desk: equip('desk.lamp.../x'),
+    },
+  }), 'gemini', { onUnknown: (key, place) => unknown.push([key, place]) });
+  assert.deepEqual(look, defaultAppearance('gemini'));
+  assert.deepEqual(unknown, [['kenney.character.robot-z', 'character'], ['top.hoodie.rainbow', 'top'], ['head.cap.blue', 'bottom'],
+    ['face.glasses.round', 'head'], ['', 'face'], ['desk.lamp.../x', 'desk']]);
+  // Junk from a newer or broken kernel does not throw either.
+  const junk = { characterKey: 42, equipment: { top: { assetKey: null }, head: null, toString: 'x' } } as unknown as LookProfile;
+  assert.deepEqual(resolveAppearance(junk, 'gemini'), defaultAppearance('gemini'));
+  assert.equal(lookupAsset('toString', 'top'), null);
+  assert.equal(lookupAsset('__proto__', 'top'), null);
+});
+
+test('characterKey is a catalog item id: with the catalog its assetKey picks the model', () => {
+  const catalog = new Map([['character.kenney.female-c', { id: 'character.kenney.female-c', assetKey: 'kenney.character.female-c' }]]);
+  const look = resolveAppearance(profile({ characterKey: 'character.kenney.female-c' }), 'claude', { catalog });
+  assert.equal(look.character, 'kenney.character.female-c');
+  assert.equal(characterModelOf(look, 'claude'), '/models/characters/character-female-c.glb');
+  // Without the catalog an id that is not itself a registry key is unknown: default.
+  assert.equal(resolveAppearance(profile({ characterKey: 'character.kenney.female-c' }), 'claude').character, defaultAppearance('claude').character);
+  // A characterKey that is already a registry key also works without a catalog.
+  assert.equal(resolveAppearance(profile({ characterKey: 'kenney.character.male-b' }), 'claude').character, 'kenney.character.male-b');
+});
+
+test('a team: chosen characters win, everyone else keeps the default assignment', () => {
+  const profiles = new Map<string, LookProfile>([['codex', profile({ characterKey: 'kenney.character.male-d', equipment: { face: equip('face.glasses.square') } })]]);
+  const looks = resolveAppearances(TEAM, profiles);
+  const defaults = defaultAppearances(TEAM);
+  for (const id of TEAM) {
+    if (id === 'codex') assert.deepEqual(looks.get(id), { ...defaults.get(id)!, character: 'kenney.character.male-d', face: 'face.glasses.square' });
+    else assert.deepEqual(looks.get(id), defaults.get(id));
+  }
+});
+
+test('every registry key is well formed, its prefix names its place, and the lists are complete', () => {
+  const entries = Object.entries(APPEARANCE_REGISTRY);
+  for (const [key, entry] of entries) {
+    assert.equal(entry.key, key);
+    assert.ok(isAssetKey(key), key);
+    assert.ok(key.length <= ASSET_KEY_MAX, key);
+    assert.equal(placeOfKey(key), entry.place, key);
+    assert.ok(entry.label.trim().length > 0, key);
+    if (entry.kind !== 'model') assert.match(entry.color, /^#[0-9a-f]{6}$/, key);
+  }
+  const count = (place: LookPlace) => entries.filter(([, e]) => e.place === place).length;
+  assert.deepEqual(['character', ...SLOTS].map(p => [p, count(p as LookPlace)]),
+    [['character', 8], ['top', 12], ['bottom', 8], ['head', 4], ['face', 2], ['desk', 3]]);
+  assert.deepEqual(entries.filter(([, e]) => e.kind === 'model').map(([, e]) => e.kind === 'model' && e.model).sort(), [...CHARACTER_MODELS].sort());
+  assert.equal(new Set(entries.map(([, e]) => e.label)).size, entries.length, 'labels are unique');
+  assert.equal(TOP_COLORS.length, 12);
+  assert.equal(BOTTOM_COLORS.length, 8);
+  for (const bad of ['', 'top.shirt', 'Top.shirt.red', 'top.shirt.red.x', 'top..red', 'top.shirt.red ', 'a'.repeat(31) + '.' + 'b'.repeat(31) + '.cc', 7, null]) {
+    assert.equal(isAssetKey(bad), false, String(bad));
+    if (typeof bad === 'string') assert.equal(placeOfKey(bad), null, bad);
+  }
+  assert.equal(placeOfKey('hat.cap.blue'), null, 'an unknown prefix has no place');
+  assert.equal(paletteColor('top.shirt.red', 'top'), '#d9534f');
+  assert.equal(paletteColor('top.shirt.red', 'bottom'), null);
+});
+
+test('test looks from the page global are read defensively and only as looks', () => {
+  assert.equal(looksOverride(undefined), null);
+  assert.equal(looksOverride({}), null);
+  assert.equal(looksOverride({ __AO_OFFICE3D_LOOKS__: 'x' }), null);
+  const parsed = looksOverride({ __AO_OFFICE3D_LOOKS__: [
+    { agentId: 'claude', characterKey: 'kenney.character.male-a', equipment: { head: 'head.cap.blue', face: { assetKey: 'face.glasses.round' }, top: 3 } },
+    { agentId: '' }, null, 'x', { agentId: 'codex', equipment: 'nope' },
+  ] })!;
+  assert.equal(parsed.length, 2);
+  const [claude, codex] = parsed as [WorldMemberProfile, WorldMemberProfile];
+  assert.equal(claude.characterKey, 'kenney.character.male-a');
+  assert.deepEqual(Object.keys(claude.equipment).sort(), ['face', 'head']);
+  assert.equal(claude.equipment.face!.assetKey, 'face.glasses.round');
+  assert.deepEqual(resolveAppearance(claude, 'claude'), { ...defaultAppearance('claude'), character: 'kenney.character.male-a',
+    head: 'head.cap.blue', face: 'face.glasses.round' });
+  assert.deepEqual(codex.equipment, {});
+});
+
+// ---- Outfit regions on the real models -------------------------------------------------------------
+
+const charactersDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'models', 'characters');
+
+/** The body mesh of a character GLB as three attributes, read straight from the file. */
+function readBody(file: string) {
+  const buf = readFileSync(join(charactersDir, file));
+  const jsonLength = buf.readUInt32LE(12);
+  const json = JSON.parse(buf.toString('utf8', 20, 20 + jsonLength));
+  const bin = buf.subarray(20 + jsonLength + 8);
+  const attribute = (i: number) => {
+    const a = json.accessors[i];
+    const view = json.bufferViews[a.bufferView];
+    const size = ({ SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 } as Record<string, number>)[a.type];
+    const Type = ({ 5126: Float32Array, 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array } as Record<number, Float32ArrayConstructor>)[a.componentType];
+    const start = bin.byteOffset + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    assert.equal(view.byteStride ?? size * Type.BYTES_PER_ELEMENT, size * Type.BYTES_PER_ELEMENT, 'tightly packed');
+    const copy = new Type(a.count * size);
+    copy.set(new Type(bin.buffer.slice(start, start + a.count * size * Type.BYTES_PER_ELEMENT)));
+    return new THREE.BufferAttribute(copy, size);
+  };
+  const node = json.nodes.find((n: { name?: string }) => n.name === 'body-mesh');
+  const [prim] = json.meshes[node.mesh].primitives;
+  const bones: string[] = json.skins[0].joints.map((j: number) => json.nodes[j].name);
+  return {
+    attrs: { uv: attribute(prim.attributes.TEXCOORD_0), skinIndex: attribute(prim.attributes.JOINTS_0), skinWeight: attribute(prim.attributes.WEIGHTS_0),
+      position: attribute(prim.attributes.POSITION), index: attribute(prim.indices) },
+    bones,
+  };
+}
+
+test('every model has a top and a bottom region on the right bones, and shoes keep their colour', () => {
+  for (const model of CHARACTER_MODELS) {
+    const { attrs, bones } = readBody(model.slice(model.lastIndexOf('/') + 1));
+    const region = outfitRegionsOf(attrs, bones, OUTFIT_REGIONS[model]);
+    let top = 0;
+    let bottom = 0;
+    for (let i = 0; i < region.length; i++) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (attrs.skinWeight.getComponent(i, k) > attrs.skinWeight.getComponent(i, best)) best = k;
+      const bone = bones[attrs.skinIndex.getComponent(i, best)];
+      if (region[i] === 1) {
+        top++;
+        assert.ok(['torso', 'arm-left', 'arm-right'].includes(bone), `${model}: top on ${bone}`);
+      } else if (region[i] === 2) {
+        bottom++;
+        assert.ok(['torso', 'leg-left', 'leg-right'].includes(bone), `${model}: bottom on ${bone}`);
+        assert.ok(attrs.position.getY(i) > 0.02, `${model}: a sole is not trousers`);
+      }
+    }
+    assert.ok(top >= 40, `${model}: top has ${top} vertices`);
+    assert.ok(bottom >= 30, `${model}: bottom has ${bottom} vertices`);
+  }
+  // The suits share one cell for trousers and shoes: the shoes (all below SHOE_TOP) stay out.
+  const suit = '/models/characters/character-male-d.glb' as const;
+  const { attrs, bones } = readBody('character-male-d.glb');
+  const region = outfitRegionsOf(attrs, bones, OUTFIT_REGIONS[suit]);
+  let shoes = 0;
+  for (let i = 0; i < region.length; i++) if (region[i] === 0 && attrs.position.getY(i) < SHOE_TOP && bones[attrs.skinIndex.getX(i)].startsWith('leg')) shoes++;
+  assert.ok(shoes >= 40, `shoe vertices left alone: ${shoes}`);
+});
