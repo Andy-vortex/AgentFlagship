@@ -33,7 +33,8 @@ function useElementWidth(): [(el: HTMLElement | null) => void, number | null] {
 }
 
 /** 对话标题：这段对话叫什么、有谁、什么时候开始；右边是换个角度看和看过程。
- * 栏宽（不是窗口宽）不够时先收起视图和「过程」的文字只留图标，再收起头像，任何时候都不重叠、不截断。 */
+ * 栏宽（不是窗口宽）不够时先收起视图和「过程」的文字只留图标，再收起头像，任何时候都不重叠、不截断。
+ * 副标题里的项目名放不下时整段不显示（悬停可见），不截成半截。 */
 export const ConversationHeader: React.FC = () => {
   const session = useOfficeStore((s) => s.activeSession);
   const viewMode = useOfficeStore((s) => s.viewMode);
@@ -49,6 +50,8 @@ export const ConversationHeader: React.FC = () => {
   const project = segments[segments.length - 1];
   const [headerRef, headerWidth] = useElementWidth();
   const layout = headerLayout(headerWidth);
+  const title = session?.title || '新对话';
+  const who = present.length > 0 ? `你和 ${present.length} 位成员` : '还没有成员';
 
   return (
     <div
@@ -66,10 +69,16 @@ export const ConversationHeader: React.FC = () => {
           </span>
         )}
         <div className="min-w-0">
-          <h1 className="text-ao-title font-semibold text-ao-primary truncate">{session?.title || '新对话'}</h1>
-          <p className="text-ao-caption text-ao-muted truncate">
-            {present.length > 0 ? `你和 ${present.length} 位成员` : '还没有成员'}
-            {project && <span title={session?.workspacePath}> · {project}</span>}
+          <h1 className="text-ao-title font-semibold text-ao-primary truncate" title={title}>{title}</h1>
+          {/* 副标题两段：成员数、项目名。按行排、只露第一行：项目名放不下时整段落到看不见的第二行，
+              不会截成「last…」这种看不出意思的半截；完整说法和路径在悬停提示里。 */}
+          <p
+            data-testid="conversation-subtitle"
+            title={project ? `${who} · ${session?.workspacePath}` : who}
+            className="h-4 leading-4 overflow-hidden flex flex-wrap text-ao-caption text-ao-muted"
+          >
+            <span className="min-w-0 max-w-full truncate">{who}</span>
+            {project && <span className="whitespace-pre">{` · ${project}`}</span>}
           </p>
         </div>
       </div>
