@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { outsideKeyPlan, resolveReturnTargets, returnChain } from '../src/components/dialogLogic.ts';
-import { dialogKeyPlan, escapeFocusPlace, sidePanelYields } from '../src/components/world/dialogKeys.ts';
+import { dialogKeyPlan, escapeFocusPlace, escapeReachesPanel, sidePanelYields } from '../src/components/world/dialogKeys.ts';
 
 test('return targets: elements and getters in order, getters asked now, empty ones and repeats dropped', () => {
   const card = { id: 'card' };
@@ -34,12 +34,18 @@ test('keys outside the top dialog: Esc closes it, Tab brings focus back in; insi
   assert.equal(outsideKeyPlan('Enter', false, false), null);
 });
 
-test('side panel: leaves every key to a dialog or another modal open on top (N1: the 「?」 list over the shop)', () => {
-  assert.equal(sidePanelYields(false, false), false);
-  assert.equal(sidePanelYields(true, false), true, 'settings, the command palette, the profile panel...');
-  assert.equal(sidePanelYields(false, true), true, 'the 3D view\'s shortcut list');
+test('side panel: leaves every key to a layer above it on the stack or another modal (N1: the 「?」 list over the shop)', () => {
+  assert.equal(sidePanelYields(true, false), false, 'the panel is the top layer');
+  assert.equal(sidePanelYields(false, false), true, 'settings, the command palette, the profile panel, the 「?」 list above it');
+  assert.equal(sidePanelYields(true, true), true, 'a modal that is not on the stack');
   // Without one on top, the B15 rule stands: Esc with focus elsewhere in the 3D view still closes the panel.
   assert.deepEqual(dialogKeyPlan({ key: 'Escape', shift: false, focus: escapeFocusPlace('elsewhere', true), index: -1, count: 0 }), { action: 'close' });
+});
+
+test('side panel on top: Esc reaches it from the view, the top bar or the message box, not from another Esc handler', () => {
+  assert.equal(escapeReachesPanel(true, true), true, 'elsewhere in the 3D view (its root handles Escape too)');
+  assert.equal(escapeReachesPanel(false, false), true, 'the wallet button a closed popover gave focus back to');
+  assert.equal(escapeReachesPanel(false, true), false, 'a title being edited, an open menu: that one goes first');
 });
 
 test('the 3D view\'s 「?」 list is on the same stack of modal layers (N1), so the app and the side panels step aside', async () => {
@@ -48,4 +54,12 @@ test('the 3D view\'s 「?」 list is on the same stack of modal layers (N1), so 
   assert.match(help, /dialogStack\.open\(stackId\)/);
   assert.match(help, /dialogStack\.close\(stackId\)/);
   assert.match(help, /addEventListener\('keydown', onOutsideKey, true\)/, 'Esc with focus on the page body still closes it first');
+});
+
+test('the 3D card and the arrange panel (useEscape) are on the stack too: App leaves Esc to them, a layer above goes first', async () => {
+  const { readFileSync } = await import('node:fs');
+  const hook = readFileSync(new URL('../src/office3d/ui/useEscape.ts', import.meta.url), 'utf8');
+  assert.match(hook, /dialogStack\.open\(id\)/);
+  assert.match(hook, /dialogStack\.close\(id\)/);
+  assert.match(hook, /!dialogStack\.isTop\(id\)\) return;/);
 });

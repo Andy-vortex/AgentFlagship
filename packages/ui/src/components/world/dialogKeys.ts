@@ -34,11 +34,24 @@ export function escapeFocusPlace(place: FocusPlace, inSharedScope: boolean): Foc
 }
 
 /**
- * Whether a side panel (shop, wardrobe) leaves a key alone because a modal layer is open on top of it:
- * a shared Dialog (settings, the command palette, the profile panel...) or a modal of the 3D view itself
- * (the 「?」 shortcut list), found as any other element with aria-modal="true". One Esc then closes only that
- * layer, even with focus in the 3D view around it or on the page body (review N1 of block P1c).
+ * Whether a side panel (shop, wardrobe) leaves a key alone because a layer is open on top of it: something
+ * above it on the page's stack of layers (a shared Dialog such as settings, the command palette or the
+ * profile panel; the 3D view's 「?」 list), or any other element with aria-modal="true". One Esc then closes
+ * only that layer, even with focus in the 3D view around it or on the page body (review N1 of block P1c).
  */
-export function sidePanelYields(dialogOpen: boolean, otherModalOpen: boolean): boolean {
-  return dialogOpen || otherModalOpen;
+export function sidePanelYields(onTop: boolean, otherModalOpen: boolean): boolean {
+  return !onTop || otherModalOpen;
+}
+
+/**
+ * Whether Esc with focus outside a side panel still reaches it (the panel is then the top layer, and it is on
+ * the page's stack of layers, so the app leaves Esc to it instead of closing the whole workspace):
+ * - focus elsewhere in the 3D view it shares (B15 review fix 3);
+ * - focus anywhere else outside a layer of its own, such as the wallet button in the top bar that a closed
+ *   wallet popover handed focus back to, or the message box (P1c). The next Esc then closes the workspace.
+ * Not when focus is in another element that handles Esc itself (a dialog, a menu, an open list, a title
+ * being edited): that one goes first.
+ */
+export function escapeReachesPanel(inScope: boolean, inOtherLayer: boolean): boolean {
+  return inScope || !inOtherLayer;
 }

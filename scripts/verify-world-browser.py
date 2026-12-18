@@ -693,6 +693,32 @@ def check_escape_layers(browser, url, tmp):
                 expect(shop).to_have_count(0)
                 expect(view).to_be_visible()
                 print(f'  {name} over the shop{" (focus on the body)" if blur else ""}: Esc, Esc', flush=True)
+        # The shop on top with focus outside the view (the message box, the wallet button): Esc closes the shop,
+        # not the whole workspace with it.
+        for spot in ('composer-textarea', 'wallet-chip'):
+            shop_btn.click(); expect(shop).to_be_visible()
+            page.get_by_test_id(spot).focus()
+            page.keyboard.press('Escape')
+            expect(shop).to_have_count(0)
+            expect(view).to_be_visible()
+        # The member card and the arrange panel: the wallet popover over them closes first (focus goes back to the
+        # wallet button, outside the view), then the card or panel, and the view stays.
+        member = page.locator('[data-testid=office3d-member-key]').first
+        for name, open_under, under in [
+            ('card', lambda: (member.focus(), page.keyboard.press('Enter')), page.get_by_test_id('office3d-card')),
+            ('arrange', lambda: page.get_by_test_id('office3d-arrange-btn').click(), page.get_by_test_id('office3d-arrange')),
+        ]:
+            if name == 'card' and not member.count() or name == 'arrange' and not page.get_by_test_id('office3d-arrange-btn').count():
+                print(f'SKIP wallet over the {name}: not in this 3D view (no WebGL)', flush=True)
+                continue
+            open_under(); expect(under).to_be_visible()
+            chip.click(); expect(page.get_by_test_id('wallet-popover')).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(page.get_by_test_id('wallet-popover')).to_have_count(0); expect(under).to_be_visible()
+            expect(chip).to_be_focused()
+            page.keyboard.press('Escape')
+            expect(under).to_have_count(0); expect(view).to_be_visible()
+            print(f'  wallet over the {name}: Esc, Esc', flush=True)
         # A dialog over a dialog: the command palette over the profile panel.
         open_profile()
         profile = page.get_by_test_id('member-profile-panel')

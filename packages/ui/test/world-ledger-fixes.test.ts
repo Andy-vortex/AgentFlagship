@@ -52,7 +52,8 @@ test('dialog keys: the wallet popover, the ledger drawer and the profile panel a
   }
   const hook = readFileSync(new URL('../src/components/world/useDialogFocus.ts', import.meta.url), 'utf8');
   assert.match(hook, /stopImmediatePropagation\(\)/);
-  assert.match(hook, /if \(sidePanelYields\(hasOpenDialog\(\), otherModalOpen\(root\)\)\) return;/, 'a side panel leaves keys to a modal open on top');
+  assert.match(hook, /if \(sidePanelYields\(dialogStack\.isTop\(stackId\), otherModalOpen\(root\)\)\) return;/, 'a side panel leaves keys to a layer open on top');
+  assert.match(hook, /dialogStack\.open\(stackId\)/, 'the panel is on the stack, so App leaves Esc to it');
 });
 
 test('dialog keys: Tab cycles inside, and re-enters from the body when a button vanished', () => {
