@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # 2. No undo: one DELETE after the window.
         row('要删的对话').click()
         expect(toast).to_contain_text('已删除「要删的对话」')
+        # Focus left with the vanished row and lands on 「撤销」; placing it there must not stop the clock.
+        expect(toast.get_by_role('button', name='撤销删除「要删的对话」')).to_be_focused()
         page.mouse.move(5, 5)  # off the toast, so the clock runs
         page.wait_for_timeout((UNDO_SECONDS - 1.5) * 1000)
         assert deletes == [], 'sent before the undo window ended: %s' % deletes

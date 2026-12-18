@@ -19,13 +19,21 @@ export const UndoDeleteToast: React.FC = () => {
   const keep = useOfficeStore((s) => s.keepInterruptedDeletes);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const newest = pending.at(-1)?.session.id;
+  // Focus we place ourselves must not stop the clock, or a plain click on the trash icon would never delete.
+  const placingFocus = useRef(false);
+  const userFocused = useRef(false);
 
   // The delete button sat in the row that just vanished, so keyboard focus fell to the page. Hand it to 「撤销」.
   useEffect(() => {
     if (!newest) return;
     const active = document.activeElement;
     if (active && active !== document.body) return;
-    rootRef.current?.querySelector<HTMLButtonElement>(`[data-undo-id="${CSS.escape(newest)}"]`)?.focus();
+    placingFocus.current = true;
+    try {
+      rootRef.current?.querySelector<HTMLButtonElement>(`[data-undo-id="${CSS.escape(newest)}"]`)?.focus();
+    } finally {
+      placingFocus.current = false;
+    }
   }, [newest]);
 
   // Nothing on screen any more: never leave the clock stopped.
@@ -33,22 +41,32 @@ export const UndoDeleteToast: React.FC = () => {
     if (!pending.length) holdDeletes(false);
   }, [pending.length, holdDeletes]);
 
-  // Pointer or keyboard focus on the toast stops the clock (the toast itself is not a control).
+  // The pointer on the toast, or focus the user moved there (Tab), stops the clock. The toast itself is not a control.
   const visible = pending.length > 0 || interrupted.length > 0;
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
+    userFocused.current = false;
     const hold = () => holdDeletes(true);
-    const pointerOut = () => { if (!el.contains(document.activeElement)) holdDeletes(false); };
-    const focusOut = (e: FocusEvent) => { if (!el.contains(e.relatedTarget as Node | null) && !el.matches(':hover')) holdDeletes(false); };
+    const pointerOut = () => { if (!userFocused.current) holdDeletes(false); };
+    const focusIn = () => {
+      if (placingFocus.current) return;
+      userFocused.current = true;
+      holdDeletes(true);
+    };
+    const focusOut = (e: FocusEvent) => {
+      if (el.contains(e.relatedTarget as Node | null)) return;
+      userFocused.current = false;
+      if (!el.matches(':hover')) holdDeletes(false);
+    };
     el.addEventListener('pointerenter', hold);
     el.addEventListener('pointerleave', pointerOut);
-    el.addEventListener('focusin', hold);
+    el.addEventListener('focusin', focusIn);
     el.addEventListener('focusout', focusOut);
     return () => {
       el.removeEventListener('pointerenter', hold);
       el.removeEventListener('pointerleave', pointerOut);
-      el.removeEventListener('focusin', hold);
+      el.removeEventListener('focusin', focusIn);
       el.removeEventListener('focusout', focusOut);
     };
   }, [visible, holdDeletes]);
