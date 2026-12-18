@@ -26,6 +26,7 @@ import { MemberCard } from './ui/MemberCard';
 import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
 import { ArrangePanel } from './ui/ArrangePanel';
 import { DeskInbox } from './ui/DeskInbox';
+import { useProfileEditor, useWorldMemberNames } from '../components/world/memberProfileEntry.ts';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import { ShortcutHelp } from './ui/ShortcutHelp';
 import './office3d.css';
@@ -68,7 +69,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const setViewMode = useOfficeStore(s => s.setViewMode);
   const dark = useOfficeStore(s => s.resolvedTheme) === 'dark';
   const ids = useMemo(() => members.map(m => m.id), [members]);
-  const profiles = useMemberProfiles(ids, demoNames);
+  // World display names on the name tags, card and lists (design 6.1); the editor behind 「改资料」 (B12).
+  const profiles = useWorldMemberNames(useMemberProfiles(ids, demoNames));
+  const editProfile = useProfileEditor();
   const arrangement = useArrangement();
   const minutes = useLocalMinutes();
   const reducedMotion = useReducedMotion();
@@ -233,7 +236,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       profile={profiles.get(selected.id)!}
       connected={connected}
       onClose={closeCard}
-      onEditProfile={onEditProfile}
+      onEditProfile={onEditProfile ?? editProfile}
     />
   ) : null;
 

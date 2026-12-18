@@ -31,6 +31,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { EditProfileButton } from './world/EditProfileButton';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
@@ -419,6 +420,12 @@ export const OfficeDirectoryView: React.FC = () => {
                         <span>设为主控</span>
                       </button>
                     )}
+
+                    <EditProfileButton
+                      agentId={agent.id}
+                      name={agent.displayName}
+                      className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
+                    />
 
                     {!agent.installed && agent.kind === 'cli' && (
                       <button

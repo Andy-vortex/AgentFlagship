@@ -27,6 +27,7 @@ import { TeamUsage } from './TeamUsage';
 import { useTeam, type TeamMember } from './useTeam';
 import { usePopover } from './usePopover';
 import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
+import { useProfileEntry } from './world/memberProfileEntry.ts';
 
 const NEXT_THEME: Record<ThemeMode, ThemeMode> = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_ICON = { system: Monitor, light: Sun, dark: Moon } as const;
@@ -127,6 +128,7 @@ const MemberRow: React.FC<{ member: TeamMember }> = ({ member }) => {
   const absent = presence.tone === 'absent';
   const canWatch = presence.threadId && presence.tone !== 'idle';
   const detailId = `rail-member-detail-${agent.id}`;
+  const profileEntry = useProfileEntry(agent.id);
   return (
     <li className="group relative">
       <button
@@ -134,8 +136,9 @@ const MemberRow: React.FC<{ member: TeamMember }> = ({ member }) => {
         data-testid={`rail-cli-slot-${agent.id}`}
         aria-label={`点击插入 @${agent.name}`}
         aria-describedby={detailId}
-        title={`${agent.displayName} · ${presence.roleFull}\n${presence.sentence}\n点一下，在输入框里 @${agent.name}`}
+        title={`${agent.displayName} · ${presence.roleFull}\n${presence.sentence}\n点一下，在输入框里 @${agent.name}${profileEntry.hint}`}
         onClick={() => requestInsertMention(agent.name)}
+        {...profileEntry.props}
         className="w-full px-2 py-2 rounded-lg flex items-start gap-3 text-left hover:bg-ao-hover transition-colors duration-ao-fast cursor-pointer"
       >
         <MemberAvatar agent={agent} size="lg" tone={presence.tone} />
