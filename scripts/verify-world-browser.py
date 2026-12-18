@@ -232,7 +232,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             }''', [active, side[0]])
             print('LAYOUT', tag, geo, flush=True)
             assert abs(geo['headerH'] - 48) < 0.5 and geo['headerOverflow'] <= 1 and geo['titleRight'] <= geo['headerRight'], (tag, geo)
-            assert geo['titleClipped'], (tag, geo)
+            if tag != '1920':  # at 1920 the 84-character title fits whole
+                assert geo['titleClipped'], (tag, geo)
             assert geo['docOverflow'] <= 0, (tag, geo)
             if geo['rowH'] is not None:
                 assert abs(geo['rowH'] - 32) < 0.5 and geo['rowOverflow'] <= 1, (tag, geo)
