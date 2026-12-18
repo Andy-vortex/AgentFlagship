@@ -28,6 +28,7 @@ import {
   stripModelThinkingTags,
 } from './cli-output-cleaner.js';
 import { PlanningBudget, untilAbort } from './planning-budget.js';
+import { resolveCliLaunch, type CliLaunch } from '../pty/cli-launch.js';
 import { parsePlanJson, type PlanDraftResult } from './planning-json.js';
 import { measure, snapshotRate } from './accounting.js';
 import { CLI_AGENT_ALIASES, STREAM_JSON_CLI_IDS, shouldSplitVerificationTask, prerequisiteSkillsSection, matchedSkillSection } from './orchestration-support.js';
@@ -450,6 +451,14 @@ export async function tryRunCliPlanner(this: Port,
   }
   const viaStdin = streamHooks?.toolFree && (Boolean(streamHooks.systemPrompt) || prompt.startsWith('-') || Buffer.byteLength(prompt) > 16_384);
   const executablePath = supervisor.executablePath;
+  // No shell: on Windows an npm shim runs as node + its script, so prompts never reach cmd.exe.
+  let launch: CliLaunch;
+  try {
+    launch = resolveCliLaunch(executablePath);
+  } catch {
+    streamHooks?.onFailure?.('Claude CLI 启动失败，请检查程序路径和运行权限。');
+    return null;
+  }
   const mcpConfigPath = streamHooks?.toolFree ? undefined : this.deps.getSupervisorMcpConfigPath();
   const model = streamHooks?.toolFree ? claudePlanningModel(modelOverride) : modelOverride?.trim();
 
@@ -581,8 +590,10 @@ export async function tryRunCliPlanner(this: Port,
     let rawStdout = '';
     let cliEstCompletion = 0;
 
-    const child = spawn(executablePath, args, {
+    const child = spawn(launch.file, [...launch.prefix, ...args], {
       cwd,
+      shell: false,
+      windowsHide: true,
       stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
