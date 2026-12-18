@@ -51,9 +51,10 @@ describe('direct answers, @ dispatch, /compact and named skills', () => {
   async function send(sessionId: string, content: string, extra: Record<string, unknown> = {}) {
     return kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content, ...extra } });
   }
+  // The answer is created after the question, so an earlier answer in the event buffer never matches.
   function answered(sessionId: string, after: number, timeoutMs = 60_000) {
     return events.waitFor('MESSAGE_UPDATED', e => e.message.sessionId === sessionId && e.message.type === 'EXECUTION_FEEDBACK' &&
-      e.message.streaming === false && e.message.timestamp >= after - 5_000, timeoutMs);
+      e.message.streaming === false && e.message.timestamp >= after, timeoutMs);
   }
 
   it('light chat is answered by the supervisor in one streamed message, without a plan', { timeout: 90_000 }, async () => {
