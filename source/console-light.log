@@ -1,4 +1,4 @@
-[   3.78s] console.warning: [.WebGL-0x1704003bca00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[   4.21s] console.warning: [.WebGL-0x1704003bca00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[   4.50s] console.warning: [.WebGL-0x1704003bca00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
-[   4.57s] console.warning: [.WebGL-0x1704003bca00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)
+[   4.01s] console.warning: [.WebGL-0x26cc003a9000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[   4.85s] console.warning: [.WebGL-0x26cc003a9000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[   4.85s] console.warning: [.WebGL-0x26cc003a9000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+[   4.96s] console.warning: [.WebGL-0x26cc003a9000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)
