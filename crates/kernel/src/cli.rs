@@ -352,20 +352,58 @@ pub fn manual_install_reason(command: &str) -> Option<&'static str> {
     if trimmed.is_empty() || trimmed.chars().any(|c| "|&;<>()`$\"'\\\n\r".contains(c)) {
         return Some("安装命令需要通过 shell 执行");
     }
-    let verbs: &[&str] = match words[0] {
-        "npm" | "brew" | "pip" | "pip3" | "winget" => &["install"],
-        "pnpm" => &["add", "install"],
-        "uv" => &["tool install"],
-        _ => &[],
+    // Audit item 24: winget may raise a UAC prompt or ask to accept source and package
+    // agreements, so an unattended install cannot be promised, whatever options it carries.
+    if words[0].eq_ignore_ascii_case("winget") || words[0].eq_ignore_ascii_case("winget.exe") {
+        return Some("winget 安装可能弹出管理员授权或协议确认，无法无人值守完成");
+    }
+    // Manager, install verb, and the only options allowed: they pick a global or upgraded
+    // install, never where the package comes from.
+    let (verbs, flags): (&[&str], &[&str]) = match words[0] {
+        "npm" => (&["install"], &["-g", "--global"]),
+        "pnpm" => (&["add", "install"], &["-g", "--global"]),
+        "pip" | "pip3" => (&["install"], &["-U", "--upgrade"]),
+        "brew" => (&["install"], &[]),
+        "uv" => (&["tool install"], &[]),
+        _ => (&[], &[]),
     };
     let verb = verbs.iter().find(|v| {
         let n = v.split(' ').count();
         words.get(1..1 + n).map(|w| w.join(" ")) == Some(v.to_string())
     });
-    match verb {
-        Some(v) if words.len() > 1 + v.split(' ').count() => None,
-        _ => Some("安装命令不是常见包管理器的安装命令"),
+    let Some(verb) = verb else { return Some("安装命令不是常见包管理器的安装命令") };
+    // Audit item 23: every other argument is a plain package name (no option, no git, file or
+    // registry source, no local folder, no version range).
+    let packages: Vec<&str> = words[1 + verb.split(' ').count()..].iter().copied().filter(|w| !flags.contains(w)).collect();
+    if packages.is_empty() {
+        return Some("安装命令不是常见包管理器的安装命令");
     }
+    if packages.iter().all(|p| is_package_name(p) || words[0] == "brew" && is_tap_formula(p)) {
+        None
+    } else {
+        Some("安装命令带有包名以外的参数（选项、来源地址或本地路径）")
+    }
+}
+
+/// One name segment: a lower-case letter or digit, then lower-case letters, digits, `.`, `_`, `-`.
+fn is_name_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `name` or `@scope/name`, as npm, PyPI and uv package names are written.
+fn is_package_name(arg: &str) -> bool {
+    match arg.strip_prefix('@') {
+        Some(scoped) => scoped.split_once('/').is_some_and(|(scope, name)| is_name_segment(scope) && is_name_segment(name)),
+        None => is_name_segment(arg),
+    }
+}
+
+/// Homebrew's `owner/tap/formula`.
+fn is_tap_formula(arg: &str) -> bool {
+    let parts: Vec<&str> = arg.split('/').collect();
+    parts.len() == 3 && parts.iter().all(|p| is_name_segment(p))
 }
 
 fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
@@ -646,6 +684,124 @@ mod tests {
         assert_eq!(manual_install_reason("a && sudo mv x /usr/local/bin/"), Some("安装命令需要管理员权限（sudo）"));
         assert_eq!(manual_install_reason("npm install -g a; rm"), Some("安装命令需要通过 shell 执行"));
         assert_eq!(manual_install_reason("cargo install x"), Some("安装命令不是常见包管理器的安装命令"));
+    }
+
+    #[test]
+    fn install_arguments_must_be_plain_package_names() {
+        // Audit item 23: anything but a package name (a git or file source, a registry option,
+        // a local folder) is not run inside the app.
+        for command in [
+            "npm install -g @scope/pkg",
+            "npm install --global pkg",
+            "npm install -g a b.c d_e",
+            "pnpm add -g pkg",
+            "pip3 install -U aider-chat",
+            "pip install --upgrade aider-chat",
+            "uv tool install mistral-vibe",
+            "brew install acli",
+            "brew install atlassian/tap/acli",
+        ] {
+            assert_eq!(manual_install_reason(command), None, "{command}");
+        }
+        for command in [
+            "npm install -g",
+            "npm install -g github:user/repo",
+            "npm install -g git+ssh:git@host:user/repo",
+            "npm install -g file:../x",
+            "npm install -g --registry=x pkg",
+            "npm install -g --registry x pkg",
+            "npm install -g ./local",
+            "npm install -g .",
+            "npm install -g ../up",
+            "npm install -g pkg@latest",
+            "npm install -g -U pkg",
+            "npm install -g user/repo",
+            "npm install -g @scope",
+            "npm install -g @/pkg",
+            "npm install -g -pkg",
+            "npm install -g Pkg",
+            "pip install --index-url x pkg",
+            "pip install -e .",
+            "pip install pkg==1.0",
+            "uv tool install --from x pkg",
+            "brew install a/b",
+            "brew install a/b/c/d",
+            "brew install --cask x",
+        ] {
+            assert!(manual_install_reason(command).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn winget_is_never_run_inside_the_app() {
+        // Audit item 24 (ruling: an unattended winget install cannot be promised; it may raise a
+        // UAC prompt or ask to accept agreements), whatever options the command carries.
+        for command in [
+            "winget install Atlassian.ACLI",
+            "winget install --id Atlassian.ACLI --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity --silent",
+            "WinGet install x",
+            "winget.exe install x",
+        ] {
+            assert!(manual_install_reason(command).is_some(), "{command}");
+        }
+    }
+
+    /// Flags a package manager may carry in the built-in table: they only pick a global or
+    /// upgraded install, never a source.
+    fn table_flags(manager: &str) -> &'static [&'static str] {
+        match manager {
+            "npm" | "pnpm" => &["-g", "--global"],
+            "pip" | "pip3" => &["-U", "--upgrade"],
+            _ => &[],
+        }
+    }
+
+    /// The other operating systems' commands of the table, which this build does not compile in.
+    const OTHER_OS_COMMANDS: &[&str] = &[
+        "winget install Atlassian.ACLI",
+        "brew install atlassian/tap/acli",
+        "curl -LO https://acli.atlassian.com/linux/latest/acli_linux_amd64/acli && chmod +x acli && sudo mv acli /usr/local/bin/",
+        "npm install -g @ampcode/cli",
+        "curl -fsSL https://ampcode.com/install.sh | bash",
+        "uv tool install mistral-vibe",
+        "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
+        "powershell -NoProfile -Command \"irm https://antigravity.google/cli/install.ps1 | iex\"",
+    ];
+
+    #[test]
+    fn every_builtin_install_is_manual_or_a_plain_package_install() {
+        // Audit item 23: walk the whole table; an in-app command is exactly a package manager, its
+        // install verb, the fixed global/upgrade flags, and package names.
+        let name = regex::Regex::new(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$").unwrap();
+        let tap = regex::Regex::new(r"^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._@+-]*$").unwrap();
+        let commands = BUILTIN_CLIS.iter().map(|d| (d.id, d.install_command)).chain(OTHER_OS_COMMANDS.iter().map(|c| ("other-os", *c)));
+        let mut in_app = 0;
+        for (id, command) in commands {
+            if manual_install_reason(command).is_some() {
+                continue;
+            }
+            in_app += 1;
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let verb_len = match (words[0], words.get(1).copied()) {
+                ("npm" | "pip" | "pip3" | "brew", Some("install")) | ("pnpm", Some("add")) => 1,
+                ("uv", Some("tool")) if words.get(2) == Some(&"install") => 2,
+                _ => panic!("{id}: `{command}` runs in the app without a known manager and verb"),
+            };
+            let packages: Vec<&str> = words[1 + verb_len..].iter().copied().filter(|w| !table_flags(words[0]).contains(w)).collect();
+            assert!(!packages.is_empty(), "{id}: `{command}` names no package");
+            for arg in packages {
+                assert!(!arg.starts_with('-'), "{id}: option `{arg}` in `{command}`");
+                assert!(!arg.contains("://") && !arg.contains(':'), "{id}: address `{arg}` in `{command}`");
+                assert!(!arg.chars().any(|c| "|&;<>()`$\"'\\*?!%^=".contains(c)), "{id}: shell character in `{command}`");
+                assert!(name.is_match(arg) || words[0] == "brew" && tap.is_match(arg), "{id}: `{arg}` is not a package name");
+            }
+        }
+        assert!(in_app > 10, "most npm installs stay in the app");
+        // The built-in table on this system: Windows rovodev (winget) is manual.
+        let rovodev = BUILTIN_CLIS.iter().find(|d| d.id == "rovodev").unwrap();
+        if cfg!(windows) {
+            assert!(manual_install_reason(rovodev.install_command).is_some());
+        }
     }
 
     #[test]
