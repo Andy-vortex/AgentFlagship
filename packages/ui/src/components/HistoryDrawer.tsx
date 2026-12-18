@@ -10,6 +10,7 @@ import {
   getPlanStatusMeta,
 } from '../utils/format';
 import { MOTION_BASE } from '../utils/motion';
+import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const MEMORY_CATEGORY_META: Record<
   ProjectMemoryCategory,
@@ -47,6 +48,8 @@ export const HistoryDrawer: React.FC = () => {
   const createSession = useOfficeStore((s) => s.createSession);
   const switchSession = useOfficeStore((s) => s.switchSession);
   const deleteSession = useOfficeStore((s) => s.deleteSession);
+  const renaming = useOfficeStore((s) => s.renaming);
+  const startRename = useOfficeStore((s) => s.startRename);
   const upsertMemory = useOfficeStore((s) => s.upsertMemory);
   const deleteMemory = useOfficeStore((s) => s.deleteMemory);
 
@@ -192,9 +195,11 @@ export const HistoryDrawer: React.FC = () => {
                   {sessions.map((s) => {
                     const isActive = s.id === activeSession?.id;
                     const meta = getPlanStatusMeta(s.planStatus);
+                    const editing = renaming?.surface === 'drawer' && renaming.sessionId === s.id;
                     return (
                       <div
                         key={s.id}
+                        data-session-id={s.id}
                         className={`group flex items-center justify-between gap-2 px-2 py-2 rounded-md border transition-colors cursor-pointer ${
                           isActive
                             ? 'bg-ao-elevated border-ao-strong'
@@ -208,9 +213,15 @@ export const HistoryDrawer: React.FC = () => {
                               className="w-1.5 h-1.5 rounded-full shrink-0"
                               style={{ backgroundColor: meta.color }}
                             />
-                            <span className="text-ao-body font-medium text-ao-primary truncate">
-                              {s.title || '未命名会话'}
-                            </span>
+                            {editing ? (
+                              <div className="min-w-0 flex-1">
+                                <SessionTitleEditor session={s} surface="drawer" inputClassName="h-6 px-1 text-ao-body font-medium" hintClassName="mt-0.5" />
+                              </div>
+                            ) : (
+                              <span title={s.title || undefined} className="text-ao-body font-medium text-ao-primary truncate">
+                                {s.title || '未命名会话'}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-1 flex items-center gap-2 text-ao-caption text-ao-muted font-mono-tabular">
                             <span>{Math.round(s.progress)}%</span>
@@ -221,6 +232,22 @@ export const HistoryDrawer: React.FC = () => {
                           </div>
                         </div>
 
+                        {!editing && (
+                          <button
+                            type="button"
+                            id={renameButtonId('drawer', s.id)}
+                            data-testid="session-rename-drawer"
+                            aria-label={`重命名对话「${s.title || '未命名会话'}」`}
+                            title="改标题"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startRename(s.id, 'drawer');
+                            }}
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-ao-primary transition-opacity cursor-pointer shrink-0"
+                          >
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={`删除会话 ${s.title || '未命名会话'}`}

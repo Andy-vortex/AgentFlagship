@@ -128,3 +128,15 @@ jobs:
           path: ${{ runner.temp }}/verify-desk
           if-no-files-found: ignore
           retention-days: 14
+      # Session title rename from all four entry points (scripts/verify-world-browser.py), same fixture kernel.
+      - name: verify-world-browser
+        if: ${{ !cancelled() }}
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-world-browser.py "$RUNNER_TEMP/verify-world"'
+      - name: Keep the rename screenshots (rename-inline-*)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-world-browser
+          path: ${{ runner.temp }}/verify-world
+          if-no-files-found: ignore
+          retention-days: 14

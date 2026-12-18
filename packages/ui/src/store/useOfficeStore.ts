@@ -43,6 +43,7 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
+import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
@@ -267,7 +268,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice {
+export interface OfficeStoreState extends RecoverySlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -455,6 +456,7 @@ function applySessionDetail(
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
+  ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
   bootstrapped: false,
   planFocus: null,
   loading: false,
@@ -670,6 +672,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       case 'SESSION_RESUMED': {
         if (event.sessionId !== state.activeSession?.id) break;
         const detail = event.detail;
+        if (detail) detail.session = state.absorbSessionUpdate(detail.session);
         if (!detail || detail.session.id !== event.sessionId) {
           set({errorBanner:'重连后找不到原会话，请切换会话。'});
           break;
@@ -698,7 +701,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         break;
       }
       case 'SESSION_UPDATED': {
-        const updated = event.session;
+        const updated = state.absorbSessionUpdate(event.session);
         const exists = state.sessions.some((s) => s.id === updated.id);
         const sessions = exists
           ? state.sessions.map((s) => (s.id === updated.id ? updated : s))
@@ -1248,7 +1251,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     const active = get().activeSession;
     if (!active) return;
     try {
-      const updated = await apiClient.updateSession(active.id, payload);
+      const updated = get().absorbSessionUpdate(await apiClient.updateSession(active.id, payload));
       if (get().activeSession?.id !== active.id) return;
       if (updated.workspacePath !== get().activeSession?.workspacePath) get().resetRecoveries();
       set((s) => ({
