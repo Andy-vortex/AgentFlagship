@@ -938,6 +938,10 @@ if (runsHere) describe('switching kernels: usage recorded by the first kernel', 
         const q = (await one.api<any>('GET /api/agents')).body.agents.find((a: { id: string }) => a.id === 'codex')?.quota;
         return q?.usedTokens >= 2468 ? q : undefined;
       }, 'codex usage from its terminal');
+      // The TypeScript kernel writes streamed usage 300 ms later and does not write it when it stops:
+      // wait until the file holds the figures before stopping, so the second kernel reads them.
+      const usageFile = path.join(one.home, '.agenthub', 'quota-usage.json');
+      await until(() => existsSync(usageFile) && JSON.parse(readFileSync(usageFile, 'utf8')).codex?.usedTokens >= codex.usedTokens, 'codex usage in quota-usage.json');
       await one.stop();
       killLeftoverStubs(one.stubLog, one.root);
 
@@ -953,7 +957,7 @@ if (runsHere) describe('switching kernels: usage recorded by the first kernel', 
       const readLogs = (await two.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId } })).body.logs as Array<{ id: string }>;
       assert.deepEqual(readLogs.find(l => l.id === transcript.id), transcript, 'the dispatch transcript reads the same');
       const quota = (await two.api<any>('GET /api/agents')).body.agents.find((a: { id: string }) => a.id === 'codex')?.quota;
-      const stored = JSON.parse(readFileSync(path.join(one.home, '.agenthub', 'quota-usage.json'), 'utf8')).codex;
+      const stored = JSON.parse(readFileSync(usageFile, 'utf8')).codex;
       assert.ok(codex.usedTokens >= 2468 && stored.usedTokens >= codex.usedTokens, JSON.stringify(stored));
       assert.equal(quota?.usedTokens, stored.usedTokens, 'quota-usage.json is read as written');
       assert.equal(quota?.modelId, 'stub-codex-7');
