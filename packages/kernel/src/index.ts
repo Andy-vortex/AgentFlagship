@@ -10,6 +10,7 @@ import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
 import { PtyManager } from './pty/pty-manager.js';
 import { WorktreeManager } from './pty/worktree-manager.js';
+import { WorktreeQuarantine, appSettingsQuarantineStore } from './pty/worktree-quarantine.js';
 import { CliScanner } from './scanner/cli-scanner.js';
 import { startKernelServer } from './server.js';
 import { Orchestrator } from './supervisor/orchestrator.js';
@@ -36,7 +37,7 @@ async function runStdioMcpMode(): Promise<void> {
   const scanner = new CliScanner();
   await scanner.scanCliTools();
   const ptyManager = new PtyManager();
-  const worktreeManager = new WorktreeManager();
+  const worktreeManager = new WorktreeManager({ quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db)) });
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
   const plugins = new PluginRegistry(db,repo,skillManager);

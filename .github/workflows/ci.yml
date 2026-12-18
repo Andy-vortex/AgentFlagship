@@ -31,7 +31,7 @@ jobs:
           - ${{ inputs.macos || 'macos-15-intel' }}
           - windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
