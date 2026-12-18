@@ -16,6 +16,7 @@ aes-gcm = "0.10.3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "multipart"] }
 base64 = "0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+contain = { path = "../contain" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3.4"
 portable-pty = "0.9.0"
