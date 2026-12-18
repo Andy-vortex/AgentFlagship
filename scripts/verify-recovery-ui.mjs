@@ -448,3 +448,32 @@ test('安装确认弹层：Tab 在弹层内循环，外面的点击才关闭，�
   assert.match(html, /aria-haspopup="dialog"/);
   assert.match(html, /aria-expanded="false"/);
 });
+
+test('模型输出里的图片和文件地址只在两个前缀下才带令牌去取', async () => {
+  const { isTokenAssetPath, previewAsset } = await vite.ssrLoadModule('/src/components/LocalPreview.tsx');
+  const { buildWorkspaceAssetUrl } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const rel = buildWorkspaceAssetUrl('out/a.png', 's/1', 't1');
+  assert.equal(rel, '/api/workspace/asset?path=out%2Fa.png&sessionId=s%2F1&threadId=t1');
+  assert.equal(isTokenAssetPath(rel), true);
+  assert.equal(buildWorkspaceAssetUrl('../a.png'), null);
+  assert.equal(buildWorkspaceAssetUrl('/etc/passwd'), null);
+  assert.equal(buildWorkspaceAssetUrl('file:///c:/a.png'), null);
+  assert.equal(buildWorkspaceAssetUrl('http://127.0.0.1:3001/api/workspace/index'), 'http://127.0.0.1:3001/api/workspace/index');
+  for (const ok of ['/api/uploads/s1/a.png', '/api/uploads/s%2F1/a%20b.png', '/api/workspace/asset?path=a.png']) {
+    assert.equal(isTokenAssetPath(ok), true, ok);
+  }
+  for (const bad of [
+    '/api/workspace/index', '/api/relay/probe', '/api/sessions', '/api/workspace/asset', '/api/workspace/asset?',
+    '/api/uploads/', '/api/uploads/s1', '/api/uploads/s1/a/b', '/api/uploads/../sessions/x', '/api/uploads/s1/..',
+    '/api/workspace/asset/../index?x=1', '/api/uploads/%2e%2e/x', '/api/uploads/s1/%2E%2E', '/api/./workspace/asset?path=a',
+    '/api/uploads/s1/a.png#x', '/api/uploads/s1\\a.png', '/api/uploads/s1/a%5c.png', '//evil.example/api/uploads/s/a',
+    '/API/uploads/s1/a.png', 'http://127.0.0.1:3001/api/uploads/s1/a.png', '/api/uploads/s1/a b.png',
+  ]) assert.equal(isTokenAssetPath(bad), false, bad);
+  // 不在两个前缀下的 /api/ 链接：拦下默认跳转，也不带令牌去取
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({}); };
+  let prevented = false;
+  await previewAsset({ preventDefault() { prevented = true; }, currentTarget: { getAttribute: () => '/api/workspace/index?rebuild=1' } });
+  assert.equal(prevented, true);
+  assert.equal(calls, 0);
+});
