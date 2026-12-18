@@ -85,6 +85,47 @@ export function stepMotion(state: MotionState, target: Spot, rawDt: number): Mot
   return { state: { pos: state.pos, heading, y, walk: null }, arrived: false, settled };
 }
 
+/**
+ * stepMotion for the frame loop: the same step, written into `state` itself (its `pos` and `walk` are
+ * changed in place) and answered with one shared result object, so a frame allocates nothing for a person
+ * who is not walking. The result is only valid until the next call.
+ */
+const ADVANCE_RESULT = { arrived: false, settled: false };
+export function advanceMotion(state: MotionState, target: Spot, rawDt: number): Readonly<{ arrived: boolean; settled: boolean }> {
+  const dt = Math.min(Math.max(0, rawDt), MAX_STEP_SECONDS);
+  const w = state.walk;
+  if (w) {
+    w.elapsed += dt;
+    const p = pointAlong(w.path, easeInOutSine(w.elapsed / w.duration) * w.length);
+    state.heading += angleDelta(state.heading, p.heading) * Math.min(1, dt * 10);
+    state.y = approach(state.y, 0, 0.995, dt);
+    ADVANCE_RESULT.settled = false;
+    if (w.elapsed >= w.duration) {
+      state.pos.x = target.x;
+      state.pos.z = target.z;
+      state.walk = null;
+      ADVANCE_RESULT.arrived = true;
+    } else {
+      state.pos.x = p.x;
+      state.pos.z = p.z;
+      ADVANCE_RESULT.arrived = false;
+    }
+    return ADVANCE_RESULT;
+  }
+  const turn = angleDelta(state.heading, target.rotationY);
+  const seat = target.pose === 'sit' ? SEAT_Y : 0;
+  state.heading += turn * Math.min(1, dt * 8);
+  state.y = approach(state.y, seat, 0.995, dt);
+  const settled = Math.abs(turn) < 0.002 && Math.abs(state.y - seat) < 0.001;
+  if (settled) {
+    state.heading = target.rotationY;
+    state.y = seat;
+  }
+  ADVANCE_RESULT.arrived = false;
+  ADVANCE_RESULT.settled = settled;
+  return ADVANCE_RESULT;
+}
+
 /** The looping clip for a pose. */
 export function baseClip(walking: boolean, pose: Spot['pose'] | undefined): ClipName {
   return walking ? CLIPS.walk : pose === 'sit' ? CLIPS.sit : CLIPS.idle;
@@ -135,7 +176,9 @@ export function typingSwing(seconds: number, seed: number): { left: number; righ
 export class TypingArms {
   private readonly left: THREE.Object3D | null;
   private readonly right: THREE.Object3D | null;
+  /** One saved quaternion per arm, reused every frame (no allocation in the frame loop). */
   private readonly saved = new Map<THREE.Object3D, THREE.Quaternion>();
+  private readonly turned: THREE.Object3D[] = [];
 
   constructor(left: THREE.Object3D | null, right: THREE.Object3D | null) {
     this.left = left;
@@ -144,17 +187,26 @@ export class TypingArms {
 
   /** Puts the arms back where the clip left them. */
   reset(): void {
-    for (const [bone, q] of this.saved) bone.quaternion.copy(q);
-    this.saved.clear();
+    for (const bone of this.turned) bone.quaternion.copy(this.saved.get(bone) as THREE.Quaternion);
+    this.turned.length = 0;
   }
 
   apply(swing: { left: number; right: number }): void {
     this.reset();
-    for (const [bone, angle] of [[this.left, swing.left], [this.right, -swing.right]] as const) {
-      if (!bone) continue;
-      this.saved.set(bone, bone.quaternion.clone());
-      bone.rotateZ(angle);
+    this.turn(this.left, swing.left);
+    this.turn(this.right, -swing.right);
+  }
+
+  private turn(bone: THREE.Object3D | null, angle: number): void {
+    if (!bone) return;
+    let q = this.saved.get(bone);
+    if (!q) {
+      q = new THREE.Quaternion();
+      this.saved.set(bone, q);
     }
+    q.copy(bone.quaternion);
+    this.turned.push(bone);
+    bone.rotateZ(angle);
   }
 }
 

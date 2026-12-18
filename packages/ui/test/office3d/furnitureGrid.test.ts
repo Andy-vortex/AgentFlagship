@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Office3DDiyConfig, OwnedItem, WorldCatalog } from '@agent-office/shared';
+import type { Office3DDiyConfig, Office3DDiyItem, OwnedItem, WorldCatalog } from '@agent-office/shared';
 import { planOfficeRoom, type OfficePlan } from '../../src/office3d/logic/officePlan.ts';
 import { deskSeat } from '../../src/office3d/logic/layout.ts';
 import {
-  GRID_ITEM_PREFIX, MAX_GRID_ITEMS, blockedCells, cellsOf, checkPlacement, firstFreeCell, movedBy, placementAt, readGridPlacements,
+  GRID_ITEM_PREFIX, KERNEL_MAX_ITEMS, MAX_GRID_ITEMS, blockedCells, placeGridItem, cellsOf, checkPlacement, firstFreeCell, movedBy, placementAt, readGridPlacements,
   turned, withGridPlacement, type GridPlacement,
 } from '../../src/office3d/logic/furnitureGrid.ts';
 import { cellText, companyFurniture, gridPieces } from '../../src/office3d/logic/companyFurniture.ts';
@@ -132,4 +132,26 @@ test('company furniture: only furniture the treasury owns; no model → store ro
   assert.equal(outside[0].problem, 'outside');
   assert.deepEqual(gridPieces(outside, plan), []);
   assert.equal(cellText({ col: 2, row: 8 }), '第 3 列第 9 排');
+});
+
+test('a piece that cannot be stored is reported, never claimed as placed (50 grid pieces, 60 items in all)', () => {
+  const meta = { name: 'x', model: FURNITURE_MODELS.books };
+  let full: Office3DDiyConfig = { lightingMode: 'auto', items: [] };
+  for (let i = 0; i < MAX_GRID_ITEMS; i++) full = placeGridItem(full, 'own_' + i, at(0, 0, 'own_' + i), meta).config;
+  const refused = placeGridItem(full, 'own_more', at(0, 0, 'own_more'), meta);
+  assert.deepEqual([refused.written, refused.reason], [false, 'grid']);
+  assert.equal(refused.config, full);
+  // Moving one already stored still works when full.
+  assert.equal(placeGridItem(full, 'own_3', at(2, 2, 'own_3'), meta).written, true);
+  // The kernel keeps the first 60 entries of the list (TS: raw.slice(0, 60); Rust: items.iter().take(60)):
+  // older items of other kinds count too.
+  const legacy = Array.from({ length: 58 }, (_, i) => ({ id: 'diy_' + i, name: 'b', shape: 'box', x: 8, y: 0, z: 6, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#38bdf8', material: 'matte', animation: 'none' }) as Office3DDiyItem);
+  let crowded: Office3DDiyConfig = { lightingMode: 'auto', items: legacy };
+  crowded = placeGridItem(crowded, 'own_a', at(0, 0, 'own_a'), meta).config;
+  crowded = placeGridItem(crowded, 'own_b', at(0, 0, 'own_b'), meta).config;
+  assert.equal(crowded.items.length, KERNEL_MAX_ITEMS);
+  const over = placeGridItem(crowded, 'own_c', at(0, 0, 'own_c'), meta);
+  assert.deepEqual([over.written, over.reason], [false, 'kernel']);
+  assert.equal(placeGridItem(crowded, 'own_a', null, meta).written, true, 'putting away always works');
+  assert.equal(placeGridItem(crowded, 'own_none', null, meta).written, false, 'nothing to put away');
 });

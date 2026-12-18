@@ -8,7 +8,7 @@ import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
 import { useLoadedModel } from './Model';
 import {
-  CLIPS, EMOTE_REPEATS, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, stepMotion, typingSwing, workLean,
+  CLIPS, EMOTE_REPEATS, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -140,8 +140,8 @@ export function Person({ id, model, spot, working, selected, onPick }: PersonPro
     if (!g) return;
     const s = state.current;
     const target = s.at ?? spot;
-    const step = stepMotion(s, target, rawDelta);
-    Object.assign(s, step.state);
+    // In place, one shared result: nothing is allocated per frame for a person who is not walking.
+    const step = advanceMotion(s, target, rawDelta);
     runtime.setMoving('walk:' + id, !step.settled);
     play(baseClip(!!s.walk, target.pose));
     g.position.set(s.pos.x, s.y, s.pos.z);

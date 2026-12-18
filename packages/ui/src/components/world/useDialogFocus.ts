@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from 'react';
-import { dialogKeyPlan, type FocusPlace } from './dialogKeys.ts';
+import { dialogKeyPlan, escapeFocusPlace, type FocusPlace } from './dialogKeys.ts';
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
@@ -25,6 +25,11 @@ export function useDialogFocus(
   open: boolean,
   onClose: () => void,
   returnTo: RefObject<HTMLElement | null>,
+  /**
+   * Optional: a selector for an ancestor the dialog shares with other controls (the 3D office '.o3d' for its
+   * side panels). Escape with focus anywhere inside it still closes this dialog (escapeFocusPlace).
+   */
+  escapeScope?: string,
 ): void {
   useEffect(() => {
     if (!open) return;
@@ -41,8 +46,11 @@ export function useDialogFocus(
     };
     const onKey = (e: KeyboardEvent) => {
       const list = e.key === 'Tab' ? items() : [];
+      const scope = escapeScope ? root.parentElement?.closest(escapeScope) ?? null : null;
+      const active = document.activeElement;
+      const focus = e.key === 'Escape' ? escapeFocusPlace(place(), !!scope && !!active && scope.contains(active)) : place();
       const plan = dialogKeyPlan({
-        key: e.key, shift: e.shiftKey, focus: place(), count: list.length,
+        key: e.key, shift: e.shiftKey, focus, count: list.length,
         index: list.indexOf(document.activeElement as HTMLElement),
       });
       if (!plan) return;
@@ -80,5 +88,5 @@ export function useDialogFocus(
         if (nowhere(active) || root.contains(active)) opener.current?.focus({ preventScroll: true });
       });
     };
-  }, [container, open, onClose, returnTo]);
+  }, [container, open, onClose, returnTo, escapeScope]);
 }
