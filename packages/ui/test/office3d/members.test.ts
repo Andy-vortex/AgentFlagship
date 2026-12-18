@@ -184,19 +184,19 @@ test('a thread being reworked: working, phase reworking, 返工中 with the repe
   assert.equal(m.activity, 'working');
   assert.equal(m.phase, 'reworking');
   assert.deepEqual(memberStatus(m), { key: 'reworking', icon: 'repeat', label: '返工中', wait: false });
-  assert.equal(zoneFor(m), 'desk');
+  assert.equal(zoneFor(m), 'desks');
   assert.equal(screenToneFor(m), 'amber');
   assert.equal(m.doing, '正在返工「检查重复预约」');
   assert.ok(!/第\s*\d+\s*次/.test(`${m.line}${m.doing}${memberStatus(m).label}`), 'no rework count is shown (world rulings §26)');
 });
 
-test('a failed thread: waits for the user, phase failed, 出错了 with the alert icon, at the whiteboard, red screen', () => {
+test('a failed thread: waits for the user, phase failed, 出错了 with the alert icon, at the board, red screen', () => {
   const [m] = deriveMembers(input({ agents: [agent('gemini')], threads: [thread('f', 'gemini', 'FAILED')] }));
   assert.equal(m.activity, 'waitingUser');
   assert.equal(m.phase, 'failed');
   assert.equal(m.action?.type, 'thread');
   assert.deepEqual(memberStatus(m), { key: 'failed', icon: 'alert', label: '出错了', wait: true });
-  assert.equal(zoneFor(m), 'whiteboard');
+  assert.equal(zoneFor(m), 'board');
   assert.equal(screenToneFor(m), 'red');
   assert.equal(m.line, '执行异常，等你看看');
 });
@@ -225,14 +225,14 @@ test('running, dispatching, queued, resting, absent and offline members have no 
 
 test('every state has one word, one icon, one area and one screen colour', () => {
   const rows: Array<[Activity, Phase | undefined, string, string, string, string]> = [
-    ['working', undefined, '在做', 'keyboard', 'desk', 'brand'],
+    ['working', undefined, '在做', 'keyboard', 'desks', 'brand'],
     ['working', 'reviewing', '验收中', 'search', 'meeting', 'blue'],
-    ['working', 'reworking', '返工中', 'repeat', 'desk', 'amber'],
-    ['waitingUser', undefined, '等你', 'hourglass', 'whiteboard', 'dim'],
-    ['waitingUser', 'failed', '出错了', 'alert', 'whiteboard', 'red'],
-    ['waitingColleague', undefined, '等同事', 'ellipsis', 'desk', 'dim'],
+    ['working', 'reworking', '返工中', 'repeat', 'desks', 'amber'],
+    ['waitingUser', undefined, '等你', 'hourglass', 'board', 'dim'],
+    ['waitingUser', 'failed', '出错了', 'alert', 'board', 'red'],
+    ['waitingColleague', undefined, '等同事', 'ellipsis', 'desks', 'dim'],
     ['resting', undefined, '歇着', 'coffee', 'lounge', 'off'],
-    ['offline', undefined, '离线', 'unplugged', 'desk', 'off'],
+    ['offline', undefined, '离线', 'unplugged', 'desks', 'off'],
     ['absent', undefined, '不在', 'door', 'none', 'off'],
   ];
   for (const [activity, phase, label, icon, zone, screen] of rows) {

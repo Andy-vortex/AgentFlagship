@@ -9,6 +9,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
 import { deskProps, SEAT_Y, type DeskPlace, type RoomPlan } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
+import type { ScreenTone } from '../logic/members.ts';
 
 export const WALL_H = 1.25;
 export const WALL_T = 0.08;
@@ -44,7 +45,8 @@ export const C = {
 // ---------------------------------------------------------------------------------------------------
 // Screens
 
-export type ScreenState = 'on' | 'dim' | 'off';
+/** The screen states are the member screen tones of logic/members.ts (`screenToneFor`). */
+export type ScreenState = ScreenTone;
 
 /** What one desk's screen shows: its colour (sRGB) and how strongly it glows. */
 export interface ScreenLook {
@@ -52,16 +54,24 @@ export interface ScreenLook {
   intensity: number;
 }
 
+/**
+ * Every state is a colour and a glow of the one instanced screen face, so a new state costs no draw
+ * call. `brand` mixes the member's colour into white; the others ignore it. Colour only supports the
+ * icon and word on the name tag, it never carries the state alone.
+ */
 const SCREEN_LOOK: Record<ScreenState, { tint: number; intensity: number; base: string }> = {
-  on: { tint: 0.32, intensity: 1.6, base: '#ffffff' },
+  brand: { tint: 0.32, intensity: 1.6, base: '#ffffff' },
+  blue: { tint: 0, intensity: 1.2, base: '#3b82f6' },
+  amber: { tint: 0, intensity: 1.2, base: '#f59e0b' },
+  red: { tint: 0, intensity: 1.3, base: '#ef4444' },
   dim: { tint: 0, intensity: 0.28, base: '#9aa9ba' },
   off: { tint: 0, intensity: 0, base: '#2b313b' },
 };
 
-/** The screen of a desk: lit and tinted with the member's colour, dimmed, or dark. */
+/** The screen of a desk: lit and tinted with the member's colour, lit in a state colour, dimmed, or dark. */
 export function screenLook(screen: ScreenState, brandColor: string): ScreenLook {
   const look = SCREEN_LOOK[screen];
-  return { color: screen === 'on' ? mixHex(look.base, brandColor, look.tint) : look.base, intensity: look.intensity };
+  return { color: look.tint > 0 ? mixHex(look.base, brandColor, look.tint) : look.base, intensity: look.intensity };
 }
 
 // ---------------------------------------------------------------------------------------------------

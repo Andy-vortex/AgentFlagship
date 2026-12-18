@@ -12,6 +12,9 @@ def open_from_tag(page,tag):
 # Member state as one word with an icon (office3d/logic/members.ts memberStatus): the name tag, the keyboard
 # list, the card and the roster (名单 view) must all say the same word. Ends back in the 3D view, card closed.
 STATES={'REVIEWING':('reviewing','验收中'),'REWORKING':('reworking','返工中'),'DESK_FAILURE':('failed','出错了')}
+# Zone the member is in now (name tag data-zone = the layout's zoneOf, office3d/logic/officePlan.ts). The view has
+# no room save yet, so the hall is locked and has no meeting table: 验收中 stays at the desk; 出错了 goes to the board.
+ZONES={'REVIEWING':'desks','REWORKING':'desks','DESK_FAILURE':'board'}
 def check_state(page,tag,member,key,word):
     expect(tag).to_have_attribute('data-status',key)
     expect(tag.locator('.o3d-tag__status')).to_have_text(word)
@@ -74,6 +77,7 @@ with sync_playwright() as api:
                 expect(tag.locator('.o3d-tag__line')).to_have_text(line)
                 page.wait_for_timeout(500)
                 page.screenshot(path=str(out/(case+'.png')))
+                if case in ZONES: expect(tag).to_have_attribute('data-zone',ZONES[case])
                 if case in STATES: check_state(page,tag,member,*STATES[case])
                 if case=='ADVICE':
                     expect(inbox.locator('[data-desk-target=approval]')).to_have_count(1)
