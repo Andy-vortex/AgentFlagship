@@ -198,6 +198,27 @@ function readBody(file: string) {
   };
 }
 
+test('every character model has the clips the scene plays and the bones the wearables and outfits use', () => {
+  // scene/Person.tsx plays CLIPS (idle, walk, sit); design 4.4 keeps these others for later blocks.
+  const clips = ['idle', 'walk', 'sit', 'emote-yes', 'emote-no', 'interact-right', 'pick-up', 'holding-right', 'sprint', 'jump'];
+  const joints = ['root', 'leg-left', 'leg-right', 'torso', 'arm-left', 'arm-right', 'head'];
+  for (const model of CHARACTER_MODELS) {
+    const buf = readFileSync(join(charactersDir, model.slice(model.lastIndexOf('/') + 1)));
+    const json = JSON.parse(buf.toString('utf8', 20, 20 + buf.readUInt32LE(12)));
+    const names: string[] = json.animations.map((a: { name: string }) => a.name);
+    assert.equal(names.length, 32, model);
+    for (const clip of clips) assert.ok(names.includes(clip), `${model}: no ${clip} clip`);
+    const meshes = new Map<string, string[]>();
+    for (const node of json.nodes) {
+      if (node.skin !== undefined) meshes.set(node.name, json.skins[node.skin].joints.map((j: number) => json.nodes[j].name));
+    }
+    // Accessories.tsx hangs wearables on the bone named head of the skinned mesh named *head*; palette.ts
+    // finds the body by name and its torso, arm and leg bones.
+    assert.deepEqual([...meshes.keys()].sort(), ['body-mesh', 'head-mesh'], model);
+    for (const bones of meshes.values()) assert.deepEqual(bones, joints, model);
+  }
+});
+
 test('every model has a top and a bottom region on the right bones, and shoes keep their colour', () => {
   for (const model of CHARACTER_MODELS) {
     const { attrs, bones } = readBody(model.slice(model.lastIndexOf('/') + 1));

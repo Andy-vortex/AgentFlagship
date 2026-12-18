@@ -37,21 +37,23 @@ const BONE_GROUPS: Record<BoneGroup, ReadonlySet<string>> = {
  * SHOE_TOP).
  */
 export const OUTFIT_REGIONS: Readonly<Record<CharacterModel, OutfitRegions>> = {
+  // Cells of the official Mini Characters 2.0 colour map (block B9b): the pack moved the colours to other
+  // cells than the mirror copy had; the pieces of clothing are the same.
   // Green T-shirt, blue jeans.
-  '/models/characters/character-male-a.glb': { top: [[1, 2, 'U']], bottom: [[5, 2, 'L']] },
+  '/models/characters/character-male-a.glb': { top: [[4, 2, 'U']], bottom: [[0, 1, 'L']] },
   // Purple top, blue jeans (the blue in her hands stays).
-  '/models/characters/character-female-a.glb': { top: [[7, 2, 'U']], bottom: [[5, 2, 'L']] },
+  '/models/characters/character-female-a.glb': { top: [[2, 1, 'U']], bottom: [[0, 1, 'L']] },
   // Red T-shirt, blue jeans.
-  '/models/characters/character-male-b.glb': { top: [[4, 2, 'U']], bottom: [[5, 2, 'L']] },
-  // Yellow top, purple trousers (their waist is on the torso bone).
-  '/models/characters/character-female-b.glb': { top: [[2, 2, 'U']], bottom: [[7, 2, 'L'], [7, 2, 'T']] },
+  '/models/characters/character-male-b.glb': { top: [[7, 2, 'U']], bottom: [[0, 1, 'L']] },
+  // Sand-yellow top, purple trousers (their waist is on the torso bone).
+  '/models/characters/character-female-b.glb': { top: [[0, 3, 'U']], bottom: [[2, 1, 'L'], [2, 1, 'T']] },
   // Police shirt (blue), black trousers; the badge, belt and boots stay.
-  '/models/characters/character-male-c.glb': { top: [[5, 2, 'U']], bottom: [[0, 3, 'L']] },
-  // Blue top, orange skirt (on the torso bone); the leggings stay.
-  '/models/characters/character-female-c.glb': { top: [[5, 2, 'U']], bottom: [[4, 2, 'T']] },
+  '/models/characters/character-male-c.glb': { top: [[0, 1, 'U']], bottom: [[3, 3, 'L']] },
+  // Blue top, red skirt (on the torso bone); the leggings stay.
+  '/models/characters/character-female-c.glb': { top: [[0, 1, 'U']], bottom: [[7, 2, 'T']] },
   // Black suit: jacket and trousers; white shirt, red tie and shoes stay.
-  '/models/characters/character-male-d.glb': { top: [[0, 3, 'U']], bottom: [[0, 3, 'L']] },
-  // Grey suit: jacket and trousers; shoes stay.
+  '/models/characters/character-male-d.glb': { top: [[3, 3, 'U']], bottom: [[3, 3, 'L']] },
+  // Slate suit: jacket and trousers; shoes stay.
   '/models/characters/character-female-d.glb': { top: [[1, 3, 'U']], bottom: [[1, 3, 'L']] },
 };
 
