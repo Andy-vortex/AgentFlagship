@@ -17,11 +17,11 @@ const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, insta
 function fixture(t: TestContext, supervisorId = 'supervisor') {
   confirmWorkspaceCommands(t);
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
-  const cwd = realpathSync(root);
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const cwd = realpathSync.native(root);
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
-  git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
+  git(repoPath,'init','-b','main'); git(repoPath,'config','core.autocrlf','false'); git(repoPath,'config','core.eol','lf'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'package.json'), JSON.stringify({name:'fixture',scripts:{test:'node check.cjs'}}));
   writeFileSync(path.join(repoPath,'check.cjs'), "if (!require('fs').existsSync('api.txt')) process.exit(3);\n");
   git(repoPath,'add','.'); git(repoPath,'commit','-m','fixture');
@@ -42,6 +42,7 @@ function fixture(t: TestContext, supervisorId = 'supervisor') {
   t.after(async () => {
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd,{force:true,recursive:true});
   });
   return {root:repoPath, repo, session, orchestrator, report};
@@ -159,7 +160,8 @@ test('顺序提示不改变验收映射；成员费用不把 CLI 估算当成已
   const f=await batch(t,'rework');const r=structuredClone(f.snapshot);
   r.tasks!.forEach((t,i)=>{t.estimatedOrder=i+1;});
   r.tasks!.reverse();
-  assert.ok(hasReview(r));
+  assert.ok(hasReview(r), JSON.stringify({feedback:f.feedback.content, phase:r.phase, blockReason:r.blockReason, review:r.review,
+    checks:r.preflight?.results, attempts:r.attempts?.map(a=>[a.taskId,a.receipt,a.exitCode,a.invalidated])}));
   const profiles=()=>projectInsights(f.root,f.repo.listSessions(),[r]).profiles;
   assert.equal(profiles().reduce((n,item)=>n+(item.quality?.priced??0),0),0);
   for(const c of r.calls!)if(c.role==='worker' && c.task==='docs')Object.assign(c,{channel:'api',source:'api',input:100,output:100,

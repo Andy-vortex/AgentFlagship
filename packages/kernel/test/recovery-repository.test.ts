@@ -23,6 +23,8 @@ function fixture(t: TestContext, gitWorkspace = true) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, encoding: 'utf8' }).trim();
   if (gitWorkspace) {
     git('init', '-q', '-b', 'release/v1');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'core.eol', 'lf');
     git('-c', 'user.name=Tester', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'baseline');
   }
   const repo = new KernelRepository(db);
@@ -56,9 +58,9 @@ test('审批快照锁定 Git 基线、授权和工作区原始路径，后续部
   const baseline = git('rev-parse', 'HEAD');
   assert.equal(run.schemaVersion, 1);
   assert.equal(run.revision, 1);
-  assert.equal(run.repository, realpathSync(join(workspace, '.git')));
+  assert.equal(run.repository, realpathSync.native(join(workspace, '.git')));
   assert.equal(run.workspaceKey, workspace);
-  assert.equal(run.workspace, realpathSync(workspace));
+  assert.equal(run.workspace, realpathSync.native(workspace));
   assert.equal(run.originalBranch, 'refs/heads/release/v1');
   assert.equal(run.originalSha, baseline);
   assert.equal(run.supervisorId, 'supervisor');

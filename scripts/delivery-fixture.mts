@@ -83,7 +83,7 @@ if(scenario==='ADVICE'){
     targetFiles:[],executionSpec:'测试场景',attachments:[],logSnapshot:'fixture-only',attempt:scenario==='REWORKING'?2:1,maxAttempts:3});
 } else if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
   const git=(...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
-  git('init','-q','-b','main');git('config','user.name','Fixture');git('config','user.email','demo@example.invalid');
+  git('init','-q','-b','main');git('config','core.autocrlf','false');git('config','core.eol','lf');git('config','user.name','Fixture');git('config','user.email','demo@example.invalid');
   writeFileSync(join(workspace,'package.json'),JSON.stringify({name:'sample',scripts:{test:'test -f api.txt && test -f docs.txt'}}));
   git('add','.');git('commit','-qm','base');
   const sessionId=session.id;
@@ -110,7 +110,7 @@ if(scenario==='ADVICE'){
   if (run.phase!==(scenario==='QUALITY'?'BLOCKED':'PUBLISHED'))throw new Error('验收状态不符：'+run.summary);
 } else if (scenario === 'RELAY') {
   const git = (...args:string[]) => execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
-  git('init','-q','-b','main'); git('config','user.name','Fixture'); git('config','user.email','demo@example.invalid');
+  git('init','-q','-b','main'); git('config','core.autocrlf','false'); git('config','core.eol','lf'); git('config','user.name','Fixture'); git('config','user.email','demo@example.invalid');
   writeFileSync(join(workspace,'readme.txt'),'last seat'); git('add','.'); git('commit','-qm','base');
   // 受控的本地命令走生产 CLI 启动、退出与提示词路径；不连接外部模型服务。
   for (const id of ['worker1','worker2']) {
@@ -156,6 +156,8 @@ if(scenario==='ADVICE'){
 } else if (scenario !== 'EMPTY' && scenario !== 'INSIGHTS') {
   const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');
+  git('config','core.autocrlf','false');
+  git('config','core.eol','lf');
   git('config','user.name','Fixture');
   git('config','user.email','demo@example.invalid');
   writeFileSync(join(workspace,'readme.txt'),'last seat');

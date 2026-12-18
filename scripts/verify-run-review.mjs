@@ -128,6 +128,8 @@ function checkRepo(t, scripts) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git('init');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts }));
   writeFileSync(join(cwd, '.gitignore'), 'marker\n');
   git('add', '.');

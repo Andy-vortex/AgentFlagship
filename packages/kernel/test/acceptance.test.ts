@@ -45,6 +45,8 @@ test('AF11–15: git rename, binary, huge file and lock drift stay blocked',asyn
     return git('rev-parse','HEAD');
   };
   git('init','-q');
+  git('config','core.autocrlf','false');
+  git('config','core.eol','lf');
   writeFileSync(join(cwd,'package.json'),'{"scripts":{"test":"node test"}}');
   writeFileSync(join(cwd,'package-lock.json'),'{"lockfileVersion":3,"packages":{"":{}}}');
   writeFileSync(join(cwd,'a file'),'renamed');
