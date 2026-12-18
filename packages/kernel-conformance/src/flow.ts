@@ -37,6 +37,29 @@ export interface Script {
   reply?: { text: string };
   review?: { verdict: 'PASS' | 'NEEDS_REWORK' | 'BLOCKED' };
   workers?: WorkerRule[];
+  /** Opt-in answer of a codex, opencode or grok supervisor, in that CLI's own format (see scripted-cli.mjs). */
+  supervisorCli?: SupervisorCliReply;
+}
+
+/** How a supervisor CLI other than claude answers. Every field is optional. */
+export interface SupervisorCliReply {
+  /** The answer; defaults to `reply.text`, then to the stub's default answer. */
+  text?: string;
+  /** Model name the CLI reports (codex prints it in its header); defaults to `-m`, then `stub-<cli>-model`. */
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Reasoning printed besides the answer, which a cleaner must leave out; '' prints none. */
+  thought?: string;
+  exit?: number;
+  delayMs?: number;
+}
+
+/** Options of startFlowKernel besides StartOptions. */
+export interface FlowOptions {
+  script?: Script;
+  /** More CLI names that run the scripted stub besides claude and codex, e.g. ['opencode', 'grok'] for workers or supervisors. */
+  scriptedClis?: readonly string[];
 }
 
 export function task(id: string, file: string, extra: Partial<PlanTask> = {}): PlanTask {
@@ -151,12 +174,12 @@ function findNpm(): string | undefined {
  * Starts a kernel whose `claude` and `goose` run the scripted stub, on a workspace that is a real git
  * repository with one commit and a package.json whose `test` script is a trivial Node command.
  */
-export async function startFlowKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions & { script?: Script } = {}): Promise<FlowKernel> {
+export async function startFlowKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions & FlowOptions = {}): Promise<FlowKernel> {
   let scriptFile = '';
   let stubLog = '';
   const kernel = await startKernel(t, {
     ...options,
-    scripted: [SUPERVISOR, WORKER],
+    scripted: [SUPERVISOR, WORKER, ...(options.scriptedClis ?? [])],
     prepare(folders) {
       scriptFile = path.join(folders.root, 'script.json');
       stubLog = path.join(folders.root, 'stub-calls.log');
