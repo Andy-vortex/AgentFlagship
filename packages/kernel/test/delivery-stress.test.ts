@@ -48,8 +48,8 @@ test('压力 · 改契约时重跑依赖消费者与全部检查，保留独立�
   assert.equal(run.impact?.[0]?.sha,f.reviews[0]);
   assert.equal(f.git('rev-parse','HEAD'),f.reviews[1]);
   assert.deepEqual(run.review?.checks?.slice().sort(),['test','typecheck']);
-  for (const sha of f.reviews) assert.equal(f.git('show',sha+':help.md'),help.trim());
-  assert.equal(readFileSync(join(f.dir,'help.md'),'utf8'),help);
+  for (const sha of f.reviews) assert.equal(f.show(sha+':help.md'),help);
+  assert.equal(readFileSync(join(f.dir,'help.md'),'utf8').replace(/\r\n/g,'\n'),help);
   // Negative control: run the unchanged old consumer against the new response.
   const old=f.git('show',f.reviews[0]+':consumer.cjs');
   const oldFile=join(f.root,'old.cjs'); writeFileSync(oldFile,old);
@@ -89,7 +89,7 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   }}));
   writeFileSync(join(f.dir,'.gitignore'),'node_modules/\n');
   writeFileSync(join(f.dir,'check.cjs'),"const n=require('af-local-stress');require('node:assert/strict').equal(n,42);"+
-    "require('node:assert/strict').equal(require('node:fs').readFileSync('api.txt','utf8'),'api verified\\n')");
+    "require('node:assert/strict').equal(require('node:fs').readFileSync('api.txt','utf8').replace(/\\r\\n/g,'\\n'),'api verified\\n')");
   const base=await f.begin([task('api')]); await f.feedback();
   const run=f.snapshot(), sha=run.candidateSha!;
   assert.equal(projectDelivery(run).reason,'MISSING_DEPENDENCY',run.summary);

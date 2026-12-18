@@ -51,6 +51,8 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
   process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
+  // Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
+  const show = (spec: string) => execFileSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
   const session = repo.createSession({}, dir, 'supervisor').id;
@@ -90,7 +92,7 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
   const snapshot = () => repo.getManagedRun(runId)!;
   const messages = () => repo.listMessagesBySession(session);
   return {
-    root, dir, session, git, adapters, calls, reviews, snapshot, get service(){return service;}, get database(){return db;}, get repo(){return repo;},
+    root, dir, session, git, show, adapters, calls, reviews, snapshot, get service(){return service;}, get database(){return db;}, get repo(){return repo;},
     async begin(proposedTasks: ProposedTask[], waiting = false) {
       tasks = proposedTasks;
       git('add','.'); git('commit','-qm','baseline');

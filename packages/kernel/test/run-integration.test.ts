@@ -14,6 +14,16 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+// Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
+function committed(cwd: string, spec: string): string {
+  return execFileSync('git', ['show', spec], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+// What a checkout shows, with the line endings Git may have converted read as LF.
+function checkedOut(file: string): string {
+  return readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
 function fixture(t: TestContext) {
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'agentoffice-integration-test-'));
   const workspace = path.join(scratch, 'repo');
@@ -67,8 +77,10 @@ test('integrates parallel child snapshots away from the workspace and publishes 
   assert.equal(run.sourceRef, git(run.executionPath, 'rev-parse', 'HEAD'));
   assert.equal(git(workspace, 'rev-parse', 'HEAD'), initial);
   assert.equal(existsSync(path.join(workspace, 'first.txt')), false);
-  assert.equal(readFileSync(path.join(run.executionPath, 'first.txt'), 'utf8'), 'first\n');
-  assert.equal(readFileSync(path.join(run.executionPath, 'second.txt'), 'utf8'), 'second\n');
+  for (const name of ['first', 'second']) {
+    assert.equal(committed(run.executionPath, `${run.sourceRef}:${name}.txt`), `${name}\n`);
+    assert.equal(checkedOut(path.join(run.executionPath, `${name}.txt`)), `${name}\n`);
+  }
   assert.equal((await run.publish(stages[0].sha)).merged, false);
   assert.equal((await run.publish(stages[1].sha)).merged, true);
   assert.equal(git(workspace, 'rev-parse', 'HEAD'), stages[1].sha);
@@ -203,7 +215,8 @@ test('refuses a merge that redirects a scoped edit outside its authorized path',
   await assert.rejects(run.stage(edit, initial, { writeScope: ['base.txt'] }), /scope/i);
   assert.equal(run.sourceRef, sha);
   assert.equal(git(run.executionPath, 'status', '--porcelain'), '');
-  assert.equal(readFileSync(path.join(run.executionPath, 'renamed.txt'), 'utf8'), 'original\n');
+  assert.equal(committed(run.executionPath, `${sha}:renamed.txt`), 'original\n');
+  assert.equal(checkedOut(path.join(run.executionPath, 'renamed.txt')), 'original\n');
   await run.close();
 });
 
@@ -230,7 +243,8 @@ test('creates a child checkout from the exact explicit Git base instead of curre
   const ctx = await manager.prepareWorktree(workspace, 'test-session', 'dependent', sha);
   assert.equal(ctx.baseCommit, sha);
   assert.equal(git(ctx.executionPath, 'rev-parse', 'HEAD'), sha);
-  assert.equal(readFileSync(path.join(ctx.executionPath, 'new.txt'), 'utf8'), 'candidate\n');
+  assert.equal(committed(ctx.executionPath, `${sha}:new.txt`), 'candidate\n');
+  assert.equal(checkedOut(path.join(ctx.executionPath, 'new.txt')), 'candidate\n');
   assert.equal(git(workspace, 'rev-parse', 'HEAD'), initial);
   await manager.cleanupWorktree(ctx);
   await run.close();
