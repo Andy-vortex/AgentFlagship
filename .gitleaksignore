@@ -1,0 +1,11 @@
+# Findings the secret scan may skip. Each line is a gitleaks fingerprint
+# (commit:file:rule:line) of a value checked to be not a secret. Add one only with
+# the reason above it; a rebased or cherry-picked copy gets a new commit id and
+# needs its own line. See docs/CI-GATES.md.
+
+# RFC 6455 sample WebSocket key ("the sample nonce") in local-access handshake tests.
+48f303c29a079d307e7a2908d2b6cf7e6b58c42a:packages/kernel/test/local-access.test.ts:generic-api-key:96
+fa12ad01e2d87e1925cc6417d1878764f1ad3170:packages/kernel-conformance/test/access.test.ts:generic-api-key:99
+
+# Made-up key-shaped strings in the Rust log redaction test (they must be masked).
+e4ca0808f40c4bd2aded3514d7f810a707b6687e:crates/kernel/src/logging.rs:generic-api-key:274

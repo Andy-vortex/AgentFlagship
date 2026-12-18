@@ -72,6 +72,13 @@ node scripts/audit-gate.mjs audit.json
 
 `--allowlist <文件>` 和 `--today YYYY-MM-DD` 只用于测试。
 
+## 密钥扫描误报
+
+- 推送和 PR 只扫本次的提交；定时和手动运行扫 fork 上所有分支的全部历史，所以别的分支里的问题也会让它失败。
+- 失败时先看日志里的 `File`、`Line`、`Commit`：确实是真密钥，就立即作废那个密钥，再处理历史；确认不是密钥（测试里编的样例值等），就把日志里的 `Fingerprint` 加进仓库根目录的 `.gitleaksignore`，上面一行写明理由。
+- 指纹里带提交号：同一处内容被 rebase 或 cherry-pick 成新提交后，要为新提交再加一行。
+- 现有的三条：RFC 6455 的 WebSocket 示例握手密钥（两处测试），和 Rust 日志脱敏测试里编造的密钥样子的字符串。
+
 ## 只有仓库所有者能打开的开关
 
 以下设置在 GitHub 仓库的 Settings 里，代码改不了，需要所有者手动打开：
@@ -85,5 +92,5 @@ node scripts/audit-gate.mjs audit.json
 
 ## 注意
 
-- `security.yml` 和 `codeql.yml` 只在推送到 main、PR、定时和手动时运行，普通分支推送不会触发。第一次在 PR 上运行时请看一下日志：审计门列出的条目是否和本机一致，gitleaks 有没有把测试里的样例值当成密钥（需要时加带理由的 `.gitleaks.toml` 白名单）。
+- `security.yml` 和 `codeql.yml` 只在推送到 main、PR、定时和手动时运行，普通分支推送不会触发。第一次运行时请看一下日志：审计门列出的条目是否和本机一致，gitleaks 有没有新的误报（处理方法见上面“密钥扫描误报”）。
 - 每周定时运行失败时，GitHub 只通知仓库所有者。
