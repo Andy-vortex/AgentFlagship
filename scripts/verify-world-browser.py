@@ -406,6 +406,26 @@ def check_tabs_and_handles(page, out):
     print('PASS tabs and handles: inspector, roster and task filters, floating view switch; docked edge and corner keys', flush=True)
 
 
+def check_arrange_focus(page):
+    """P1b, checklist item 23: 「布置办公室」 takes focus when it opens (from the keyboard, too) and hands it back to its
+    toolbar button on Esc; without world routes there is no company furniture, so the grid map stays a picture, not a
+    Tab stop. Picking a cell with the arrow keys and Enter needs placeable furniture, which this fixture kernel's world
+    does not have; test/office3d/gridCursor.test.ts covers the cursor. Runs on the 3D view check_shop_entries_hidden left."""
+    arrange = page.get_by_test_id('office3d-arrange-btn')
+    if not arrange.count():  # the 3D view fell back to its list (no WebGL here): there is no 布置 button to check
+        print('SKIP arrange focus: no 布置 button (3D view without WebGL)', flush=True)
+        return
+    arrange.focus(); page.keyboard.press('Enter')
+    panel = page.get_by_test_id('office3d-arrange')
+    expect(panel).to_be_visible()
+    page.wait_for_function('() => document.querySelector("[data-testid=office3d-arrange]").contains(document.activeElement)')
+    expect(page.get_by_test_id('office3d-arrange-map')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    expect(arrange).to_be_focused()
+    print('PASS arrange: focus moves in on open and back to 布置 on Esc', flush=True)
+
+
 def check_palette_world_names(browser, url, tmp, out):
     """P1 with the small world loaded (the page's own fake world, window.__AO_WORLD_FIXTURE__): the command palette names
     members by their world name, and a member profile opened from the palette hands focus back, when it closes, to the
@@ -772,6 +792,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
         check_shop_entries_hidden(page)
+        check_arrange_focus(page)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

@@ -1,7 +1,7 @@
 // 「布置办公室」: the company's furniture on the grid of the office plan (only furniture the treasury owns
 // can be placed; logic/furnitureGrid.ts), the few built-in pieces switched on or off between fixed
 // spots, and when the lamps are on.
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Office3DLightingMode } from '@agent-office/shared';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES } from '../logic/furniture.ts';
@@ -11,6 +11,7 @@ import {
   PLACE_PROBLEM_TEXT, blockedCells, cellsOf, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
+import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
 import { useEscape } from './useEscape';
 
 const LIGHTING: Array<{ id: Office3DLightingMode; label: string }> = [
@@ -35,6 +36,20 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   // 摆上 and 收起 replace each other: after either, focus goes to the same piece's row (else the panel),
   // never to the page body, where the next Esc would close the whole workspace instead of this panel.
   const ref = useRef<HTMLDivElement>(null);
+  // Opening moves focus into the panel (it is read out by its name); closing hands it back to the control
+  // that opened it (the toolbar's 布置 button) when focus would otherwise be left on the page body.
+  useEffect(() => {
+    const panel = ref.current;
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    return () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected) return;
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      });
+    };
+  }, []);
   const keepFocus = useCallback((ownedId: string) => requestAnimationFrame(() => {
     const panel = ref.current;
     const active = document.activeElement;
@@ -117,6 +132,8 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  // Where Enter/Space on the grid map would put the selected piece; follows the piece after every move.
+  const [cursor, setCursor] = useState<(GridCursor & { ownedId: string }) | null>(null);
   const placed = rows.filter(r => r.placement && r.model && !r.problem)
     .map(r => ({ placement: r.placement as GridPlacement, footprint: r.footprint }));
 
@@ -132,6 +149,7 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
     }
     arrangement.setPlacement(row.ownedId, next, { name: row.item.name, model: row.model });
     setActiveId(next ? row.ownedId : null);
+    setCursor(next ? { ownedId: row.ownedId, col: next.col, row: next.row } : null);
     setNote(done);
   };
 
@@ -149,8 +167,17 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
       <div className="o3d-panel__title">公司的家具</div>
       <div className="o3d-panel__note">
         金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。
+        选中一件后，也可以聚焦格子图，用方向键选位置，回车或空格摆过去。
       </div>
-      <GridMap plan={plan} blocked={blocked} rows={rows} activeId={activeId} />
+      <GridMap plan={plan} blocked={blocked} rows={rows} activeId={activeId} cursor={cursor}
+        onCursor={setCursor} onPick={(row, at) => {
+          const p = row.placement as GridPlacement;
+          if (at.col === p.col && at.row === p.row) {
+            setNote(`${row.item.name}已经在${cellText(at)}了。`);
+            return;
+          }
+          put(row, { ...p, col: at.col, row: at.row }, `${row.item.name}摆到了${cellText(at)}。`);
+        }} />
       {rows.length === 0 ? (
         <div className="o3d-row">
           <span className="o3d-panel__note o3d-row__label">仓库里还没有家具。去商店的「家具」里买，买来就能摆。</span>
@@ -210,8 +237,24 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
   );
 }
 
-/** A small top view of the grid: blocked cells, placed pieces, the selected one. Decoration only. */
-function GridMap({ plan, blocked, rows, activeId }: { plan: OfficePlan; blocked: Uint8Array; rows: readonly FurnitureRow[]; activeId: string | null }) {
+/**
+ * A small top view of the grid: blocked cells, placed pieces, the selected one. While a placed piece is
+ * selected it is also a button: the arrow keys move a cursor (Shift for four cells, Home/End to the row's
+ * ends), the cells the piece would cover there are outlined, and Enter or Space puts it there. Otherwise
+ * it is decoration only.
+ */
+function GridMap({ plan, blocked, rows, activeId, cursor, onCursor, onPick }: {
+  plan: OfficePlan; blocked: Uint8Array; rows: readonly FurnitureRow[]; activeId: string | null;
+  cursor: (GridCursor & { ownedId: string }) | null;
+  onCursor: (c: GridCursor & { ownedId: string }) => void;
+  onPick: (row: FurnitureRow, at: GridCursor) => void;
+}) {
+  const hintId = useId();
+  const active = rows.find(r => r.ownedId === activeId && r.placement && !r.problem && r.model) ?? null;
+  const at: GridCursor | null = active?.placement
+    ? (cursor && cursor.ownedId === active.ownedId ? cursor : { col: active.placement.col, row: active.placement.row })
+    : null;
+  const target = new Set(active?.placement && at ? cursorCells(at, active.footprint, active.placement.turns, plan.gridCols, plan.gridRows) : []);
   const cells = useMemo(() => {
     const out = new Array<string>(plan.gridCols * plan.gridRows).fill('');
     for (let i = 0; i < out.length; i++) out[i] = blocked[i] ? 'blocked' : '';
@@ -224,9 +267,40 @@ function GridMap({ plan, blocked, rows, activeId }: { plan: OfficePlan; blocked:
     }
     return out;
   }, [plan, blocked, rows, activeId]);
+  const style = { gridTemplateColumns: `repeat(${plan.gridCols}, 8px)` };
+  const cellNodes = cells.map((c, i) => (
+    <span key={i} className={[
+      'o3d-grid-map__cell', c && `o3d-grid-map__cell--${c}`, target.has(i) && 'o3d-grid-map__cell--target',
+    ].filter(Boolean).join(' ')} />
+  ));
+  if (!active || !at) {
+    return <div className="o3d-grid-map" aria-hidden="true" style={style}>{cellNodes}</div>;
+  }
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const next = moveCursor(at, e.key, e.shiftKey, plan.gridCols, plan.gridRows);
+    if (!next) return;
+    e.preventDefault();
+    onCursor({ ownedId: active.ownedId, ...next });
+  };
   return (
-    <div className="o3d-grid-map" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${plan.gridCols}, 8px)` }}>
-      {cells.map((c, i) => <span key={i} className={c ? `o3d-grid-map__cell o3d-grid-map__cell--${c}` : 'o3d-grid-map__cell'} />)}
-    </div>
+    <>
+      <button
+        type="button"
+        className="o3d-grid-map o3d-grid-map--pick"
+        style={style}
+        data-testid="office3d-arrange-map"
+        data-cursor-col={at.col}
+        data-cursor-row={at.row}
+        aria-label={`给${active.item.name}选位置的格子图`}
+        aria-describedby={hintId}
+        onKeyDown={onKeyDown}
+        onClick={() => onPick(active, at)}
+      >
+        {cellNodes}
+      </button>
+      <span id={hintId} className="sr-only" aria-live="polite">
+        {`光标在${cellText(at)}。方向键挪光标，按住 Shift 一次挪四格；回车或空格把${active.item.name}摆到这里。`}
+      </span>
+    </>
   );
 }
