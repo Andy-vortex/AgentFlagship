@@ -7,7 +7,12 @@ import * as kernel from '../../kernel/src/db/database.ts';
 import * as mac from '../scripts/package-mac.mjs';
 import { temporary, put, tinyApp } from './mac-fixture.mjs';
 
-test('先签原生组件再签 framework、Helper 和主应用，忽略链接和其他平台文件', (t) => {
+// signingTargets finds Mach-O binaries by their POSIX execute bits, which Windows does not keep,
+// and it is only used to package for macOS.
+const posixOnly = process.platform === 'win32'
+  && 'depends on POSIX execute bits; signingTargets is only used for macOS packaging';
+
+test('先签原生组件再签 framework、Helper 和主应用，忽略链接和其他平台文件', { skip: posixOnly }, (t) => {
   const root = temporary(t);
   const app = join(root, 'Sample.app');
   const helper = join(app, 'Contents/Frameworks/Helper.app');
