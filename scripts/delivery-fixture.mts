@@ -10,10 +10,14 @@ const [, , port, scenario] = process.argv;
 if (!/^af-browser-/.test(homedir().split('/').at(-1)!) || !port) throw new Error('仅供隔离的浏览器测试调用');
 const workspace = join(homedir(),'last-seat');
 mkdirSync(workspace);
-if(scenario==='ADVICE'){
+// 有线程的场景，线程都挂在“已装好”的成员身上：3D 办公室只让已装好的成员入座、显示名牌；
+// 挂在未安装成员上的线程只会显示为不在场，桌面核对就找不到名牌。只改目录里的安装标记，不启动任何 CLI。
+// EMPTY / INSIGHTS 没有线程，保持“没有成员”；QUALITY / QUALITY_PASS / RELAY 自带成员（见下方 getAgents）。
+const installed=['claude','codex','gemini'];
+if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY'].includes(scenario)){
   const cached=CliScanner.prototype.getCachedCliStore;
   CliScanner.prototype.getCachedCliStore=function(){return cached.call(this).map(tool=>
-    ['claude','codex','gemini'].includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
+    installed.includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
 }
 CliScanner.prototype.scanCliTools = async function(){ return this.getCachedCliStore(); };
 const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),dbPath:':memory:',
@@ -31,6 +35,9 @@ if(scenario==='INSIGHTS' || scenario==='ADVICE'){
       branch:'private-branch',dependencies:{},startedAt:start+(team?0:j*30000),exitedAt:start+(team?40000:30000+j*30000),
       exitCode:0,receipt:'PASSED'}));
     if(i===2)attempts.unshift({...attempts[0],id:'old',startedAt:start-10000,exitedAt:start-1,receipt:'NEEDS_REWORK'});
+    // 每条记录一个不同的毫秒：列表按 updated_at 倒序，同一毫秒才退回按 key 排，
+    // 否则哪条排第一取决于这几次写入是否跨过毫秒边界，回执和待办条每次截图都可能不同。
+    for(const t=Date.now();Date.now()<=t;);
     repo.saveManagedRun('private-'+i,{sessionId:session.id,workspace,workspaceKey:workspace,threadIds:['implement','docs'],
       goal:'private-goal',tasks,attempts,taskThreads:{implement:'implement',docs:'docs'},settled:true,
       phase:i===2?'NEEDS_REWORK':i===5?'REVIEWED':'PUBLISHED',originalSha:input,candidateSha:after,publishIntent:after,
@@ -44,7 +51,7 @@ if(scenario==='ADVICE'){
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
       executionSpec:'按照方案交付',role:i?'docs':'implement',writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:[]}))}});
 } else if (scenario === 'DESK_FAILURE') {
-  repo.createThread({sessionId:session.id,agentId:'qa',agentName:'测试',title:'复核预约接口',latestLine:'未成功退出',
+  repo.createThread({sessionId:session.id,agentId:'gemini',agentName:'Gemini CLI',title:'复核预约接口',latestLine:'未成功退出',
     status:'FAILED',progress:30,targetFiles:[],executionSpec:'测试场景',attachments:[],logSnapshot:'fixture-only-exit',attempt:1,maxAttempts:3});
 } else if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
   const git=(...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
@@ -116,7 +123,7 @@ if(scenario==='ADVICE'){
   const passed=['MERGED','AWAITING_MERGE'].includes(scenario);
   if(scenario!=='CHECK_PERMISSION') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test']}});
   const user=repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:goal,attachments:[]});
-  const task={id:'api',title:'检查重复预约',executionSpec:'处理并发写入',agentId:'dev',targetFiles:['api.txt'],
+  const task={id:'api',title:'检查重复预约',executionSpec:'处理并发写入',agentId:'codex',targetFiles:['api.txt'],
     writeScope:['api.txt'],role:'implement' as const,acceptanceCriteria:['仅一个请求可成功'],dependsOn:[]};
   repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
     plan:{planId,runId,status:'APPROVED',planMarkdown:'最后一席 · 验收并发预约',originalGoal:goal,originMessageId:user.id,
@@ -129,12 +136,12 @@ if(scenario==='ADVICE'){
   git('switch','-q','main');
   if(scenario==='MERGED')git('merge','--ff-only',sha);
   if(scenario==='AWAITING_MERGE')writeFileSync(join(workspace,'notes.txt'),'draft');
-  const th=repo.createThread({sessionId:session.id,agentId:'dev',agentName:'研发',title:task.title,latestLine:'已回传',
+  const th=repo.createThread({sessionId:session.id,agentId:'codex',agentName:'Codex CLI',title:task.title,latestLine:'已回传',
     status:'DONE',progress:100,targetFiles:task.targetFiles,executionSpec:task.executionSpec,attachments:[],
     logSnapshot:'DO_NOT_EXPORT',attempt:1,maxAttempts:3,receipt:{status:'PASSED',durationMs:1,filesChanged:1,
       additions:1,deletions:0,summary:'已回传',files:[],verifiedAt:100}});
-  const extra = scenario==='INCOMPLETE_DIFF' ? ['前端','文档'].map(name=>repo.createThread({
-    sessionId:session.id,agentId:name,agentName:name,title:name+'交付',latestLine:'已回传',status:'DONE',
+  const extra = scenario==='INCOMPLETE_DIFF' ? ([['前端','codex','Codex CLI'],['文档','gemini','Gemini CLI']] as const).map(([name,agentId,agentName])=>repo.createThread({
+    sessionId:session.id,agentId,agentName,title:name+'交付',latestLine:'已回传',status:'DONE',
     progress:100,targetFiles:[],executionSpec:'模拟展示',attachments:[],logSnapshot:'',attempt:1,maxAttempts:3,
   })) : [];
   repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(scenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
@@ -148,7 +155,7 @@ if(scenario==='ADVICE'){
         rate:{asOf:'2025-01-01',currency:'USD',inputPerMillion:1,outputPerMillion:2}}],
     preflight:{sha,manager:'npm',scripts:['test'],locks:['package-lock.json'],eligible:false,note:'演示项目'},
     threadIds:[th.id,...extra.map(t=>t.id)],taskThreads:{api:th.id},candidateBranch:branch,candidateSha:sha,settled:true,
-    attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'dev',input:baseline,before:baseline,after:sha,
+    attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'codex',input:baseline,before:baseline,after:sha,
       dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
     ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
 }

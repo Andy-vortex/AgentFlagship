@@ -14,8 +14,13 @@ out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
-    for case,label in [('TARGET_CHANGED','待合入'),('ADVICE','待审批'),('DESK_FAILURE','执行异常'),('CHECK_PERMISSION','待授权验证'),('MISSING_DEPENDENCY','缺少依赖'),
-                       ('AWAITING_MERGE','待合入'),('INCOMPLETE_DIFF','差异不完整'),('MERGED','已合入')]:
+    # case, the inbox label (deskSignals), and the member whose name tag carries it with the line the new office
+    # says over that person (office3d/README.md): 「方案等你确认」 for the supervisor's plan, 「……，等你看看」 for a failed
+    # thread, 「……，等你处理」 for a receipt, 「做完了，歇着」 once the batch is merged and nothing waits.
+    for case,label,member,line in [('TARGET_CHANGED','待合入','codex','待合入，等你处理'),('ADVICE','待审批','claude','方案等你确认'),
+                       ('DESK_FAILURE','执行异常','gemini','执行异常，等你看看'),('CHECK_PERMISSION','待授权验证','codex','待授权验证，等你处理'),
+                       ('MISSING_DEPENDENCY','缺少依赖','codex','缺少依赖，等你处理'),('AWAITING_MERGE','待合入','codex','待合入，等你处理'),
+                       ('INCOMPLETE_DIFF','差异不完整','codex','差异不完整，等你处理'),('MERGED','已合入','codex','做完了，歇着')]:
         with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
@@ -41,16 +46,21 @@ with sync_playwright() as api:
                 page.get_by_test_id('view-tab-3d').click()
                 inbox=page.get_by_test_id('desk-inbox')
                 tags=page.get_by_test_id('desk-tag')
-                tag=tags.filter(has_text=label).first
+                tag=page.locator(f'[data-testid=desk-tag][data-member="{member}"]')
                 expect(tag).to_be_visible(timeout=20000)
+                expect(tag.locator('.o3d-tag__line')).to_have_text(line)
                 page.wait_for_timeout(500)
                 page.screenshot(path=str(out/(case+'.png')))
                 if case=='ADVICE':
                     expect(inbox.locator('[data-desk-target=approval]')).to_have_count(1)
+                    expect(inbox.locator('[data-desk-target=approval]')).to_contain_text(label)
+                    expect(tag).to_have_attribute('data-desk-action','approval')
                     open_from_tag(page,tag)
                     expect(page.locator('[id^="approval-"]:focus')).to_have_count(1)
                 elif case=='DESK_FAILURE':
                     expect(inbox.locator('[data-desk-target=thread]')).to_have_count(1)
+                    expect(inbox.locator('[data-desk-target=thread]')).to_contain_text(label)
+                    expect(tag).to_have_attribute('data-desk-action','thread')
                     open_from_tag(page,tag)
                     expect(page.get_by_test_id('terminal-live-status')).to_be_visible()
                 elif case=='MERGED':
@@ -60,6 +70,7 @@ with sync_playwright() as api:
                     target=inbox.locator('[data-desk-target=receipt]')
                     expect(target).to_have_count(1)
                     expect(target).to_contain_text(label)
+                    expect(tag).to_have_attribute('data-desk-action','receipt')
                     if case=='TARGET_CHANGED':
                         # Advance the actual checkout while the office is already open. No kernel event or page reload.
                         repo=Path(tmp)/'last-seat'
