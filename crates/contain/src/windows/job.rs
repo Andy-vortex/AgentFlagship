@@ -99,12 +99,21 @@ impl Job {
         Ok(accounting(self.raw())?.ActiveProcesses)
     }
 
-    /// The confirmation test of design 2.1: no process left in the Job.
+    /// The confirmation test of design 2.1: no process is left **in this Job** (or its child Jobs).
+    ///
+    /// `true` does not prove that nothing a member started is still alive. A process that is no
+    /// longer in the Job is not counted: one a member started through another process as its
+    /// parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` with a handle to, say, `explorer.exe`, which
+    /// puts the new process in that parent's Job), or work handed to a service, the task
+    /// scheduler or WMI. Containment is meant for trees that do not fight back; see
+    /// `docs/kernel-contract/platforms.md` item 15.
     pub fn is_empty(&self) -> io::Result<bool> {
         Ok(self.active_processes()? == 0)
     }
 
-    /// Polls [`Job::is_empty`] every 20 ms for up to `limit`; `true` once the Job is empty.
+    /// Polls [`Job::is_empty`] every 20 ms for up to `limit`; `true` once the Job is empty, with the
+    /// same limits as [`Job::is_empty`]: it shows that the Job emptied, not that no process a
+    /// member started is alive.
     pub fn wait_empty(&self, limit: Duration) -> io::Result<bool> {
         let start = Instant::now();
         loop {
