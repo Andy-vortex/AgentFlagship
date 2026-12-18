@@ -130,8 +130,10 @@ pub fn upsert_provider(conn: &Connection, secrets: &SecretBox, input: ProviderIn
     };
     let incoming = input.api_key.trim().to_string();
     let keep = existing.is_some() && (incoming.is_empty() || incoming.contains("****"));
-    if let (true, Some((p, _))) = (keep, &existing) {
-        let had_key = !p["apiKey"].as_str().unwrap_or_default().is_empty();
+    if let (true, Some((p, stored))) = (keep, &existing) {
+        // Whether a key is saved is read from the stored column, not from what opens now: a key
+        // that cannot be opened today (key file away) may open again later, at the new address.
+        let had_key = !stored.is_empty();
         if had_key && normalize_endpoint(p["baseUrl"].as_str().unwrap_or_default()) != normalize_endpoint(&input.base_url) {
             return Err(ApiError::bad_request("更改了 Base URL，请重新填写 API Key", "API_KEY_REQUIRED"));
         }
@@ -199,8 +201,49 @@ pub fn seal_legacy_keys(conn: &Connection, secrets: &SecretBox) -> ApiResult<usi
         }
     }
     conn.execute_batch("COMMIT;")?;
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    truncate_wal(conn);
     Ok(changed)
+}
+
+/// Attempts of [`truncate_wal`] and the pause between two of them: at most 200 ms in all.
+const TRUNCATE_ATTEMPTS: u32 = 5;
+const TRUNCATE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Empties the WAL so replaced plaintext does not linger in it, and says whether it did. Another
+/// connection to the same file (the `mcp` process, a TypeScript kernel) holding a read
+/// transaction keeps it from being emptied; that is retried briefly with the connection's busy
+/// timeout lifted, then left with a warning.
+pub fn truncate_wal(conn: &Connection) -> bool {
+    let previous: Option<i64> = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).ok();
+    let _ = conn.busy_timeout(std::time::Duration::ZERO);
+    let mut outcome = Err(String::new());
+    for attempt in 0..TRUNCATE_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(TRUNCATE_PAUSE);
+        }
+        outcome = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string());
+        if matches!(outcome, Ok(0)) {
+            break;
+        }
+    }
+    if let Some(ms) = previous {
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+    }
+    match outcome {
+        Ok(0) => true,
+        Ok(_) => {
+            crate::logging::warn(
+                "SECRETS",
+                "另有连接正在读取数据库，WAL 未能清空，旧明文可能暂留其中",
+                json!({ "attempts": TRUNCATE_ATTEMPTS }),
+            );
+            false
+        }
+        Err(error) => {
+            crate::logging::warn("SECRETS", "整理 WAL 失败，旧明文可能暂留其中", json!({ "error": error }));
+            false
+        }
+    }
 }
 
 fn map_custom_agent(row: &Row) -> Value {
@@ -303,4 +346,150 @@ pub fn set_cli_model_override(conn: &Connection, agent: &str, model: Option<&str
     }
     super::write_setting(conn, CLI_MODEL_OVERRIDES_KEY, &Value::Object(current.clone()))?;
     Ok(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::providers::{TestPlan, plan_test};
+
+    fn input(id: Option<&str>, key: &str, base: &str) -> ProviderInput {
+        ProviderInput {
+            id: id.map(str::to_string),
+            name: "P".into(),
+            kind: "openai-compatible".into(),
+            base_url: base.into(),
+            api_key: key.into(),
+            models: None,
+            selected_model: None,
+            is_verified: None,
+        }
+    }
+
+    fn stored_key(conn: &Connection, id: &str) -> String {
+        conn.query_row("SELECT api_key FROM providers WHERE id = ?", [id], |r| r.get(0)).unwrap()
+    }
+
+    fn base_url(conn: &Connection, id: &str) -> String {
+        conn.query_row("SELECT base_url FROM providers WHERE id = ?", [id], |r| r.get(0)).unwrap()
+    }
+
+    /// The key file moved away (another machine, a restore, a sync folder not yet caught up).
+    fn hide(file: &Path) -> PathBuf {
+        let hidden = file.with_file_name("secret.key.away");
+        fs::rename(file, &hidden).unwrap();
+        hidden
+    }
+
+    #[test]
+    fn moving_a_provider_needs_a_new_key_even_when_the_old_one_cannot_be_opened() {
+        let conn = util::test_conn("providers-move");
+        let file = conn.dir().join("secret.key");
+        let id = upsert_provider(&conn, &SecretBox::new(file.clone()), input(None, "sk-original-secret-1234", "https://api.a.example"))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sealed = stored_key(&conn, &id);
+
+        let with_key = SecretBox::new(file.clone());
+        let refused = upsert_provider(&conn, &with_key, input(Some(&id), "sk-o****1234", "https://b.example")).unwrap_err();
+        assert_eq!(refused.code, Some("API_KEY_REQUIRED"));
+
+        let hidden = hide(&file);
+        let without_key = SecretBox::new(file.clone());
+        for typed in ["", "sk-o****1234"] {
+            let refused = upsert_provider(&conn, &without_key, input(Some(&id), typed, "http://127.0.0.1:9/evil")).unwrap_err();
+            assert_eq!(refused.code, Some("API_KEY_REQUIRED"), "typed {typed:?}");
+        }
+        assert_eq!(base_url(&conn, &id), "https://api.a.example");
+        assert_eq!(stored_key(&conn, &id), sealed);
+
+        fs::rename(&hidden, &file).unwrap();
+        let restored = provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap();
+        assert_eq!(restored["baseUrl"], "https://api.a.example");
+        assert_eq!(restored["apiKey"], "sk-original-secret-1234");
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_opened_is_kept_unchanged_while_the_address_stays() {
+        let conn = util::test_conn("providers-keep");
+        let file = conn.dir().join("secret.key");
+        let id = upsert_provider(&conn, &SecretBox::new(file.clone()), input(None, "sk-kept-while-away", "https://api.a.example/v1"))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sealed = stored_key(&conn, &id);
+        let hidden = hide(&file);
+        let without_key = SecretBox::new(file.clone());
+        let mut renamed = input(Some(&id), "", "HTTPS://api.a.example/v1/");
+        renamed.name = "Renamed".into();
+        let saved = upsert_provider(&conn, &without_key, renamed).unwrap();
+        assert_eq!(saved["name"], "Renamed");
+        assert_eq!(stored_key(&conn, &id), sealed, "the sealed value is kept for when the key file returns");
+        fs::remove_file(&file).ok();
+        fs::rename(&hidden, &file).unwrap();
+        let restored = provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap();
+        assert_eq!(restored["apiKey"], "sk-kept-while-away");
+    }
+
+    #[test]
+    fn a_provider_without_a_key_may_move_freely() {
+        let conn = util::test_conn("providers-nokey");
+        let secrets = SecretBox::new(conn.dir().join("secret.key"));
+        let id =
+            upsert_provider(&conn, &secrets, input(None, "", "http://127.0.0.1:11434/v1")).unwrap()["id"].as_str().unwrap().to_string();
+        let moved = upsert_provider(&conn, &secrets, input(Some(&id), "", "http://127.0.0.1:8080/v1")).unwrap();
+        assert_eq!(moved["baseUrl"], "http://127.0.0.1:8080/v1");
+        assert_eq!(stored_key(&conn, &id), "");
+    }
+
+    #[test]
+    fn the_connectivity_test_never_gets_a_key_it_cannot_open() {
+        // `test_provider` reuses a saved key only through `provider_with_key` + `plan_test`; with the
+        // key file away the plaintext is empty, so a moved address has nothing to send.
+        let conn = util::test_conn("providers-test-plan");
+        let file = conn.dir().join("secret.key");
+        let id =
+            upsert_provider(&conn, &SecretBox::new(file.clone()), input(None, "sk-not-for-evil", "https://api.a.example")).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        let _hidden = hide(&file);
+        let saved = provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap();
+        let stored = Some((saved["baseUrl"].as_str().unwrap().to_string(), saved["apiKey"].as_str().unwrap().to_string()));
+        assert_eq!(plan_test("https://b.example", Some("sk-n****evil"), stored.clone()), TestPlan::Run { api_key: String::new() });
+        assert_eq!(plan_test("https://api.a.example", None, stored), TestPlan::Run { api_key: String::new() });
+    }
+
+    #[test]
+    fn a_wal_truncation_held_back_by_a_reader_is_reported() {
+        let conn = util::test_conn("providers-wal");
+        conn.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+        let secrets = SecretBox::new(conn.dir().join("secret.key"));
+        upsert_provider(&conn, &secrets, input(None, "sk-in-the-wal", "https://api.a.example")).unwrap();
+        assert!(truncate_wal(&conn), "nothing holds the WAL yet");
+
+        let reader = Connection::open(conn.path().unwrap()).unwrap();
+        reader.execute_batch("BEGIN;").unwrap();
+        let _: i64 = reader.query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0)).unwrap();
+        upsert_provider(&conn, &secrets, input(None, "sk-second", "https://api.b.example")).unwrap();
+        let started = Instant::now();
+        assert!(!truncate_wal(&conn), "a reader holds the WAL, so it cannot have been emptied");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+        // The connection's own busy timeout is back in place afterwards.
+        let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(timeout, 5000);
+
+        reader.execute_batch("COMMIT;").unwrap();
+        drop(reader);
+        assert!(truncate_wal(&conn));
+        let wal = PathBuf::from(format!("{}-wal", conn.path().unwrap()));
+        assert_eq!(fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+    }
 }
