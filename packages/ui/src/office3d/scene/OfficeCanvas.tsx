@@ -130,6 +130,7 @@ function FrameProbe() {
   const shadow = useRef({ calls: 0, triangles: 0 });
   const gpu = useRef<GpuBytesEstimate | null>(null);
   const rendered = useRef(0);
+  const estimatedAt = useRef('');
   const renderer = useRef('');
 
   useEffect(() => {
@@ -153,8 +154,13 @@ function FrameProbe() {
     const info = gl.info;
     if (info.render.frame === 0) return;
     rendered.current += 1;
-    // The scene walk is the costly part; refresh it once a second at 30 fps.
-    if (gpu.current === null || rendered.current % 30 === 0) gpu.current = estimateGpuBytes(scene);
+    // The scene walk is the costly part: redo it when the renderer's counts change (models arriving,
+    // the shadow map being made), and otherwise every 30 rendered frames.
+    const memory = `${info.memory.geometries}/${info.memory.textures}`;
+    if (memory !== estimatedAt.current || rendered.current % 30 === 0) {
+      gpu.current = estimateGpuBytes(scene);
+      estimatedAt.current = memory;
+    }
     const frame = combinePasses(
       { calls: info.render.calls, triangles: info.render.triangles, points: info.render.points, lines: info.render.lines },
       shadow.current,
