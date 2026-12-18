@@ -223,30 +223,47 @@ fn body_miss(root: &str, rel: &str, symbol: Option<&str>, total: usize, error: S
     out
 }
 
-/// `readSymbolBody`: the lines of a symbol (from the index, or the first line naming it), or of
-/// a line range, at most 260, refused outside the project and for credential files.
-pub async fn symbol_body(state: &Shared, root: &str, opts: BodyOptions) -> ApiResult<Value> {
-    let clean = opts.file.replace('\\', "/");
+/// The file `read_symbol_body` asks for, as its path inside the project and its text; or the miss
+/// answer. Refused: a path outside the project by its words or its real path; a `:` or a segment
+/// ending in a dot or a space (an alternate data stream such as `.env::$DATA`, or a name Windows
+/// trims such as `server.key.`); a credential file by the asked name or by the real one (an 8.3
+/// short name such as `ENV~1`). The text is read through the real path and confirmed on the open
+/// handle, so a link swapped in after the check is not followed.
+fn body_source(root: &str, file: &str) -> Result<(String, String), Value> {
+    let clean = file.replace('\\', "/");
     let clean = clean.strip_prefix("./").unwrap_or(&clean).trim().to_string();
     let root_path = PathBuf::from(root);
     let abs = resolve_in(&root_path, &clean);
     let real_root = std::fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
     let real = std::fs::canonicalize(&abs).ok();
-    if !abs.starts_with(&root_path) || real.as_ref().is_some_and(|r| !r.starts_with(&real_root)) {
-        return Ok(body_miss(root, &clean, None, 0, "禁止访问工作区目录之外的文件路径".into()));
+    if crate::workspace_files::has_alias_syntax(&clean)
+        || !abs.starts_with(&root_path)
+        || real.as_ref().is_some_and(|r| !r.starts_with(&real_root))
+    {
+        return Err(body_miss(root, &clean, None, 0, "禁止访问工作区目录之外的文件路径".into()));
     }
     let rel = abs.strip_prefix(&root_path).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-    if crate::workspace_files::is_sensitive(&rel) {
-        return Ok(body_miss(root, &rel, None, 0, "禁止读取敏感凭证文件".into()));
+    let real_sensitive = real.as_deref().is_some_and(|r| crate::workspace_files::check_real(&real_root, r).is_err());
+    if crate::workspace_files::is_sensitive(&rel) || real_sensitive {
+        return Err(body_miss(root, &rel, None, 0, "禁止读取敏感凭证文件".into()));
     }
-    // Read through the real path, so a link swapped in after the check is not followed.
-    let content = real.as_deref().and_then(crate::workspace_files::open_regular).and_then(|(file, _)| {
+    let content = real.as_deref().and_then(|r| crate::workspace_files::open_verified(&real_root, r)).and_then(|(file, _)| {
         let mut buf = Vec::new();
         let mut file = file;
         file.read_to_end(&mut buf).ok().map(|_| String::from_utf8_lossy(&buf).into_owned())
     });
-    let Some(content) = content else {
-        return Ok(body_miss(root, &rel, None, 0, format!("文件不存在: {rel}")));
+    match content {
+        Some(content) => Ok((rel, content)),
+        None => Err(body_miss(root, &rel, None, 0, format!("文件不存在: {rel}"))),
+    }
+}
+
+/// `readSymbolBody`: the lines of a symbol (from the index, or the first line naming it), or of
+/// a line range, at most 260, refused outside the project and for credential files.
+pub async fn symbol_body(state: &Shared, root: &str, opts: BodyOptions) -> ApiResult<Value> {
+    let (rel, content) = match body_source(root, &opts.file) {
+        Ok(found) => found,
+        Err(miss) => return Ok(miss),
     };
     let lines = split_lines(&content);
     let total = lines.len() as i64;
@@ -400,6 +417,86 @@ pub async fn references(state: &Shared, root: &str, symbol: &str, limit: f64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with a source file and the credential files the review read through aliases.
+    fn project(label: &str) -> (crate::util::TestDir, PathBuf, String) {
+        let dir = crate::util::test_dir(label);
+        let root = dir.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/app.ts"), "export function app() {}\n").unwrap();
+        std::fs::write(root.join("my notes.txt"), "plain notes\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target\n").unwrap();
+        std::fs::write(dir.join("outside.ts"), "export const outside = 1;\n").unwrap();
+        for (name, body) in [(".env", "TOKEN=env-secret"), ("credentials.json", "cred-secret"), ("server.key", "key-secret")] {
+            std::fs::write(root.join(name), body).unwrap();
+        }
+        let text = root.to_string_lossy().into_owned();
+        (dir, root, text)
+    }
+
+    fn refusal(found: Result<(String, String), Value>) -> String {
+        match found {
+            Ok((rel, content)) => panic!("read {rel}: {content}"),
+            Err(miss) => {
+                assert_eq!(miss["found"], json!(false));
+                miss["error"].as_str().unwrap().to_string()
+            }
+        }
+    }
+
+    #[test]
+    fn the_symbol_body_source_refuses_streams_trimmed_names_and_escapes() {
+        let (_dir, _root, root) = project("query-body-alias");
+        for file in [".env::$DATA", ".env:", "server.key.", "server.key::$DATA", "credentials.json. ", "src/app.ts::$DATA", "a:b"] {
+            assert_eq!(refusal(body_source(&root, file)), "禁止访问工作区目录之外的文件路径", "{file:?}");
+        }
+        assert_eq!(refusal(body_source(&root, "../outside.ts")), "禁止访问工作区目录之外的文件路径");
+        for file in [".env", "./credentials.json", "server.key"] {
+            assert_eq!(refusal(body_source(&root, file)), "禁止读取敏感凭证文件", "{file:?}");
+        }
+        assert_eq!(refusal(body_source(&root, "src/missing.ts")), "文件不存在: src/missing.ts");
+        for (file, rel, text) in [
+            ("src/app.ts", "src/app.ts", "export function app() {}\n"),
+            ("./src\\app.ts", "src/app.ts", "export function app() {}\n"),
+            ("src/../src/app.ts", "src/app.ts", "export function app() {}\n"),
+            ("my notes.txt", "my notes.txt", "plain notes\n"),
+            (".gitignore", ".gitignore", "target\n"),
+        ] {
+            assert_eq!(body_source(&root, file).unwrap(), (rel.to_string(), text.to_string()), "{file:?}");
+        }
+    }
+
+    /// `read_symbol_body` is a tool the model calls: an 8.3 short name must not reach `.env`.
+    #[cfg(windows)]
+    #[test]
+    fn the_symbol_body_source_refuses_short_names_of_credential_files() {
+        use std::os::windows::process::CommandExt;
+        let (_dir, root_path, root) = project("query-body-short");
+        let listing = std::process::Command::new("cmd")
+            .args(["/c", "dir", "/x", "/a"])
+            .current_dir(&root_path)
+            .stdin(std::process::Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .unwrap();
+        let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+        let shorts: Vec<(&str, String)> = [".env", "credentials.json"]
+            .into_iter()
+            .filter_map(|long| {
+                listing.lines().find_map(|line| match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [.., short, name] if *name == long && short.contains('~') => Some((long, short.to_string())),
+                    _ => None,
+                })
+            })
+            .collect();
+        if shorts.is_empty() {
+            eprintln!("SKIPPED short-name aliases: the volume of {root} gives no 8.3 short names");
+        }
+        for (long, short) in shorts {
+            eprintln!("short-name alias checked: {short} -> {long}");
+            assert_eq!(refusal(body_source(&root, &short)), "禁止读取敏感凭证文件", "{short} -> {long}");
+        }
+    }
 
     #[test]
     fn words_are_matched_whole() {
