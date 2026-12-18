@@ -25,7 +25,6 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::process::Process;
 use super::sys::{check, owned};
-use super::toolhelp;
 use crate::common::{HowFound, Member, Pid};
 
 /// The exit code members get when [`Job::terminate`] is used by the containment code.
@@ -68,14 +67,15 @@ impl Job {
     }
 
     /// For a child started with `CREATE_SUSPENDED` (design 2.1, process layer): puts it into the
-    /// Job while it has not run any code, then resumes its main thread, found through a Toolhelp
-    /// thread snapshot. `process` pins the id, so the snapshot cannot name another process.
+    /// Job while it has not run any code, then resumes it ([`Process::resume_suspended`], which
+    /// falls back to a Toolhelp thread snapshot). `process` pins the id, so the snapshot cannot
+    /// name another process.
     ///
     /// On error the child may stay suspended; dropping the Job (if the assignment succeeded) or
     /// terminating the process ends it.
     pub fn adopt_suspended(&self, process: &Process) -> io::Result<()> {
         self.assign(process)?;
-        toolhelp::resume_threads_of(process.pid()).map(drop)
+        process.resume_suspended()
     }
 
     /// Whether `process` is in this Job or one of its child Jobs.
@@ -183,7 +183,11 @@ fn process_ids(job: HANDLE) -> io::Result<Vec<Pid>> {
             let list = buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
             ((*list).NumberOfAssignedProcesses as usize, (*list).NumberOfProcessIdsInList as usize)
         };
-        if !more_data && listed >= assigned {
+        // A successful call listed every process that fits, and it only fails with
+        // ERROR_MORE_DATA when the buffer is too small. `assigned` can stay above `listed` while
+        // a member is still exiting (counted, no longer listed); waiting for the two to agree
+        // made a busy Job fail with "kept growing" (seen in the K3 git experiment).
+        if !more_data && (listed >= assigned || listed < room) {
             return Ok(buf[header..header + listed.min(room)].iter().map(|&pid| pid as u32).collect());
         }
         room = (assigned + 16).max(room * 2);

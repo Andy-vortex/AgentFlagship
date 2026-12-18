@@ -6,10 +6,15 @@
 //! because the CLIs need it. The session token and the key that seals stored provider keys are
 //! never in the kernel's environment (they live in memory and in `secret.key`), so no child can
 //! inherit them. Then the call's explicit patch is applied: `Some` sets, `None` removes.
+//!
+//! The containment variables (design `stage1-process-containment.md` 2.0.1) are kernel variables
+//! too: an inherited token or shim address is removed like the rest, so git, checks, planning and
+//! review children never carry one. An executor gets its attempt's token only through its own
+//! patch, which is applied after the filter.
 
 use std::ffi::{OsStr, OsString};
 
-/// `KERNEL_ONLY_KEYS` of worker-env.ts, same list.
+/// `KERNEL_ONLY_KEYS` of worker-env.ts, same list (a test compares the two).
 pub const KERNEL_ONLY_KEYS: &[&str] = &[
     // Kernel listener and UI folder; a dev server in the workspace that reads PORT would fight
     // the kernel for its port.
@@ -28,6 +33,14 @@ pub const KERNEL_ONLY_KEYS: &[&str] = &[
     "NODE_CHANNEL_FD",
     "NODE_CHANNEL_SERIALIZATION_MODE",
     "NODE_UNIQUE_ID",
+    // Desktop app's kernel choice and kernel binary (packages/desktop/src/kernel-launch.ts).
+    "AF_DESKTOP_KERNEL",
+    "AF_KERNEL_BIN",
+    // Containment (design 2.0.1): the attempt token reaches an executor only through its patch;
+    // the shim's control address and one-time key never reach a CLI.
+    contain::common::TOKEN_ENV,
+    contain::common::SHIM_ADDR_ENV,
+    contain::common::SHIM_KEY_ENV,
 ];
 
 /// One change to the inherited environment.
@@ -117,6 +130,11 @@ mod tests {
             ("NODE_CHANNEL_SERIALIZATION_MODE", "json"),
             ("AF_UNIT_PRICES", "{}"),
             ("AF_SHADOW_DIFF", "1"),
+            ("AF_DESKTOP_KERNEL", "rust"),
+            ("AF_KERNEL_BIN", "/k/agentflagship-kernel"),
+            ("AGENT_OFFICE_CONTAIN_TOKEN", "0123456789abcdef0123456789abcdef"),
+            ("AGENT_OFFICE_SHIM_ADDR", "@agentflagship/1/00"),
+            ("AGENT_OFFICE_SHIM_KEY", "00"),
         ]);
         let patch: EnvPatch =
             vec![("AGENT_OFFICE_ROLE".into(), Some("worker".into())), ("LANG".into(), Some("C".into())), ("HOME".into(), None)];
@@ -145,5 +163,65 @@ mod tests {
         assert_eq!(env.len(), 3);
         assert_eq!(lookup(&pairs(&[("Path", "x")]), "PATH", true), Some(OsStr::new("x")));
         assert_eq!(lookup(&pairs(&[("Path", "x")]), "PATH", false), None);
+    }
+
+    /// Design 2.0.1: an executor's token comes only from its patch; whatever the kernel inherited
+    /// under the containment names is removed first.
+    #[test]
+    fn only_the_patch_gives_a_child_the_containment_token() {
+        let inherited = "ffffffffffffffffffffffffffffffff";
+        let mine = "0123456789abcdef0123456789abcdef";
+        let base = pairs(&[
+            ("PATH", "/usr/bin"),
+            ("AGENT_OFFICE_CONTAIN_TOKEN", inherited),
+            ("AGENT_OFFICE_SHIM_ADDR", "@agentflagship/1/00"),
+            ("AGENT_OFFICE_SHIM_KEY", "00"),
+        ]);
+        for windows in [false, true] {
+            // Process layer (git, checks, planning, review): no patch, so no token at all.
+            assert_eq!(sorted(worker_env(base.clone(), &vec![], windows)), vec![("PATH".to_string(), "/usr/bin".to_string())]);
+            // Executor: the patch sets its own token, never the inherited one.
+            let patch: EnvPatch = vec![("AGENT_OFFICE_CONTAIN_TOKEN".into(), Some(mine.into()))];
+            let env = worker_env(base.clone(), &patch, windows);
+            assert_eq!(lookup(&env, "AGENT_OFFICE_CONTAIN_TOKEN", windows), Some(OsStr::new(mine)));
+            assert_eq!(env.iter().filter(|(k, _)| k == "AGENT_OFFICE_CONTAIN_TOKEN").count(), 1);
+            assert_eq!(lookup(&env, "AGENT_OFFICE_SHIM_KEY", windows), None);
+        }
+        // The kernel's own environment never carries one into a child that gets no patch.
+        assert_eq!(lookup(&from_kernel(&vec![]), "AGENT_OFFICE_CONTAIN_TOKEN", cfg!(windows)), None);
+    }
+
+    #[test]
+    fn windows_names_of_the_new_variables_are_case_insensitive() {
+        let base = pairs(&[
+            ("agent_office_contain_token", "x"),
+            ("Agent_Office_Shim_Addr", "y"),
+            ("agent_office_shim_key", "z"),
+            ("Af_Kernel_Bin", "k"),
+            ("af_desktop_kernel", "rust"),
+            ("Path", "C:\\bin"),
+        ]);
+        assert_eq!(sorted(worker_env(base.clone(), &vec![], true)), vec![("Path".to_string(), "C:\\bin".to_string())]);
+        // POSIX names are case-sensitive: none of these spellings is a kernel name there.
+        assert_eq!(worker_env(base, &vec![], false).len(), 6);
+    }
+
+    /// The Rust list and the TypeScript kernel's list (packages/kernel/src/pty/worker-env.ts) are
+    /// the same set of names, so both kernels hand executors the same environment.
+    #[test]
+    fn the_list_matches_the_typescript_kernel() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kernel/src/pty/worker-env.ts");
+        let source = std::fs::read_to_string(&file).unwrap();
+        let start = source.find("const KERNEL_ONLY_KEYS = new Set([").expect("the list in worker-env.ts");
+        let end = start + source[start..].find("]);").expect("end of the list");
+        let ts: std::collections::BTreeSet<&str> = source[start..end]
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('\''))
+            .map(|line| line.trim_end_matches(',').trim_matches('\''))
+            .collect();
+        let rust: std::collections::BTreeSet<&str> = KERNEL_ONLY_KEYS.iter().copied().collect();
+        assert_eq!(rust.len(), KERNEL_ONLY_KEYS.len(), "no name twice");
+        assert_eq!(ts, rust);
     }
 }

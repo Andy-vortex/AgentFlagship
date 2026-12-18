@@ -5,10 +5,15 @@
 //!   arguments as an argv array. On Windows an npm `.cmd` shim runs as `node <script>`, any other
 //!   batch file through the narrow `cmd.exe` path of `windows_cmd.rs`.
 //! - Environment from `env.rs` (the kernel's own variables removed, the call's patch applied).
-//! - Every child leads its own process group (POSIX) so a stop reaches what it started.
-//! - Stop = polite signal to the group, `grace`, then a forced kill of the group. `stop()` and
-//!   `wait()` return only after the child has exited; a stopped run is then swept once more with
-//!   a forced kill of the group so no grandchild survives (mirrors `PtyManager.kill`/`reap`).
+//! - Every child is contained with everything it starts (`group.rs` over the `contain` crate):
+//!   Windows puts it into its own kill-on-close Job before it runs any code; POSIX makes it lead its
+//!   own process group and pins it (not reaped until the layer is done with it), so the group id is
+//!   never reused under a signal.
+//! - Stop = polite step (POSIX `SIGTERM` to the group and to the descendants listed just before;
+//!   none on Windows), `grace`, then the forced step (POSIX `SIGKILL` to the same; Windows ends the
+//!   Job). When the child has exited — on its own, stopped or timed out — whatever it left is ended
+//!   the same way, and `stop()`/`wait()` return only after the tree is seen empty (bounded by
+//!   [`TREE_GONE_LIMIT`]; a tree that is still there is logged).
 //! - A hard time limit per run stops the child the same way and reports `timed_out`.
 //! - Output is bounded (`output.rs`) and decoded as UTF-8 that tolerates split characters.
 //! - Pipe errors (writing to a child that closed its input, a read that fails) end that pipe
@@ -30,12 +35,12 @@ use std::time::Duration;
 
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin};
+use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, watch};
 
 use crate::logging;
 use env::EnvPatch;
-use group::Sig;
+use group::{Exit, Tree};
 use output::{Capture, Utf8Stream};
 use resolve::{Launch, RealFiles, ResolveError, Rules};
 
@@ -48,6 +53,9 @@ pub const WORKER_TIMEOUT_MAX_SECS: u64 = 7200;
 pub const DEFAULT_CAPTURE_BYTES: usize = 1024 * 1024;
 /// How long output may still arrive after the child exited before the readers are dropped.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+/// After the forced step, how long the layer waits to see the whole tree gone before it reports
+/// the run anyway (and logs what is left).
+pub const TREE_GONE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The worker time limit the TypeScript kernel would use for a stored value.
 pub fn clamp_worker_timeout(seconds: f64) -> Duration {
@@ -91,8 +99,6 @@ pub struct Spec {
     pub time_limit: Option<Duration>,
     pub grace: Duration,
     pub output: Output,
-    /// After the child exits on its own, also end whatever is left in its process group.
-    pub reap_group_after_exit: bool,
 }
 
 impl Spec {
@@ -106,7 +112,6 @@ impl Spec {
             time_limit: None,
             grace: KILL_GRACE,
             output: Output::Capture(DEFAULT_CAPTURE_BYTES),
-            reap_group_after_exit: true,
         }
     }
 
@@ -220,6 +225,7 @@ impl Registry {
 
 struct Control {
     pid: Option<u32>,
+    tree: Arc<Tree>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     input_closed_logged: AtomicBool,
@@ -266,8 +272,8 @@ impl Running {
         self.control.stdin.lock().await.take();
     }
 
-    /// Asks the child to stop (polite signal, grace, forced kill of the group) and returns once
-    /// it has exited.
+    /// Asks the child to stop (polite step, grace, forced step for the whole tree) and returns
+    /// once it has exited and its tree was ended.
     pub async fn stop(&self) -> Arc<Finished> {
         if let Some(sender) = self.control.stop.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = sender.send(());
@@ -275,7 +281,7 @@ impl Running {
         self.wait().await
     }
 
-    /// Waits until the child has exited and its output is collected.
+    /// Waits until the child has exited, its tree was ended and its output is collected.
     pub async fn wait(&self) -> Arc<Finished> {
         let mut done = self.control.done.clone();
         loop {
@@ -292,65 +298,57 @@ impl Running {
         self.control.done.borrow().clone()
     }
 
-    /// POSIX: `SIGSTOP` to the group. Windows: nothing (platforms.md item 16); returns `false`.
+    /// POSIX: `SIGSTOP` to the group while the child is pinned. Windows: nothing (platforms.md
+    /// item 16); returns `false`.
     pub fn pause(&self) -> bool {
-        let Some(pid) = self.control.pid else { return false };
-        if self.finished().is_some() || !cfg!(unix) {
+        if self.finished().is_some() {
             return false;
         }
-        let paused = group::signal(pid, Sig::Pause, true);
+        let paused = self.control.tree.pause(true);
         self.control.paused.store(paused, Ordering::SeqCst);
         paused
     }
 
     pub fn resume(&self) -> bool {
-        let Some(pid) = self.control.pid else { return false };
-        if self.finished().is_some() || !cfg!(unix) {
+        if self.finished().is_some() {
             return false;
         }
         self.control.paused.store(false, Ordering::SeqCst);
-        group::signal(pid, Sig::Resume, true)
+        self.control.tree.pause(false)
     }
 }
 
-/// Sends a signal without blocking the async runtime (Windows starts `taskkill`).
-async fn signal_group(pid: u32, sig: Sig, fallback: bool) {
-    if cfg!(windows) {
-        let _ = tokio::task::spawn_blocking(move || group::signal(pid, sig, fallback)).await;
-    } else {
-        group::signal(pid, sig, fallback);
+/// Ends the tree if the task that owns the child goes away before the child was dealt with
+/// (runtime shutdown), the way `kill_on_drop` did for the bare child.
+struct KillOnDrop(Option<Arc<Tree>>);
+
+impl KillOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
     }
 }
 
-/// Polite signal, grace, forced kill; returns the exit status once the child is gone.
-async fn terminate(child: &mut Child, pid: Option<u32>, grace: Duration, paused: bool) -> std::io::Result<std::process::ExitStatus> {
-    let Some(pid) = pid else {
-        let _ = child.start_kill();
-        return child.wait().await;
-    };
-    if paused {
-        signal_group(pid, Sig::Resume, true).await;
-    }
-    signal_group(pid, Sig::Terminate, true).await;
-    match tokio::time::timeout(grace, child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            signal_group(pid, Sig::Kill, true).await;
-            let _ = child.start_kill();
-            child.wait().await
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(tree) = self.0.take() {
+            tree.kill_all();
         }
     }
 }
 
-fn exit_parts(status: &std::io::Result<std::process::ExitStatus>) -> (Option<i32>, Option<i32>) {
-    let Ok(status) = status else { return (None, None) };
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        (status.code(), status.signal())
+/// Polite step, grace, forced step; returns the child's exit once it is gone. Windows has no
+/// polite step, so the forced step comes at once.
+async fn terminate(tree: &Tree, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
+    if paused {
+        tree.pause(false);
     }
-    #[cfg(not(unix))]
-    (status.code(), None)
+    if tree.polite()
+        && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await
+    {
+        return exit.unwrap_or_default();
+    }
+    tree.kill_all();
+    exited.await.unwrap_or_default()
 }
 
 enum Reader {
@@ -444,15 +442,15 @@ fn command_for(
     launch: Launch,
     args: &[String],
     env: &[(std::ffi::OsString, std::ffi::OsString)],
-) -> Result<tokio::process::Command, SpawnError> {
+) -> Result<std::process::Command, SpawnError> {
     let command = match launch {
         Launch::Direct(path) => {
-            let mut command = tokio::process::Command::new(path);
+            let mut command = std::process::Command::new(path);
             command.args(args);
             command
         }
         Launch::Node { node, script } => {
-            let mut command = tokio::process::Command::new(node);
+            let mut command = std::process::Command::new(node);
             command.arg(script).args(args);
             command
         }
@@ -466,9 +464,10 @@ fn batch_command(
     path: PathBuf,
     args: &[String],
     env: &[(std::ffi::OsString, std::ffi::OsString)],
-) -> Result<tokio::process::Command, SpawnError> {
+) -> Result<std::process::Command, SpawnError> {
+    use std::os::windows::process::CommandExt;
     let line = windows_cmd::command_line(&path.to_string_lossy(), args).map_err(SpawnError::Quote)?;
-    let mut command = tokio::process::Command::new(windows_cmd::cmd_exe(env::lookup(env, "SystemRoot", true)));
+    let mut command = std::process::Command::new(windows_cmd::cmd_exe(env::lookup(env, "SystemRoot", true)));
     command.raw_arg(line);
     Ok(command)
 }
@@ -478,7 +477,7 @@ fn batch_command(
     path: PathBuf,
     _args: &[String],
     _env: &[(std::ffi::OsString, std::ffi::OsString)],
-) -> Result<tokio::process::Command, SpawnError> {
+) -> Result<std::process::Command, SpawnError> {
     // Resolution only chooses the batch path on Windows.
     Err(SpawnError::Resolve(ResolveError::Unsupported(path)))
 }
@@ -498,6 +497,83 @@ pub fn launch_for(program: &str, child_env: &[(std::ffi::OsString, std::ffi::OsS
     resolve::resolve(program, &rules, &RealFiles)
 }
 
+fn own_children() -> std::sync::MutexGuard<'static, std::collections::HashSet<u32>> {
+    static CHILDREN: OnceLock<Mutex<std::collections::HashSet<u32>>> = OnceLock::new();
+    CHILDREN.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Process ids of the layer's children that are started and not released yet (POSIX: not reaped).
+/// Whoever reaps the kernel's children by id (the kernel as subreaper, design 2.2) must leave these
+/// alone: the layer pins them until it is done with their tree.
+pub fn child_pids() -> Vec<u32> {
+    own_children().iter().copied().collect()
+}
+
+/// Starts the command contained (see `group.rs`): Windows suspended, into its own Job, resumed;
+/// POSIX as the pinned leader of its own process group.
+#[cfg(windows)]
+fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
+    use std::os::windows::process::CommandExt;
+    let job = match contain::windows::Job::new() {
+        Ok(job) => Some(job),
+        Err(error) => {
+            logging::warn("PROC", "无法创建作业对象，子进程退回快照方式收容", json!({ "error": error.to_string() }));
+            None
+        }
+    };
+    // CREATE_NEW_PROCESS_GROUP keeps the kernel console's Ctrl+C away from the child.
+    let mut flags = contain::windows::CREATE_NO_WINDOW | 0x0000_0200;
+    if job.is_some() {
+        flags |= contain::windows::CREATE_SUSPENDED;
+    }
+    command.creation_flags(flags);
+    let mut child = command.spawn().map_err(SpawnError::Start)?;
+    own_children().insert(child.id());
+    match Tree::adopt(&child, job) {
+        Ok(tree) => Ok((child, tree)),
+        Err(error) => {
+            // The child never ran (still suspended) or its Job was ended; end it through the
+            // handle `std` holds and wait, so nothing is left behind.
+            let _ = child.kill();
+            let _ = child.wait();
+            own_children().remove(&child.id());
+            Err(SpawnError::Start(error))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    let child = command.spawn().map_err(SpawnError::Start)?;
+    own_children().insert(child.id());
+    let tree = Tree::pin_group_leader(child.id()).map_err(SpawnError::Start)?;
+    Ok((child, tree))
+}
+
+/// Takes the child's pipes into the async runtime.
+fn async_pipes(
+    child: &mut std::process::Child,
+) -> std::io::Result<(Option<ChildStdin>, Option<tokio::process::ChildStdout>, Option<tokio::process::ChildStderr>)> {
+    Ok((
+        child.stdin.take().map(ChildStdin::from_std).transpose()?,
+        child.stdout.take().map(tokio::process::ChildStdout::from_std).transpose()?,
+        child.stderr.take().map(tokio::process::ChildStderr::from_std).transpose()?,
+    ))
+}
+
+/// Ends a tree whose run could not be set up, and releases it once the child is gone.
+fn abandon(tree: Arc<Tree>) {
+    tree.kill_all();
+    let pid = tree.pid();
+    let _ = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
+        tree.wait_exit();
+        tree.release();
+        own_children().remove(&pid);
+    });
+}
+
 /// Starts a child in the kernel's registry.
 pub fn spawn(spec: Spec) -> Result<Running, SpawnError> {
     spawn_in(spec, Registry::global())
@@ -512,27 +588,47 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
         .envs(child_env.iter().map(|(k, v)| (k, v)))
         .stdin(if spec.stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-    let mut child = command.spawn().map_err(SpawnError::Start)?;
+    let (mut child, tree) = start_contained(command)?;
+    let tree = Arc::new(tree);
+    let pid = tree.pid();
+    let (stdin, stdout, stderr) = match async_pipes(&mut child) {
+        Ok(pipes) => pipes,
+        Err(error) => {
+            abandon(tree);
+            return Err(SpawnError::Start(error));
+        }
+    };
+    // The child's exit is observed on a thread of its own (POSIX `waitid` without reaping, Windows
+    // a wait on the pinned handle), not on the runtime's blocking pool, so a child that never
+    // ends cannot hold up the runtime's shutdown.
+    let (exit_sender, mut exited) = oneshot::channel::<Exit>();
+    let waiter = {
+        let tree = tree.clone();
+        std::thread::Builder::new().name("af-process-wait".into()).spawn(move || {
+            let _ = exit_sender.send(tree.wait_exit());
+        })
+    };
+    if let Err(error) = waiter {
+        abandon(tree);
+        return Err(SpawnError::Start(error));
+    }
+    // `std`'s child value neither waits for nor ends the process when dropped; the tree owns it now.
+    drop(child);
 
-    let pid = child.id();
-    let stdout = read_pipe(child.stdout.take(), &spec.output, false);
-    let stderr = read_pipe(child.stderr.take(), &spec.output, true);
+    let stdout = read_pipe(stdout, &spec.output, false);
+    let stderr = read_pipe(stderr, &spec.output, true);
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();
     let (done_sender, done) = watch::channel(None);
     let running = Running {
         control: Arc::new(Control {
-            pid,
+            pid: Some(pid),
+            tree: tree.clone(),
             stop: Mutex::new(Some(stop_sender)),
-            stdin: tokio::sync::Mutex::new(child.stdin.take()),
+            stdin: tokio::sync::Mutex::new(stdin),
             input_closed_logged: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             done,
@@ -541,7 +637,8 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
     let id = registry.add(&running);
     let registry = registry.clone();
     let control = running.control.clone();
-    let (grace, limit, reap) = (spec.grace, spec.time_limit, spec.reap_group_after_exit);
+    let (grace, limit) = (spec.grace, spec.time_limit);
+    let mut guard = KillOnDrop(Some(tree.clone()));
     tokio::spawn(async move {
         let deadline = async {
             match limit {
@@ -550,23 +647,33 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
             }
         };
         let paused = || control.paused.load(Ordering::SeqCst);
-        let (status, stopped, timed_out) = tokio::select! {
-            status = child.wait() => (status, false, false),
-            _ = stop_receiver => (terminate(&mut child, pid, grace, paused()).await, true, false),
-            _ = deadline => (terminate(&mut child, pid, grace, paused()).await, false, true),
+        // `Err(true)`: stop requested; `Err(false)`: time limit reached.
+        let ended = tokio::select! {
+            exit = &mut exited => Ok(exit.unwrap_or_default()),
+            _ = stop_receiver => Err(true),
+            _ = deadline => Err(false),
         };
-        // The leader is gone; end anything it left in its group (only the group, never a pid
-        // that may already belong to another program).
-        if (stopped || timed_out || reap)
-            && let Some(pid) = pid
-        {
-            signal_group(pid, Sig::Kill, false).await;
+        let (exit, stopped, timed_out) = match ended {
+            Ok(exit) => (exit, false, false),
+            Err(stopped) => (terminate(&tree, &mut exited, grace, paused()).await, stopped, !stopped),
+        };
+        // The child is gone (and still pinned): end whatever it left, then make sure it is all
+        // gone before the run is reported and the child released.
+        tree.kill_all();
+        if !group::wait_empty(&tree, TREE_GONE_LIMIT).await {
+            logging::warn(
+                "PROC",
+                "子进程退出后，它启动的进程未能在时限内全部结束",
+                json!({ "pid": pid, "containment": tree.containment() }),
+            );
         }
+        tree.release();
+        own_children().remove(&pid);
+        guard.disarm();
         control.stdin.lock().await.take();
-        let (code, signal) = exit_parts(&status);
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
-        let finished = Finished { code, signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err };
+        let finished = Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err };
         registry.remove(id);
         let _ = done_sender.send(Some(Arc::new(finished)));
     });
