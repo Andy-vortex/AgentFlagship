@@ -1,7 +1,7 @@
 // The member profile panel (design 6.1): display name, tone preset, tone text and catchphrase of one
 // member. A modal panel on the right, 360 wide under the top bar; below 1280 wide a full-height drawer.
 // Data comes only from the world store (world/hooks.ts) and saves through its updateMemberProfile.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { X } from 'lucide-react';
 import type { WorldMemberProfile } from '@agent-office/shared';
@@ -14,6 +14,7 @@ import { MOTION_BASE } from '../../utils/motion';
 import {
   canSave,
   changedElsewhere,
+  characterChoices,
   closeNeedsConfirm,
   draftFromProfile,
   sameDraft,
@@ -24,6 +25,7 @@ import {
 } from './memberProfileForm.ts';
 import { closeMemberProfile, useProfilePanel } from './memberProfileEntry.ts';
 import { ProfileTextField, TonePicker } from './ProfileFields';
+import { CharacterPicker } from './CharacterPicker';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type="radio"]), input[type="radio"]:checked, [tabindex]:not([tabindex="-1"])';
 
@@ -54,6 +56,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
   const name = useMemberDisplayName(agentId);
   const tool = useOfficeStore((s) => s.agents.find((a) => a.id === agentId)?.displayName) || agentId;
   const update = useWorldStore((s) => s.updateMemberProfile);
+  const catalogItems = useWorldStore((s) => s.catalog?.items);
 
   // Editing starts from the profile on screen when the panel opens; until it is there, from the latest copy.
   const [pinned, setBase] = useState<WorldMemberProfile | null>(current);
@@ -82,9 +85,11 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
     if (confirming) keepEditingRef.current?.focus({ preventScroll: true });
   }, [confirming]);
 
+  // 「人物」: catalog characters plus 「默认」; no field at all while the catalog has none (or is not loaded).
+  const characters = useMemo(() => characterChoices(catalogItems, base?.characterKey ?? null), [catalogItems, base?.characterKey]);
   const form = base ? { base, draft, saving } : null;
   const saveable = form ? canSave(form) : false;
-  const elsewhere = base ? changedElsewhere(base, current) : false;
+  const elsewhere = base ? changedElsewhere(base, current, saving) : false;
 
   const requestClose = () => {
     if (form && closeNeedsConfirm(form)) setConfirming(true);
@@ -269,7 +274,9 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
                 <p>{TONE_PRIVACY}</p>
               </div>
 
-              {/* 人物形象：等外观注册表（B7）并入后放在这里（只读显示各槽位，跳到「换装」）。 */}
+              {characters.length > 0 && (
+                <CharacterPicker choices={characters} value={draft.characterKey} onChange={(characterKey) => edit({ characterKey })} />
+              )}
             </div>
 
             <div className="shrink-0 px-4 py-3 border-t border-ao-hairline space-y-2">

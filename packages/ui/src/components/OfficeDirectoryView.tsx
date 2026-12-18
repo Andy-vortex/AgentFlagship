@@ -32,6 +32,8 @@ import {
 } from '../utils/modelQuota';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
+import { MemberNameLabel } from './world/MemberNameLabel';
+import { useMemberNames } from '../world/hooks';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
@@ -98,6 +100,7 @@ export const OfficeDirectoryView: React.FC = () => {
   const supervisorId = activeSession?.supervisorAgentId;
   // Same members as the office view, so the state chip says exactly what the name tag says.
   const { members: officeMembers } = useOfficeData();
+  const nameOf = useMemberNames();
   const memberById = useMemo(() => new Map(officeMembers.map((m) => [m.id, m])), [officeMembers]);
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
 
@@ -295,6 +298,7 @@ export const OfficeDirectoryView: React.FC = () => {
             const status = officeMember ? memberStatus(officeMember) : null;
             const tone = getUsageVisualTone(quota.usedTokens, isBusy);
             const usedLabel = formatUsedTokensLabel(quota.usedTokens);
+            const name = nameOf(agent.id);
 
             return (
               <div
@@ -320,8 +324,8 @@ export const OfficeDirectoryView: React.FC = () => {
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1">
-                            <span className="text-ao-body font-semibold text-ao-primary truncate">
-                              {agent.displayName}
+                            <span className="text-ao-body font-semibold text-ao-primary truncate" data-testid={`directory-agent-name-${agent.id}`}>
+                              <MemberNameLabel name={name} />
                             </span>
                             {isSupervisor && (
                               <span className="inline-flex items-center gap-0.5 px-1  rounded bg-ao-hover text-ao-caption text-ao-secondary font-medium shrink-0">
@@ -423,7 +427,7 @@ export const OfficeDirectoryView: React.FC = () => {
 
                     <EditProfileButton
                       agentId={agent.id}
-                      name={agent.displayName}
+                      name={name.name}
                       className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     />
 

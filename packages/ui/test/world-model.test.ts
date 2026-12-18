@@ -268,3 +268,35 @@ test('text rule: trimmed first, limits on the trimmed text, characters not UTF-1
   assert.equal(textProblem('x'.repeat(21), 'catchphrase'), '最多 20 个字');
   assert.equal(textProblem('a\nb', 'catchphrase'), '不能包含换行或不可见的控制字符');
 });
+
+test('text rules: U+200D only between two emoji; everything else about it is refused (ruling, B12b)', () => {
+  const coder = '\u{1F468}\u200D\u{1F4BB}'; // 👨‍💻
+  assert.equal(cleanText(coder, 'memberDisplayName'), coder, 'a joined emoji is fine');
+  assert.equal(cleanText('小林' + coder, 'memberDisplayName'), '小林' + coder);
+  assert.equal(cleanText('\u2764\uFE0F\u200D\u{1F525}', 'catchphrase'), '\u2764\uFE0F\u200D\u{1F525}', 'after U+FE0F is fine (❤️‍🔥)');
+  assert.equal(cleanText('\u{1F3F3}\uFE0F\u200D\u{1F308}', 'worldDisplayName'), '\u{1F3F3}\uFE0F\u200D\u{1F308}', 'world name follows the same rule');
+  for (const bad of ['小\u200D林', '\u200D\u{1F468}', '\u{1F468}\u200D', '\u200D', 'a\u200D\u{1F4BB}', '\u{1F468}\u200Da', '\u{1F468}\u200D\u200D\u{1F4BB}']) {
+    assert.equal(cleanText(bad, 'memberDisplayName'), null, JSON.stringify(bad));
+    assert.equal(textProblem(bad, 'memberDisplayName'), '不能包含换行或不可见的控制字符', JSON.stringify(bad));
+  }
+  assert.equal(cleanText('小\u200D林', 'worldDisplayName'), null);
+  // The other zero-width and direction characters stay refused, between emoji too.
+  for (const bad of ['\u{1F468}\u200B\u{1F4BB}', '\u{1F468}\u200C\u{1F4BB}', '\u{1F468}\u200E\u{1F4BB}', '\u{1F468}\u202E\u{1F4BB}']) assert.equal(cleanText(bad, 'toneText'), null, JSON.stringify(bad));
+  // Length is counted in code points: 👨‍💻 is three.
+  assert.equal(cleanText('\u{1F468}\u200D\u{1F4BB}'.repeat(5) + 'x', 'memberDisplayName'), '\u{1F468}\u200D\u{1F4BB}'.repeat(5) + 'x', '16 code points');
+  assert.equal(cleanText('\u{1F468}\u200D\u{1F4BB}'.repeat(5) + 'xy', 'memberDisplayName'), null, '17 code points');
+  assert.equal(textProblem('\u{1F468}\u200D\u{1F4BB}'.repeat(5) + 'xy', 'memberDisplayName'), '最多 16 个字');
+});
+
+test('text rules: trimmed first with the JavaScript trim() set, then checked', () => {
+  // U+FEFF and U+3000 at the ends are trimmed away (and so not refused); inside they are refused / kept.
+  assert.equal(cleanText('\uFEFF小林\u3000', 'memberDisplayName'), '小林');
+  assert.equal(cleanText('\u3000\u3000', 'memberDisplayName'), null, 'only ideographic spaces: empty');
+  assert.equal(cleanText('小\u3000林', 'memberDisplayName'), '小\u3000林');
+  assert.equal(cleanText('小\uFEFF林', 'memberDisplayName'), null);
+  // U+0085 is not trimmed by trim(), and it is a control character: refused at the ends too.
+  assert.equal(cleanText('\u0085小林', 'memberDisplayName'), null);
+  // A U+200D that is only at the end once the spaces are gone is refused; one between emoji inside spaces is fine.
+  assert.equal(cleanText('\u{1F468}\u200D ', 'memberDisplayName'), null);
+  assert.equal(cleanText(' \u{1F468}\u200D\u{1F4BB} ', 'memberDisplayName'), '\u{1F468}\u200D\u{1F4BB}');
+});

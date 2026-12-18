@@ -1,5 +1,5 @@
-// Profile of a member (display name, real tool name, avatar, look). Until profiles can be edited, the
-// display name is the tool's own name. The look comes from the member's world profile when there is one
+// Profile of a member (display name, real tool name, avatar, look). The display name here is the tool's own
+// name; Office3DView puts the world display names on top (useWorldMemberNames). The look comes from the member's world profile when there is one
 // (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
 // members on screen share a character model only when all 8 are in use.
 import { useMemo, useSyncExternalStore } from 'react';
@@ -22,16 +22,28 @@ let demoLooks: Looks | null = null;
 const listeners = new Set<() => void>();
 
 /**
- * The data entry for looks: the world data layer calls this with every member profile of the world
- * snapshot (and again on MEMBER_PROFILE_UPDATED), plus the catalog so a characterKey (a catalog item id)
- * can be turned into its assetKey. Profiles of members not on screen are fine; members without a profile
- * get the default look. Replaces whatever was set before.
+ * The data entry for looks. Called by connectWorldLooks (hooks/useWorldLooks.ts, mounted by Office3DView):
+ * it subscribes to the world store (world/store.ts subscribeWorldLooks) while a 3D office is open and passes
+ * every member profile and the catalog — after each snapshot, MEMBER_PROFILE_UPDATED, equip and catalog
+ * change — so a characterKey (a catalog item id) can be turned into its assetKey. The world store itself never
+ * imports this file. Profiles of members not on screen are fine; members without a profile get the default
+ * look. Replaces whatever was set before; clearWorldLooks undoes it.
  */
 export function setWorldLooks(profiles: readonly WorldMemberProfile[], catalog?: readonly WorldCatalogItem[]): void {
   worldLooks = {
     profiles: new Map(profiles.map(p => [p.agentId, p])),
     catalog: catalog ? new Map(catalog.map(i => [i.id, i])) : undefined,
   };
+  for (const l of listeners) l();
+}
+
+/**
+ * Back to no world looks: the world became unavailable, or the 3D office closed. Members then get the
+ * default look again (or the test/demo global, see currentLooks).
+ */
+export function clearWorldLooks(): void {
+  if (worldLooks === null) return;
+  worldLooks = null;
   for (const l of listeners) l();
 }
 
@@ -56,6 +68,12 @@ function warnUnknown(key: string, place: LookPlace): void {
   if (!import.meta.env.DEV || warned.has(place + ':' + key)) return;
   warned.add(place + ':' + key);
   console.warn(`[office3d] unknown appearance key for ${place}: ${JSON.stringify(key)}; using the default`);
+}
+
+/** The look the 3D office would give one member now (no team-wide character assignment); for tests. */
+export function currentLookOf(agentId: string): Appearance {
+  const looks = currentLooks();
+  return resolveAppearance(looks.profiles.get(agentId), agentId, { catalog: looks.catalog, onUnknown: warnUnknown });
 }
 
 function useLooks(): Looks {

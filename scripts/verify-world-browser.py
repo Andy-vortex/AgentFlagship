@@ -104,6 +104,75 @@ def check_profile_entries_hidden(page, out):
     assert not bad, bad
     print('PASS profile: no 「改资料」 entry on the card, roster, rail or command palette without world routes', flush=True)
 
+def check_looks_hidden(browser, url, tmp):
+    """B12b, looks and names: this fixture kernel has no world routes. While the first GET /api/world is still on
+    its way (held here) the settings show no 小世界 group, and none appears once it is answered 404 (no entry that
+    flashes up and goes). Names stay the tools' own names (no 「 · 工具名」 suffix) on the rail and the roster; the
+    3D office opens with its default looks, the 「人物」 field never shows, and the console has no world errors."""
+    import re
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(12000)
+    console, page_errors, held, hold = [], [], [], {'on': True}
+    page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+
+    def local(route):
+        if not route.request.url.startswith(url):
+            return route.abort()
+        if '/api/world' in route.request.url and hold['on']:
+            held.append(route); return
+        route.continue_()
+    page.route('**/*', local)
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held, 'the page asks for the world once it is connected'
+        page.keyboard.press('Control+,')
+        expect(page.get_by_test_id('settings-tab-cli')).to_be_visible()
+        expect(page.get_by_test_id('settings-tab-worldOffice')).to_have_count(0)  # still loading: no entry yet
+        expect(page.locator('nav').get_by_text('小世界', exact=True)).to_have_count(0)
+        hold['on'] = False
+        for route in held:
+            route.continue_()
+        page.wait_for_timeout(800)
+        expect(page.get_by_test_id('settings-tab-worldOffice')).to_have_count(0)  # answered 404: still none
+        page.keyboard.press('Escape')
+        expect(page.get_by_test_id('settings-tab-cli')).to_have_count(0)
+        expect(page.locator('[data-testid=member-name-tool]')).to_have_count(0)
+        names = page.get_by_test_id('left-space-rail').locator('[data-testid^="rail-member-name-"]')
+        for i in range(names.count()):
+            assert ' · ' not in names.nth(i).inner_text(), names.nth(i).inner_text()
+        page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
+        page.get_by_test_id('view-tab-list').click()
+        roster = page.get_by_test_id('office-directory-view')
+        expect(roster.locator('[data-testid^="directory-agent-name-"]').first).to_be_visible()
+        expect(roster.locator('[data-testid=member-name-tool]')).to_have_count(0)
+        page.get_by_test_id('view-tab-3d').click()
+        member = page.locator('[data-testid=office3d-member-key], [data-testid=office3d-fallback] button[data-member]').first
+        member.wait_for(state='attached', timeout=20000)
+        expect(page.get_by_test_id('profile-character')).to_have_count(0)
+        expect(page.get_by_test_id('member-profile-panel')).to_have_count(0)
+        page.screenshot(path=str(out/'looks-hidden-3d.png'))
+        worldish = re.compile(r'world|小世界|成员资料|appearance|外观|人物', re.I)
+        probe = re.compile(r'/api/world$')
+        noisy = [c for c in console if c[0] in ('error', 'warning') and (worldish.search(c[1]) or worldish.search(c[2]))
+                 and not (c[1].startswith('Failed to load resource') and probe.search(c[2].split('?')[0]))]
+        assert not noisy, noisy
+        assert not page_errors, page_errors
+        print('PASS looks hidden: no 小世界 entry while loading or after, tool names only, default looks, no 人物 field', flush=True)
+    finally:
+        hold['on'] = False
+        for route in held:
+            try:
+                route.continue_()
+            except Exception:
+                pass
+        page.close()
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -388,6 +457,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         check_profile_entries_hidden(page, out)
         check_wallet_hidden(browser, url, tmp)
+        check_looks_hidden(browser, url, tmp)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

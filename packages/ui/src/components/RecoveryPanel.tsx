@@ -3,6 +3,20 @@ import { DeliveryBoard } from './DeliveryBoard';
 import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { useMemberNames } from '../world/hooks';
+import { memberNameText, type MemberName } from '../world/model.ts';
+
+/**
+ * A member as recovery text names it: with a world display name, 「小林（Claude Code）」 like everywhere else
+ * (ruling 28); without one, the id as before.
+ */
+function useMemberLabel(): (agentId: string) => string {
+  const nameOf = useMemberNames();
+  return (agentId) => {
+    const name = nameOf(agentId);
+    return name.tool ? memberNameText(name) : agentId;
+  };
+}
 
 const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
@@ -18,6 +32,7 @@ const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
+  const who = useMemberLabel();
   const exits = tasks.filter(t => t.checkpoint);
   if (!exits.length) return null;
   const retained = tasks.filter(t => t.status === 'reuse').length;
@@ -27,7 +42,7 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
       <p className="font-medium text-ao-primary">已核对 {retained} 项 · {blocked ? '暂不能续做' : `待执行 ${tasks.length - retained} 项`}</p>
       {exits.map(t => (
         <p key={t.id}>
-          {t.title} · {t.checkpoint!.agentId} 退出码 {t.checkpoint!.exitCode} · 接手人 {t.agentId} ·
+          {t.title} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
           {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
@@ -37,11 +52,12 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
 }
 
 function TaskEvidence({ task }: { task: RecoveryTask }) {
+  const who = useMemberLabel();
   return (
     <li className="py-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
-        <span>{statusLabels[task.status]} · {task.agentId || '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
+        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
       </div>
       <p>{task.reason}</p>
       {task.sha && <code className="select-text">{task.sha}</code>}
@@ -57,6 +73,12 @@ function TaskEvidence({ task }: { task: RecoveryTask }) {
   );
 }
 
+/** A member to hand a task to: its world name with the tool name, else the name it came with and its id. */
+function alternativeLabel(a: { id: string; name: string }, name: MemberName): string {
+  if (name.tool) return memberNameText(name);
+  return a.name === a.id ? a.name : `${a.name}（${a.id}）`;
+}
+
 interface Decision {
   preview: RecoveryPreview;
   action: RecoveryAction;
@@ -68,9 +90,12 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   disabled: boolean;
 }) {
   const confirm = useOfficeStore(s => s.confirmRecovery);
+  const who = useMemberLabel();
+  const nameOf = useMemberNames();
   const { tasks, suggestion } = preview;
   const target = tasks.find(t => t.id === suggestion?.taskId);
   const member = suggestion?.alternatives.find(a => a.id === agentId);
+  const memberName = member ? nameOf(member.id) : null;
   const reviewOnly = tasks.every(t => t.status === 'reuse');
   return (
     <section aria-label={confirmations[action]} className="rounded-lg bg-ao-subtle p-3 space-y-2">
@@ -85,7 +110,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           <ul className="space-y-1">
             {tasks.map(t => (
               <li key={t.id}>
-                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId || '成员待定'} · 剩余 {t.remaining} 次
+                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
                 {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
               </li>
             ))}
@@ -96,7 +121,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {target.agentId} 改派给 {member.name}（{member.id}），剩余 {target.remaining} 次。
+          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
@@ -122,6 +147,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const [decision, setDecision] = useState<Decision | null>(null);
   const [member, setMember] = useState('');
   const disabled = loading || !!pending || !connected;
+  const nameOf = useMemberNames();
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
     return count > 0 ? [`${count} 项${label}`] : [];
@@ -157,7 +183,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
-              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name === a.id ? a.name : `${a.name}（${a.id}）`}</option>)}
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}</option>)}
             </select>
           )}
         </section>

@@ -8,12 +8,15 @@ import {
   selectEquipped,
   selectIsOwned,
   selectMemberBalance,
+  memberToolName,
   selectMemberDisplayName,
+  selectMemberName,
   selectMemberProfile,
   selectOwnersOf,
   selectPurchaseHint,
   selectTreasuryBalance,
   selectWorldDisplayName,
+  type MemberName,
   type OwnerKey,
 } from './model.ts';
 import { purchaseIntentKey, subscribeLedgerAppended, useWorldStore, type LedgerAnnouncement, type PurchasePayer } from './store.ts';
@@ -40,9 +43,14 @@ export function useWorldStatus() {
   return useWorldStore((s) => s.status);
 }
 
-/** True when the world UI should show at all (the kernel has world routes). */
+/**
+ * True when entries into the world UI should show: once the world has loaded ('ready'), or once its first
+ * load has failed for another reason than missing routes ('error', so the failure and its retry can be
+ * seen). Not while it has never been asked or is still on its way ('idle', 'loading'): on a kernel without
+ * world routes that would make an entry appear for a moment and vanish. Never when 'unavailable'.
+ */
 export function useWorldAvailable(): boolean {
-  return useWorldStore((s) => s.status !== 'unavailable');
+  return useWorldStore((s) => s.status === 'ready' || s.status === 'error');
 }
 
 export function useWorldDisplayName(fallback: string): string {
@@ -57,6 +65,26 @@ export function useMemberProfile(agentId: string) {
 export function useMemberDisplayName(agentId: string): string {
   const agents = useOfficeStore((s) => s.agents);
   return useWorldStore((s) => selectMemberDisplayName(s, agentId, agents));
+}
+
+/**
+ * A member's name for display, by the 3D name tags' rule (model.ts MemberName): the world display name,
+ * with the tool's own name next to it when they differ. Follows renames at once, by agent id.
+ */
+export function useMemberName(agentId: string): MemberName {
+  const agents = useOfficeStore((s) => s.agents);
+  const name = useWorldStore((s) => selectMemberDisplayName(s, agentId, agents));
+  return useMemo(() => {
+    const tool = memberToolName(agentId, agents);
+    return { name, tool: name === tool ? null : tool };
+  }, [name, agentId, agents]);
+}
+
+/** useMemberName for lists: a lookup by agent id that changes when a profile or the member list does. */
+export function useMemberNames(): (agentId: string) => MemberName {
+  const agents = useOfficeStore((s) => s.agents);
+  const members = useWorldStore((s) => s.members);
+  return useMemo(() => (agentId: string) => selectMemberName({ members }, agentId, agents), [members, agents]);
 }
 
 export function useMemberBalance(agentId: string): number {
