@@ -1,5 +1,6 @@
 import { spawn as cpSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import type { IPty } from 'node-pty';
 import { closeExitedConpty } from './conpty-close.js';
 import { workerEnv } from './worker-env.js';
 import { groupMembers } from './process-probe.js';
+import { appendKernelLog } from '../utils/logger.js';
 
 const require = createRequire(import.meta.url);
 
@@ -70,6 +72,8 @@ interface InternalProcessRecord {
   onData: (data: string) => void;
   onExit: (code: number, signal?: number | string) => void;
   exited: boolean;
+  /** 输入通道已出错（例如进程退出后写入得到 EPIPE），之后的输入直接拒绝。 */
+  inputClosed?: boolean;
   /** 已请求停止，等待系统回报真实退出。 */
   stopping?: boolean;
   killTimer?: ReturnType<typeof setTimeout>;
@@ -100,6 +104,14 @@ export interface PtyManagerOptions {
 }
 
 const posix = process.platform !== 'win32';
+
+function describeIoError(err: unknown): string {
+  if (err instanceof Error) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code ? `${code}: ${err.message}` : err.message;
+  }
+  return String(err);
+}
 
 /** 向以 pid 为组长的进程组发信号；不存在进程组时退回到单个进程。 */
 function signalGroup(pid: number, signal: NodeJS.Signals, fallback: boolean): void {
@@ -204,6 +216,7 @@ export class PtyManager {
           exited: false,
         };
         this.processes.set(id, record);
+        this.guardPtyStreams(record, ptyProc);
 
         ptyProc.onData((chunk) => {
           record.onData(chunk);
@@ -286,12 +299,18 @@ export class PtyManager {
     };
     this.processes.set(id, record);
 
+    // A worker that exits (or closes its input) while input is on its way makes the write fail
+    // with EPIPE, delivered as an 'error' event. Unheard, it would end the whole kernel.
+    child.stdin?.on('error', (err) => this.inputFailed(record, 'stdin', err));
+
     child.stdout?.on('data', (chunk: Buffer) => {
       record.onData(chunk.toString('utf8'));
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       record.onData(chunk.toString('utf8'));
     });
+    child.stdout?.on('error', (err) => this.streamFailed(record, 'stdout', err));
+    child.stderr?.on('error', (err) => this.streamFailed(record, 'stderr', err));
 
     child.on('error', (err) => {
       record.onData(`\r\n[进程启动错误] ${err.message}\r\n`);
@@ -315,16 +334,53 @@ export class PtyManager {
    */
   write(id: string, data: string): boolean {
     const record = this.processes.get(id);
-    if (!record || record.exited) return false;
-    if (record.ptyProcess) {
-      record.ptyProcess.write(data);
-      return true;
-    }
-    if (record.childProcess?.stdin && !record.childProcess.stdin.destroyed) {
-      record.childProcess.stdin.write(data);
-      return true;
+    if (!record || record.exited || record.inputClosed) return false;
+    // The program may already have exited while its exit has not been reported yet (ConPTY and
+    // SIGCHLD both report late). A failing write is logged and refused, never thrown.
+    try {
+      if (record.ptyProcess) {
+        record.ptyProcess.write(data);
+        return true;
+      }
+      const stdin = record.childProcess?.stdin;
+      if (stdin && !stdin.destroyed && stdin.writable) {
+        stdin.write(data);
+        return true;
+      }
+    } catch (err) {
+      this.inputFailed(record, 'write', err);
     }
     return false;
+  }
+
+  /**
+   * node-pty emits I/O failures as 'error' events: on the terminal (its output socket; node-pty
+   * rethrows anything but EIO when nobody else listens) and, on Windows, on the ConPTY input pipe,
+   * a separate socket with no listener of its own. Both are heard here so that a failure in one
+   * worker's terminal is logged instead of ending the kernel. The exit itself is still reported by
+   * node-pty's exit event, so nothing is settled early here.
+   */
+  private guardPtyStreams(record: InternalProcessRecord, ptyProc: IPty): void {
+    try {
+      (ptyProc as unknown as EventEmitter).on('error', (err: unknown) => this.streamFailed(record, 'terminal', err));
+    } catch {
+      // A terminal without an event interface cannot emit an unheard error either.
+    }
+    const inSocket = (ptyProc as unknown as { _agent?: { _inSocket?: unknown } })._agent?._inSocket;
+    if (inSocket instanceof EventEmitter) {
+      inSocket.on('error', (err: unknown) => this.inputFailed(record, 'conin', err));
+    }
+  }
+
+  /** Input can no longer reach the worker: refuse further input and log once. */
+  private inputFailed(record: InternalProcessRecord, where: string, err: unknown): void {
+    if (record.inputClosed) return;
+    record.inputClosed = true;
+    appendKernelLog('WARN', 'PTY', `执行进程 ${record.handle.id} 的输入通道出错（${where}），之后的输入将被忽略`, describeIoError(err));
+  }
+
+  private streamFailed(record: InternalProcessRecord, where: string, err: unknown): void {
+    appendKernelLog('WARN', 'PTY', `执行进程 ${record.handle.id} 的终端输出通道出错（${where}）`, describeIoError(err));
   }
 
   /**
