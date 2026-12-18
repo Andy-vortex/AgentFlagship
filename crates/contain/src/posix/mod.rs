@@ -1,2 +1,638 @@
-//! Parts shared by Linux and macOS: pinned leader waits, process groups and sessions, identity
-//! checks before a signal. Owned by K1a (design 2.2, 2.3, 8.2); empty until then.
+//! Parts shared by Linux and macOS (design `stage1-process-containment.md` 2.2, 2.3, 5, 6). Owned
+//! by K1a (8.2).
+//!
+//! - [`Pinned`]: a child whose exit is observed with `waitid(… WEXITED | WNOWAIT)` and that is only
+//!   reaped when containment is done. While it is pinned its pid, and its process group when it
+//!   leads one, cannot be reused, so `kill`/`killpg` through it are safe (2.2 "钉住组长").
+//! - [`Verified`]: a process whose identity (pid + start time) was checked before a signal; on Linux
+//!   it holds a pidfd, on macOS the start time is compared again right before `kill` (2.3, 5).
+//! - [`process_table`], [`read_token`], [`cwd_of`], [`dir_use`]: the process table and what can be
+//!   read about another process.
+//! - [`collect_members`]: the pure attribution rules of design 6 over a table; [`members`] runs them
+//!   on the live table.
+//!
+//! Every function that sends a signal takes a [`Pinned`] or a [`Verified`], never a bare pid
+//! (design 5, "结构性约束").
+
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use nix::errno::Errno;
+use nix::sys::signal::{self as nsig, Signal as NixSignal};
+use nix::unistd::Pid as NixPid;
+
+use crate::common::protocol::TreeSignal;
+use crate::common::{DirUse, HowFound, Identity, IdentityStrength, Member, Pid, StartTime, Stop, Token, same_process};
+
+#[cfg(target_os = "linux")]
+use crate::linux as sys;
+#[cfg(target_os = "macos")]
+use crate::macos as sys;
+
+/// The signals containment sends on POSIX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Signal {
+    Term,
+    Kill,
+    Hup,
+    Int,
+    Stop,
+    Cont,
+}
+
+impl Signal {
+    fn nix(self) -> NixSignal {
+        match self {
+            Signal::Term => NixSignal::SIGTERM,
+            Signal::Kill => NixSignal::SIGKILL,
+            Signal::Hup => NixSignal::SIGHUP,
+            Signal::Int => NixSignal::SIGINT,
+            Signal::Stop => NixSignal::SIGSTOP,
+            Signal::Cont => NixSignal::SIGCONT,
+        }
+    }
+
+    /// The raw signal number.
+    pub fn raw(self) -> i32 {
+        self.nix() as i32
+    }
+}
+
+impl From<Stop> for Signal {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Polite => Signal::Term,
+            Stop::Forced => Signal::Kill,
+        }
+    }
+}
+
+impl From<TreeSignal> for Signal {
+    fn from(signal: TreeSignal) -> Self {
+        match signal {
+            TreeSignal::Polite => Signal::Term,
+            TreeSignal::Forced => Signal::Kill,
+            TreeSignal::Pause => Signal::Stop,
+            TreeSignal::Resume => Signal::Cont,
+        }
+    }
+}
+
+/// How a child ended: `code` when it exited, `signal` when a signal ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExitInfo {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl ExitInfo {
+    pub fn exited(code: i32) -> Self {
+        Self { code: Some(code), signal: None }
+    }
+
+    pub fn signalled(signal: i32) -> Self {
+        Self { code: None, signal: Some(signal) }
+    }
+
+    /// The shell convention: the exit code, or 128 + the signal number.
+    pub fn conventional_code(&self) -> i32 {
+        match (self.code, self.signal) {
+            (Some(code), _) => code,
+            (None, Some(sig)) => 128 + sig,
+            (None, None) => 1,
+        }
+    }
+
+    /// Decodes a `waitpid` status word.
+    pub fn from_wait_status(status: i32) -> Self {
+        if libc::WIFEXITED(status) {
+            Self::exited(libc::WEXITSTATUS(status))
+        } else if libc::WIFSIGNALED(status) {
+            Self::signalled(libc::WTERMSIG(status))
+        } else {
+            Self { code: None, signal: None }
+        }
+    }
+}
+
+fn nix_pid(pid: Pid) -> io::Result<NixPid> {
+    match i32::try_from(pid) {
+        Ok(raw) if raw > 1 => Ok(NixPid::from_raw(raw)),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("pid {pid} cannot be signalled"))),
+    }
+}
+
+/// This process's pid.
+pub fn own_pid() -> Pid {
+    std::process::id()
+}
+
+/// This process's real user id.
+pub fn own_uid() -> u32 {
+    nix::unistd::getuid().as_raw()
+}
+
+/// `waitpid(pid, 0)` that retries on `EINTR`.
+fn reap_blocking(pid: Pid) -> io::Result<ExitInfo> {
+    let raw = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    loop {
+        let mut status = 0;
+        // SAFETY: `status` is a valid, writable int that outlives the call; `waitpid` has no other
+        // memory effects.
+        let r = unsafe { libc::waitpid(raw, &mut status, 0) };
+        if r == raw {
+            return Ok(ExitInfo::from_wait_status(status));
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return Err(err);
+        }
+    }
+}
+
+/// `waitpid(pid, WNOHANG)`: `Ok(None)` while it still runs.
+#[cfg(target_os = "linux")]
+pub(crate) fn reap_now(pid: Pid) -> io::Result<Option<ExitInfo>> {
+    let raw = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    loop {
+        let mut status = 0;
+        // SAFETY: as in `reap_blocking`; WNOHANG only makes the call return at once.
+        let r = unsafe { libc::waitpid(raw, &mut status, libc::WNOHANG) };
+        if r == raw {
+            return Ok(Some(ExitInfo::from_wait_status(status)));
+        }
+        if r == 0 {
+            return Ok(None);
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return Err(err);
+        }
+    }
+}
+
+enum PinState {
+    Pinned,
+    Reaped(ExitInfo),
+}
+
+/// A child process of this process that stays unreaped until [`Pinned::reap`] (design 2.2 "钉住组长",
+/// 2.3). Until then its pid (and its process group, if it leads one) names it and nothing else.
+///
+/// Whoever creates a `Pinned` must make sure nothing else reaps that child: do not call
+/// `Child::wait`/`try_wait` on the std, tokio or portable-pty child value, and keep that value
+/// until after [`Pinned::reap`] (std's `Child` never reaps on drop; tokio's queues the child for
+/// reaping when it is dropped un-waited, so drop it only afterwards). If something else does reap
+/// it, the waits here report `ECHILD` instead of an exit; the signals stay correct only as long as
+/// the pin holds, which is why it must not be broken.
+///
+/// `Pinned` is `Sync`: one thread may block in [`Pinned::wait_exit`] while others send signals.
+/// Signals after [`Pinned::reap`] are refused (they return `Ok(false)`), so a reused pid is never
+/// hit through it.
+pub struct Pinned {
+    pid: Pid,
+    leads_group: bool,
+    state: Mutex<PinState>,
+}
+
+impl std::fmt::Debug for Pinned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pinned").field("pid", &self.pid).field("leads_group", &self.leads_group).finish()
+    }
+}
+
+impl Pinned {
+    /// Pins `pid`, which must be an unreaped child of this process (else `ECHILD`). Records
+    /// whether it leads its own process group (`getpgid(pid) == pid`), which decides whether
+    /// [`Pinned::signal_group`] may be used. Call it right after spawning, before anyone could
+    /// reap the child.
+    pub fn new(pid: Pid) -> io::Result<Self> {
+        let target = nix_pid(pid)?;
+        // Our unreaped child? `waitid` on anything else fails with ECHILD.
+        sys::peek_exit(pid, false)?;
+        let leads_group = nix::unistd::getpgid(Some(target)).is_ok_and(|g| g == target);
+        Ok(Self { pid, leads_group, state: Mutex::new(PinState::Pinned) })
+    }
+
+    pub fn pid(&self) -> Pid {
+        self.pid
+    }
+
+    /// Whether the child led its own process group when it was pinned (the pgid is its pid).
+    pub fn leads_group(&self) -> bool {
+        self.leads_group
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, PinState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The exit once it happened, without reaping; `None` while it runs.
+    pub fn try_exit(&self) -> io::Result<Option<ExitInfo>> {
+        if let PinState::Reaped(exit) = *self.state() {
+            return Ok(Some(exit));
+        }
+        sys::peek_exit(self.pid, false)
+    }
+
+    /// Blocks until the child exits and returns how, without reaping (the pid stays pinned).
+    pub fn wait_exit(&self) -> io::Result<ExitInfo> {
+        loop {
+            if let PinState::Reaped(exit) = *self.state() {
+                return Ok(exit);
+            }
+            match sys::peek_exit(self.pid, true) {
+                Ok(Some(exit)) => return Ok(exit),
+                Ok(None) => continue,
+                // Reaped by `reap` on another thread meanwhile.
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) && matches!(*self.state(), PinState::Reaped(_)) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Whether [`Pinned::reap`] already ran.
+    pub fn is_reaped(&self) -> bool {
+        matches!(*self.state(), PinState::Reaped(_))
+    }
+
+    /// Signals the pinned child itself. `Ok(false)` once it has been reaped.
+    pub fn signal(&self, signal: Signal) -> io::Result<bool> {
+        let state = self.state();
+        if matches!(*state, PinState::Reaped(_)) {
+            return Ok(false);
+        }
+        match nsig::kill(nix_pid(self.pid)?, signal.nix()) {
+            Ok(()) => Ok(true),
+            Err(Errno::ESRCH) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Signals the process group the child leads (`killpg(pid)`), which is safe because the pinned
+    /// pid keeps the group id from being reused. `Ok(false)` once reaped or when no member is left
+    /// to signal; an error when the child does not lead a group.
+    pub fn signal_group(&self, signal: Signal) -> io::Result<bool> {
+        if !self.leads_group {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "the pinned child does not lead a process group"));
+        }
+        let state = self.state();
+        if matches!(*state, PinState::Reaped(_)) {
+            return Ok(false);
+        }
+        match nsig::killpg(nix_pid(self.pid)?, signal.nix()) {
+            Ok(()) => Ok(true),
+            Err(Errno::ESRCH) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Releases the pin: waits for the exit if needed, then reaps the child. After this every signal
+    /// through `self` is refused. Calling it again returns the same exit.
+    pub fn reap(&self) -> io::Result<ExitInfo> {
+        // Wait without holding the lock, so signals (for example a kill) can still go out.
+        self.wait_exit()?;
+        let mut state = self.state();
+        if let PinState::Reaped(exit) = *state {
+            return Ok(exit);
+        }
+        let exit = reap_blocking(self.pid)?;
+        *state = PinState::Reaped(exit);
+        Ok(exit)
+    }
+}
+
+/// A process whose identity was checked right before use (design 5). Obtained from an
+/// [`Identity`] (from a table scan or a shim's report) with [`Verified::open`].
+///
+/// - Linux: holds a pidfd opened before the start time was compared, so the pidfd names that very
+///   process; signals go through `pidfd_send_signal` and can never reach a later process with the
+///   same pid ([`IdentityStrength::Pidfd`]). Kernels without `pidfd_open` (before 5.3) fall back
+///   to the macOS way.
+/// - macOS: no pidfd. The start time is compared again immediately before each `kill`; the window
+///   between the two calls cannot be closed ([`IdentityStrength::StartTime`], design 2.3).
+#[derive(Debug)]
+pub struct Verified {
+    id: Identity,
+    #[cfg(target_os = "linux")]
+    pidfd: Option<crate::linux::Pidfd>,
+}
+
+impl Verified {
+    /// `Ok(None)` when the process is gone or the pid now names a different process (start time
+    /// changed). Errors are for checks that could not be made (for example another user's process
+    /// whose start time is unreadable).
+    pub fn open(id: &Identity) -> io::Result<Option<Verified>> {
+        nix_pid(id.pid)?;
+        #[cfg(target_os = "linux")]
+        {
+            let pidfd = match crate::linux::Pidfd::open(id.pid) {
+                Ok(fd) => Some(fd),
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
+                Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => None,
+                Err(e) => return Err(e),
+            };
+            if !same_process(id, sys::start_time(id.pid)?) {
+                return Ok(None);
+            }
+            Ok(Some(Verified { id: *id, pidfd }))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if !same_process(id, sys::start_time(id.pid)?) {
+                return Ok(None);
+            }
+            Ok(Some(Verified { id: *id }))
+        }
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.id
+    }
+
+    pub fn strength(&self) -> IdentityStrength {
+        #[cfg(target_os = "linux")]
+        if self.pidfd.is_some() {
+            return IdentityStrength::Pidfd;
+        }
+        IdentityStrength::StartTime
+    }
+
+    /// Sends `signal`. `Ok(false)` when the process is gone (or, without pidfd, its pid now names
+    /// another process); `EPERM` is an error (another user's process).
+    pub fn signal(&self, signal: Signal) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &self.pidfd {
+            return match fd.send_signal(signal.raw()) {
+                Ok(()) => Ok(true),
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        if !same_process(&self.id, sys::start_time(self.id.pid)?) {
+            return Ok(false);
+        }
+        match nsig::kill(nix_pid(self.id.pid)?, signal.nix()) {
+            Ok(()) => Ok(true),
+            Err(Errno::ESRCH) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// Signals every identity after checking it: `(signalled, failed)`; a process already gone counts
+/// as neither.
+pub fn signal_all(ids: &[Identity], signal: Signal) -> (u32, u32) {
+    let (mut signalled, mut failed) = (0, 0);
+    for id in ids {
+        match Verified::open(id).and_then(|v| v.map(|v| v.signal(signal)).transpose()) {
+            Ok(Some(true)) => signalled += 1,
+            Ok(Some(false)) | Ok(None) => {}
+            Err(_) => failed += 1,
+        }
+    }
+    (signalled, failed)
+}
+
+/// One row of the process table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcEntry {
+    pub pid: Pid,
+    pub ppid: Pid,
+    pub pgid: Pid,
+    /// Session id; `None` when it could not be read (macOS, another user's process).
+    pub sid: Option<Pid>,
+    /// Effective user id (Linux: owner of `/proc/<pid>`; macOS: `pbi_uid`/`pbsi_uid`).
+    pub uid: u32,
+    /// `StartTime(0)` when unknown (macOS, another user's process): such an entry can be reported
+    /// but never passes [`Verified::open`].
+    pub start: StartTime,
+    /// Exited but not reaped yet.
+    pub zombie: bool,
+}
+
+impl ProcEntry {
+    pub fn identity(&self) -> Identity {
+        Identity::new(self.pid, self.start)
+    }
+
+    pub fn record(&self) -> crate::common::ProcessRecord {
+        crate::common::ProcessRecord { pid: self.pid, ppid: self.ppid, start: (self.start != StartTime(0)).then_some(self.start) }
+    }
+}
+
+/// A snapshot of the process table. `unreadable` counts processes that were listed but could not
+/// be read (not those that exited meanwhile).
+#[derive(Debug, Clone, Default)]
+pub struct ProcTable {
+    pub entries: Vec<ProcEntry>,
+    pub unreadable: usize,
+}
+
+/// Reads the process table (Linux `/proc/<pid>/stat`; macOS libproc).
+pub fn process_table() -> io::Result<ProcTable> {
+    sys::process_table()
+}
+
+/// The start time of `pid` now; `Ok(None)` when no such process exists.
+pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
+    sys::start_time(pid)
+}
+
+/// The identity of `pid` now; `Ok(None)` when no such process exists.
+pub fn identity_of(pid: Pid) -> io::Result<Option<Identity>> {
+    Ok(sys::start_time(pid)?.map(|start| Identity::new(pid, start)))
+}
+
+/// The containment token in `pid`'s environment, if any (Linux `/proc/<pid>/environ`; macOS
+/// `KERN_PROCARGS2`). Another user's process is an error (`EACCES`/`EPERM`/`EINVAL`).
+pub fn read_token(pid: Pid) -> io::Result<Option<Token>> {
+    let env = sys::environ(pid)?;
+    Ok(Token::find_in_environ(env.iter().map(Vec::as_slice)))
+}
+
+/// The current directory of `pid`, as the system reports it (symbolic links resolved).
+pub fn cwd_of(pid: Pid) -> io::Result<PathBuf> {
+    sys::cwd(pid)
+}
+
+/// Live processes whose current directory is `dir` or inside it (design 2.2 "外人的发现方法", 2.3,
+/// TS `process-probe.ts`). `dir` is resolved first, since the system reports real paths. Processes
+/// whose directory cannot be read (another user's) are left out.
+pub fn processes_inside(dir: &Path) -> io::Result<Vec<Identity>> {
+    let real = std::fs::canonicalize(dir)?;
+    let table = process_table()?;
+    let mut out = Vec::new();
+    for entry in table.entries.iter().filter(|e| !e.zombie) {
+        if let Ok(cwd) = sys::cwd(entry.pid)
+            && cwd.starts_with(&real)
+        {
+            out.push(entry.identity());
+        }
+    }
+    Ok(out)
+}
+
+/// Whether any process has its current directory in `dir` (design 3.4 occupancy check).
+pub fn dir_use(dir: &Path) -> io::Result<DirUse> {
+    if !dir.exists() {
+        return Ok(DirUse::Missing(dir.to_path_buf()));
+    }
+    let inside = processes_inside(dir)?;
+    if inside.is_empty() { Ok(DirUse::Idle) } else { Ok(DirUse::InUse { pids: inside.iter().map(|i| i.pid).collect() }) }
+}
+
+/// What makes a process a member of one executor (design 6, "我方").
+#[derive(Debug, Clone, Default)]
+pub struct Claim {
+    /// Descendants of this live process count ([`HowFound::Subtree`]): the Linux shim, or a live
+    /// macOS leader.
+    pub subtree: Option<Pid>,
+    /// The pid of a **pinned** leader: processes whose pgid or sid equals it count
+    /// ([`HowFound::ProcessGroup`], [`HowFound::Session`]). Pass it only while the leader is pinned
+    /// (2.2, 6 rule 3).
+    pub group: Option<Pid>,
+    /// Processes adopted by this pid (the kernel, as subreaper) are never claimed by pgid or sid,
+    /// only by token (2.2 rule 2, 6).
+    pub adopted_by: Option<Pid>,
+    /// Environment tokens that make a process a member ([`HowFound::Token`]) ...
+    pub tokens: Vec<Token>,
+    /// ... when it started no earlier than this (6 rule 4: not before the attempt).
+    pub not_before: Option<StartTime>,
+    /// Only processes of this user are read for tokens (another user's environment is unreadable).
+    pub uid: Option<u32>,
+    /// Never members (the kernel itself, for example).
+    pub skip: Vec<Pid>,
+}
+
+/// Applies `claim` to `entries` (pure: `token_of` reads a process's token). Zombies are not live
+/// members. Each process is reported once, with the first rule that matched in the order subtree,
+/// process group, session, token. `token_of` is only asked about processes not claimed otherwise
+/// and that pass the user and start-time filters.
+pub fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> Option<Token>) -> Vec<Member> {
+    let subtree: HashSet<Pid> = match claim.subtree {
+        Some(root) => {
+            let records: Vec<_> = entries.iter().map(ProcEntry::record).collect();
+            crate::common::descendants(root, &records).iter().map(|r| r.pid).collect()
+        }
+        None => HashSet::new(),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        if e.zombie || claim.skip.contains(&e.pid) {
+            continue;
+        }
+        let adopted = claim.adopted_by.is_some_and(|k| e.ppid == k);
+        let how = if subtree.contains(&e.pid) {
+            Some(HowFound::Subtree)
+        } else if !adopted && claim.group.is_some_and(|g| e.pgid == g) {
+            Some(HowFound::ProcessGroup)
+        } else if !adopted && claim.group.is_some_and(|g| e.sid == Some(g)) {
+            Some(HowFound::Session)
+        } else if !claim.tokens.is_empty()
+            && claim.uid.is_none_or(|u| u == e.uid)
+            && e.start != StartTime(0)
+            && claim.not_before.is_none_or(|t| e.start >= t)
+            && token_of(e.pid).is_some_and(|t| claim.tokens.contains(&t))
+        {
+            Some(HowFound::Token)
+        } else {
+            None
+        };
+        if let Some(how_found) = how {
+            out.push(Member { id: e.identity(), how_found });
+        }
+    }
+    out
+}
+
+/// [`collect_members`] on the live process table. The flag is false when part of the table could
+/// not be read, in which case an empty list does not prove the tree is gone (design 3.2 c).
+pub fn members(claim: &Claim) -> io::Result<(Vec<Member>, bool)> {
+    let table = process_table()?;
+    let found = collect_members(&table.entries, claim, |pid| read_token(pid).ok().flatten());
+    Ok((found, table.unreadable == 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(pid: Pid, ppid: Pid, pgid: Pid, sid: Pid, start: u64) -> ProcEntry {
+        ProcEntry { pid, ppid, pgid, sid: Some(sid), uid: 1000, start: StartTime(start), zombie: false }
+    }
+
+    #[test]
+    fn members_are_claimed_by_subtree_group_session_and_token_in_that_order() {
+        let kernel = 100;
+        let token = Token::generate().unwrap();
+        let entries = [
+            entry(kernel, 1, kernel, kernel, 1),
+            entry(200, kernel, 200, 200, 10), // pinned leader (a zombie in practice)
+            entry(201, 200, 200, 200, 11),    // same group, child of the leader
+            entry(202, 1, 200, 200, 12),      // same group, re-parented to init
+            entry(203, 1, 203, 200, 13),      // own group, same session
+            entry(204, kernel, 200, 200, 14), // same group but adopted by the kernel
+            entry(205, 1, 205, 205, 15),      // setsid, carries the token
+            entry(206, 1, 206, 206, 5),       // carries the token but started too early
+            entry(207, 1, 207, 207, 16),      // stranger
+            ProcEntry { zombie: true, ..entry(208, 200, 200, 200, 17) },
+        ];
+        let claim = Claim {
+            subtree: None,
+            group: Some(200),
+            adopted_by: Some(kernel),
+            tokens: vec![token],
+            not_before: Some(StartTime(10)),
+            uid: Some(1000),
+            skip: vec![kernel],
+        };
+        let mut asked = Vec::new();
+        let found = collect_members(&entries, &claim, |pid| {
+            asked.push(pid);
+            [204, 205, 206].contains(&pid).then_some(token)
+        });
+        let got: Vec<(Pid, HowFound)> = found.iter().map(|m| (m.id.pid, m.how_found)).collect();
+        assert_eq!(
+            got,
+            [
+                (200, HowFound::ProcessGroup),
+                (201, HowFound::ProcessGroup),
+                (202, HowFound::ProcessGroup),
+                (203, HowFound::Session),
+                (204, HowFound::Token),
+                (205, HowFound::Token)
+            ]
+        );
+        assert!(!asked.contains(&206), "a process older than the attempt is not even read");
+        assert!(!asked.contains(&201), "already claimed by group");
+    }
+
+    #[test]
+    fn the_subtree_rule_wins_and_other_users_are_not_read_for_tokens() {
+        let token = Token::generate().unwrap();
+        let mut other_user = entry(303, 1, 303, 303, 30);
+        other_user.uid = 0;
+        let entries = [entry(300, 1, 300, 300, 20), entry(301, 300, 301, 301, 21), entry(302, 301, 302, 302, 22), other_user];
+        let claim = Claim { subtree: Some(300), tokens: vec![token], uid: Some(1000), ..Claim::default() };
+        let found = collect_members(&entries, &claim, |pid| {
+            assert_ne!(pid, 303, "another user's environment is not read");
+            Some(token)
+        });
+        let got: Vec<(Pid, HowFound)> = found.iter().map(|m| (m.id.pid, m.how_found)).collect();
+        assert_eq!(got, [(300, HowFound::Token), (301, HowFound::Subtree), (302, HowFound::Subtree)]);
+    }
+
+    #[test]
+    fn exit_info_follows_the_shell_convention() {
+        assert_eq!(ExitInfo::exited(3).conventional_code(), 3);
+        assert_eq!(ExitInfo::signalled(9).conventional_code(), 137);
+        assert_eq!(Signal::from(Stop::Forced), Signal::Kill);
+        assert_eq!(Signal::from(TreeSignal::Pause), Signal::Stop);
+        assert_eq!(Signal::Kill.raw(), libc::SIGKILL);
+    }
+}
