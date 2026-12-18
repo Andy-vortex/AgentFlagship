@@ -489,7 +489,7 @@ export class RunIntegration {
         try {
           await this.assertCandidate();
         } catch (error) {
-          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`);
+          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`, { cause: error });
         }
         if (guard && await guard({ executionPath: this.executionPath, workspacePath: this.workspace })) {
           this.closed = true;
