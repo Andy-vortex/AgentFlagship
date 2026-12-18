@@ -175,7 +175,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
   }, []);
 
-  const wardrobeMember = wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
+  // Like the shop: only with a ready world (a world that becomes unavailable closes it, review fix 9).
+  const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
   const openWardrobe = useCallback((id: string | null) => {
     setSelectedId(null);
     setArranging(false);
@@ -287,6 +288,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       connected={connected}
       onClose={closeCard}
       onEditProfile={onEditProfile ?? editProfile}
+      onWardrobe={worldReady && !broken ? id => openWardrobe(id) : undefined}
     />
   ) : null;
 

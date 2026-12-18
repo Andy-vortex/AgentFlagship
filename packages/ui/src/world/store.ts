@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type {
   ApparelSlot,
+  EquippedItem,
   LedgerEntry,
   LedgerQuery,
   OwnedItem,
@@ -15,6 +16,9 @@ import type {
   WorldServerEvent,
 } from '@agent-office/shared';
 import { getWorldAdapter, newRequestId, worldErrorCode, type WorldAdapter, type WorldApiError } from './api.ts';
+import { PURCHASE_INTENTS_KEY, forgetMemoryIntents, purchaseResultUnknown, readIntents, writeIntents } from './purchaseIntents.ts';
+
+export { PURCHASE_INTENTS_KEY };
 import {
   applyLedgerAppended,
   applyMember,
@@ -48,16 +52,32 @@ export type PurchaseOutcome =
       ok: false;
       error: WorldApiError;
       requestId: string;
-      /** Network failure: calling purchase() again for the same item and payer reuses requestId. */
+      /**
+       * The result is unknown (no answer, a 5xx, 408, 429, an unreadable answer, a 4xx without a world code):
+       * the purchase may have gone through. requestId is kept, and calling purchase() again for the same item
+       * and payer sends it again, so the kernel never charges twice. False only for a clear refusal.
+       */
       retryable: boolean;
+      /** Same as retryable, by its meaning: nobody knows yet whether this purchase was charged. */
+      unknown: boolean;
     };
 
-/** One purchase the user started and has not finished: in flight, or failed at the network. */
+/** The result of the latest purchase, kept until the shop has shown it (the shop may have been closed meanwhile). */
+export interface LastPurchase {
+  seq: number;
+  itemId: string;
+  payer: PurchasePayer;
+  outcome: PurchaseOutcome;
+}
+
+/** One purchase the user started and has not finished: in flight, or with an unknown result. */
 export interface PurchaseIntent {
   itemId: string;
   payer: PurchasePayer;
   requestId: string;
   inFlight: boolean;
+  /** When it was first sent (ms since 1970). */
+  at: number;
 }
 
 export type LedgerAnnouncement = {
@@ -70,6 +90,10 @@ export type LedgerAnnouncement = {
 export interface WorldStoreState extends WorldData {
   /** Keyed by purchaseIntentKey(itemId, payer). */
   purchases: Record<string, PurchaseIntent>;
+  /** See LastPurchase; null once shown. */
+  lastPurchase: LastPurchase | null;
+  /** The shop showed the result with this seq. */
+  clearLastPurchase(seq: number): void;
 
   /** Fetch GET /api/world (deduplicated while one is in flight). Resolves when it settles. */
   load(): Promise<void>;
@@ -140,6 +164,7 @@ export function subscribeWorldLooks(
 let snapshotInFlight: Promise<void> | null = null;
 let catalogInFlight: Promise<void> | null = null;
 const purchaseInFlight = new Map<string, Promise<PurchaseOutcome>>();
+let lastPurchaseSeq = 0;
 let lastConnection: 'connecting' | 'connected' | 'disconnected' | null = null;
 let everConnected = false;
 let adapterUnsubscribe: (() => void) | null = null;
@@ -165,7 +190,12 @@ const UNAVAILABLE: WorldApiError = { kind: 'unavailable', status: 404, message: 
 
 export const useWorldStore = create<WorldStoreState>((set, get) => ({
   ...initialWorldData(),
-  purchases: {},
+  purchases: intentsFromStorage(),
+  lastPurchase: null,
+
+  clearLastPurchase(seq) {
+    if (get().lastPurchase?.seq === seq) set({ lastPurchase: null });
+  },
 
   load() {
     if (snapshotInFlight) return snapshotInFlight;
@@ -176,6 +206,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       const result = await api.getWorld();
       if (result.ok) {
         set((s) => applySnapshot(s, result.value));
+        reapplyPendingSlots();
         const catalog = get().catalog;
         if (catalog && catalog.version !== result.value.catalogVersion) void get().loadCatalog(true);
         return;
@@ -340,29 +371,29 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
 
   async equip(agentId, slot, ownedId) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
-    const before = get().members[agentId] ?? null;
+    const current = get().members[agentId] ?? null;
     const owned = get().inventory.find((o) => o.id === ownedId);
     const item = owned ? get().catalog?.items.find((i) => i.id === owned.itemId) : undefined;
-    let optimistic: WorldMemberProfile | null = null;
+    let change: SlotChange | null = null;
     // Optimistic only when everything to draw it is known; the kernel still checks ownership and slot.
-    if (before && owned && item && owned.owner === `member:${agentId}` && item.slot === slot) {
-      optimistic = { ...before, equipment: { ...before.equipment, [slot]: { ownedId, itemId: owned.itemId, assetKey: item.assetKey } } };
-      set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
+    if (current && owned && item && owned.owner === `member:${agentId}` && item.slot === slot) {
+      change = { slot, before: current.equipment[slot], wrote: { ownedId, itemId: owned.itemId, assetKey: item.assetKey } };
+      writeSlot(agentId, slot, change.wrote);
+      trackSlot(agentId, change);
     }
-    return settleEquip(agentId, before, optimistic, await adapter().equip(agentId, slot, ownedId));
+    return settleEquip(agentId, change, await adapter().equip(agentId, slot, ownedId));
   },
 
   async unequip(agentId, slot) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
-    const before = get().members[agentId] ?? null;
-    let optimistic: WorldMemberProfile | null = null;
-    if (before && before.equipment[slot]) {
-      const equipment = { ...before.equipment };
-      delete equipment[slot];
-      optimistic = { ...before, equipment };
-      set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
+    const current = get().members[agentId] ?? null;
+    let change: SlotChange | null = null;
+    if (current && current.equipment[slot]) {
+      change = { slot, before: current.equipment[slot], wrote: undefined };
+      writeSlot(agentId, slot, undefined);
+      trackSlot(agentId, change);
     }
-    return settleEquip(agentId, before, optimistic, await adapter().unequip(agentId, slot));
+    return settleEquip(agentId, change, await adapter().unequip(agentId, slot));
   },
 
   purchase(itemId, payer) {
@@ -371,22 +402,34 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     // A second click while the first is on its way gets the same answer, not a second request.
     if (running) return running;
     if (get().status === 'unavailable') {
-      return Promise.resolve({ ok: false, error: UNAVAILABLE, requestId: '', retryable: false });
+      return Promise.resolve({ ok: false, error: UNAVAILABLE, requestId: '', retryable: false, unknown: false });
     }
-    const requestId = get().purchases[key]?.requestId ?? newRequestId();
-    set((s) => ({ purchases: { ...s.purchases, [key]: { itemId, payer, requestId, inFlight: true } } }));
+    // An intent with an unknown result (this page, or the page before a reload) keeps its request id.
+    const kept = get().purchases[key];
+    const requestId = kept?.requestId ?? newRequestId();
+    const at = kept?.at ?? Date.now();
+    set((s) => ({ purchases: { ...s.purchases, [key]: { itemId, payer, requestId, inFlight: true, at } } }));
+    saveIntents(get().purchases);
+    const finish = (outcome: PurchaseOutcome) => {
+      lastPurchaseSeq += 1;
+      set({ lastPurchase: { seq: lastPurchaseSeq, itemId, payer, outcome } });
+      return outcome;
+    };
     const run = (async (): Promise<PurchaseOutcome> => {
       const result = await adapter().purchase({ itemId, payer, requestId });
       if (!result.ok) {
-        const retryable = result.error.kind === 'network';
+        const unknown = purchaseResultUnknown(result.error);
         set((s) => {
           const purchases = { ...s.purchases };
-          // Keep the requestId only for a retry of the same purchase after a network failure.
-          if (retryable) purchases[key] = { itemId, payer, requestId, inFlight: false };
+          // Only a clear refusal ends the intent; otherwise the next try reuses the id (charged at most once).
+          if (unknown) purchases[key] = { itemId, payer, requestId, inFlight: false, at };
           else delete purchases[key];
           return { purchases };
         });
-        return { ok: false, error: result.error, requestId, retryable };
+        saveIntents(get().purchases);
+        // Whether it went through shows in the world: read it again now.
+        if (unknown) void get().load();
+        return finish({ ok: false, error: result.error, requestId, retryable: unknown, unknown });
       }
       const response = result.value;
       set((s) => {
@@ -397,8 +440,9 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
         const next = applyLedgerAppended(s, [response.entry], response.duplicate ? null : response.balances, [response.owned]);
         return { ...next, purchases };
       });
+      saveIntents(get().purchases);
       announce([response.entry], [response.owned], 'purchase');
-      return { ok: true, response, duplicate: response.duplicate };
+      return finish({ ok: true, response, duplicate: response.duplicate });
     })();
     const tracked = run.finally(() => { purchaseInFlight.delete(key); });
     purchaseInFlight.set(key, tracked);
@@ -411,19 +455,23 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       announce(event.entries, event.acquired ?? [], 'event');
     }
     set((st) => receiveWorldEvent(st, event));
+    if (event.type === 'MEMBER_PROFILE_UPDATED') reapplyPendingSlots(event.member.agentId);
   },
 
   reset() {
     snapshotInFlight = null;
     catalogInFlight = null;
     purchaseInFlight.clear();
+    pendingSlots.clear();
     lastConnection = null;
     everConnected = false;
     announced.clear();
     adapterUnsubscribe?.();
     adapterUnsubscribe = null;
     subscribedAdapter = null;
-    set({ ...initialWorldData(), purchases: {} });
+    // Like a new page: what this tab kept in sessionStorage comes back, the in-memory copy does not.
+    forgetMemoryIntents();
+    set({ ...initialWorldData(), purchases: intentsFromStorage(), lastPurchase: null });
   },
 }));
 
@@ -434,17 +482,85 @@ function withoutErrorAt(feed: LedgerFeed): LedgerFeed {
   return rest;
 }
 
-function settleEquip(
-  agentId: string,
-  before: WorldMemberProfile | null,
-  optimistic: WorldMemberProfile | null,
-  result: Awaited<ReturnType<WorldAdapter['equip']>>,
-): EquipOutcome {
-  const { getState, setState } = useWorldStore;
-  if (optimistic && getState().members[agentId] === optimistic) {
-    setState((st) => ({ members: { ...st.members, [agentId]: before as WorldMemberProfile } }));
+function intentsFromStorage(): Record<string, PurchaseIntent> {
+  const out: Record<string, PurchaseIntent> = {};
+  for (const i of readIntents()) out[purchaseIntentKey(i.itemId, i.payer)] = { ...i, inFlight: false };
+  return out;
+}
+
+function saveIntents(purchases: Record<string, PurchaseIntent>): void {
+  writeIntents(Object.values(purchases).map(({ itemId, payer, requestId, at }) => ({
+    itemId, payer: payer.kind === 'member' ? { kind: 'member', agentId: payer.agentId } : { kind: 'treasury' }, requestId, at,
+  })));
+}
+
+/** One slot changed ahead of the kernel's answer: what was there, and what this call wrote (undefined: emptied). */
+interface SlotChange {
+  slot: ApparelSlot;
+  before: EquippedItem | undefined;
+  wrote: EquippedItem | undefined;
+}
+
+/**
+ * Slot writes still waiting for the kernel, by member then slot. A profile the kernel sends for one of them
+ * (which replaces the whole profile) is drawn with the others still on top, until each gets its own answer.
+ */
+const pendingSlots = new Map<string, Map<ApparelSlot, SlotChange>>();
+
+function trackSlot(agentId: string, change: SlotChange): void {
+  const slots = pendingSlots.get(agentId) ?? new Map<ApparelSlot, SlotChange>();
+  slots.set(change.slot, change);
+  pendingSlots.set(agentId, slots);
+}
+
+function untrackSlot(agentId: string, change: SlotChange): void {
+  const slots = pendingSlots.get(agentId);
+  if (slots?.get(change.slot) === change) slots.delete(change.slot);
+  if (slots && !slots.size) pendingSlots.delete(agentId);
+}
+
+/**
+ * A profile from the kernel (an answer, an event, a snapshot) replaces the whole stored one: slot writes
+ * still on their way go back on top, so a change in flight does not blink off and on.
+ */
+function reapplyPendingSlots(only?: string): void {
+  for (const [agentId, slots] of pendingSlots) {
+    if (only !== undefined && agentId !== only) continue;
+    for (const change of slots.values()) {
+      if (useWorldStore.getState().members[agentId]?.equipment[change.slot] !== change.wrote) writeSlot(agentId, change.slot, change.wrote);
+    }
   }
-  if (!result.ok) return { ok: false, error: result.error };
+}
+
+/** Sets (or empties) one slot of one member, leaving the rest of the profile as it is now. */
+function writeSlot(agentId: string, slot: ApparelSlot, value: EquippedItem | undefined): void {
+  useWorldStore.setState((st) => {
+    const member = st.members[agentId];
+    if (!member) return {};
+    const equipment = { ...member.equipment };
+    if (value) equipment[slot] = value;
+    else delete equipment[slot];
+    return { members: { ...st.members, [agentId]: { ...member, equipment } } };
+  });
+}
+
+/**
+ * The kernel's answer to one equip or unequip. Success: the kernel's profile (merged by revision). Refusal:
+ * only this call's own slot goes back, and only while it still shows what this call wrote (another change
+ * in flight, or an event, may have moved on); then the snapshot is read again, so the look is the kernel's
+ * whatever the order of answers.
+ */
+function settleEquip(agentId: string, change: SlotChange | null, result: Awaited<ReturnType<WorldAdapter['equip']>>): EquipOutcome {
+  const { getState, setState } = useWorldStore;
+  if (change) untrackSlot(agentId, change);
+  if (!result.ok) {
+    if (change && getState().members[agentId]?.equipment[change.slot] === change.wrote) writeSlot(agentId, change.slot, change.before);
+    void getState().load();
+    return { ok: false, error: result.error };
+  }
   setState((st) => applyMember(st, result.value.member));
+  reapplyPendingSlots(agentId);
+  // An answer that changed nothing (same revision) is not merged; the slot still takes the kernel's value.
+  if (change && getState().members[agentId]?.equipment[change.slot] === change.wrote) writeSlot(agentId, change.slot, result.value.member.equipment[change.slot]);
   return { ok: true, member: result.value.member };
 }

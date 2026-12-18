@@ -3,12 +3,12 @@
 // spots, and when the lamps are on.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Office3DLightingMode } from '@agent-office/shared';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCw, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Loader2, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import { cellText, type FurnitureRow } from '../logic/companyFurniture.ts';
 import {
-  PLACE_PROBLEM_TEXT, blockedCells, cellsOf, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
+  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, cellsOf, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
 import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
@@ -31,7 +31,10 @@ interface ArrangePanelProps {
 }
 
 export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
-  const { pieces, config, setPiece, setLighting, saveFailed } = arrangement;
+  const { pieces, config, setPiece, setLighting, saveFailed, phase, retry } = arrangement;
+  // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
+  // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
+  const locked = phase !== 'ready';
   useEscape(onClose);
   // 摆上 and 收起 replace each other: after either, focus goes to the same piece's row (else the panel),
   // never to the page body, where the next Esc would close the whole workspace instead of this panel.
@@ -71,7 +74,18 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <X size={14} aria-hidden="true" />
         </button>
       </div>
-      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} onOpenShop={onOpenShop} onTouch={keepFocus} />}
+      {phase === 'loading' && (
+        <p className="o3d-panel__note o3d-row" role="status" data-testid="office3d-arrange-loading" style={{ margin: 0 }}>
+          <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取布置…读到之前不能改，免得把已经摆好的覆盖掉。
+        </p>
+      )}
+      {phase === 'failed' && (
+        <div role="alert" data-testid="office3d-arrange-failed">
+          <p className="o3d-shop-flow__head" style={{ margin: 0 }}>读取布置失败：没读到已经摆好的东西，所以先不能改。</p>
+          <button type="button" className="o3d-btn" onClick={retry}>再试一次</button>
+        </div>
+      )}
+      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked} onOpenShop={onOpenShop} onTouch={keepFocus} />}
       <div className="o3d-panel__title">自带小物件</div>
       <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
       {OPTIONAL_PIECES.map(piece => {
@@ -84,13 +98,14 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
               type="checkbox"
               className="o3d-check"
               checked={state.on}
+              disabled={locked}
               onChange={e => setPiece(piece.id, { ...state, on: e.target.checked })}
             />
             <label htmlFor={inputId} className="o3d-row__label">{piece.label}</label>
             <button
               type="button"
               className="o3d-btn"
-              disabled={!state.on || piece.spots.length < 2}
+              disabled={locked || !state.on || piece.spots.length < 2}
               aria-label={`给${piece.label}换位置`}
               onClick={() => setPiece(piece.id, { on: true, spot: (state.spot + 1) % piece.spots.length })}
             >
@@ -107,6 +122,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
             type="button"
             role="radio"
             aria-checked={config.lightingMode === l.id}
+            disabled={locked}
             className="o3d-btn"
             onClick={() => setLighting(l.id)}
           >
@@ -126,8 +142,8 @@ const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLe
   { dc: 1, dr: 0, label: '往右挪一格', Icon: ArrowRight },
 ];
 
-function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
-  arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; onOpenShop?: () => void; onTouch: (ownedId: string) => void;
+function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
+  arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: () => void; onTouch: (ownedId: string) => void;
 }) {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -147,7 +163,12 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
         return;
       }
     }
-    arrangement.setPlacement(row.ownedId, next, { name: row.item.name, model: row.model });
+    const result = arrangement.setPlacement(row.ownedId, next, { name: row.item.name, model: row.model });
+    if (!result.written) {
+      // Never claim it was placed (B15 review fix 5): no room in the stored list, or not read yet.
+      setNote(result.reason ? PLACE_REFUSAL_TEXT[result.reason] : '布置还没读到，先不能改。');
+      return;
+    }
     setActiveId(next ? row.ownedId : null);
     setCursor(next ? { ownedId: row.ownedId, col: next.col, row: next.row } : null);
     setNote(done);
@@ -205,10 +226,10 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
                     {row.item.name}
                   </button>
                   {row.model && (!row.placement || row.problem) && (
-                    <button type="button" className="o3d-btn" onClick={() => placeNew(row)}>摆上</button>
+                    <button type="button" className="o3d-btn" disabled={locked} onClick={() => placeNew(row)}>摆上</button>
                   )}
                   {row.placement && (
-                    <button type="button" className="o3d-btn" aria-label={`把${row.item.name}收回仓库`}
+                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}收回仓库`}
                       onClick={() => put(row, null, `${row.item.name}收回仓库了。`)}>收起</button>
                   )}
                 </div>
@@ -216,12 +237,12 @@ function GridSection({ arrangement, plan, rows, onOpenShop, onTouch }: {
                 {active && row.placement && (
                   <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
                     {MOVES.map(({ dc, dr, label, Icon }) => (
-                      <button key={label} type="button" className="o3d-btn o3d-btn--icon" aria-label={`把${row.item.name}${label}`} title={label}
+                      <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
                         onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
                         <Icon size={13} aria-hidden="true" />
                       </button>
                     ))}
-                    <button type="button" className="o3d-btn" aria-label={`把${row.item.name}转 90 度`}
+                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
                       onClick={() => put(row, turned(row.placement as GridPlacement), `${row.item.name}转了 90°。`)}>
                       <RotateCw size={13} aria-hidden="true" />转向
                     </button>

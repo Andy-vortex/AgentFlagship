@@ -25,3 +25,12 @@ export function dialogKeyPlan(input: { key: string; shift: boolean; focus: Focus
   if (input.shift) return { action: 'focus', index: input.index === 0 ? last : input.index - 1 };
   return { action: 'focus', index: input.index === last ? 0 : input.index + 1 };
 }
+
+/**
+ * Where focus counts as being for Escape. A side panel of the 3D office (the shop, the wardrobe) shares the
+ * view with its toolbar and picture: focus on one of those (`inSharedScope`, the view without the panel) is
+ * still the panel's for Escape, so Esc closes it. Tab keeps the plain place: nothing is trapped there.
+ */
+export function escapeFocusPlace(place: FocusPlace, inSharedScope: boolean): FocusPlace {
+  return place === 'elsewhere' && inSharedScope ? 'inside' : place;
+}

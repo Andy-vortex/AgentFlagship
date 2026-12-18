@@ -15,9 +15,11 @@ interface MemberCardProps {
   onClose: () => void;
   /** Opens the profile editor; the button is hidden when nobody provides one. */
   onEditProfile?: (memberId: string) => void;
+  /** Opens the wardrobe on this member (design 2.4); the button is hidden without it (no ready world). */
+  onWardrobe?: (memberId: string) => void;
 }
 
-export function MemberCard({ member, profile, connected, onClose, onEditProfile }: MemberCardProps) {
+export function MemberCard({ member, profile, connected, onClose, onEditProfile, onWardrobe }: MemberCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const { name, tool } = nameWithTool(profile);
 
@@ -72,6 +74,11 @@ export function MemberCard({ member, profile, connected, onClose, onEditProfile 
         <button type="button" className="o3d-btn" disabled={!connected} onClick={() => mention(member.mentionName)}>
           找他
         </button>
+        {onWardrobe && (
+          <button type="button" className="o3d-btn" data-testid="office3d-card-wardrobe" onClick={() => onWardrobe(member.id)}>
+            换装
+          </button>
+        )}
         {onEditProfile && (
           <button type="button" className="o3d-btn" onClick={() => onEditProfile(member.id)}>
             改资料

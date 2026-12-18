@@ -8,7 +8,7 @@ import { SEAT_Y, walkPath, type Spot } from '../../src/office3d/logic/layout.ts'
 import { walkDuration } from '../../src/office3d/logic/motion.ts';
 import {
   CLIPS, EMOTES, MAX_STEP_SECONDS, TypingArms, TYPING_AMPLITUDE, WORK_LEAN, baseClip, emoteForPhaseChange, onEmote, personSeed,
-  playEmote, restingAt, shareSkeletons, startWalk, stepMotion, typingSwing, workLean,
+  advanceMotion, playEmote, restingAt, shareSkeletons, startWalk, stepMotion, typingSwing, workLean,
   type Emote, type MotionState,
 } from '../../src/office3d/scene/personMotion.ts';
 
@@ -230,4 +230,40 @@ test('skeletons over different bones are not merged', () => {
   c.bind(shifted, new THREE.Matrix4());
   root.add(a, b, c);
   assert.equal(shareSkeletons(root).length, 3);
+});
+
+test('the frame loop step (advanceMotion) moves exactly like stepMotion, in place, with one shared result', () => {
+  const start = restingAt(coffee);
+  const pure = { ...start, pos: { ...start.pos } } as MotionState;
+  const live = { ...start, pos: { ...start.pos } } as MotionState;
+  pure.walk = startWalk(pure, coffee, sofa);
+  live.walk = startWalk(live, coffee, sofa);
+  const pos = live.pos;
+  let s: MotionState = pure;
+  let first: object | null = null;
+  for (let i = 0; i < 400; i++) {
+    const dt = i % 7 === 0 ? 0.2 : 1 / 60;
+    const a = stepMotion(s, sofa, dt);
+    const b = advanceMotion(live, sofa, dt);
+    first ??= b;
+    assert.equal(b, first, 'the same result object every frame');
+    s = a.state;
+    assert.deepEqual([b.arrived, b.settled], [a.arrived, a.settled], 'frame ' + i);
+    assert.deepEqual([live.pos.x, live.pos.z, live.heading, live.y, live.walk === null], [s.pos.x, s.pos.z, s.heading, s.y, s.walk === null], 'frame ' + i);
+  }
+  assert.equal(live.pos, pos, 'pos changed in place');
+  assert.equal(live.walk, null, 'arrived');
+});
+
+test('typing arms reuse their saved rotations: no new quaternion per frame', () => {
+  const left = new THREE.Object3D();
+  const right = new THREE.Object3D();
+  const arms = new TypingArms(left, right);
+  arms.apply({ left: -0.1, right: -0.1 });
+  const saved = (arms as unknown as { saved: Map<THREE.Object3D, THREE.Quaternion> }).saved;
+  const kept = [saved.get(left), saved.get(right)];
+  for (let i = 0; i < 10; i++) arms.apply({ left: -0.05 * i, right: -0.02 * i });
+  assert.deepEqual([saved.get(left), saved.get(right)], kept, 'the same objects');
+  arms.reset();
+  assert.ok(left.quaternion.equals(new THREE.Quaternion()) && right.quaternion.equals(new THREE.Quaternion()), 'reset restores the rest pose');
 });

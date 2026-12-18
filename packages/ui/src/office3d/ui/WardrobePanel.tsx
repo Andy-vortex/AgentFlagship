@@ -46,11 +46,16 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const stableClose = useCallback(() => closeRef.current(), []);
-  useDialogFocus(panelRef, true, stableClose, returnTo);
+  // '.o3d': a click on the office's toolbar or picture leaves Esc to this panel (review fix 3).
+  useDialogFocus(panelRef, true, stableClose, returnTo, '.o3d');
 
   // The try-on is only a picture: it goes when the member changes or the panel closes.
   useEffect(() => { setLookPreview(trying); }, [trying]);
   useEffect(() => () => setLookPreview(null), []);
+  // The connection to the kernel dropped: a try-on goes (it belongs to the world on screen, review fix 10).
+  const connected = useOfficeStore(s => s.wsStatus === 'connected');
+  if (!connected && trying) setTrying(null);
+  const noLookId = useId();
   const [shownFor, setShownFor] = useState(memberId);
   if (shownFor !== memberId) {
     setShownFor(memberId);
@@ -106,7 +111,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   };
 
   const tryOn = (place: LookPlace, c: WardrobeChoice) => {
-    if (busy) return;
+    if (busy || !connected || !lookupAsset(c.assetKey, place)) return;
     const same = trying && trying.place === place && trying.assetKey === c.assetKey;
     setMessage(null);
     setTrying(same ? null : { agentId: memberId, place, assetKey: c.assetKey });
@@ -185,12 +190,15 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
                   <span className="o3d-panel__note">试穿</span>
                   {s.tryOn.map(c => {
                     const on = !!trying && trying.place === s.slot && trying.assetKey === c.assetKey;
+                    const drawable = !!lookupAsset(c.assetKey, s.slot);
+                    // Without a look the button stays reachable and says so in words (review fix 12).
                     return (
                       <button key={c.itemId} type="button" className="o3d-btn o3d-btn--quiet" data-testid="wardrobe-try" data-item-id={c.itemId}
-                        aria-pressed={on} disabled={!lookupAsset(c.assetKey, s.slot)} aria-disabled={busy ? true : undefined}
-                        title={lookupAsset(c.assetKey, s.slot) ? `试穿${c.name}（不会保存）` : '这件还没有外观，试穿看不出变化'}
+                        aria-pressed={on} aria-disabled={busy || !drawable || !connected ? true : undefined}
+                        aria-describedby={drawable ? undefined : noLookId}
+                        title={drawable ? `试穿${c.name}（不会保存）` : undefined}
                         onClick={() => tryOn(s.slot, c)}>
-                        {c.name}
+                        {c.name}{!drawable && '（暂无外观）'}
                       </button>
                     );
                   })}
@@ -200,6 +208,10 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
           ))}
         </>
       )}
+      {slots.some(s => s.tryOn.some(c => !lookupAsset(c.assetKey, s.slot))) && (
+        <p className="o3d-panel__note" id={noLookId} style={{ margin: 0 }}>标「暂无外观」的还画不出来，试穿看不出变化；买了以后先显示默认样子。</p>
+      )}
+      {!connected && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>和内核断开了，暂时不能试穿；连上后再试。</p>}
       {trying && (
         <div className="o3d-shop-flow" role="status" data-testid="wardrobe-trying">
           <p className="o3d-shop-flow__text">正在试穿『{triedItem?.name ?? trying.assetKey}』：没买，不会保存。</p>

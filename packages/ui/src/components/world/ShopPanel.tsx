@@ -8,11 +8,12 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import type { WorldCatalogItem } from '@agent-office/shared';
 import { Loader2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
-import { purchaseIntentKey, useWorldStore, type PurchasePayer } from '../../world/store.ts';
+import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
   CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
+  type ShopItemStatus,
   type ShopTab,
 } from './shopModel.ts';
 import { useShopEntry } from './shopEntry.ts';
@@ -36,19 +37,28 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const currency = currencyName(world.catalog);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
+  const tabsId = useId();
   const [tab, setTab] = useState<ShopTab>(entry.tab);
   const members = useMemo(() => shopMembers(world.members, agents), [world.members, agents]);
   const [chosen, setMemberId] = useState<string | null>(entry.memberId ?? defaultMemberId);
   // The chosen member, or the first one when nobody (or somebody who left) is chosen.
   const memberId = chosen && members.some((m) => m.agentId === chosen) ? chosen : members[0]?.agentId ?? null;
   const [flow, setFlow] = useState<PurchaseFlow | null>(null);
-  const flowPayer = useRef<PurchasePayer | null>(null);
+  // Who pays for the purchase the flow is about (state, so it can be set while showing a result on render).
+  const [flowPayer, setFlowPayer] = useState<PurchasePayer | null>(null);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
+  // Something is being bought (here, or by a request this panel did not start): nothing else may start, and
+  // a new request to open the shop waits until it ends, so its result is not switched away (review fix 6, 8).
+  const busyNow = flow?.stage === 'busy';
+  const buying = Object.values(world.purchases).find((p) => p.inFlight) ?? null;
+  const buyingItem = buying ? world.catalog?.items.find((i) => i.id === buying.itemId) ?? null : null;
+  const waitNoteId = useId();
+
   // A new request (the wallet's 「去商店」, another toolbar click) takes its tab and member.
   const [seenSeq, setSeenSeq] = useState(entry.seq);
-  if (seenSeq !== entry.seq) {
+  if (seenSeq !== entry.seq && !busyNow && !buying) {
     setSeenSeq(entry.seq);
     setTab(entry.tab);
     if (entry.memberId) setMemberId(entry.memberId);
@@ -58,7 +68,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const stableClose = useCallback(() => closeRef.current(), []);
-  useDialogFocus(panelRef, true, stableClose, returnTo);
+  // '.o3d': a click on the office's toolbar or picture leaves Esc to this panel (review fix 3).
+  useDialogFocus(panelRef, true, stableClose, returnTo, '.o3d');
   // 买 turns into the confirmation and back: focus follows each step of the flow (the confirmation, the
   // result or the failure, then the item's 买 again). Focus that falls to nowhere in between is taken back
   // to the panel by useDialogFocus, so Esc keeps closing the shop and nothing else.
@@ -74,7 +85,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     if (target && target !== active) target.focus({ preventScroll: true });
   }, [flowKey]);
 
-  const busy = flow?.stage === 'busy';
+  const busy = busyNow;
+
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
   const items = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
   const tabInfo = SHOP_TABS.find((t) => t.id === tab) ?? SHOP_TABS[0];
@@ -100,32 +112,39 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const startBuy = (item: WorldCatalogItem) => {
     const payer = payerFor(item, memberId);
     if (!payer || busy) return;
-    flowPayer.current = payer;
+    setFlowPayer(payer);
     lastItem.current = item.id;
     setFlow({ itemId: item.id, stage: 'confirm', text: confirmText(item, payer, nameFor(payer), balanceFor(payer), currency) });
   };
 
+  /** What a purchase's outcome looks like in its row. An unknown result is never called a failure. */
+  function flowFromOutcome(item: WorldCatalogItem, payer: PurchasePayer, outcome: PurchaseOutcome, text: string): PurchaseFlow {
+    if (outcome.ok) {
+      return {
+        itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle',
+        balanceText: balanceAfterText(outcome.response, payer, nameFor(payer), currency),
+      };
+    }
+    const failure = purchaseFailure(outcome.error, { item, data: useWorldStore.getState(), payer, currency, unknown: outcome.unknown });
+    if (failure.refreshCatalog) void useWorldStore.getState().loadCatalog(true);
+    return { itemId: item.id, stage: 'failed', failure, retryable: outcome.retryable, unknown: outcome.unknown, text };
+  }
+
   const confirm = async (item: WorldCatalogItem) => {
-    const payer = flowPayer.current;
+    const payer = flowPayer;
     if (!payer || !flow || flow.itemId !== item.id || flow.stage === 'busy' || flow.stage === 'done') return;
     const text = flow.text;
     setFlow({ itemId: item.id, stage: 'busy', text });
     const outcome = await useWorldStore.getState().purchase(item.id, payer);
     if (!alive.current) return;
-    if (outcome.ok) {
-      setFlow({
-        itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle',
-        balanceText: balanceAfterText(outcome.response, payer, nameFor(payer), currency),
-      });
-      return;
-    }
-    const failure = purchaseFailure(outcome.error, { item, data: useWorldStore.getState(), payer, currency });
-    if (failure.refreshCatalog) void useWorldStore.getState().loadCatalog(true);
-    setFlow({ itemId: item.id, stage: 'failed', failure, retryable: outcome.retryable, text });
+    // Shown here: not again when the shop opens next time.
+    const seen = useWorldStore.getState().lastPurchase;
+    if (seen && seen.itemId === item.id) useWorldStore.getState().clearLastPurchase(seen.seq);
+    setFlow(flowFromOutcome(item, payer, outcome, text));
   };
 
   const equipNow = async (item: WorldCatalogItem) => {
-    const payer = flowPayer.current;
+    const payer = flowPayer;
     if (!flow || flow.stage !== 'done' || !item.slot || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
     setFlow({ ...flow, equip: 'busy' });
@@ -134,6 +153,19 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id
       ? { ...f, equip: outcome.ok ? 'done' : { failed: describeWorldFailure('equipItem', outcome.error).headline } } : f));
   };
+
+  // The result of a purchase this panel did not see end (closed meanwhile, or opened while it ran): shown
+  // once, on its item's tab, then dropped from the store (review fix 7).
+  const last = world.lastPurchase;
+  const [shownSeq, setShownSeq] = useState(0);
+  const lastItem2 = last ? world.catalog?.items.find((i) => i.id === last.itemId) ?? null : null;
+  if (last && lastItem2 && last.seq !== shownSeq && !(busyNow && flow?.itemId === last.itemId)) {
+    setShownSeq(last.seq);
+    setFlowPayer(last.payer);
+    setTab(lastItem2.category);
+    setFlow(flowFromOutcome(lastItem2, last.payer, last.outcome, ''));
+  }
+  useEffect(() => { if (shownSeq) useWorldStore.getState().clearLastPurchase(shownSeq); }, [shownSeq]);
 
   const header = tab === 'apparel'
     ? (memberId ? `${memberName}的钱包：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
@@ -167,6 +199,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                   role="tab"
                   data-shop-tab={t.id}
                   data-testid={`shop-tab-${t.id}`}
+                  id={`${tabsId}-tab-${t.id}`}
+                  aria-controls={`${tabsId}-panel`}
                   aria-selected={t.id === tab}
                   tabIndex={t.id === tab ? 0 : -1}
                   className="o3d-btn"
@@ -177,7 +211,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                 </button>
               ))}
             </div>
-            <div role="tabpanel" aria-label={tabInfo.label} className="o3d-shop-body">
+            <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-tab-${tab}`} className="o3d-shop-body">
               {tab === 'apparel' && (
                 <label className="o3d-row">
                   <span className="o3d-panel__note">给谁买</span>
@@ -196,15 +230,21 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
               <div className="o3d-panel__note" data-testid="shop-balance">{header}</div>
               <div className="o3d-panel__note">{tabInfo.note}</div>
               {catalogOutdated(world) && <div className="o3d-panel__note" role="status" data-testid="shop-catalog-outdated">{CATALOG_OUTDATED_TEXT}</div>}
+              {buying && (
+                <p className="o3d-panel__note" role="status" id={waitNoteId} data-testid="shop-buying-note">
+                  正在买『{buyingItem?.name ?? buying.itemId}』，等它有了结果再买别的。
+                </p>
+              )}
               {items.length === 0 ? (
                 <p className="o3d-panel__note" data-testid="shop-empty">这一类还没有商品。</p>
               ) : (
                 <ul className="o3d-shop-list" aria-label={`${tabInfo.label}商品`}>
                   {items.map((item) => {
                     const status = shopItemStatus(world, item, memberId);
-                    const own = flow && flow.itemId === item.id ? flow : null;
+                    const own = flow && flow.itemId === item.id ? withOwnership(flow, status, item) : null;
                     const payer = payerFor(item, memberId);
                     const inFlight = payer ? !!world.purchases[purchaseIntentKey(item.id, payer)]?.inFlight : false;
+                    const waits = !!buying && buying.itemId !== item.id;
                     return (
                       <ShopItemRow
                         key={item.id}
@@ -213,12 +253,13 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         currency={currency}
                         flow={own}
                         inFlight={inFlight}
+                        waitNoteId={waits ? waitNoteId : null}
                         onBuy={() => startBuy(item)}
                         onConfirm={() => void confirm(item)}
                         onCancel={() => setFlow(null)}
                         onEquip={item.category === 'apparel' ? () => void equipNow(item) : undefined}
-                        onWardrobe={item.category === 'apparel' && onOpenWardrobe && flowPayer.current?.kind === 'member'
-                          ? () => onOpenWardrobe((flowPayer.current as { agentId: string }).agentId) : undefined}
+                        onWardrobe={item.category === 'apparel' && onOpenWardrobe && flowPayer?.kind === 'member'
+                          ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined}
                         onArrange={item.category === 'furniture' ? onOpenArrange : undefined}
                       />
                     );
@@ -231,6 +272,18 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       />
     </div>
   );
+}
+
+/**
+ * A purchase whose answer was lost, for an item that can be owned only once: when the world read again
+ * shows it owned, it was bought, and the row says so instead of the unknown result.
+ */
+function withOwnership(flow: PurchaseFlow, status: ShopItemStatus, item: WorldCatalogItem): PurchaseFlow {
+  if (flow.stage !== 'failed' || !flow.unknown || item.stackable || (status.kind !== 'owned' && status.kind !== 'equipped')) return flow;
+  return {
+    itemId: flow.itemId, stage: 'done', ownedId: '', duplicate: false, balanceText: null, equip: 'done',
+    note: '刚才没收到内核的回答；重新读取后看到这件已经是你的了。',
+  };
 }
 
 /** Loading, failure and the shop itself: the world first, then the catalog. */
