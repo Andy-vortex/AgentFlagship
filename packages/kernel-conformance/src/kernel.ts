@@ -41,9 +41,24 @@ function findOnPath(name: string): string | undefined {
   return undefined;
 }
 
+/**
+ * A Windows stub is an npm shim of the standard form (as `npm install -g` writes it) that runs a
+ * one-line script named after the CLI, as real CLIs are installed. So the stub sees its own name
+ * in argv[1] as on POSIX, and a kernel that starts npm shims as `node <script>` does so here too
+ * instead of passing the arguments through cmd.exe.
+ */
+function npmShim(script: string): string {
+  return ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${script}" %*`, ''].join('\r\n');
+}
+
 function writeStub(bin: string, name: string, script: string): void {
   if (process.platform === 'win32') {
-    writeFileSync(path.join(bin, name + '.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+    const dir = path.join(bin, 'node_modules', 'af-stubs');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, name + '.mjs'), `import { pathToFileURL } from 'node:url';\nawait import(pathToFileURL(${JSON.stringify(script)}).href);\n`);
+    writeFileSync(path.join(bin, name + '.cmd'), npmShim(`node_modules\\af-stubs\\${name}.mjs`));
   } else {
     const file = path.join(bin, name);
     writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(script)});\n`);
