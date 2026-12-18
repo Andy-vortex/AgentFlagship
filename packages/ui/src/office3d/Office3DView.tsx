@@ -5,7 +5,7 @@ import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
 import { LayoutGrid, LocateFixed } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { layoutOffice } from './logic/layout.ts';
+import { createOfficePlanner } from './logic/officePlan.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
 import { describeRoom, type OfficeMember } from './logic/members.ts';
@@ -91,7 +91,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
 
-  const layout = useMemo(() => layoutOffice(members), [members]);
+  // Remembers the last seating, so people keep their desks while others come and go.
+  const [planner] = useState(() => createOfficePlanner<OfficeMember>());
+  const layout = useMemo(() => planner(null, members), [planner, members]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
@@ -249,7 +251,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
         {layout.offscreen.length > 0 && (
           <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
-            还有 {layout.offscreen.length} 位没坐下，看列表
+            还有 {layout.offscreen.length} 位在走廊，看列表
           </button>
         )}
       </div>

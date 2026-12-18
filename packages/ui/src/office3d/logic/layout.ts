@@ -7,8 +7,14 @@ import type { Activity } from './members.ts';
 
 export interface Vec2 { x: number; z: number }
 
-/** At most this many people are drawn: three rows of four desks. Everyone beyond is listed but not drawn. */
-export const MAX_ON_SCREEN = 12;
+/**
+ * At most this many people are drawn in the office (logic/officePlan.ts: five columns, four rows).
+ * Everyone beyond is listed but not drawn.
+ */
+export const MAX_ON_SCREEN = 20;
+
+/** Cap of the older room that grows with the team (`planRoom`, `layoutOffice`): three rows of four desks. */
+export const SMALL_ROOM_MAX = 12;
 
 /** Fixed measures of the plan, in room units from the centre lines of the back and the left wall. */
 export const PLAN = {
@@ -47,7 +53,7 @@ const FACE_VIEWER = 0.45;
 /** Height a sitting person's hips are at, on a desk chair, the sofa and the stools alike. */
 export const SEAT_Y = 0.12;
 
-export type SpotKind = 'desk' | 'waiting' | 'lounge' | 'coffee';
+export type SpotKind = 'desk' | 'waiting' | 'lounge' | 'coffee' | 'meeting';
 export type Pose = 'sit' | 'stand';
 
 export interface Spot extends Vec2 {
@@ -107,7 +113,7 @@ function round(v: number): number {
 
 /** Desk columns and rows for `count` desks: one row of two, then two rows, then three rows of four. */
 export function deskShape(count: number): { cols: number; rows: number } {
-  const n = Math.max(0, Math.min(MAX_ON_SCREEN, Math.floor(count)));
+  const n = Math.max(0, Math.min(SMALL_ROOM_MAX, Math.floor(count)));
   if (n <= 2) return { cols: 2, rows: 1 };
   if (n <= 8) return { cols: Math.ceil(n / 2), rows: 2 };
   return { cols: 4, rows: 3 };
@@ -118,7 +124,7 @@ export function deskShape(count: number): { cols: number; rows: number } {
  * the desk columns, its depth from the desk rows, but never less than the left strip needs.
  */
 export function planRoom(count: number): RoomPlan {
-  const n = Math.max(0, Math.min(MAX_ON_SCREEN, Math.floor(count)));
+  const n = Math.max(0, Math.min(SMALL_ROOM_MAX, Math.floor(count)));
   const { cols, rows } = deskShape(n);
   const P = PLAN;
   const width = P.leftW + P.corridor + cols * P.deskPitch + P.rightW;
@@ -249,6 +255,9 @@ const SCREEN_PRIORITY: Record<Activity, number> = {
 };
 
 /**
+ * The older placement in a room that grows with the team, kept for its tests and for the stored
+ * anchors of optional pieces; the view now uses `planOffice` in logic/officePlan.ts.
+ *
  * Places members: everyone drawn gets a desk; working, waiting-for-a-colleague and offline people sit
  * at it; people waiting for the user stand by the board; resting people go to the lounge (sofa first,
  * then the stools, then the coffee bar). When a special place is full the person stays at their desk.
@@ -259,7 +268,7 @@ export function layoutOffice(members: readonly LayoutMember[]): OfficeLayout {
   const ranked = present
     .map((m, i) => ({ m, i }))
     .sort((a, b) => SCREEN_PRIORITY[a.m.activity] - SCREEN_PRIORITY[b.m.activity] || a.i - b.i);
-  const shownIds = new Set(ranked.slice(0, MAX_ON_SCREEN).map(r => r.m.id));
+  const shownIds = new Set(ranked.slice(0, SMALL_ROOM_MAX).map(r => r.m.id));
   const shown = present.filter(m => shownIds.has(m.id));
   const offscreen = present.filter(m => !shownIds.has(m.id)).map(m => m.id);
 

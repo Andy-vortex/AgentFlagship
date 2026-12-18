@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  MAX_ON_SCREEN, deskProps, deskSeat, deskShape, layoutOffice, pathLength, planRoom, pointAlong, walkPath,
+  SMALL_ROOM_MAX, deskProps, deskSeat, deskShape, layoutOffice, pathLength, planRoom, pointAlong, walkPath,
   type LayoutMember, type RoomPlan, type Vec2,
 } from '../../src/office3d/logic/layout.ts';
 import { angleDelta, approach, easeInOutCubic, easeInOutSine, walkDuration } from '../../src/office3d/logic/motion.ts';
@@ -26,7 +26,7 @@ test('desk arrangement: a short row for two, two rows up to eight, then three ro
 
 test('the room is sized from the desks: small for a pair, larger for twelve, never shrinking as people come', () => {
   let prev = planRoom(0);
-  for (let n = 1; n <= MAX_ON_SCREEN; n++) {
+  for (let n = 1; n <= SMALL_ROOM_MAX; n++) {
     const plan = planRoom(n);
     assert.equal(plan.desks.length, n);
     assert.ok(plan.halfW >= prev.halfW - 1e-9 && plan.halfD >= prev.halfD - 1e-9, `room for ${n} is not smaller than for ${n - 1}`);
@@ -115,7 +115,7 @@ test('no two people are given the same spot, at any team size', () => {
 test('beyond twelve people the room shows the most urgent ones and lists the rest', () => {
   const many: LayoutMember[] = [...people(13, 'resting'), { id: 'z-needs-you', activity: 'waitingUser' }];
   const layout = layoutOffice(many);
-  assert.equal(layout.spots.size, MAX_ON_SCREEN);
+  assert.equal(layout.spots.size, SMALL_ROOM_MAX);
   assert.ok(layout.spots.has('z-needs-you'), 'someone waiting for the user is always drawn');
   assert.deepEqual(layout.offscreen, ['m11', 'm12']);
 });
