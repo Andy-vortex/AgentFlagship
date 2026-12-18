@@ -9,6 +9,7 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Puzzle,
   RefreshCw,
@@ -25,6 +26,7 @@ import { SupervisorPicker } from './SupervisorPicker';
 import { TeamUsage } from './TeamUsage';
 import { useTeam, type TeamMember } from './useTeam';
 import { usePopover } from './usePopover';
+import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const NEXT_THEME: Record<ThemeMode, ThemeMode> = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_ICON = { system: Monitor, light: Sun, dark: Moon } as const;
@@ -194,6 +196,8 @@ export const LeftRail: React.FC = () => {
   const createSession = useOfficeStore((s) => s.createSession);
   const switchSession = useOfficeStore((s) => s.switchSession);
   const deleteSession = useOfficeStore((s) => s.deleteSession);
+  const renaming = useOfficeStore((s) => s.renaming);
+  const startRename = useOfficeStore((s) => s.startRename);
   const team = useTeam();
 
   const recent = useMemo(
@@ -322,24 +326,56 @@ export const LeftRail: React.FC = () => {
                 {recent.map((s) => {
                   const active = s.id === activeSession?.id;
                   const busy = s.planStatus === 'EXECUTING' || s.planStatus === 'PLANNING';
+                  const canDelete = sessions.length > 1;
+                  if (renaming?.surface === 'rail' && renaming.sessionId === s.id) {
+                    return (
+                      <li key={s.id} data-session-id={s.id} className="px-1 py-0.5">
+                        <SessionTitleEditor session={s} surface="rail" inputClassName="h-7 px-1 text-ao-body" hintClassName="px-1 mt-0.5" />
+                      </li>
+                    );
+                  }
                   return (
-                    <li key={s.id} className="group relative">
+                    <li key={s.id} data-session-id={s.id} className="group relative">
                       <button
                         type="button"
                         aria-current={active ? 'true' : undefined}
+                        aria-keyshortcuts="F2"
                         onClick={() => void switchSession(s.id)}
-                        title={s.title || '未命名对话'}
-                        className={`w-full h-8 pl-2 pr-2 rounded-lg flex items-center gap-2 text-left text-ao-body transition-colors duration-ao-fast cursor-pointer ${
+                        onKeyDown={(e) => {
+                          if (e.key !== 'F2') return;
+                          e.preventDefault();
+                          startRename(s.id, 'rail');
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          startRename(s.id, 'rail');
+                        }}
+                        title={`${s.title || '未命名对话'}\n右键或按 F2 改标题`}
+                        className={`w-full h-8 pl-2 pr-2 ${canDelete ? 'group-hover:pr-14' : 'group-hover:pr-8'} rounded-lg flex items-center gap-2 text-left text-ao-body transition-colors duration-ao-fast cursor-pointer ${
                           active ? 'bg-ao-active text-ao-primary' : 'text-ao-secondary hover:bg-ao-hover hover:text-ao-primary'
                         }`}
                       >
                         <span className="flex-1 min-w-0 truncate">{s.title || '未命名对话'}</span>
                         {busy && <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe shrink-0" aria-label="正在进行" />}
-                        <span title={fullTime(s.updatedAt)} className="text-ao-caption text-ao-muted shrink-0 group-hover:invisible">
+                        <span title={fullTime(s.updatedAt)} className="text-ao-caption text-ao-muted shrink-0 group-hover:hidden">
                           {humanTime(s.updatedAt)}
                         </span>
                       </button>
-                      {sessions.length > 1 && (
+                      <button
+                        type="button"
+                        id={renameButtonId('rail', s.id)}
+                        data-testid="session-rename-rail"
+                        aria-label={`重命名对话「${s.title || '未命名对话'}」`}
+                        title="改标题 (F2)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startRename(s.id, 'rail');
+                        }}
+                        className={`absolute ${canDelete ? 'right-7' : 'right-1'} top-1 h-6 w-6 rounded-md flex items-center justify-center text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-ao-fast`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      {canDelete && (
                         <button
                           type="button"
                           aria-label={`删除会话 ${s.title}`}

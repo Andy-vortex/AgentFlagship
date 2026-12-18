@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Monitor,
   PanelRight,
+  Pencil,
   Plus,
   Puzzle,
   Search,
@@ -53,6 +54,9 @@ export const CommandPaletteModal: React.FC = () => {
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
   const createSession = useOfficeStore((s) => s.createSession);
   const requestInsertMention = useOfficeStore((s) => s.requestInsertMention);
+  const startRename = useOfficeStore((s) => s.startRename);
+  const activeId = activeSession?.id;
+  const activeTitle = activeSession?.title;
 
   const [query, setQuery] = useState('');
   const [highlightIndex, setHighlightIndex] = useState(0);
@@ -240,6 +244,22 @@ export const CommandPaletteModal: React.FC = () => {
           setCommandPaletteOpen(false);
         },
       },
+      ...(activeId
+        ? [
+            {
+              id: 'rename-session',
+              group: '工作台视图与控制',
+              title: '重命名当前对话',
+              subtitle: activeTitle || '新对话',
+              hint: 'RENAME',
+              icon: <Pencil className="w-3 h-3 text-ao-muted" />,
+              run: () => {
+                setCommandPaletteOpen(false);
+                startRename(activeId, 'header');
+              },
+            },
+          ]
+        : []),
       {
         id: 'new-session',
         group: '工作台视图与控制',
@@ -272,6 +292,8 @@ export const CommandPaletteModal: React.FC = () => {
   }, [
     agents,
     activeSession?.supervisorAgentId,
+    activeId,
+    activeTitle,
     threads,
     skills,
     inspectorOpen,
@@ -285,6 +307,7 @@ export const CommandPaletteModal: React.FC = () => {
     setThemeMode,
     createSession,
     requestInsertMention,
+    startRename,
     setCommandPaletteOpen,
   ]);
 

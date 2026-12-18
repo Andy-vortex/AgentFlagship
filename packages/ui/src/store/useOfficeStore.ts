@@ -42,6 +42,7 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
+import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
 import { describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
@@ -268,7 +269,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice {
+export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -463,6 +464,7 @@ function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBa
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
+  ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
   ...createDeleteUndoSlice(set, get, store),
   bootstrapped: false,
   planFocus: null,
@@ -681,6 +683,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       case 'SESSION_RESUMED': {
         if (event.sessionId !== state.activeSession?.id) break;
         const detail = event.detail;
+        if (detail) detail.session = state.absorbSessionUpdate(detail.session);
         if (!detail || detail.session.id !== event.sessionId) {
           set({errorBanner:'重连后找不到原会话，请切换会话。'});
           break;
@@ -709,7 +712,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         break;
       }
       case 'SESSION_UPDATED': {
-        const updated = event.session;
+        const updated = state.absorbSessionUpdate(event.session);
         // Waiting to be deleted: keep it hidden, but restore the latest version on undo.
         if (state.pendingDeletes.some((p) => p.session.id === updated.id)) {
           set({ pendingDeletes: state.pendingDeletes.map((p) => (p.session.id === updated.id ? { ...p, session: updated } : p)) });
@@ -1264,7 +1267,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     const active = get().activeSession;
     if (!active) return;
     try {
-      const updated = await apiClient.updateSession(active.id, payload);
+      const updated = get().absorbSessionUpdate(await apiClient.updateSession(active.id, payload));
       if (get().activeSession?.id !== active.id) return;
       if (updated.workspacePath !== get().activeSession?.workspacePath) get().resetRecoveries();
       set((s) => ({

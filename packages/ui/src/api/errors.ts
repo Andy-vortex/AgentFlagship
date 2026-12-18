@@ -171,6 +171,7 @@ export const ACTION_LABELS = {
   switchSession: '打开对话',
   turnPage: '加载历史消息',
   updateSession: '修改对话设置',
+  renameSession: '修改对话标题',
   deleteSession: '删除对话',
   sendMessage: '发送消息',
   upload: '上传附件',
