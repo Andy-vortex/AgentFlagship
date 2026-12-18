@@ -1643,7 +1643,7 @@ export async function startKernelServer(options?: {
           return c.notFound();
         }
 
-        let decodedPath = reqPath;
+        let decodedPath: string;
         try {
           decodedPath = decodeURIComponent(reqPath);
         } catch {

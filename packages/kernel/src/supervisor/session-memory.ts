@@ -488,7 +488,7 @@ function parseCheckpointBuckets(raw?: string): Record<CheckpointSectionKey, stri
       currentSection = matchedHeading;
       continue;
     }
-    if (line.startsWith('- 指挥官:') || /^\-\s+\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s+指挥官:/.test(line)) {
+    if (line.startsWith('- 指挥官:') || /^-\s+\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s+指挥官:/.test(line)) {
       buckets['## 1. 用户目标与关键请求'].push(line);
     } else if (/^warning:\s+--mode auto/i.test(line)) {
       continue;

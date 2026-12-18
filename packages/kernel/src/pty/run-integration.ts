@@ -94,7 +94,7 @@ async function assertAncestor(cwd: string, base: string, tip: string): Promise<v
   try {
     await git(cwd, 'merge-base', '--is-ancestor', base, tip);
   } catch (error) {
-    throw new Error(`Git history does not descend from the expected base: ${detail(error)}`);
+    throw new Error(`Git history does not descend from the expected base: ${detail(error)}`, { cause: error });
   }
 }
 
@@ -207,7 +207,7 @@ export class RunIntegration {
       await git(workspace, 'worktree', 'add', '-b', candidateBranch, executionPath, originalHead);
     } catch (error) {
       await rmdir(scratch).catch(() => {});
-      throw new Error(`Cannot create Git candidate worktree: ${detail(error)}`);
+      throw new Error(`Cannot create Git candidate worktree: ${detail(error)}`, { cause: error });
     }
     return new RunIntegration(workspace, repository, originalBranch, originalHead, candidateBranch, executionPath, scratch);
   }
@@ -234,7 +234,7 @@ export class RunIntegration {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.startsWith('目标')) throw error;
-      throw new Error(message.includes('uncommitted') ? '原目录有草稿，请先自行保存并清理。' : '仓库、分支或提交链不匹配，请重新核对。');
+      throw new Error(message.includes('uncommitted') ? '原目录有草稿，请先自行保存并清理。' : '仓库、分支或提交链不匹配，请重新核对。', { cause: error });
     }
   }
 
@@ -441,7 +441,7 @@ export class RunIntegration {
       } catch (error) {
         const mergeInProgress = await git(this.executionPath, 'rev-parse', '--verify', 'MERGE_HEAD').catch(() => '');
         if (mergeInProgress) await git(this.executionPath, 'merge', '--abort');
-        throw new Error(`Git candidate merge failed for ${ctx.branchName}: ${detail(error)}`);
+        throw new Error(`Git candidate merge failed for ${ctx.branchName}: ${detail(error)}`, { cause: error });
       }
       this.integratedSha = await head(this.executionPath);
       const diff = await git(this.executionPath, 'diff', '--name-only', '-z', '--no-renames', previous, this.integratedSha, '--');
@@ -489,7 +489,7 @@ export class RunIntegration {
         try {
           await this.assertCandidate();
         } catch (error) {
-          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`);
+          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`, { cause: error });
         }
         if (guard && await guard({ executionPath: this.executionPath, workspacePath: this.workspace })) {
           this.closed = true;
@@ -498,7 +498,7 @@ export class RunIntegration {
         try {
           await git(this.workspace, 'worktree', 'remove', this.executionPath);
         } catch (error) {
-          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`);
+          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`, { cause: error });
         }
         this.worktreeRemoved = true;
         await rmdir(this.scratch);

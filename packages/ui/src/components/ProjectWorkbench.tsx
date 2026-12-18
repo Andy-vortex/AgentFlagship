@@ -11,7 +11,7 @@ export async function openProject(path: string) {
   if (found) {
     if (found !== store.activeSession?.id) await store.switchSession(found);
   } else {
-    await store.createSession({ workspacePath: path, title: (path.split(/[\/]/).filter(Boolean).pop() || path) + ' · 协同会话' });
+    await store.createSession({ workspacePath: path, title: (path.split(/[/]/).filter(Boolean).pop() || path) + ' · 协同会话' });
   }
 }
 
@@ -24,7 +24,7 @@ function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
     {amounts.length > 0 && ' · 已定价部分 ' + amounts.join(' / ')}{notes.length > 0 && ' · ' + notes.join(' · ')}
   </p>;
 }
-const name = (path: string) => path.split(/[\/]/).filter(Boolean).pop() || path;
+const name = (path: string) => path.split(/[/]/).filter(Boolean).pop() || path;
 const attention = (p: ProjectCard) => p.approvals.length + p.merges.length;
 function label(path: string, paths: string[]) {
   const parts = path.split('/');

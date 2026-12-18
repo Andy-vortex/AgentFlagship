@@ -20,7 +20,7 @@ function fixture(ids: string[]) {
   Object.assign(kernel, {
     getAgents: () => ids.map(id => ({ id, kind:'cli', installed:true, executablePath:'/fake', displayName:id, modelId:'test-free', roleTag:id==='qa'?'测试工程师':'' })),
     persistManagedRun() {}, async finishManagedRun(batch:any) { batch.feedbackEmitted = true; },
-    runThreadLifecycle(tid:string, agent:{id:string}, _cwd:string, _route:unknown, {run,task}:any) {
+    runThreadLifecycle(tid:string, _agent:{id:string}, _cwd:string, _route:unknown, {run,task}:any) {
       starts.push(tid);
       return new Promise<void>(resolve => active.set(tid, () => {
         active.delete(tid);
