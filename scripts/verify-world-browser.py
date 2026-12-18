@@ -182,7 +182,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(row).to_contain_text('左栏改的')
         assert saved_title(side[0]) == '左栏改的'
         expect(title).to_have_text('又在别处改了')  # the open conversation is untouched
+        # Enter hands focus back to the row's pencil (next animation frame); wait for that before moving it.
+        expect(page.locator('#session-rename-rail-' + side[0])).to_be_focused()
         row.get_by_role('button').first.focus()
+        expect(row.get_by_role('button').first).to_be_focused()
         page.keyboard.press('F2')
         box = page.get_by_test_id('session-title-input-rail'); expect(box).to_be_focused()
         box.press('Escape')
