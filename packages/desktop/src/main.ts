@@ -7,12 +7,14 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  session,
   shell,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
 import { KernelRestarter, type KernelRestartStatus } from './kernel-restart';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
+import { guardNavigation, guardPermissions } from './web-guards';
 import type { DesktopMenuAction } from './preload';
 
 function logMain(level: DesktopLogLevel, scope: string, message: string, detail?: unknown): void {
@@ -254,11 +256,9 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
   });
 
   // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
-  // Keep preload privileges confined to the bundled top-level document.
-  win.webContents.on('will-navigate', (event, url) => {
-    if (url !== targetUrl + '/') event.preventDefault();
-  });
-  win.webContents.on('will-redirect', event => event.preventDefault());
+  // Keep preload privileges confined to the bundled top-level document, and keep the sandboxed
+  // preview frame on its host page (web-guards.ts).
+  guardNavigation(win.webContents, () => targetUrl);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
       void shell.openExternal(url);
@@ -377,6 +377,8 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // Camera, microphone, notifications, location and the rest are refused unless web-guards.ts lists them.
+    guardPermissions(session.defaultSession, () => targetUrl);
     registerIpcHandlers();
     buildApplicationMenu();
 

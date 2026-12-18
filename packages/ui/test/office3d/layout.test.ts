@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  MAX_ON_SCREEN, deskProps, deskSeat, deskShape, layoutOffice, pathLength, planRoom, pointAlong, walkPath,
+  SMALL_ROOM_MAX, deskProps, deskSeat, deskShape, layoutOffice, pathLength, planRoom, pointAlong, walkPath,
   type LayoutMember, type RoomPlan, type Vec2,
 } from '../../src/office3d/logic/layout.ts';
 import { angleDelta, approach, easeInOutCubic, easeInOutSine, walkDuration } from '../../src/office3d/logic/motion.ts';
@@ -16,21 +16,17 @@ const inside = (p: Vec2, plan: RoomPlan, margin = 0.1) =>
 const onDesk = (p: Vec2, plan: RoomPlan) =>
   plan.desks.some(d => Math.abs(p.x - d.x) < DESK_HALF.x && Math.abs(p.z - d.z) < DESK_HALF.z);
 
-test('desk arrangement: a short row for two, two rows up to eight, three rows of four, then four rows of five', () => {
+test('desk arrangement: a short row for two, two rows up to eight, then three rows of four', () => {
   assert.deepEqual(deskShape(1), { cols: 2, rows: 1 }, 'one person gets the room of a pair');
   assert.deepEqual(deskShape(2), { cols: 2, rows: 1 });
   assert.deepEqual(deskShape(4), { cols: 2, rows: 2 });
   assert.deepEqual(deskShape(8), { cols: 4, rows: 2 });
   assert.deepEqual(deskShape(12), { cols: 4, rows: 3 });
-  assert.deepEqual(deskShape(13), { cols: 5, rows: 4 });
-  assert.deepEqual(deskShape(20), { cols: 5, rows: 4 });
-  assert.deepEqual(deskShape(25), { cols: 5, rows: 4 }, 'never more desks than people drawn');
-  assert.equal(MAX_ON_SCREEN, 20);
 });
 
 test('the room is sized from the desks: small for a pair, larger for twelve, never shrinking as people come', () => {
   let prev = planRoom(0);
-  for (let n = 1; n <= MAX_ON_SCREEN; n++) {
+  for (let n = 1; n <= SMALL_ROOM_MAX; n++) {
     const plan = planRoom(n);
     assert.equal(plan.desks.length, n);
     assert.ok(plan.halfW >= prev.halfW - 1e-9 && plan.halfD >= prev.halfD - 1e-9, `room for ${n} is not smaller than for ${n - 1}`);
@@ -45,7 +41,7 @@ test('the room is sized from the desks: small for a pair, larger for twelve, nev
 });
 
 test('furniture, resting places and the spots of optional pieces are inside the room and off the desks', () => {
-  for (const n of [0, 1, 2, 4, 8, 12, 16, 20]) {
+  for (const n of [0, 1, 2, 4, 8, 12]) {
     const plan = planRoom(n);
     // The board hangs on the back wall; everything else stands on the floor.
     assert.ok(Math.abs(plan.board.x) + plan.board.width / 2 <= plan.halfW, `${n}: board within the back wall`);
@@ -109,19 +105,19 @@ test('when the lounge or the board is full, the rest stay at their own desks', (
 });
 
 test('no two people are given the same spot, at any team size', () => {
-  for (const n of [2, 4, 8, 12, 20]) {
+  for (const n of [2, 4, 8, 12]) {
     const mixed: LayoutMember[] = people(n).map((m, i) => ({ ...m, activity: (['working', 'resting', 'waitingUser'] as const)[i % 3] }));
     const spots = [...layoutOffice(mixed).spots.values()].map(s => `${s.x},${s.z}`);
     assert.equal(new Set(spots).size, spots.length);
   }
 });
 
-test('beyond twenty people the room shows the most urgent ones and lists the rest', () => {
-  const many: LayoutMember[] = [...people(MAX_ON_SCREEN + 1, 'resting'), { id: 'z-needs-you', activity: 'waitingUser' }];
+test('beyond twelve people the room shows the most urgent ones and lists the rest', () => {
+  const many: LayoutMember[] = [...people(13, 'resting'), { id: 'z-needs-you', activity: 'waitingUser' }];
   const layout = layoutOffice(many);
-  assert.equal(layout.spots.size, MAX_ON_SCREEN);
+  assert.equal(layout.spots.size, SMALL_ROOM_MAX);
   assert.ok(layout.spots.has('z-needs-you'), 'someone waiting for the user is always drawn');
-  assert.deepEqual(layout.offscreen, ['m19', 'm20']);
+  assert.deepEqual(layout.offscreen, ['m11', 'm12']);
 });
 
 test('layout is deterministic', () => {
@@ -131,7 +127,7 @@ test('layout is deterministic', () => {
 });
 
 test('a walk from a desk to the lounge leaves through the lane and the corridor, never across a desk', () => {
-  for (const n of [2, 8, 12, 20]) {
+  for (const n of [2, 8, 12]) {
     const plan = planRoom(n);
     const seat = deskSeat(plan.desks[n - 1], plan);
     for (const target of [plan.lounge[0], plan.waiting[0]]) {
