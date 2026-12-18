@@ -1,11 +1,10 @@
 import { kernelFetch } from '../api/session';
 import { usePreviewImage } from './LocalPreview';
-import React, { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useEffect, useId, useState } from 'react';
 import { Check, Copy, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatBytes } from '../utils/format';
-import { MOTION_BASE } from '../utils/motion';
+import { Dialog } from './Dialog';
 
 /**
  * 多模态附件居中预览模态框
@@ -19,17 +18,13 @@ export const AttachmentPreviewModal: React.FC = () => {
   const [fetchedText, setFetchedText] = useState<string | null>(null);
   const [loadingText, setLoadingText] = useState(false);
   const [copied, setCopied] = useState(false);
+  const titleId = useId();
 
   useEffect(() => {
     if (!attachment) {
       setFetchedText(null);
       return;
     }
-
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPreviewAttachment(null);
-    };
-    window.addEventListener('keydown', handleEsc);
 
     if (attachment.kind !== 'image') {
       if (attachment.previewText) {
@@ -43,9 +38,7 @@ export const AttachmentPreviewModal: React.FC = () => {
           .finally(() => setLoadingText(false));
       }
     }
-
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [attachment, setPreviewAttachment]);
+  }, [attachment]);
 
   const handleCopyPath = async () => {
     if (!attachment?.localPath) return;
@@ -55,23 +48,15 @@ export const AttachmentPreviewModal: React.FC = () => {
   };
 
   return (
-    <AnimatePresence>
+    <Dialog
+      open={!!attachment}
+      onClose={() => setPreviewAttachment(null)}
+      labelledBy={titleId}
+      testId="attachment-preview"
+      className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-modal flex flex-col overflow-hidden"
+    >
       {attachment && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setPreviewAttachment(null)}
-          className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-5"
-        >
-          <motion.div
-            initial={{ scale: 0.96, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.96, opacity: 0 }}
-            transition={MOTION_BASE}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[85vh] bg-ao-surface border border-ao-hairline rounded-lg shadow-ao-modal flex flex-col overflow-hidden"
-          >
+          <>
             {/* 标题栏 */}
             <div className="px-4 py-2 border-b border-ao-hairline flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
@@ -80,9 +65,10 @@ export const AttachmentPreviewModal: React.FC = () => {
                 ) : (
                   <FileText className="w-3.5 h-3.5 text-ao-muted shrink-0" />
                 )}
-                <span className="text-ao-body font-medium text-ao-primary truncate">
+                <h2 id={titleId} className="text-ao-body font-medium text-ao-primary truncate">
+                  <span className="sr-only">附件预览：</span>
                   {attachment.originalName}
-                </span>
+                </h2>
                 <span className="text-ao-caption text-ao-muted font-mono-tabular shrink-0">
                   {formatBytes(attachment.size)}
                 </span>
@@ -144,9 +130,8 @@ export const AttachmentPreviewModal: React.FC = () => {
                 </pre>
               )}
             </div>
-          </motion.div>
-        </motion.div>
+          </>
       )}
-    </AnimatePresence>
+    </Dialog>
   );
 };

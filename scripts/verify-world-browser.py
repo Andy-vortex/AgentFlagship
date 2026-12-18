@@ -7,6 +7,8 @@ the optimistic title surviving a push for the same session, a rename made elsewh
 clobbering what is being typed, and long titles truncating without breaking the layout at 1024, 1440 and 1920
 and in split view. First (B13): this kernel has no world routes, so the top bar shows "AgentFlagship", settings
 have no 小世界 group, and GET /api/world is asked once with nothing in the console beyond Chrome's 404 note.
+P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focus inside, close the top layer only
+on Escape and hand focus back; the command palette names members by their world name.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, shutil, socket, subprocess, sys, tempfile
@@ -172,6 +174,194 @@ def check_looks_hidden(browser, url, tmp):
             except Exception:
                 pass
         page.close()
+
+
+def tab_stays_inside(page, dialog, name, presses):
+    """Tab and Shift+Tab, `presses` times each: focus never leaves the dialog (components/Dialog.tsx)."""
+    for key in ['Tab'] * presses + ['Shift+Tab'] * presses:
+        page.keyboard.press(key)
+        assert dialog.evaluate('d => d.contains(document.activeElement)'), (name, key, page.evaluate(
+            '() => document.activeElement && (document.activeElement.dataset.testid || document.activeElement.outerHTML.slice(0, 80))'))
+
+
+def check_dialogs(page, out):
+    """P1, dialogs and keyboard: the history drawer, the command palette, settings and the attachment preview are real
+    dialogs (role=dialog, aria-modal, a name). Focus goes in when they open, Tab and Shift+Tab stay inside, Escape
+    closes only the layer on top (the drawer before the docked view behind it, a small dialog inside settings before
+    settings), and focus goes back to the control that opened them. Also: history rows are buttons, the palette's
+    search box is a combobox, the settings categories are tabs moved with the arrow keys, and the inspector's
+    resize handle takes the arrow keys. Screenshots: dialog-<name>-{light,dark}.png."""
+    import re
+    opener = page.get_by_test_id('rail-history-button')
+    roster = page.get_by_test_id('office-directory-view')
+
+    def shots(name):
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(250)
+            page.screenshot(path=str(out/f'dialog-{name}-{scheme}.png'))
+        page.emulate_media(color_scheme='light')
+
+    # ── History drawer over the docked roster: Esc closes the drawer only (checklist item 5) ──
+    page.get_by_test_id('view-tab-list').click()
+    expect(roster).to_be_visible()
+    opener.focus(); page.keyboard.press('Enter')
+    drawer = page.get_by_role('dialog', name='工作记录与项目记忆')
+    expect(drawer).to_be_visible()
+    expect(drawer).to_have_attribute('aria-modal', 'true')
+    # Focus moves in right after the drawer mounts (an effect), so wait for it rather than read it at once.
+    page.wait_for_function('() => document.querySelector("[data-testid=history-drawer]").contains(document.activeElement)')
+    rows = drawer.get_by_test_id('history-session-row')
+    assert rows.count() >= 1 and rows.evaluate_all('rs => rs.every(r => r.tagName === "BUTTON")')
+    shots('history')
+    tab_stays_inside(page, drawer, 'history drawer', 16)
+    page.keyboard.press('Escape')
+    expect(drawer).to_have_count(0)
+    expect(roster).to_be_visible()
+    expect(opener).to_be_focused()
+
+    # ── Command palette over the docked roster: a combobox; Esc closes the palette only ──
+    page.keyboard.press('Control+K')
+    palette = page.get_by_role('dialog', name='快捷指令')
+    box = page.get_by_test_id('command-palette-input')
+    expect(palette).to_be_visible(); expect(box).to_be_focused()
+    expect(box).to_have_attribute('role', 'combobox')
+    expect(box).to_have_attribute('aria-expanded', 'true')
+    listbox = page.locator(f'[id="{box.get_attribute("aria-controls")}"]')
+    expect(listbox).to_have_attribute('role', 'listbox')
+    first = box.get_attribute('aria-activedescendant')
+    assert first and page.evaluate('id => document.getElementById(id).getAttribute("aria-selected")', first) == 'true', first
+    page.keyboard.press('ArrowDown')
+    expect(box).not_to_have_attribute('aria-activedescendant', first)  # React renders the move a moment later
+    second = box.get_attribute('aria-activedescendant')
+    assert second and second != first, (first, second)
+    shots('palette')
+    tab_stays_inside(page, palette, 'command palette', 4)
+    expect(box).to_be_focused()  # the entries are options, not Tab stops
+    box.fill('完全对不上的字')
+    expect(page.get_by_test_id('command-palette-empty')).to_contain_text('没有和「完全对不上的字」有关的指令')
+    page.keyboard.press('Escape')
+    expect(palette).to_have_count(0)
+    expect(roster).to_be_visible()
+    expect(opener).to_be_focused()
+    # With no dialog open, Escape is the app's again: it closes the docked roster.
+    page.keyboard.press('Escape')
+    expect(roster).to_have_count(0)
+
+    # ── Settings: the categories are tabs; a small dialog inside closes before settings does ──
+    opener.focus(); page.keyboard.press('Control+,')
+    settings = page.get_by_role('dialog', name='设置中心')
+    expect(settings).to_be_visible()
+    cli_tab = page.get_by_test_id('settings-tab-cli')
+    expect(cli_tab).to_be_focused()
+    expect(cli_tab).to_have_attribute('role', 'tab'); expect(cli_tab).to_have_attribute('aria-selected', 'true')
+    page.keyboard.press('ArrowDown')
+    nxt = page.get_by_test_id('settings-tab-providers')
+    expect(nxt).to_be_focused(); expect(nxt).to_have_attribute('aria-selected', 'true')
+    expect(cli_tab).to_have_attribute('aria-selected', 'false')
+    page.keyboard.press('ArrowUp'); expect(cli_tab).to_be_focused()
+    expect(settings.get_by_role('button', name='系统', exact=True)).to_have_attribute('aria-pressed', 'true')
+    shots('settings')
+    tab_stays_inside(page, settings, 'settings', 30)
+    install = settings.locator('button[data-testid^="cli-install-"][aria-haspopup=dialog]')
+    if install.count():
+        install.first.click()
+        inner = page.get_by_test_id('cli-install-panel')
+        expect(inner).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(inner).to_have_count(0)
+        expect(settings).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(settings).to_have_count(0)
+    expect(opener).to_be_focused()
+
+    # ── The inspector's resize handle: ← wider, → narrower, Shift for big steps, Enter back to 460, Home narrowest ──
+    handle = page.get_by_test_id('inspector-resize-handle')
+    opened_inspector = handle.count() == 0
+    if opened_inspector:
+        page.keyboard.press('Control+J')
+    expect(handle).to_be_visible()
+    expect(handle).to_have_attribute('role', 'separator')
+    handle.focus()
+    for key, px in [('Enter', 460), ('ArrowLeft', 476), ('Shift+ArrowLeft', 540), ('ArrowRight', 524), ('Home', 360), ('End', 620), ('Enter', 460)]:
+        page.keyboard.press(key); expect(handle).to_have_attribute('aria-valuenow', str(px))
+    if opened_inspector:
+        page.keyboard.press('Control+J')
+        expect(handle).to_have_count(0)
+
+    # ── Attachment preview, opened from a file chip in the message box ──
+    composer = page.get_by_test_id('immersive-composer')
+    composer.locator('input[type=file]').set_input_files({'name': 'note.txt', 'mimeType': 'text/plain', 'buffer': '第一行\n第二行'.encode()})
+    chip = composer.locator('button', has_text='note.txt')
+    expect(chip).to_be_visible()
+    preview = page.get_by_test_id('attachment-preview')
+    for _ in range(40):  # the chip opens the preview once the upload has come back
+        chip.focus(); page.keyboard.press('Enter')
+        if preview.count(): break
+        page.wait_for_timeout(250)
+    expect(preview).to_be_visible()
+    expect(preview).to_have_attribute('role', 'dialog'); expect(preview).to_have_attribute('aria-modal', 'true')
+    # The visually hidden 「附件预览：」 is its own box, so Chrome puts a space before the file name.
+    expect(preview).to_have_accessible_name(re.compile(r'^附件预览：\s*note\.txt$'))
+    page.wait_for_function('() => document.querySelector("[data-testid=attachment-preview]").contains(document.activeElement)')
+    shots('attachment-preview')
+    tab_stays_inside(page, preview, 'attachment preview', 4)
+    page.keyboard.press('Escape')
+    expect(preview).to_have_count(0)
+    expect(chip).to_be_focused()
+    print('PASS dialogs: roles and names, focus in, Tab stays in, Esc closes the top layer only, focus back; '
+          'history rows, palette combobox, settings tabs, resize handle keys', flush=True)
+
+
+def check_palette_world_names(browser, url, tmp, out):
+    """P1 with the small world loaded (the page's own fake world, window.__AO_WORLD_FIXTURE__): the command palette names
+    members by their world name, and a member profile opened from the palette hands focus back, when it closes, to the
+    control that opened the palette (B12 had it land nowhere). Member names in the other entries (主控, 终端, @点名) need
+    installed members, which this fixture kernel has none of; the unit tests cover those (test/dialog.test.ts)."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(12000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script('window.__AO_WORLD_FIXTURE__ = true;')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        opener = page.get_by_test_id('rail-history-button')
+        box = page.get_by_test_id('command-palette-input')
+        opener.focus(); page.keyboard.press('Control+K')
+        box.fill('资料')
+        profiles = page.locator('[data-testid^="command-item-profile-"]')
+        entry = profiles.filter(has_text='修改Claude Code的资料')  # no world name yet: the tool's name
+        expect(entry).to_have_count(1)
+        entry.click()
+        panel = page.get_by_test_id('member-profile-panel')
+        expect(panel).to_be_visible()
+        expect(page.get_by_role('dialog', name='快捷指令')).to_have_count(0)
+        page.get_by_test_id('profile-display-name').fill('小克同学')
+        page.get_by_test_id('member-profile-save').click()
+        expect(page.get_by_test_id('member-profile-status')).to_have_text('已保存。')
+        # The save button is disabled while saving, which drops focus to the page body (the panel's own
+        # behaviour, components/world/**); put focus back in the panel before closing it with Esc.
+        page.get_by_test_id('profile-display-name').focus()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(opener).to_be_focused()
+        opener.focus(); page.keyboard.press('Control+K')
+        box.fill('小克')
+        expect(profiles.filter(has_text='修改小克同学的资料')).to_have_count(1)
+        expect(profiles.filter(has_text='修改Claude Code的资料')).to_have_count(0)
+        page.screenshot(path=str(out/'dialog-palette-world-names.png'))
+        sups = page.locator('[data-testid^="command-item-sup-"]')
+        for i in range(sups.count()):  # only if the kernel has installed members
+            print('  supervisor entry', sups.nth(i).inner_text().split('\n')[0], flush=True)
+        page.keyboard.press('Escape')
+        expect(opener).to_be_focused()
+        assert not errors, errors
+        print('PASS palette with the world: members by their world name; profile from the palette returns focus to the opener', flush=True)
+    finally:
+        page.close()
+
 
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
@@ -455,9 +645,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
         assert saved_title(active) == LONG
 
+        check_dialogs(page, out)
         check_profile_entries_hidden(page, out)
         check_wallet_hidden(browser, url, tmp)
         check_looks_hidden(browser, url, tmp)
+        check_palette_world_names(browser, url, tmp, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

@@ -14,6 +14,8 @@ import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
+import { hasOpenDialog } from './components/dialogLogic.ts';
+import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
 import { MemberProfileHost } from './components/world/MemberProfilePanel';
 
 import { TopBar } from './components/TopBar';
@@ -49,6 +51,8 @@ const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
 const LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH = 1440;
 const INSPECTOR_DOCK_MIN_WIDTH = 1440;
 const MIN_CENTER_CHAT_WIDTH = 560;
+/** The docked inspector's width limits (the store clamps to the same range) and the width Enter restores. */
+const INSPECTOR_RESIZE: SeparatorRange = { min: 360, max: 620, reset: 460, panel: 'right' };
 
 export const App: React.FC = () => {
   const activeId = useOfficeStore(s => s.activeSession?.id);
@@ -67,7 +71,6 @@ export const App: React.FC = () => {
   const setInspectorOpen = useOfficeStore((s) => s.setInspectorOpen);
   const setInspectorWidthPx = useOfficeStore((s) => s.setInspectorWidthPx);
   const setLeftRailExpanded = useOfficeStore((s) => s.setLeftRailExpanded);
-  const setCommandPaletteOpen = useOfficeStore((s) => s.setCommandPaletteOpen);
   const toggleCommandPalette = useOfficeStore((s) => s.toggleCommandPalette);
   const toggleLeftRail = useOfficeStore((s) => s.toggleLeftRail);
   const toggleInspector = useOfficeStore((s) => s.toggleInspector);
@@ -220,26 +223,18 @@ export const App: React.FC = () => {
       if (e.key !== 'Escape') return;
       // A card or panel that closes itself on Escape (3D office) keeps the workspace open.
       if (e.target instanceof Element && e.target.closest('[data-handles-escape]')) return;
-      const {
-        commandPaletteOpen,
-        previewAttachment,
-        settingsModalOpen,
-        stageFloatOpen,
-        historyDrawerOpen,
-        inspectorOpen: isOpen,
-      } = useOfficeStore.getState();
+      // A dialog or drawer is open (command palette, settings, history, attachment preview): Escape is
+      // its to take, and it closes only that one (components/Dialog.tsx). The floating workspace and
+      // the side panel underneath stay as they are.
+      if (hasOpenDialog()) return;
+      const { stageFloatOpen, inspectorOpen: isOpen } = useOfficeStore.getState();
 
-      if (commandPaletteOpen) {
-        e.stopPropagation();
-        setCommandPaletteOpen(false);
-        return;
-      }
-      if (stageFloatOpen && !previewAttachment && !settingsModalOpen) {
+      if (stageFloatOpen) {
         e.stopPropagation();
         closeStageFloat();
         return;
       }
-      if (!previewAttachment && !settingsModalOpen && !historyDrawerOpen && isOpen) {
+      if (isOpen) {
         setInspectorOpen(false);
       }
     };
@@ -249,7 +244,6 @@ export const App: React.FC = () => {
     closeStageFloat,
     createSession,
     openSettings,
-    setCommandPaletteOpen,
     setInspectorOpen,
     toggleCommandPalette,
     toggleInspector,
@@ -328,15 +322,30 @@ export const App: React.FC = () => {
                   resizingInspector ? '' : 'transition-[width] duration-ao-base ease-ao'
                 }`}
               >
-                {/* 左侧宽度拖拽条 */}
+                {/* 左侧宽度拖拽条：鼠标拖动，或者聚焦后用 ← → 调（Shift 走得快），Home/End 到最窄/最宽，回车恢复默认 */}
+                {/* A focusable separator is a widget in ARIA (the window-splitter pattern); jsx-a11y still counts
+                    separator as non-interactive, so its tabindex rule is switched off for this one element. */}
                 <div
                   role="separator"
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                  tabIndex={0}
                   aria-orientation="vertical"
-                  aria-label="拖动调整右侧监视停靠栏宽度"
+                  aria-label="调整右侧过程栏的宽度"
+                  aria-valuemin={INSPECTOR_RESIZE.min}
+                  aria-valuemax={INSPECTOR_RESIZE.max}
+                  aria-valuenow={inspectorWidthPx}
+                  aria-valuetext={`${inspectorWidthPx} 像素宽`}
+                  data-testid="inspector-resize-handle"
                   onPointerDown={handleStartResizeInspector}
-                  onDoubleClick={() => setInspectorWidthPx(460)}
-                  title="左右拖动调整监视栏宽度（双击恢复 460px）"
-                  className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active transition-colors"
+                  onDoubleClick={() => setInspectorWidthPx(INSPECTOR_RESIZE.reset)}
+                  onKeyDown={(e) => {
+                    const next = separatorWidthForKey(e.key, e.shiftKey, inspectorWidthPx, INSPECTOR_RESIZE);
+                    if (next === null) return;
+                    e.preventDefault();
+                    setInspectorWidthPx(next);
+                  }}
+                  title="左右拖动调整宽度（双击恢复 460px）；聚焦后也可以用 ← → 调整，回车恢复"
+                  className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active focus-visible:bg-ao-active transition-colors"
                 />
                 <InspectorPane />
               </aside>

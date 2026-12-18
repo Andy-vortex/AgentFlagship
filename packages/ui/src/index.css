@@ -259,7 +259,8 @@
   --ao-composer-focus-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   --ao-scroll-thumb: rgba(15, 23, 42, 0.16);
   --ao-scroll-thumb-hover: rgba(15, 23, 42, 0.3);
-  --ao-focus-ring: rgba(2, 132, 199, 0.45);
+  /* 焦点环：不透明的强调色，对画布、面板和悬停底色都在 3:1 以上（test/focus-ring.test.ts 会查） */
+  --ao-focus-ring: #0284c7;
   --ao-xterm-bg: #0f172a;
 
   /* 两种材质：玻璃（通透、细边、不模糊）与毛玻璃（磨砂、模糊、更不透明），一个元素只用其一，互不嵌套 */
@@ -313,7 +314,7 @@
   --ao-composer-focus-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
   --ao-scroll-thumb: rgba(255, 255, 255, 0.12);
   --ao-scroll-thumb-hover: rgba(255, 255, 255, 0.24);
-  --ao-focus-ring: rgba(56, 189, 248, 0.45);
+  --ao-focus-ring: #38bdf8;
   --ao-xterm-bg: #06070a;
 
   --ao-glass-bg: rgba(22, 26, 35, 0.72);
@@ -433,9 +434,13 @@ summary:focus-visible,
   outline: 2px solid var(--ao-focus-ring) !important;
   outline-offset: 2px;
 }
+[role='separator'][tabindex]:focus-visible {
+  outline-offset: 0;
+}
 /* 菜单和列表里的焦点环收在行内，不压到旁边的行 */
 [role='menu'] button:focus-visible,
-[role='listbox'] button:focus-visible {
+[role='listbox'] button:focus-visible,
+[role='tablist'] button:focus-visible {
   outline-offset: -2px;
 }
 input:focus-visible,

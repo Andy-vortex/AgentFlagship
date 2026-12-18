@@ -1,6 +1,5 @@
 import { PendingList } from './DeliveryBoard';
-import React, { useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useEffect, useState } from 'react';
 import { Brain, ChevronDown, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared';
 import { apiClient } from '../api/client';
@@ -9,7 +8,8 @@ import {
   formatRelativeTime,
   getPlanStatusMeta,
 } from '../utils/format';
-import { MOTION_BASE } from '../utils/motion';
+import { renameOutlives } from '../store/sessionRename.ts';
+import { Dialog } from './Dialog';
 import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const MEMORY_CATEGORY_META: Record<
@@ -35,7 +35,9 @@ const MEMORY_CATEGORY_META: Record<
 };
 
 /**
- * 左侧滑出抽屉：历史工作会话管理 + 会话前情摘要 + 项目长期记忆（project_memories）
+ * 左侧滑出抽屉：历史工作会话管理 + 会话前情摘要 + 项目长期记忆（project_memories）。
+ * 是一个对话框（Dialog.tsx）：焦点进去、Tab 不出去、Esc 先关它（不动后面的浮窗），关了焦点回到打开它的按钮。
+ * 每一行的主体是按钮，键盘能切到那段对话；改名和删除按钮在行获得焦点时也显示出来。
  */
 export const HistoryDrawer: React.FC = () => {
   const open = useOfficeStore((s) => s.historyDrawerOpen);
@@ -52,6 +54,15 @@ export const HistoryDrawer: React.FC = () => {
   const startRename = useOfficeStore((s) => s.startRename);
   const upsertMemory = useOfficeStore((s) => s.upsertMemory);
   const deleteMemory = useOfficeStore((s) => s.deleteMemory);
+
+  const stopRename = useOfficeStore((s) => s.stopRename);
+
+  // 抽屉关了、或正在改名的那条对话不在列表里了（被删、被撤走）：输入框是直接消失的，不会经过失焦，
+  // 这里把“正在抽屉里改名”的记录收掉，免得下次打开抽屉时它自己又冒出来（world-rulings：留给 P1 的第一条）。
+  const sessionIds = sessions.map((s) => s.id).join('\n');
+  useEffect(() => {
+    if (renameOutlives(renaming, 'drawer', open, sessionIds ? sessionIds.split('\n') : [])) stopRename();
+  }, [renaming, open, sessionIds, stopRename]);
 
   const [newTitle, setNewTitle] = useState('');
   const [creating, setCreating] = useState(false);
@@ -128,29 +139,22 @@ export const HistoryDrawer: React.FC = () => {
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setHistoryDrawerOpen(false)}
-            className="fixed inset-0 top-[48px] bg-ao-scrim z-30"
-          />
-
-          <motion.aside
-            initial={{ x: -320, opacity: 0.6 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -320, opacity: 0.6 }}
-            transition={MOTION_BASE}
-            className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-surface border-r border-ao-hairline shadow-ao-drawer z-40 flex flex-col"
-          >
+    <Dialog
+      open={open}
+      onClose={() => setHistoryDrawerOpen(false)}
+      labelledBy="history-drawer-title"
+      placement="left"
+      as="aside"
+      testId="history-drawer"
+      layerClassName="top-[48px] z-40"
+      backdropClassName="bg-ao-scrim"
+      className="h-full w-[312px] max-w-full bg-ao-surface border-r border-ao-hairline shadow-ao-drawer flex flex-col"
+    >
             {/* 抽屉头部 */}
             <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between">
-              <span className="text-ao-body font-medium text-ao-primary tracking-wide">
+              <h2 id="history-drawer-title" className="text-ao-body font-medium text-ao-primary tracking-wide">
                 工作记录与项目记忆
-              </span>
+              </h2>
               <button
                 type="button"
                 aria-label="关闭历史抽屉"
@@ -200,37 +204,40 @@ export const HistoryDrawer: React.FC = () => {
                       <div
                         key={s.id}
                         data-session-id={s.id}
-                        className={`group flex items-center justify-between gap-2 px-2 py-2 rounded-md border transition-colors cursor-pointer ${
+                        className={`group flex items-center justify-between gap-2 px-2 py-2 rounded-md border transition-colors ${
                           isActive
                             ? 'bg-ao-elevated border-ao-strong'
                             : 'bg-transparent border-transparent hover:bg-ao-hover hover:border-ao-hairline'
                         }`}
-                        onClick={() => void switchSession(s.id)}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1">
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: meta.color }}
-                            />
-                            {editing ? (
+                        {editing ? (
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
                               <div className="min-w-0 flex-1">
                                 <SessionTitleEditor session={s} surface="drawer" inputClassName="h-6 px-1 text-ao-body font-medium" hintClassName="mt-0.5" />
                               </div>
-                            ) : (
+                            </div>
+                            <SessionRowMeta progress={s.progress} label={meta.label} updatedAt={s.updatedAt} />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="history-session-row"
+                            aria-current={isActive ? 'true' : undefined}
+                            onClick={() => void switchSession(s.id)}
+                            className="min-w-0 flex-1 text-left rounded-md cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1">
+                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
                               <span title={s.title || undefined} className="text-ao-body font-medium text-ao-primary truncate">
                                 {s.title || '未命名会话'}
                               </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex items-center gap-2 text-ao-caption text-ao-muted font-mono-tabular">
-                            <span>{Math.round(s.progress)}%</span>
-                            <span>·</span>
-                            <span>{meta.label}</span>
-                            <span>·</span>
-                            <span>{formatRelativeTime(s.updatedAt)}</span>
-                          </div>
-                        </div>
+                              {isActive && <span className="sr-only">（正在看的对话）</span>}
+                            </span>
+                            <SessionRowMeta progress={s.progress} label={meta.label} updatedAt={s.updatedAt} />
+                          </button>
+                        )}
 
                         {!editing && (
                           <button
@@ -243,7 +250,7 @@ export const HistoryDrawer: React.FC = () => {
                               e.stopPropagation();
                               startRename(s.id, 'drawer');
                             }}
-                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-ao-primary transition-opacity cursor-pointer shrink-0"
+                            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-ao-primary transition-opacity cursor-pointer shrink-0"
                           >
                             <Pencil className="w-3 h-3" aria-hidden="true" />
                           </button>
@@ -256,7 +263,7 @@ export const HistoryDrawer: React.FC = () => {
                             void deleteSession(s.id);
                           }}
                           title="删除该会话"
-                          className="opacity-0 group-hover:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
+                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -425,7 +432,7 @@ export const HistoryDrawer: React.FC = () => {
                               {mem.ruleSummary}
                             </p>
                           </div>
-                          <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                          <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity shrink-0">
                             <button
                               type="button"
                               aria-label={mem.pinned ? '取消置顶记忆' : '置顶记忆'}
@@ -473,9 +480,17 @@ export const HistoryDrawer: React.FC = () => {
                 )}
               </div>
             </div>
-          </motion.aside>
-        </>
-      )}
-    </AnimatePresence>
+    </Dialog>
   );
 };
+
+/** 历史行的第二行：进度、状态、多久之前。 */
+const SessionRowMeta: React.FC<{ progress: number; label: string; updatedAt: number }> = ({ progress, label, updatedAt }) => (
+  <span className="mt-1 flex items-center gap-2 text-ao-caption text-ao-muted font-mono-tabular">
+    <span>{Math.round(progress)}%</span>
+    <span aria-hidden="true">·</span>
+    <span>{label}</span>
+    <span aria-hidden="true">·</span>
+    <span>{formatRelativeTime(updatedAt)}</span>
+  </span>
+);
