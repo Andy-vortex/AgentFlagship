@@ -133,6 +133,7 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
     prefix.push("重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件（如 SUMMARY.md、REPORT.md）；但若用户明确要求制作网页、HTML、SVG、脚本或具体交付文件，请在当前工作区创建保存该成品文件，并在回复正文中完整输出可渲染代码块与文件落地路径。".into());
     prefix.push(blocks.prerequisite_hint.clone());
     prefix.push(blocks.blueprint.clone());
+    prefix.push(blocks.persona.clone());
     prefix.retain(|p| !p.is_empty());
     let writing = task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) && ["implement", "docs"].contains(&s(task, "role"));
     let rework = thread["reworkReason"].as_str().filter(|r| !r.is_empty());
