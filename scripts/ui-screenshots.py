@@ -1,0 +1,767 @@
+"""Screenshots of the main screen, the 3D office and the small world's panels in real Chrome, against the isolated
+fixture kernel (scripts/delivery-fixture.mts). No model calls; every request stays on 127.0.0.1.
+
+Usage: python3 scripts/ui-screenshots.py <out-dir> [scene ...]
+With scene names, only those scenes run (see SCENES at the bottom). Writes <scene>-....png, report.json (per scene:
+its shots, what was checked, what went wrong) and console.log. Exits 1 when any scene failed; the other scenes still run.
+
+Data, all reused:
+  - the fixture kernel, scenario ADVICE (the main screen with a plan to approve and past deliveries) and STATES (one
+    member in each state the 3D office draws; added for this script);
+  - the small world: scripts/ui-screenshots-world.mts runs the page's own fake world kernel
+    (packages/ui/src/world/fixture.ts) with the kernel's built-in catalog; this script answers the page's /api/world
+    requests to the fixture kernel from it, so the page sees one kernel. World events (payroll, purchases) reach the
+    page the way the kernel's do: as frames on its office WebSocket (see TAP);
+  - the 3D view's page switches (packages/ui/src/office3d/README.md): __AO_OFFICE3D_TEAM__ (a stand-in team of 0-20)
+    and __AO_OFFICE3D_CLOCK__ (fixed daylight).
+Theme: the app follows the system theme by default; color_scheme emulation switches it and the script waits until
+<html data-theme> says so.
+
+Before each picture the scene checks its target is visible; after each scene: no console error and no page error
+(besides the few named in the scene, such as the 404 for GET /api/world on a page without the world), and no write
+request that the scene did not name (any other POST/PUT/PATCH/DELETE is blocked and fails the scene). Requests that
+leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside the chat the conversation header is
+also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
+subtitle never cut mid-segment.
+"""
+import json, shutil, socket, subprocess, sys, tempfile, time, traceback
+from pathlib import Path
+from urllib.request import Request, urlopen
+from browser_session import connect
+from playwright.sync_api import expect, sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+out = Path(sys.argv[1]).resolve()
+only = set(sys.argv[2:])
+out.mkdir(parents=True, exist_ok=True)
+
+WIDTHS = [(1024, 768), (1280, 800), (1440, 900), (1920, 1080)]  # main screen and 3D: every width
+PANEL_WIDTHS = [(1440, 900), (1024, 768)]                          # panels: the usual width and the narrowest
+THEMES = ('light', 'dark')
+CLOCK = 720  # noon: the same daylight in every picture
+AGENTS = 'claude,codex,gemini'  # installed in the ADVICE fixture; the world's members
+
+report = {'scenes': [], 'shots': [], 'header': {}, 'browser_version': None}
+log_lines = []
+started = time.monotonic()
+
+
+def note(text):
+    line = f'[{time.monotonic() - started:7.2f}s] {text}'
+    log_lines.append(line)
+    print(line, flush=True)
+
+
+# Office WebSocket tap: the kernel's events arrive as JSON frames on this socket; the world events of the fake world
+# are handed to the page the same way (a message event on the live socket, read by the app's own onmessage).
+TAP = """(() => {
+  const Native = window.WebSocket, sockets = [];
+  class Tapped extends Native { constructor(...args) { super(...args); sockets.push(this); } }
+  window.WebSocket = Tapped;
+  window.__AO_SHOT_WS__ = (event) => {
+    const ws = sockets.filter((s) => s.readyState === Native.OPEN).at(-1);
+    if (!ws) return false;
+    ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+    return true;
+  };
+})();"""
+
+# No WebGL: what a computer without it sees (the 3D view's own check asks a canvas for webgl2 / webgl).
+NO_WEBGL = """(() => {
+  for (const C of [window.HTMLCanvasElement, window.OffscreenCanvas]) {
+    if (!C) continue;
+    const get = C.prototype.getContext;
+    C.prototype.getContext = function (type, ...rest) { return /webgl/i.test(String(type)) ? null : get.call(this, type, ...rest); };
+  }
+})();"""
+
+# Header parts, left to right: avatar group, title block, each view tab, the process button (the earlier run's check;
+# screen-reader-only text is skipped, it is not drawn).
+HEADER_GEOMETRY = """(() => {
+  const h = document.querySelector('[data-testid=conversation-header]');
+  if (!h) return {missing: true};
+  const box = el => { const r = el.getBoundingClientRect(); return {left: r.left, right: r.right, width: r.width}; };
+  const left = h.firstElementChild;
+  const parts = [];
+  for (const el of left.children) {
+    if (el.classList.contains('sr-only') || el.getAttribute('role') === 'status') continue;
+    parts.push([el.tagName === 'SPAN' ? 'avatars' : 'title', el]);
+  }
+  for (const el of h.querySelectorAll('[role=tab]')) parts.push(['tab:' + (el.getAttribute('aria-label') || '?'), el]);
+  const toggle = h.querySelector('[data-testid=topbar-inspector-toggle]');
+  if (toggle) parts.push(['process', toggle]);
+  const H = box(h), problems = [], rects = parts.map(([name, el]) => [name, box(el), el]);
+  for (const [name, r, el] of rects) {
+    if (r.left < H.left - 0.5 || r.right > H.right + 0.5) problems.push(name + ' outside the header');
+    if (el.tagName === 'BUTTON' && el.scrollWidth > el.clientWidth + 1) problems.push(name + ' clips its content');
+    for (const span of el.tagName === 'BUTTON' ? el.querySelectorAll('span') : []) {
+      const t = box(span);
+      if (span.textContent && (t.left < r.left - 0.5 || t.right > r.right + 0.5)) problems.push(name + ' label clipped');
+    }
+  }
+  const sub = h.querySelector('[data-testid=conversation-subtitle]');
+  let subtitle = null;
+  if (!sub) problems.push('subtitle missing');
+  else {
+    const S = sub.getBoundingClientRect(), shown = [], hidden = [];
+    for (const el of sub.children) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= S.bottom + 0.5) {
+        shown.push(el.textContent);
+        if (r.right > S.right + 0.5 || el.scrollWidth > el.clientWidth + 1) problems.push('subtitle cut: ' + el.textContent);
+      } else {
+        hidden.push(el.textContent);
+        if (r.top < S.bottom - 0.5) problems.push('subtitle half shown: ' + el.textContent);
+      }
+    }
+    if (!shown.length) problems.push('subtitle empty');
+    subtitle = {shown: shown.join(''), hidden: hidden.join('')};
+  }
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const [a, ra] = rects[i], [b, rb] = rects[j];
+    if (ra.width > 0 && rb.width > 0 && ra.right > rb.left + 0.5 && rb.right > ra.left + 0.5) problems.push(a + ' overlaps ' + b);
+  }
+  return {layout: h.dataset.layout, width: Math.round(H.width), subtitle, problems};
+})()"""
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def node_env(home):
+    return dict(HOME=home, TMPDIR=home, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+
+
+class Kernel:
+    """One isolated fixture kernel (in-memory database, temporary home)."""
+
+    def __init__(self, scenario):
+        self.scenario = scenario
+        self.tmp = tempfile.mkdtemp(prefix='af-browser-', dir='/tmp')
+        self.port = free_port()
+        self.url = f'http://127.0.0.1:{self.port}/'
+        self.proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+                                      'scripts/delivery-fixture.mts', str(self.port), scenario], cwd=root,
+                                     stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
+        assert any(line.startswith('AF_READY') for line in self.proc.stdout), 'fixture kernel ' + scenario + ' did not start'
+        note(f'kernel {scenario} on {self.url}')
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=15)
+
+    def close(self):
+        self.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class World:
+    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there)."""
+
+    def __init__(self):
+        self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
+        self.proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+                                      'scripts/ui-screenshots-world.mts', AGENTS], cwd=root, stdout=subprocess.PIPE, text=True,
+                                     env=node_env(self.tmp))
+        line = self.proc.stdout.readline()
+        assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
+        self.base = 'http://127.0.0.1:' + line.split()[1].strip()
+        self.delivered = 0
+        note('world fixture on ' + self.base)
+
+    def call(self, method, path, data=None):
+        req = Request(self.base + path, method=method, data=None if data is None else json.dumps(data).encode(),
+                      headers={'Content-Type': 'application/json'})
+        with urlopen(req, timeout=10) as res:
+            return json.loads(res.read().decode())
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=15)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class Shots:
+    """One browser page on one kernel, with the request guard, the console record and the scene bookkeeping."""
+
+    def __init__(self, browser, kernel, world=None, init='', name='page'):
+        self.kernel, self.world, self.name = kernel, world, name
+        self.context = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
+        self.context.add_init_script(TAP + init)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(15000)
+        self.console, self.errors, self.blocked, self.writes = [], [], [], []
+        self.allow = []  # (method, path prefix) the current scene may send
+        self.page.on('console', lambda m: self.console.append((m.type, m.text, (m.location or {}).get('url', ''))))
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        self.page.route('**/*', self._route)
+        self.page.goto(kernel.url, wait_until='domcontentloaded')
+        connect(self.page, kernel.tmp)
+        self.page.locator('[data-kernel-status=connected]').wait_for()
+        self.theme = 'light'
+        self.set_theme('light')
+
+    def _route(self, route):
+        req = route.request
+        if not req.url.startswith(self.kernel.url):
+            self.blocked.append('outside 127.0.0.1: ' + req.method + ' ' + req.url)
+            return route.abort()
+        path = req.url[len(self.kernel.url) - 1:]
+        if req.method not in ('GET', 'HEAD', 'OPTIONS'):
+            if any(req.method == m and path.split('?')[0].startswith(p) for m, p in self.allow):
+                self.writes.append(req.method + ' ' + path)
+            else:
+                self.blocked.append('write: ' + req.method + ' ' + path)
+                return route.abort()
+        if self.world and (path == '/api/world' or path.startswith('/api/world/') or path.startswith('/api/world?')):
+            return route.fulfill(response=route.fetch(url=self.world.base + path))
+        route.continue_()
+
+    def set_theme(self, theme):
+        self.page.emulate_media(color_scheme=theme)
+        self.page.wait_for_function('t => document.documentElement.dataset.theme === t', arg=theme)
+        self.theme = theme
+        self.page.wait_for_timeout(250)
+
+    def size(self, width, height):
+        self.page.set_viewport_size({'width': width, 'height': height})
+        self.page.wait_for_timeout(400)
+
+    def shot(self, scene, name):
+        assert name not in {s['file'] for s in report['shots']}, 'two pictures named ' + name
+        file = name + '.png'
+        self.page.screenshot(path=str(out / file))
+        vp = self.page.viewport_size
+        report['shots'].append({'file': file, 'scene': scene['name'], 'theme': self.theme, 'viewport': [vp['width'], vp['height']]})
+        scene['shots'].append(file)
+
+    def header(self, scene, key):
+        result = self.page.evaluate(HEADER_GEOMETRY)
+        report['header'][key] = result
+        if result.get('missing') or result['problems']:
+            scene['problems'].append('conversation header ' + key + ': ' + json.dumps(result.get('problems', 'missing'), ensure_ascii=False))
+
+    def pump(self):
+        """Hand the world events emitted since the last call to the page's WebSocket, in order."""
+        events = self.world.call('GET', '/__fixture/events')['events']
+        for event in events[self.world.delivered:]:
+            assert self.page.evaluate('e => window.__AO_SHOT_WS__(e)', event), 'no open office WebSocket to hand the event to'
+            self.world.delivered += 1
+
+    def close(self):
+        self.context.close()
+
+
+def run_scene(s, name, body, allow=(), console_ok=None):
+    """Runs one scene on page `s`: the body takes pictures with s.shot(scene, ...); any assertion, a console or page
+    error (unless console_ok accepts it), a blocked request or a write the scene did not name fails it."""
+    if only and name not in only:
+        return
+    scene = {'name': name, 'page': s.name, 'shots': [], 'problems': [], 'writes': []}
+    report['scenes'].append(scene)
+    c0, e0, b0, w0 = len(s.console), len(s.errors), len(s.blocked), len(s.writes)
+    s.allow = list(allow)
+    t0 = time.monotonic()
+    try:
+        body(scene)
+    except Exception as e:
+        scene['problems'].append('error: ' + ''.join(traceback.format_exception_only(type(e), e)).strip()[:1500])
+        try:
+            s.page.screenshot(path=str(out / f'failed-{name}.png'))
+            # Leave the page as the next scene expects it: nothing open, usual size, light theme.
+            for _ in range(3):
+                s.page.keyboard.press('Escape')
+            close_stage(s)
+            s.size(1440, 900)
+            s.set_theme('light')
+        except Exception:
+            pass
+    s.page.wait_for_timeout(200)  # let late console lines of this scene arrive
+    s.allow = []
+    bad = [c for c in s.console[c0:] if c[0] == 'error' and not (console_ok and console_ok(c))]
+    if bad:
+        scene['problems'].append('console errors: ' + json.dumps(bad, ensure_ascii=False)[:1500])
+    if len(s.errors) > e0:
+        scene['problems'].append('page errors: ' + json.dumps(s.errors[e0:], ensure_ascii=False)[:1500])
+    if len(s.blocked) > b0:
+        scene['problems'].append('blocked requests: ' + json.dumps(s.blocked[b0:], ensure_ascii=False))
+    scene['writes'] = s.writes[w0:]
+    scene['seconds'] = round(time.monotonic() - t0, 1)
+    scene['ok'] = not scene['problems']
+    note(('PASS ' if scene['ok'] else 'FAIL ') + name + f" ({len(scene['shots'])} pictures, {scene['seconds']} s)"
+         + ('' if scene['ok'] else ': ' + ' | '.join(scene['problems'])))
+
+
+def world_404(c):
+    """A page on a kernel without world routes learns so from a 404 for GET /api/world; Chrome logs that line."""
+    return c[1].startswith('Failed to load resource') and c[2].split('?')[0].endswith('/api/world')
+
+
+# ── helpers on the page ────────────────────────────────────────────────────────────────────────────────────────────
+
+def tid(s, test_id):
+    return s.page.get_by_test_id(test_id)
+
+
+def close_stage(s):
+    """Closes the workspace beside the chat: a docked stage goes floating on a second click, a floating one closes."""
+    for _ in range(4):
+        floating = tid(s, 'floating-workspace-window')
+        if floating.count():
+            tid(s, 'float-close-btn').first.click()
+            expect(floating).to_have_count(0)
+            continue
+        active = s.page.locator('[data-testid^="view-tab-"][aria-selected=true]')
+        if not active.count():
+            return
+        active.first.click()
+        s.page.wait_for_timeout(300)
+    raise AssertionError('the stage did not close')
+
+
+def open_view(s, key):
+    """Docks view `key` (2d / 3d / list / split) beside the chat."""
+    close_stage(s)
+    tid(s, 'view-tab-' + key).click()
+    expect(tid(s, 'view-tab-' + key)).to_have_attribute('aria-selected', 'true')
+    expect(tid(s, 'docked-workspace-panel')).to_be_visible()
+
+
+def wait_3d(s, settle=1500):
+    """The 3D view is up: its canvas with name tags (WebGL) or its list (no WebGL), then a moment to draw."""
+    expect(tid(s, 'office3d').first).to_be_visible()
+    if tid(s, 'office3d-fallback').count() == 0:
+        expect(s.page.locator('[data-testid=office3d] canvas').first).to_be_attached()
+        try:
+            tid(s, 'desk-tag').first.wait_for(state='attached', timeout=20000)
+        except Exception:
+            pass  # an empty room has no name tags
+    s.page.wait_for_timeout(settle)
+
+
+def each_theme(s, fn):
+    for theme in THEMES:
+        s.set_theme(theme)
+        fn(theme)
+    s.set_theme('light')
+
+
+def panel_matrix(s, scene, name, open_panel, close_panel):
+    """The panel at the usual width and the narrowest, light and dark: <name>-<theme>-<width>.png."""
+    for width, height in PANEL_WIDTHS:
+        s.size(width, height)
+        open_panel()
+        each_theme(s, lambda theme: s.shot(scene, f'{name}-{theme}-{width}'))
+        close_panel()
+    s.size(1440, 900)
+
+
+# ── scenes: main screen and the 3D office with 20 people, at every width, whole window and beside the chat ─────────
+
+def scene_matrix(s):
+    def body(scene):
+        first = True
+        for theme in THEMES:
+            s.set_theme(theme)
+            for width, height in WIDTHS:
+                s.size(width, height)
+                close_stage(s)
+                s.page.wait_for_timeout(300)
+                s.shot(scene, f'main-{theme}-{width}')
+                s.header(scene, f'main-{theme}-{width}')
+                open_view(s, '3d')
+                wait_3d(s, 6000 if first else 2000)
+                first = False
+                if not report.get('webgl'):
+                    report['webgl'] = s.page.evaluate("(()=>{const c=document.createElement('canvas');const g=c.getContext('webgl2')||c.getContext('webgl');"
+                                                      "if(!g)return null;const d=g.getExtension('WEBGL_debug_renderer_info');"
+                                                      "return d?g.getParameter(d.UNMASKED_RENDERER_WEBGL):g.getParameter(g.RENDERER);})()")
+                expect(tid(s, 'office3d-fallback')).to_have_count(0)
+                s.shot(scene, f'office3d-20-{theme}-{width}-dock')
+                s.header(scene, f'dock-{theme}-{width}')
+                tid(s, 'view-tab-3d').click()  # docked -> floating window
+                expect(tid(s, 'floating-workspace-window')).to_be_visible()
+                tid(s, 'float-maximize-btn').click()
+                wait_3d(s, 2000)
+                s.shot(scene, f'office3d-20-{theme}-{width}-max')
+                close_stage(s)
+                open_view(s, 'split')
+                expect(tid(s, 'split-stage-top')).to_be_visible()
+                wait_3d(s, 2000)
+                s.shot(scene, f'main-{theme}-{width}-split')
+                s.header(scene, f'split-{theme}-{width}')
+                close_stage(s)
+        s.set_theme('light')
+        s.size(1440, 900)
+        open_view(s, '3d')
+        wait_3d(s)
+        s.page.get_by_test_id('topbar-inspector-toggle').click()
+        s.page.wait_for_timeout(600)
+        s.shot(scene, 'main-light-1440-dock-inspector')
+        s.header(scene, 'dock-inspector-light-1440')
+        s.page.get_by_test_id('topbar-inspector-toggle').click()
+        close_stage(s)
+    run_scene(s, 'main-and-office3d-20', body)
+
+
+# ── scenes: the small world's panels (world fixture) ────────────────────────────────────────────────────────────────
+
+def scene_wallet(s):
+    def open_():
+        tid(s, 'wallet-chip').click()
+        expect(tid(s, 'wallet-popover')).to_be_visible()
+        expect(tid(s, 'wallet-treasury')).to_be_visible()
+
+    def close():
+        s.page.keyboard.press('Escape')
+        if tid(s, 'wallet-popover').count():
+            tid(s, 'wallet-chip').click()
+        expect(tid(s, 'wallet-popover')).to_have_count(0)
+    run_scene(s, 'wallet-popover', lambda scene: panel_matrix(s, scene, 'wallet-popover', open_, close))
+
+
+def scene_ledger(s):
+    def open_():
+        tid(s, 'wallet-chip').click()
+        tid(s, 'wallet-open-ledger').click()
+        expect(tid(s, 'ledger-drawer')).to_be_visible()
+        expect(tid(s, 'ledger-row').first).to_be_visible()
+
+    def close():
+        s.page.get_by_role('button', name='关闭账本').click()
+        expect(tid(s, 'ledger-drawer')).to_have_count(0)
+    run_scene(s, 'ledger', lambda scene: panel_matrix(s, scene, 'ledger', open_, close))
+
+
+def scene_profile(s):
+    def open_():
+        s.page.keyboard.press('Control+K')
+        tid(s, 'command-palette-input').fill('资料')
+        s.page.locator('[data-testid^="command-item-profile-"]').first.click()
+        expect(tid(s, 'member-profile-panel')).to_be_visible()
+
+    def close():
+        s.page.get_by_role('button', name='关闭成员资料').click()
+        expect(tid(s, 'member-profile-panel')).to_have_count(0)
+    run_scene(s, 'profile-panel', lambda scene: panel_matrix(s, scene, 'profile-panel', open_, close))
+
+
+def scene_rename(s):
+    def open_():
+        s.page.get_by_test_id('conversation-title').hover()
+        tid(s, 'session-rename-header').click()
+        box = tid(s, 'session-title-input-header')
+        expect(box).to_be_focused()
+        box.fill('核对预约接口的交付')
+
+    def close():
+        tid(s, 'session-title-input-header').press('Escape')
+        expect(tid(s, 'session-title-input-header')).to_have_count(0)
+    run_scene(s, 'rename-inline', lambda scene: panel_matrix(s, scene, 'rename-inline', open_, close))
+
+
+def scene_palette(s):
+    def open_():
+        s.page.keyboard.press('Control+K')
+        expect(s.page.get_by_role('dialog', name='快捷指令')).to_be_visible()
+
+    def close():
+        s.page.keyboard.press('Escape')
+        expect(tid(s, 'command-palette-input')).to_have_count(0)
+    run_scene(s, 'command-palette', lambda scene: panel_matrix(s, scene, 'command-palette', open_, close))
+
+
+def scene_settings(s):
+    def body(scene):
+        def open_():
+            s.page.keyboard.press('Control+,')
+            expect(s.page.get_by_role('dialog', name='设置中心')).to_be_visible()
+
+        def close():
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'settings-tab-cli')).to_have_count(0)
+        panel_matrix(s, scene, 'settings', open_, close)
+
+        def open_world():
+            open_()
+            tid(s, 'settings-tab-worldOffice').click()
+            expect(tid(s, 'world-settings-form')).to_be_visible()
+        panel_matrix(s, scene, 'settings-world', open_world, close)
+    run_scene(s, 'settings', body)
+
+
+def scene_roster(s):
+    def open_():
+        open_view(s, 'list')
+        expect(tid(s, 'office-directory-view')).to_be_visible()
+        expect(tid(s, 'directory-roster-filter-all')).to_have_attribute('aria-selected', 'true')
+
+    run_scene(s, 'roster-tabs', lambda scene: panel_matrix(s, scene, 'roster-tabs', open_, lambda: close_stage(s)))
+
+
+def scene_floating(s):
+    def open_():
+        open_view(s, 'list')
+        tid(s, 'stage-detach-float-btn').click()
+        expect(tid(s, 'floating-workspace-window')).to_be_visible()
+        expect(tid(s, 'float-tab-list')).to_have_attribute('aria-selected', 'true')
+        tid(s, 'float-tab-list').focus()
+
+    run_scene(s, 'floating-view-switch', lambda scene: panel_matrix(s, scene, 'floating-view-switch', open_, lambda: close_stage(s)))
+
+
+def open_3d(s):
+    open_view(s, '3d')
+    wait_3d(s)
+    expect(tid(s, 'office3d-shop-btn')).to_be_visible()
+
+
+def scene_shop(s):
+    def open_():
+        tid(s, 'office3d-shop-btn').click()
+        expect(tid(s, 'shop-panel')).to_be_visible()
+        expect(tid(s, 'shop-item').first).to_be_visible()
+
+    def close():
+        s.page.get_by_role('button', name='关闭商店').click()
+        expect(tid(s, 'shop-panel')).to_have_count(0)
+
+    def body(scene):
+        open_3d(s)
+        panel_matrix(s, scene, 'shop', open_, close)
+        # Buy a small plant with the treasury (the fake world's purchase route): the confirmation, then the result.
+        open_()
+        tid(s, 'shop-tab-furniture').click()
+        item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
+        item.get_by_test_id('shop-buy').click()
+        expect(item.get_by_test_id('shop-confirm')).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-confirm-{theme}-1440'))
+        item.get_by_test_id('shop-confirm-buy').click()
+        expect(item.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-result-{theme}-1440'))
+        close()
+        assert any(w.startswith('POST /api/world/purchases') for w in s.writes), s.writes
+    run_scene(s, 'shop', body, allow=[('POST', '/api/world/purchases')])
+
+
+def scene_wardrobe(s):
+    def open_():
+        tid(s, 'office3d-wardrobe-btn').click()
+        expect(tid(s, 'wardrobe-panel')).to_be_visible()
+        expect(tid(s, 'wardrobe-member-select')).to_be_visible()
+
+    def close():
+        s.page.get_by_role('button', name='关闭换装').click()
+        expect(tid(s, 'wardrobe-panel')).to_have_count(0)
+
+    def body(scene):
+        open_3d(s)
+        panel_matrix(s, scene, 'wardrobe', open_, close)
+    run_scene(s, 'wardrobe', body)
+
+
+def scene_arrange(s):
+    """布置办公室 with the plant bought in the shop scene: put it in the room, then move the grid cursor by keyboard."""
+    def body(scene):
+        open_3d(s)
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            tid(s, 'office3d-arrange-btn').click()
+            panel = tid(s, 'office3d-arrange')
+            expect(panel).to_be_visible()
+            expect(tid(s, 'office3d-arrange-grid')).to_be_visible()
+            piece = tid(s, 'office3d-arrange-piece').first
+            expect(piece).to_be_visible()
+            put = piece.get_by_role('button', name='摆上')
+            if put.count():
+                put.click()
+            elif piece.get_by_role('button').first.get_attribute('aria-pressed') != 'true':
+                piece.get_by_role('button').first.click()  # already in the room: select it
+            grid = tid(s, 'office3d-arrange-map')
+            expect(grid).to_be_visible()
+            grid.focus()
+            before = (grid.get_attribute('data-cursor-col'), grid.get_attribute('data-cursor-row'))
+            for key in ('ArrowRight', 'ArrowRight', 'ArrowDown'):
+                s.page.keyboard.press(key)
+            s.page.wait_for_timeout(200)
+            after = (grid.get_attribute('data-cursor-col'), grid.get_attribute('data-cursor-row'))
+            assert after != before, ('the grid cursor did not move', before, after)
+            expect(grid).to_be_focused()
+            each_theme(s, lambda theme: s.shot(scene, f'arrange-cursor-{theme}-{width}'))
+            s.page.get_by_role('button', name='关闭布置').click()
+            expect(panel).to_have_count(0)
+        s.size(1440, 900)
+    run_scene(s, 'arrange-panel', body, allow=[('PUT', '/api/office3d/diy-config')])
+
+
+def scene_payroll(s):
+    """A payroll for two members while the 3D office is open: the toast (top right) and coins over their heads."""
+    count = {'n': 0}
+
+    def pay():
+        count['n'] += 1
+        n = count['n']
+        s.world.call('POST', '/__fixture/pay', {'runId': f'run-shot-{n}', 'salaries': [
+            {'taskId': f'shot-{n}-a', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页的表单校验', 'sessionId': 'session-shot'},
+            {'taskId': f'shot-{n}-b', 'agentId': 'codex', 'baseTier': 2, 'reworkCount': 1, 'taskTitle': '修复导出按钮', 'sessionId': 'session-shot'}]})
+        s.pump()
+
+    def body(scene):
+        open_3d(s)
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            for theme in THEMES:
+                s.set_theme(theme)
+                for close in s.page.get_by_role('button', name='关闭这条发薪提示').all():
+                    close.click()
+                expect(tid(s, 'payroll-toast')).to_have_count(0)
+                pay()
+                expect(tid(s, 'payroll-toast').first).to_be_visible()
+                expect(tid(s, 'coin-float').first).to_be_attached(timeout=3000)
+                s.page.wait_for_timeout(300)
+                s.shot(scene, f'payroll-toast-{theme}-{width}')
+        s.set_theme('light')
+        s.size(1440, 900)
+    run_scene(s, 'payroll-toast', body)
+
+
+def scene_milestone(s):
+    """The first expansion: bought in the shop with the treasury; the purchase event brings the banner."""
+    def body(scene):
+        open_3d(s)
+        tid(s, 'office3d-shop-btn').click()
+        expect(tid(s, 'shop-panel')).to_be_visible()
+        tid(s, 'shop-tab-room').click()
+        item = s.page.locator('[data-testid=shop-item][data-item-id="room.open-plan"]')
+        item.get_by_test_id('shop-buy').click()
+        item.get_by_test_id('shop-confirm-buy').click()
+        expect(item.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        s.page.get_by_role('button', name='关闭商店').click()
+        banner = tid(s, 'milestone-banner')
+        expect(banner).to_be_visible()
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            each_theme(s, lambda theme: s.shot(scene, f'milestone-banner-{theme}-{width}'))
+        banner.get_by_role('button', name='知道了').click()
+        expect(banner).to_have_count(0)
+        s.size(1440, 900)
+    run_scene(s, 'milestone-banner', body, allow=[('POST', '/api/world/purchases')])
+
+
+# ── scenes on their own pages: states, empty room, no WebGL ─────────────────────────────────────────────────────────
+
+def scene_states(s):
+    """STATES kernel: working (and its reviewing / reworking phases), waiting for a colleague, waiting for you (failed),
+    resting, absent (in the lists only); then the kernel is stopped and the same room shows everyone offline."""
+    def body(scene):
+        open_3d_plain(s)
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            wait_3d(s, 1500)
+            each_theme(s, lambda theme: s.shot(scene, f'office3d-states-{theme}-{width}'))
+        s.size(1440, 900)
+        close_stage(s)
+        open_view(s, 'list')
+        expect(tid(s, 'office-directory-view')).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-states-roster-{theme}-1440'))
+        close_stage(s)
+        open_3d_plain(s)
+        s.kernel.stop()
+        expect(s.page.locator('[data-kernel-status=connected]')).to_have_count(0, timeout=20000)
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-states-offline-{theme}-1440'))
+
+    def ok(c):
+        # Without world routes the page asks once and gets 404; after the kernel is stopped, reconnects fail.
+        return world_404(c) or s.kernel.proc.poll() is not None
+    run_scene(s, 'office3d-states', body, console_ok=ok)
+
+
+def open_3d_plain(s):
+    open_view(s, '3d')
+    wait_3d(s, 3000)
+
+
+def scene_room(s, name, fallback):
+    def body(scene):
+        open_view(s, '3d')
+        wait_3d(s, 3000)
+        if fallback:
+            expect(tid(s, 'office3d-fallback')).to_be_visible()
+        else:
+            expect(tid(s, 'office3d-fallback')).to_have_count(0)
+            expect(s.page.locator('[data-testid=office3d] canvas').first).to_be_visible()
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            s.page.wait_for_timeout(800)
+            each_theme(s, lambda theme: s.shot(scene, f'{name}-{theme}-{width}'))
+        s.size(1440, 900)
+        close_stage(s)
+    run_scene(s, name, body, console_ok=world_404)
+
+
+# ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+failed = False
+kernels, world, pages = [], None, []
+with sync_playwright() as api:
+    browser = api.chromium.launch(channel='chrome', headless=True,
+                                  args=['--disable-background-networking', '--enable-unsafe-swiftshader'])
+    report['browser_version'] = browser.version
+    try:
+        advice = Kernel('ADVICE'); kernels.append(advice)
+        world = World()
+        clock = f'window.__AO_OFFICE3D_CLOCK__ = {CLOCK};'
+        main = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'world-20')
+        pages.append(main)
+        for scene in (scene_matrix, scene_wallet, scene_ledger, scene_profile, scene_rename, scene_palette, scene_settings,
+                      scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone):
+            scene(main)
+        main.close()
+
+        if not only or 'office3d-empty' in only:
+            empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)
+            scene_room(empty, 'office3d-empty', fallback=False)
+            empty.close()
+        if not only or 'office3d-fallback' in only:
+            flat = Shots(browser, advice, None, clock + NO_WEBGL + 'window.__AO_OFFICE3D_TEAM__ = 8;', 'no-webgl'); pages.append(flat)
+            scene_room(flat, 'office3d-fallback', fallback=True)
+            flat.close()
+        if not only or 'office3d-states' in only:
+            states = Kernel('STATES'); kernels.append(states)
+            st = Shots(browser, states, None, clock, 'states'); pages.append(st)
+            scene_states(st)
+            st.close()
+    except Exception as e:
+        failed = True
+        report['error'] = ''.join(traceback.format_exception(type(e), e, e.__traceback__))[-3000:]
+        note('ERROR ' + report['error'])
+    finally:
+        for p in pages:
+            try:
+                p.context.close()
+            except Exception:
+                pass
+        browser.close()
+        for k in kernels:
+            k.close()
+        if world:
+            world.close()
+
+for p in pages:
+    for kind, text, url in p.console:
+        log_lines.append(f'{p.name} console.{kind}: {text} {url}')
+failed = failed or any(not s['ok'] for s in report['scenes'])
+report['ok'] = not failed
+report['seconds'] = round(time.monotonic() - started, 1)
+(out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+(out / 'console.log').write_text('\n'.join(log_lines) + '\n')
+note(f"{len(report['shots'])} pictures, {sum(1 for s in report['scenes'] if s['ok'])}/{len(report['scenes'])} scenes passed")
+sys.exit(1 if failed else 0)
