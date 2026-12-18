@@ -151,7 +151,7 @@ test('rename: changed elsewhere first → conflict, the newest name is loaded an
   const feedback = renameFeedback(outcome, '我起的名字', store().world?.displayName ?? null);
   assert.equal(feedback.kind, 'conflict');
   assert.equal(feedback.kind === 'conflict' && feedback.headline, '别处已经改过办公室名字，现在是「别处起的名字」');
-  assert.equal(feedback.kind === 'conflict' && feedback.hint, '你填的名字还在，确认后再保存一次。');
+  assert.equal(feedback.kind === 'conflict' && feedback.hint, '你填的名字还在，可以直接再保存一次；也可以用最新的重新编辑。');
   // Saving again now carries the new revision and goes through.
   assert.deepEqual(await store().renameWorld('我起的名字'), { ok: true });
   assert.equal(store().world?.displayName, '我起的名字');

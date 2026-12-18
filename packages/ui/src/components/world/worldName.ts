@@ -68,6 +68,76 @@ export function canSave(draft: NameDraft, saving: boolean): boolean {
   return !saving && !draft.unchanged;
 }
 
+// ---- draft and base ---------------------------------------------------------------------------
+//
+// `base` is the name the draft was started from. The draft follows the store only while the user
+// has not typed (`edited` false) and no save is on its way: the store's optimistic write, its
+// rollback and the reload after a conflict must never overwrite what the user typed.
+
+export interface NameForm {
+  draft: string;
+  base: string;
+  /** The user typed since the draft was last set from the store (or saved). */
+  edited: boolean;
+  saving: boolean;
+}
+
+export function initialNameForm(current: string): NameForm {
+  return { draft: current, base: current, edited: false, saving: false };
+}
+
+/** The user typed. */
+export function typed(form: NameForm, draft: string): NameForm {
+  return { ...form, draft, edited: true };
+}
+
+/** The current name in the store changed (an event, the optimistic write, a rollback, a reload). */
+export function followStore(form: NameForm, current: string): NameForm {
+  if (form.saving || form.edited || (form.draft === current && form.base === current)) return form;
+  return { ...form, draft: current, base: current };
+}
+
+export function saveStarted(form: NameForm): NameForm {
+  return { ...form, saving: true };
+}
+
+/**
+ * The save settled. Saved: the form starts again from the saved name. Failed for any reason
+ * (refused, network, conflict): the draft stays exactly as typed and stays "edited".
+ */
+export function saveSettled(form: NameForm, saved: string | null): NameForm {
+  if (saved !== null) return { draft: saved, base: saved, edited: false, saving: false };
+  return { ...form, saving: false, edited: true };
+}
+
+/** 「用最新的重新编辑」: drop the draft, start again from the store's current name. */
+export function reloadLatest(current: string): NameForm {
+  return initialNameForm(current);
+}
+
+/** The name changed elsewhere while the user was editing: offer to start again from it. */
+export function changedElsewhere(form: NameForm, current: string | null): boolean {
+  return !form.saving && form.edited && current !== null && current !== form.base;
+}
+
+/**
+ * One save, as the form runs it: `update` applies a step to the form state, `rename` is the
+ * store's renameWorld, `latest` reads the store's current name afterwards. The form also keeps
+ * calling followStore on every store change meanwhile (an effect); saving makes that a no-op.
+ */
+export async function saveName(
+  draft: string,
+  update: (step: (form: NameForm) => NameForm) => void,
+  rename: (name: string) => Promise<ProfileWriteOutcome<string>>,
+  latest: () => string | null,
+): Promise<RenameFeedback> {
+  const sent = cleanText(draft, 'worldDisplayName') ?? draft;
+  update(saveStarted);
+  const outcome = await rename(draft);
+  update((form) => saveSettled(form, outcome.ok ? sent : null));
+  return renameFeedback(outcome, sent, latest());
+}
+
 export type RenameFeedback =
   | { kind: 'saved'; text: string }
   | { kind: 'conflict'; headline: string; hint: string; latest: string | null }
@@ -83,7 +153,7 @@ export function renameFeedback(outcome: ProfileWriteOutcome<string>, sent: strin
     return {
       kind: 'conflict',
       headline: latest === null ? '别处已经改过办公室名字' : `别处已经改过办公室名字，现在是「${latest}」`,
-      hint: '你填的名字还在，确认后再保存一次。',
+      hint: '你填的名字还在，可以直接再保存一次；也可以用最新的重新编辑。',
       latest,
     };
   }
@@ -92,5 +162,5 @@ export function renameFeedback(outcome: ProfileWriteOutcome<string>, sent: strin
 
 function failureCopy(error: WorldApiError) {
   const { headline, hint, raw } = describeWorldFailure('renameWorld', error);
-  return { headline, hint, raw };
+  return { headline, hint: `${hint} 刚才填的名字还在，可以再点一次保存。`, raw };
 }
