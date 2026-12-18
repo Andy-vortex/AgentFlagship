@@ -88,6 +88,7 @@ fn targets_resolve_like_the_typescript_kernel() {
 fn stub_target(base: &str) -> ApiTarget {
     ApiTarget {
         agent_id: "api_t".into(),
+        provider_id: "prov_t".into(),
         kind: Kind::OpenAi,
         base_url: base.into(),
         api_key: "sk-table".into(),
@@ -208,4 +209,38 @@ async fn an_api_supervisor_plans_through_its_provider() {
     assert!(planned.diagnostics.iter().any(|d| d == "API 规划已跳过：服务商尚未配置。"), "{:?}", planned.diagnostics);
     drop(tx);
     drain.await.unwrap();
+}
+
+/// `onTelemetry`: reported figures where the provider gave them, estimates otherwise, classified.
+#[test]
+fn the_usage_of_a_call_mixes_reported_figures_and_estimates() {
+    let done = |prompt, completion| call::Completion {
+        text: "an answer of some length".into(),
+        finish: Finish::Complete,
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        headers: vec![("x-ratelimit-limit-tokens".into(), "100".into())],
+    };
+    let reported = usage_of(&done(Some(17), Some(5)), "sys", "prompt");
+    assert_eq!((reported.prompt_tokens, reported.completion_tokens, reported.total_tokens), (Some(17), Some(5), Some(22)));
+    assert_eq!(reported.measurement.as_deref(), Some("api"));
+    assert_eq!(reported.headers.len(), 1);
+    let partial = usage_of(&done(Some(17), Some(0)), "sys", "prompt");
+    assert_eq!(
+        (partial.completion_tokens, partial.measurement.as_deref()),
+        (Some(super::super::text::estimate_tokens("an answer of some length") as u64), Some("mixed"))
+    );
+    let none = usage_of(&done(None, None), "sys", "prompt");
+    assert_eq!(none.prompt_tokens, Some(super::super::text::estimate_tokens("sys\nprompt") as u64));
+    assert_eq!(none.measurement.as_deref(), Some("estimated"));
+}
+
+/// The answer of a call comes with its usage.
+#[tokio::test]
+async fn generate_with_usage_reports_the_provider_figures() {
+    let body = r#"{"choices":[{"message":{"content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":2}}"#;
+    let stub = stub::start(vec![Reply::json(200, body)]).await;
+    let got = generate_with_usage(&stub_target(&stub.base), "m", "s", "p", Duration::from_secs(20)).await.unwrap();
+    assert_eq!(got.text, "done");
+    assert_eq!((got.usage.prompt_tokens, got.usage.completion_tokens, got.usage.measurement.as_deref()), (Some(40), Some(2), Some("api")));
 }

@@ -241,7 +241,7 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
         cli_store: RwLock::new(cli_store),
         first_installed_cli,
         orchestrator: orchestrator::Orchestrator::default(),
-        quotas: quota::Tracker::load(&data_dir),
+        quotas: quota::Tracker::read_only(&data_dir),
         skills: skills::Library::open(&data_dir),
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
