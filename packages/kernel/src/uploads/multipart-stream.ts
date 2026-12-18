@@ -111,8 +111,11 @@ export async function receiveMultipartUploads(
     if (totalFileBytes > limits.maxTotalBytes) {
       throw new UploadRejectedError(413, 'UPLOAD_TOO_LARGE', `本次上传的文件合计不能超过 ${mb(limits.maxTotalBytes)}`);
     }
-    if (!current.stream.write(chunk)) {
-      const stream = current.stream;
+    const stream = current.stream;
+    // A stream that has already failed never emits 'drain' or 'error' again.
+    if (stream.errored) throw stream.errored;
+    if (!stream.write(chunk)) {
+      if (stream.errored) throw stream.errored;
       await new Promise<void>((resolve, reject) => {
         const onDrain = () => { stream.off('error', onError); resolve(); };
         const onError = (error: Error) => { stream.off('drain', onDrain); reject(error); };
@@ -166,6 +169,11 @@ export async function receiveMultipartUploads(
         skipping = false;
         const tempPath = path.join(stagingDir, '.incoming-' + randomUUID());
         const stream = fs.createWriteStream(tempPath, { flags: 'wx', mode: PRIVATE_FILE_MODE });
+        // Open and write failures arrive as 'error' events, often while no write is waiting on
+        // the stream. They also reach the end() callback in closeCurrent() (or a pending drain
+        // wait), which fails this upload; this listener only keeps them from going unheard,
+        // which would end the whole kernel.
+        stream.on('error', () => {});
         current = { originalName: headers.filename, mimeType: headers.mimeType, tempPath, size: 0, stream };
       }
       parser.state = 'body';

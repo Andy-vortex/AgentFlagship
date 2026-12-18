@@ -53,7 +53,7 @@ test('内置清单中每一项都有明确的安装方式，并随 CLI 商店下
 });
 
 // exitAfterKill: 'never' matches a kill that drops the exit event; 'late' reports exit after the kill returns.
-function fakeInstaller(options?: { timeoutMs?: number; exitAfterKill?: 'never' | 'late' }) {
+function fakeInstaller(options?: { timeoutMs?: number; exitAfterKill?: 'never' | 'late'; scanFails?: boolean }) {
   const spawned: SpawnPtyOptions[] = [];
   const killed: string[] = [];
   const pty = {
@@ -64,7 +64,8 @@ function fakeInstaller(options?: { timeoutMs?: number; exitAfterKill?: 'never' |
       return true;
     },
   } as unknown as PtyManager;
-  const scanner = { setInstallingProgress: () => {}, scanCliTools: async () => [] } as unknown as CliScanner;
+  const scanCliTools = async () => { if (options?.scanFails) throw new Error('scan failed'); return []; };
+  const scanner = { setInstallingProgress: () => {}, scanCliTools } as unknown as CliScanner;
   const installer = new CliInstaller(scanner, pty, options);
   const progress: CliInstallProgress[] = [];
   let completed = 0;
@@ -112,6 +113,34 @@ test('包管理器安装直接启动包管理器本身，超时后停止进程',
     assert.match(finals[0].logLine ?? '', /超时/, exitAfterKill);
     assert.equal(slow.completedCount(), 1, exitAfterKill);
   }
+});
+
+// The kernel exits on any unhandled rejection (fatal-exit.ts): a failure while reporting the result
+// of an install (here, the re-scan) must be logged, not left to reject a promise nobody awaits.
+test('安装结束后的收尾出错只记录日志，不产生未处理的拒绝', { timeout: 5000 }, async (t) => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  // The failure is written to the kernel log under the home directory; keep it out of the real one.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-install-log-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = home;
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const def = BUILTIN_CLI_LIST.find(d => d.id === 'claude')!;
+  for (const code of [0, 1]) {
+    const run = fakeInstaller({ scanFails: true });
+    const done = run.installer.installCli(def.id, run.callbacks);
+    await new Promise(resolve => setImmediate(resolve));
+    run.spawned[0].onExit(code);
+    await done;
+    assert.equal(run.installer.isInstalling(def.id), false, String(code));
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(unhandled, []);
 });
 
 test('真实进程管理器下安装超时也会结束并报告失败', { skip: process.platform === 'win32', timeout: 15000 }, async (t) => {
