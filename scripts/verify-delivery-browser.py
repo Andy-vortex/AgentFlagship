@@ -301,7 +301,8 @@ def verify(browser, case):
                     assert page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']==[]
                     verify_dispatch(page,url,width)
                 else:
-                    expect(page.get_by_test_id('footer-agents-popover-trigger')).to_have_attribute('data-ready','0')
+                    # The fixture installs Claude Code, Codex CLI and Gemini CLI wherever there are threads; EMPTY has none.
+                    expect(page.get_by_test_id('footer-agents-popover-trigger')).to_have_attribute('data-ready','0' if case=='EMPTY' else '3')
                 team=page.get_by_test_id('footer-agents-popover-trigger')
                 assert int(team.get_attribute('data-busy'))<=int(team.get_attribute('data-ready'))
                 if case not in ('EMPTY','ADVICE'):

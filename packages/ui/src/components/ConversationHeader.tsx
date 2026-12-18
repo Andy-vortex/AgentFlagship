@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Box, Columns2, Network, PanelRightClose, PanelRightOpen, PictureInPicture2, Users } from 'lucide-react';
 import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
+import { headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
@@ -15,7 +16,24 @@ const VIEWS: ReadonlyArray<{ key: ViewMode; label: string; hint: string; Icon: R
   { key: 'split', label: '分屏', hint: '流程和办公室上下一起看', Icon: Columns2 },
 ];
 
-/** 对话标题：这段对话叫什么、有谁、什么时候开始；右边是换个角度看和看过程。 */
+/** Width of an element, measured when it mounts (before paint) and whenever it resizes. */
+function useElementWidth(): [(el: HTMLElement | null) => void, number | null] {
+  const [width, setWidth] = useState<number | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((el: HTMLElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    setWidth(el.getBoundingClientRect().width);
+    // The border-box width: the padding itself changes with the layout, so the content box would feed back.
+    observer.current = new ResizeObserver(() => setWidth(el.getBoundingClientRect().width));
+    observer.current.observe(el);
+  }, []);
+  return [ref, width];
+}
+
+/** 对话标题：这段对话叫什么、有谁、什么时候开始；右边是换个角度看和看过程。
+ * 栏宽（不是窗口宽）不够时先收起视图和「过程」的文字只留图标，再收起头像，任何时候都不重叠、不截断。 */
 export const ConversationHeader: React.FC = () => {
   const session = useOfficeStore((s) => s.activeSession);
   const viewMode = useOfficeStore((s) => s.viewMode);
@@ -29,12 +47,19 @@ export const ConversationHeader: React.FC = () => {
   const busy = latestThreads.some(isLiveThread);
   const segments = formatWorkspaceSegments(session?.workspacePath || '');
   const project = segments[segments.length - 1];
+  const [headerRef, headerWidth] = useElementWidth();
+  const layout = headerLayout(headerWidth);
 
   return (
-    <div className="h-12 shrink-0 px-4 sm:px-6 flex items-center gap-4 border-b border-ao-hairline">
-      <div className="min-w-0 flex-1 flex items-center gap-3">
-        {present.length > 0 && (
-          <span className="hidden sm:flex items-center -space-x-1.5 shrink-0" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
+    <div
+      ref={headerRef}
+      data-testid="conversation-header"
+      data-layout={layout.labels ? 'full' : layout.avatars ? 'icons' : 'tight'}
+      className={`h-12 shrink-0 flex items-center border-b border-ao-hairline ${layout.tight ? 'px-3 gap-2' : 'px-6 gap-4'}`}
+    >
+      <div className={`min-w-0 flex-1 flex items-center ${layout.tight ? 'gap-2' : 'gap-3'}`}>
+        {layout.avatars && present.length > 0 && (
+          <span className="flex items-center -space-x-1.5 shrink-0" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
             {present.slice(0, 4).map((m) => (
               <MemberAvatar key={m.agent.id} agent={m.agent} size="sm" className="ring-2 ring-[color:var(--ao-bg-canvas)] rounded-full" />
             ))}
@@ -70,7 +95,7 @@ export const ConversationHeader: React.FC = () => {
             >
               {active && <motion.span layoutId="view-mode-pill" transition={MOTION_BASE} className="absolute inset-0 rounded-md bg-ao-active -z-10" />}
               <v.Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden lg:inline">{v.label}</span>
+              {layout.labels && <span>{v.label}</span>}
               {floating && <PictureInPicture2 className="w-3 h-3 text-ao-accent" aria-hidden="true" />}
             </button>
           );
@@ -91,7 +116,7 @@ export const ConversationHeader: React.FC = () => {
         }`}
       >
         {inspectorOpen ? <PanelRightClose className="w-4 h-4" aria-hidden="true" /> : <PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
-        <span className="hidden md:inline">过程</span>
+        {layout.labels && <span>过程</span>}
         {busy && <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-hidden="true" />}
       </button>
     </div>
