@@ -225,6 +225,7 @@ def check_dialogs(page, out):
     palette = page.get_by_role('dialog', name='快捷指令')
     box = page.get_by_test_id('command-palette-input')
     expect(palette).to_be_visible(); expect(box).to_be_focused()
+    expect(box).to_have_value('')  # a fresh palette starts with an empty search
     expect(box).to_have_attribute('role', 'combobox')
     expect(box).to_have_attribute('aria-expanded', 'true')
     listbox = page.locator(f'[id="{box.get_attribute("aria-controls")}"]')
