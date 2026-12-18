@@ -17,9 +17,13 @@ import {
   stripAnsiAndControl,
 } from './cli-output-cleaner.js';
 import { measure, snapshotRate } from './accounting.js';
+import { KILL_GRACE_MS, type ExitUnconfirmedInfo } from '../pty/pty-manager.js';
 import { type ThreadRuntimeState, STREAM_JSON_CLI_IDS, buildPurifiedCliArgs } from './orchestration-support.js';
 
 import type { OrchestrationPorts } from './orchestrator.js';
+
+/** 请求停止后等待真实退出回报的上限：SIGKILL 宽限期之外再留出余量。 */
+const STOP_CONFIRM_MS = KILL_GRACE_MS + 5000;
 
 type Port = Pick<OrchestrationPorts,
   'appendThreadLog' |
@@ -532,33 +536,63 @@ export async function executeCliWorker(this: Port,
 
   return new Promise<number>((resolve) => {
     let settled = false;
+    let stopping = false;
+    let stopGuard: ReturnType<typeof setTimeout> | null = null;
     let lastQuotaBroadcastAt = 0;
     let lastProgressPersistAt = 0;
+    // 已请求停止：收尾当前输出，等系统回报真实退出后再结算，工位随之释放。
+    // 有限等待仍未回报时，执行成员转入退出未确认状态，由进程池继续重试并结算；
+    // 进程池不受理时按未确认退出结算，由上层保留现场。
+    const requestStop = () => {
+      stopping = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      this.deps.ptyManager.kill(runtime.threadId);
+      finalizeCliOutputs();
+      stopGuard = setTimeout(() => {
+        if (settled) return;
+        if (this.deps.ptyManager.markExitUnconfirmed(runtime.threadId)) return;
+        settled = true;
+        runtime.abortController.signal.removeEventListener('abort', onAbort);
+        resolve(1);
+      }, STOP_CONFIRM_MS);
+    };
     const timeoutTimer: ReturnType<typeof setTimeout> | null =
       workerTimeoutSec > 0
         ? setTimeout(() => {
-            if (settled) return;
-            settled = true;
+            if (settled || stopping) return;
+            runtime.timedOut = true;
             this.appendThreadLog(
               runtime.threadId,
               `\r\n\x1b[33m[超时保护]\x1b[0m 子 CLI 执行超过 ${workerTimeoutSec} 秒，安全收尾当前输出。\r\n`
             );
-            this.deps.ptyManager.kill(runtime.threadId);
-            finalizeCliOutputs();
-            runtime.abortedByUser = true;
-            resolve(1);
+            requestStop();
           }, workerTimeoutSec * 1000)
         : null;
 
     const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      this.deps.ptyManager.kill(runtime.threadId);
-      finalizeCliOutputs();
-      resolve(1);
+      if (settled || stopping) return;
+      requestStop();
     };
     runtime.abortController.signal.addEventListener('abort', onAbort, { once: true });
+
+    // 退出未确认：通过线程状态事件把原因带给界面，并写入内核日志。
+    const onExitUnconfirmed = (info: ExitUnconfirmedInfo) => {
+      const line = `退出未确认：${info.reason}（PID ${info.pids.join(', ')}），` +
+        `每 ${info.retryMs / 1000} 秒重试结束进程组，最长等待 ${info.timeoutMs / 1000} 秒`;
+      appendKernelLog('WARN', 'DISPATCH', `线程 ${runtime.threadId} ${line}`);
+      this.appendThreadLog(runtime.threadId, `\r\n\x1b[33m[退出未确认]\x1b[0m ${line}\r\n`);
+      try {
+        const updated = this.deps.repo.updateThread(runtime.threadId, { latestLine: line });
+        if (updated) this.emit({ type: 'THREAD_UPDATED', thread: updated });
+      } catch {
+        // 内核关闭后数据库不可用时忽略
+      }
+    };
+    const onExitAbandoned = (info: ExitUnconfirmedInfo) => {
+      runtime.exitAbandoned = { reason: info.reason, pids: info.pids };
+      appendKernelLog('ERROR', 'DISPATCH',
+        `线程 ${runtime.threadId} 等待 ${info.timeoutMs / 1000} 秒仍无法确认进程结束，存活 PID：${info.pids.join(', ')}`);
+    };
 
     void this.deps.ptyManager
       .spawnProcess({
@@ -686,6 +720,7 @@ export async function executeCliWorker(this: Port,
           }
         },
         signal: runtime.abortController.signal,
+        confirmGroupExit: { onUnconfirmed: onExitUnconfirmed, onAbandoned: onExitAbandoned },
         onClosed: code => {
           try { runtime.onClosed?.(code); } catch (error) { appendKernelLog('WARN', 'DISPATCH', '退出回执未保存', error); }
         },
@@ -693,7 +728,12 @@ export async function executeCliWorker(this: Port,
           if (settled) return;
           settled = true;
           if (timeoutTimer) clearTimeout(timeoutTimer);
+          if (stopGuard) clearTimeout(stopGuard);
           runtime.abortController.signal.removeEventListener('abort', onAbort);
+          if (stopping) {
+            resolve(code);
+            return;
+          }
           finalizeCliOutputs();
           if(runtime.meter) {
             if(cliFinalAggTokens) measure(runtime.meter,{promptTokens:cliFinalAggTokens.inputTokens,completionTokens:cliFinalAggTokens.outputTokens},
@@ -729,10 +769,15 @@ export async function executeCliWorker(this: Port,
           resolve(code);
         },
       })
+      .then(() => {
+        // 进程登记前就已超时，此时补发停止请求。
+        if (stopping && !settled) this.deps.ptyManager.kill(runtime.threadId);
+      })
       .catch((err) => {
         if (settled) return;
         settled = true;
         if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (stopGuard) clearTimeout(stopGuard);
         finalizeCliOutputs();
         runtime.awaitingExit = false;
         const msg = err instanceof Error ? err.message : String(err);

@@ -35,11 +35,15 @@ export interface ThreadRuntimeState {
   readbackBlobs?: Map<string,string>;
   abortController: AbortController;
   abortedByUser: boolean;
+  /** 因执行超时被内核停止，区别于用户终止。 */
+  timedOut?: boolean;
   paused: boolean;
   startedAt: number;
   exitCode: number | null;
   onClosed?: (code: number) => void;
   awaitingExit?: boolean;
+  /** 超过确认时限仍有进程存活，已放弃等待：现场须隔离。 */
+  exitAbandoned?: { reason: string; pids: number[] };
   closed?: Promise<void>;
   logBuffer: string;
   assistantOutput: string;

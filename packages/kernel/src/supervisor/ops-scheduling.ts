@@ -542,7 +542,7 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
   // 先保存合入结果，最后才允许删除候选。恢复后的验收需另行确认合入。
   this.persistManagedRun(batch, phase, result);
   const retainForChecks = phase === 'BLOCKED' && run.evidence.blockReason === 'MISSING_DEPENDENCY' && run.evidence.preflight?.eligible && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
-  if (candidate && !(relay && phase === 'INTERRUPTED' && !run.cancelled) && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
+  if (candidate && !(relay && phase === 'INTERRUPTED' && !run.cancelled) && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate, t => this.deps.worktreeManager.guardCandidateRemoval(t)).catch(err => {
     appendKernelLog('WARN', 'REVIEW', '候选工作树未清理', err);
     result += `\n\n候选工作树仍保留：\`${candidate.executionPath}\`。`;
   });

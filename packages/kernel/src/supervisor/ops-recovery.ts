@@ -155,7 +155,7 @@ export async function confirmRecovery(this: Port, sessionId: string, runId: stri
     }
     repo.saveManagedRun(runId, {...repo.getManagedRun(runId)!, phase:'PUBLISHED'});
     await this.settleRecoveredRun(repo.getManagedRun(runId)!, '主控验收通过，已确认合入目标工作区。');
-    await integration!.close().catch(error => appendKernelLog('WARN','REVIEW','候选工作树未清理',error));
+    await integration!.close(false, t => this.deps.worktreeManager.guardCandidateRemoval(t)).catch(error => appendKernelLog('WARN','REVIEW','候选工作树未清理',error));
   }
   const updated = repo.getSessionById(sessionId);
   if (updated) this.emit({type:'SESSION_UPDATED', session:updated});
