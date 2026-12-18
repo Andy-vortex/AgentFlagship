@@ -13,6 +13,7 @@ The kernel (`packages/kernel`) is the local server behind the desktop app. It is
 | [`mcp-tools.json`](./mcp-tools.json) | `tools/list` of `--mcp-stdio`: names and input schemas | recorded from a run (see below) |
 | [`platforms.md`](./platforms.md) | macOS / Windows / Linux requirements | written |
 | [`open-questions.md`](./open-questions.md) | Behaviour that looks accidental; neither fixed nor frozen | written |
+| [`parity.md`](./parity.md) | Parity ledger: every user-visible behaviour of the TypeScript kernel and its status in the Rust kernel | written |
 | [`uncovered.json`](./uncovered.json) | Routes, events and process behaviour without a full conformance case, each with its reason | written, checked by the drift guard |
 
 The generated files must not be edited by hand. After changing a route, a returned type or the protocol:

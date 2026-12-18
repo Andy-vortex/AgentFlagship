@@ -1,0 +1,267 @@
+# Parity ledger: TypeScript kernel → Rust kernel
+
+Every behaviour of the TypeScript kernel (`packages/kernel`) a user of the desktop app depends on,
+and whether the Rust kernel (`crates/kernel`) has it. It decides what the switch of the desktop
+app to the Rust kernel can lose. Built by walking the TypeScript sources, not from memory: every
+route of `server.ts` and `consent-routes.ts` (the 85 operations of `openapi.yaml`), every WebSocket
+event and client message (`ws/*.schema.json`), every argument and environment variable
+(`index.ts`, `process.md`), every chat directive (`ops-directives.ts`, `planning-intent.ts`), every
+MCP tool (`mcp-server.ts`, `mcp-tools.json`), every background job, every file the kernel writes,
+and the orchestrator behaviours behind them.
+
+Status: `same` (a test or a named line-by-line comparison shows it), `differs: …` (a deliberate
+difference, also listed in open-questions.md "Rust kernel differences", or a recorded TypeScript
+defect that the Rust kernel does not copy), `missing` (the Rust kernel does not do it).
+Test: a conformance file (`packages/kernel-conformance/test/…`, run against both kernels), a Rust
+test (`crates/kernel/…`), or `none`.
+
+## Counts
+
+| | same | differs | missing | total |
+|---|---|---|---|---|
+| start of round R5b (daa44a4) | 131 | 42 | 28 | 201 |
+| end of round R5b | see below | | | |
+
+(The end-of-round line is filled in at the last commit of the round.)
+
+## 1. HTTP routes (85 operations)
+
+Test names: `access`, `lifecycle`, `sessions`, `settings`, `workspace`, `consent`, `flow-plan`,
+`flow-run`, `flow-workers`, `flow-recovery`, `cross-kernel-db`, `mcp-stdio`, `stdin-exit` are the
+conformance files of that name. Every operation is called by at least one of them; its answer is
+checked against `openapi.yaml`. General rules (access guard, bearer token, CORS, JSON errors) are
+section 7.
+
+| # | operation | TypeScript | Rust | test |
+|---|---|---|---|---|
+| R1 | `GET /api/health` | server.ts:338 | same | access, stdin-exit |
+| R2 | `GET /api/logs/recent` | server.ts:342 | differs: the lines are the Rust log's JSON lines (log format differs, section 6) | settings |
+| R3 | `GET /api/bootstrap` | server.ts:348 | differs: no `routingPolicy`, no `routingPool` | sessions, flow-* |
+| R4 | `GET /api/agents` | server.ts:395 | differs: usage figures are not updated from worker output or model calls (B12) | settings |
+| R5 | `POST /api/agents/scan` | server.ts:401 | same | settings |
+| R6 | `POST /api/agents/quota/refresh` | server.ts:416 | same (models, balances; tallies see B12) | settings |
+| R7 | `GET /api/cli-store` | server.ts:424 | same | settings |
+| R8 | `POST /api/cli-store/{id}/install` | server.ts:428 | differs: output read from pipes, not a terminal | settings, `install.rs` tests |
+| R9 | `GET /api/workbench` | server.ts:459 | same | workspace |
+| R10 | `PATCH /api/workbench` | server.ts:463 | same | workspace |
+| R11 | `GET /api/sessions/{id}/draft` | server.ts:469 | same | sessions |
+| R12 | `PUT /api/sessions/{id}/draft` | server.ts:475 | differs: malformed draft is 400 `INVALID_DRAFT` (TS: 409, item 2) | sessions |
+| R13 | `GET /api/sessions` | server.ts:481 | same | sessions |
+| R14 | `POST /api/sessions` | server.ts:485 | same | sessions, lifecycle |
+| R15 | `GET /api/sessions/{id}/timeline` | server.ts:496 | same | sessions, flow-run |
+| R16 | `GET /api/sessions/{id}/original-instruction` | server.ts:508 | same | sessions |
+| R17 | `GET /api/sessions/{id}` | server.ts:515 | same | sessions |
+| R18 | `PATCH /api/sessions/{id}` | server.ts:524 | same | sessions |
+| R19 | `DELETE /api/sessions/{id}` | server.ts:547 | same | sessions |
+| R20 | `POST /api/sessions/{id}/messages` | server.ts:570 | differs: a message naming a skill is 409 even when granted; the planning behind it is section 4 | sessions, flow-plan |
+| R21 | `POST /api/sessions/{id}/compact` | server.ts:587 | differs: 501 when a checkpoint would be written (no summarizer) | sessions |
+| R22 | `GET /api/sessions/{id}/history/search` | server.ts:596 | same | sessions, `history.rs` tests |
+| R23 | `GET /api/messages/{id}/detail` | server.ts:616 | same | sessions |
+| R24 | `GET /api/sessions/{id}/context-packs` | server.ts:627 | differs: fractional `limit` rounded down (TS: SQLite error) | sessions |
+| R25 | `POST /api/sessions/{id}/uploads` | server.ts:638 | same (limits, names, types, storage) | sessions, `uploads.rs` tests |
+| R26 | `GET /api/uploads/{sessionId}/{filename}` | server.ts:675 | same | sessions |
+| R27 | `GET /api/sessions/{id}/recoveries` | server.ts:698 | differs: no model explanation (`explainAdjustment`), `prepare` never offered (B9) | flow-recovery, flow-run |
+| R28 | `GET /api/sessions/{id}/project-insights` | server.ts:710 | differs: no member profiles (B12) | sessions |
+| R29 | `GET /api/deliveries/pending` | server.ts:717 | same | sessions, flow-run |
+| R30 | `POST /api/sessions/{id}/deliveries/{runId}/check` | server.ts:724 | same | flow-run, workspace |
+| R31 | `POST /api/sessions/{id}/recoveries/{runId}` | server.ts:732 | differs: `prepare` never eligible (B9); malformed body 400 | flow-recovery |
+| R32 | `GET /api/sessions/{id}/plan/{planId}/teams` | server.ts:742 | same | flow-run, workspace |
+| R33 | `POST /api/sessions/{id}/plan/{planId}/teams` | server.ts:747 | same | flow-run, workspace |
+| R34 | `GET /api/sessions/{id}/plan/{planId}/dispatch-preview` | server.ts:756 | same | flow-run, workspace |
+| R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:765 | same | flow-run, flow-workers, flow-recovery |
+| R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:780 | same (prompt blocks as in section 4) | flow-plan |
+| R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:795 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
+| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:810 | same | sessions, flow-workers |
+| R39 | `POST /api/threads/{id}/intervene` | server.ts:816 | same | flow-workers |
+| R40 | `GET /api/sessions/{id}/enabled-skills` | server.ts:835 | same | sessions |
+| R41 | `GET /api/sessions/{id}/plugins` | server.ts:841 | same | flow-plan, workspace |
+| R42 | `PATCH /api/sessions/{id}/plugins` | server.ts:847 | same | flow-plan |
+| R43 | `GET /api/skills` | server.ts:853 | differs: name sort approximates `localeCompare` for non-ASCII | settings, `skills/tests.rs` |
+| R44 | `POST /api/skills` | server.ts:857 | differs: a non-string `name` is 400 (TS: 500) | settings |
+| R45 | `POST /api/skills/import` | server.ts:868 | same | settings |
+| R46 | `DELETE /api/skills/{id}` | server.ts:879 | same | settings |
+| R47 | `GET /api/providers` | server.ts:894 | same | settings |
+| R48 | `POST /api/providers` | server.ts:901 | differs: unknown `type` is 400 (TS item 5) | settings |
+| R49 | `DELETE /api/providers/{id}` | server.ts:928 | same | settings |
+| R50 | `POST /api/providers/test` | server.ts:947 | differs: address rule on every request, no redirects (net.rs) | settings, `net.rs` tests |
+| R51 | `POST /api/custom-agents` | server.ts:959 | same | settings |
+| R52 | `DELETE /api/custom-agents/{id}` | server.ts:982 | same | settings |
+| R53 | `GET /api/routing-policy` | server.ts:1004 | same | settings |
+| R54 | `PUT /api/routing-policy` | server.ts:1011 | differs: wrongly typed fields read leniently (TS item 18: 500) | settings |
+| R55 | `POST /api/routing-policy/simulate` | server.ts:1033 | differs: no model is ever exhausted (B12) | settings |
+| R56 | `GET /api/routing-policy/dispatch-logs` | server.ts:1065 | same | settings |
+| R57 | `DELETE /api/routing-policy/dispatch-logs` | server.ts:1074 | same | settings |
+| R58 | `GET /api/telemetry/token-efficiency` | server.ts:1080 | differs: no new records are written (B12), so the summary only shows older rows | settings |
+| R59 | `GET /api/office3d/diy-config` | server.ts:1085 | same | settings |
+| R60 | `PUT /api/office3d/diy-config` | server.ts:1089 | same | settings |
+| R61 | `GET /api/local-relays` | server.ts:1102 | same | settings |
+| R62 | `POST /api/local-relays/scan` | server.ts:1111 | differs: model lists asked only from this machine | settings, consent |
+| R63 | `POST /api/local-relays/import` | server.ts:1130 | same | settings |
+| R64 | `PUT /api/local-relays/cli-override` | server.ts:1198 | same | settings |
+| R65 | `GET /api/workspace/tree` | server.ts:1265 | same | workspace |
+| R66 | `GET /api/repo/status` | server.ts:1304 | same | workspace |
+| R67 | `POST /api/repo/index` | server.ts:1312 | differs: `.gitignore` honoured, build off the request threads, truncation logged | workspace, `code_index` tests |
+| R68 | `GET /api/repo/map` | server.ts:1329 | same | workspace |
+| R69 | `GET /api/repo/symbols/search` | server.ts:1347 | same | workspace |
+| R70 | `GET /api/repo/symbol/body` | server.ts:1370 | differs: read through the real path, swapped link refused | workspace |
+| R71 | `GET /api/repo/references` | server.ts:1401 | same | workspace |
+| R72 | `GET /api/repo/blueprint` | server.ts:1420 | same | workspace |
+| R73 | `POST /api/repo/context-pack` | server.ts:1433 | differs: non-numeric `maxChars` uses the default (TS item 24) | workspace |
+| R74 | `GET /api/workspace/file` | server.ts:1463 | differs: final link not followed, preview reads 40 KiB | workspace, `workspace_files_tests.rs` |
+| R75 | `GET /api/workspace/asset` | server.ts:1521 | differs: as R74 | workspace |
+| R76 | `GET /api/memories` | server.ts:1579 | same | settings, lifecycle |
+| R77 | `POST /api/memories` | server.ts:1587 | same | settings, lifecycle |
+| R78 | `PATCH /api/memories/{id}` | server.ts:1604 | same | settings |
+| R79 | `DELETE /api/memories/{id}` | server.ts:1629 | same | settings |
+| R80 | `GET /api/external-sources` | consent-routes.ts | same | consent, lifecycle |
+| R81 | `PUT /api/external-sources/{id}` | consent-routes.ts | same | consent, lifecycle |
+| R82 | `GET /api/workspace-commands` | consent-routes.ts | same | consent, flow-run |
+| R83 | `POST /api/workspace-commands/{id}/decision` | consent-routes.ts | same | consent, flow-run |
+| R84 | `DELETE /api/workspace-commands/{id}` | consent-routes.ts | same | consent, flow-run |
+| R85 | `GET *` (static UI) | server.ts:1647 | same (CSP, cache rules) | lifecycle |
+
+## 2. WebSocket
+
+| # | item | TypeScript | Rust | test |
+|---|---|---|---|---|
+| W1 | upgrade, sub-protocol, token, origin | server.ts | same | access, lifecycle |
+| W2 | `SUBSCRIBE_SESSION` and `SESSION_RESUMED` | server.ts | same | lifecycle |
+| W3 | `PTY_INPUT` | server.ts | same | flow-workers |
+| W4 | `PTY_RESIZE` | server.ts | same | flow-workers |
+| W5 | `PTY_DATA` / `MESSAGE_STREAM_DELTA` only to the subscribed session | server.ts broadcast | same | lifecycle |
+| W6 | `AGENTS_UPDATED` | scanner, orchestrator | same | settings, flow-plan |
+| W7 | `BATCH_REVIEW_UPDATED` | ops-scheduling.ts | same | flow-run |
+| W8 | `CLI_INSTALL_PROGRESS` | cli-installer.ts | same | settings |
+| W9 | `ERROR` | orchestrator | differs: also sent for the directives that are missing in section 4 | flow-plan |
+| W10 | `MEMORY_ADDED` | server.ts | same (the orchestrator's `distillProjectMemory` that also sends it has no caller in TS) | settings |
+| W11 | `MESSAGE_ADDED` | orchestrator, server.ts | same | sessions, flow-run |
+| W12 | `MESSAGE_STREAM_DELTA` | ops-directives.ts (plan preview and direct answer) | differs: no direct answer stream (D3) | flow-run |
+| W13 | `MESSAGE_UPDATED` | orchestrator | same | flow-plan, flow-run |
+| W14 | `PROVIDERS_UPDATED` | server.ts | same | settings |
+| W15 | `ROUTING_POLICY_UPDATED` | server.ts | same | settings |
+| W16 | `SESSION_UPDATED` | orchestrator, server.ts | same | sessions, flow-run |
+| W17 | `SKILLS_UPDATED` | server.ts | same | settings |
+| W18 | `THREAD_HANDOFF` | ops-workers.ts | same | flow-run |
+| W19 | `THREAD_UPDATED` | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers, flow-recovery |
+
+## 3. Arguments, environment, start-up and shutdown
+
+| # | item | TypeScript | Rust | test |
+|---|---|---|---|---|
+| P1 | `--ready-file` | ready-file.ts | same | every kernel test |
+| P2 | Node IPC ready message and `disconnect` | index.ts | differs: none; `--exit-when-stdin-closes` instead | stdin-exit |
+| P3 | `--dev-ui` | index.ts | differs: refused (exit 1) | none |
+| P4 | `--mcp-stdio` | index.ts | same (tools: section 5) | mcp-stdio, `tests/mcp_stdio.rs` |
+| P5 | `--mcp-stdio` ends on end of stdin | SDK | differs: waits up to 30 s for calls in flight | `tests/mcp_stdio.rs` |
+| P6 | `--mcp-stdio` ends when its parent dies | SDK (stdin closes) | same (end of stdin) | none |
+| P7 | `PORT` | index.ts | same | every kernel test |
+| P8 | `HOST`, `AGENT_OFFICE_HOST` | index.ts, server.ts | same | lifecycle |
+| P9 | `AGENT_OFFICE_WORKSPACE`, `INIT_CWD` | index.ts | same | every kernel test |
+| P10 | `AGENT_OFFICE_UI_DIST` | index.ts | same | lifecycle |
+| P11 | `HOME`/`USERPROFILE`, `PATH`, `APPDATA`, `SYSTEMROOT` | scanner | same | settings, `process/` tests |
+| P12 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `ANTIGRAVITY_MODEL`, `GROK_MODEL`, `KIMI_MODEL` | model-quota-tracker.ts | same | `cli_configs.rs` tests |
+| P13 | `AF_UNIT_PRICES` (cost snapshot of a call record) | accounting.ts | missing (no call records, B12); passed through to workers | none |
+| P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | missing (no integrity blocks, B9) | none |
+| P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle |
+| P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
+| P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`) | `db.rs` tests |
+| P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | missing | none |
+| P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `main.rs` |
+
+## 4. Chat directives and orchestration
+
+| # | item | TypeScript | Rust | test |
+|---|---|---|---|---|
+| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same | flow-run |
+| D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
+| D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | missing (planned like any message) | none |
+| D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:326, session-memory.ts | missing | none |
+| D5 | direct answer checked by the delivery verifier; falls back to planning when it should have produced a file | ops-directives.ts:420 | missing | none |
+| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | missing (`ERROR` event) | none |
+| D7 | `/compact` and `/压缩记忆` | ops-directives.ts:188 | missing (`ERROR` event) | none |
+| D8 | `/skill:<name>` and `skillName` | ops-directives.ts:111, server.ts:579 | missing (409 even when granted) | sessions (refusal only) |
+| D9 | `thinkingMode` | ops-directives.ts | same | `complexity.rs` tests |
+| D10 | `disablePrerequisites` (no prerequisite skills) | ops-directives.ts | differs: stored on the plan; no prerequisite skills exist in Rust planning (D12) | flow-plan |
+| D11 | attachments named in a message | ops-directives.ts | differs: order of `attachmentIds` (TS: database order) | sessions |
+| D12 | planning prompt: skill section and prerequisite skills | ops-planning.ts | missing | none |
+| D13 | planning prompt: session memory block (long-term memories, checkpoint, recall, cross-session recall, task ledger, recent turns) | ops-context.ts:266, session-memory.ts | missing (memories only) | none |
+| D14 | planning prompt: project blueprint and repo map | ops-planning.ts | same | `planner_tests.rs`, workspace |
+| D15 | background rolling summary refresh after each message | ops-directives.ts:80, ops-memory.ts | missing | none |
+| D16 | local template plan for a light message | ops-planning.ts | same | flow-plan |
+| D17 | supervisor CLI planner (Claude, tool-free) with its budget, repair and preview | ops-planning.ts | same | flow-plan, `budget.rs`, `claude_stream.rs` tests |
+| D18 | API planner (provider call) | ops-planning.ts | differs: whole answer, retries, length check | `api_model_tests.rs` |
+| D19 | plan revise / cancel | ops-approval.ts | same (R37) | flow-plan |
+| D20 | approve, run record, dispatch | ops-approval.ts | same | flow-run |
+| D21 | scheduling, slots, dependencies | ops-scheduling.ts | same | flow-run, `dispatch.rs` |
+| D22 | worker run in its work tree, time limit, receipt, rework | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers |
+| D23 | worker prompt: blueprint, repo map, context pack, skills, session memory, attachment text | ops-prompts.ts, ops-workers.ts | missing (task, contract, routing preface, rework reason only) | none |
+| D24 | read-back blobs of a worker's files | readback.ts | missing | none |
+| D25 | answer cleaning: Claude stream-json, Codex, noise filter | cli-output-cleaner.ts | same | `cleaner.rs` tests |
+| D26 | answer cleaning: OpenCode, Aider, generic stream-json; live terminal parsing | cli-output-cleaner.ts | missing (generic path) | none |
+| D27 | delivery verifier: deeper per-file checks | delivery-verifier.ts | missing (exists, non-empty, changed) | none |
+| D28 | interventions: pause, resume, stop, retry, message | ops-lifecycle.ts | same | flow-workers |
+| D29 | batch review: preflight, coverage, consent gate, trusted checks, supervisor review | ops-scheduling.ts, run-review.ts | same | flow-run |
+| D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | missing | none |
+| D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | missing | none |
+| D32 | batch review: check output interleaved | run-review.ts | differs: stdout then stderr | none |
+| D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts | missing | none |
+| D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | same | flow-run |
+| D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts | missing | none |
+| D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery |
+| D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | missing | none |
+| D38 | Git command output over its bound | run-integration.ts | differs: counts as failed | `git_run.rs` tests |
+| D39 | stop-all | ops-lifecycle.ts | same | sessions, flow-workers |
+| D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
+| D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
+| D42 | routes marked exhausted after a usage limit (`markRouteExhausted`) | ops-context.ts:83 | missing | none |
+| D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
+| D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: no caller in the TypeScript kernel, so neither kernel does it | none (code reading) |
+
+## 5. MCP tools (`--mcp-stdio`)
+
+| # | tool | TypeScript | Rust | test |
+|---|---|---|---|---|
+| M1 | tool list, `initialize`, argument checks | mcp-server.ts | same | mcp-stdio, `tests/mcp_stdio.rs` |
+| M2 | `match_and_load_skill` | mcp-server.ts:250 | same | `mcp/tools.rs` tests |
+| M3 | `propose_execution_plan` | mcp-server.ts:312 | missing (error result) | none |
+| M4 | `dispatch_worker` | mcp-server.ts:343 | missing (error result) | none |
+| M5 | `inspect_and_verify` | mcp-server.ts:377 | same | `mcp/tools.rs` tests |
+| M6 | `search_conversation_history` | mcp-server.ts:409 | same | `mcp/tools.rs` tests |
+| M7 | `read_history_message` | mcp-server.ts:446 | same | `mcp/tools.rs` tests |
+| M8 | `get_repo_map` | mcp-server.ts:475 | same | `mcp/tools.rs` tests |
+| M9 | `find_symbol` | mcp-server.ts:507 | same | `mcp/tools.rs` tests |
+| M10 | `read_symbol_body` | mcp-server.ts:541 | same | `mcp/tools.rs` tests |
+| M11 | `find_references` | mcp-server.ts:573 | same | `mcp/tools.rs` tests |
+| M12 | `get_project_blueprint` | mcp-server.ts:601 | same | `mcp/tools.rs` tests |
+| M13 | grant checks and usage records | plugin-registry.ts | same | flow-plan, `plugins.rs` tests |
+
+## 6. Background jobs and files the kernel writes
+
+| # | item | TypeScript | Rust | test |
+|---|---|---|---|---|
+| B1 | quota usage file `quota-usage.json`, debounced write | model-quota-tracker.ts:249 | same (format) | `quota.rs` tests |
+| B2 | rolling summary (checkpoint) refresh | ops-memory.ts | missing (D15) | none |
+| B3 | stale work tree prune at start | worktree-manager.ts | same | `worktree.rs` tests |
+| B4 | run reconcile at start | orchestrator.ts | same | flow-recovery |
+| B5 | `history.db` (schema v6) | database.ts | same | cross-kernel-db |
+| B6 | `secret.key` | secret-box.ts | same | `secret.rs` tests, cross-kernel-db |
+| B7 | log file and rotation | logger.ts | differs: JSON lines, `kernel.1.log`…`kernel.4.log` | `logging.rs` tests |
+| B8 | uploads under `uploads/<session>/` | upload-manager.ts | same | sessions |
+| B9 | review integrity blocks and lock-file preflight | coverage.ts, preflight.ts | missing (D30, D31) | none |
+| B10 | skills folder and seeded defaults | skill-manager.ts | same | settings, `skills/tests.rs` |
+| B11 | work trees under `worktrees/` | worktree-manager.ts | same | flow-run |
+| B12 | usage tallies and call records: prompt/stream tokens of planner, reviewer, direct answers and workers (`recordPromptTokens`, `reconcileApiTelemetry`, `ingestPtyChunk`, `recordTelemetryMetric`), exhausted keys | model-quota-tracker.ts, ops-context.ts | missing | none |
+| B13 | `mcp/supervisor-mcp.json` | mcp-server.ts | missing (P18) | none |
+| B14 | ready file | ready-file.ts | same | every kernel test |
+| B15 | candidate work trees `agentoffice-run-*` in the temp folder | run-integration.ts | same | flow-run |
+
+## 7. Shared HTTP rules
+
+| # | item | TypeScript | Rust | test |
+|---|---|---|---|---|
+| H1 | Host/Origin guard, bearer token, CORS | local-access.ts | same | access |
+| H2 | malformed JSON bodies | each route | differs: 400 with the route's code (TS: some 409 or `{}`) | sessions, settings |
+| H3 | body limits | each route | differs: 413 past 2 MiB (uploads 50 MiB + 1 MiB) | sessions |
+| H4 | 500 body | server.ts onError | differs: generic message, detail in the log | none |
+| H5 | unknown `/api` path | Hono | differs: JSON 404 | access |
+| H6 | static UI headers and CSP | ui-csp.ts | same | lifecycle |
