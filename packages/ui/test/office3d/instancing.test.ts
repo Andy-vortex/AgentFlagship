@@ -249,7 +249,7 @@ test('repeated mounting and changing the team size frees everything made on the 
   for (const path of Object.values(FURNITURE_MODELS)) models.set(path, await loadModel(path));
   let live = 0;
   const made = (batch: InstanceBatch) => {
-    const all = [...batch.meshes, ...batch.owned.geometries, ...batch.owned.materials];
+    const all: THREE.EventDispatcher<{ dispose: object }>[] = [...batch.meshes, ...batch.owned.geometries, ...batch.owned.materials];
     live += all.length;
     for (const o of all) o.addEventListener('dispose', () => { live--; });
     return batch;
