@@ -180,13 +180,14 @@ fn persona(policy: &Value) -> &str {
 async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<String> {
     let supervisor = find_agent(ask.agents, ask.supervisor)?.clone();
     let persona = persona(ask.policy);
+    let tone = crate::world::persona::for_agent(state, ask.supervisor).await;
     if supervisor["kind"] == "api" {
         let secrets = state.secrets.clone();
         let sup = supervisor.clone();
         let target = state.db.call(move |conn| super::api_model::planner_target(conn, &secrets, None, Some(&sup))).await.ok().flatten();
         if let Some(target) = target {
             let base = target.system.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| persona.to_string());
-            let system = format!("{base}\n\n{MEMORY_RULE}");
+            let system = if tone.is_empty() { format!("{base}\n\n{MEMORY_RULE}") } else { format!("{base}\n\n{MEMORY_RULE}\n\n{tone}") };
             let current = format!("[指挥官当前消息]\n{}", ask.goal);
             let user: Vec<&str> = [ask.session_memory, &current, if ask.status_inquiry { STATUS_RULE } else { "" }]
                 .into_iter()
@@ -210,6 +211,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     }
     let prompt = [
         format!("[皇冠主控管理者人设]\n{persona}\n{MEMORY_RULE}"),
+        tone,
         ask.session_memory.to_string(),
         format!("[用户指令]\n请用自然、准确、简洁的中文 Markdown 直接回答以下问题（无需修改代码或输出 JSON 方案书）：\n{}", ask.goal),
     ]
