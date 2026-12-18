@@ -58,7 +58,7 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 
 Where the Rust kernel (`crates/kernel`, stages 2 to 5) knowingly answers differently from the TypeScript kernel. None of these is pinned by the suite; each was chosen as the cleaner behaviour or follows from what this stage does not have yet.
 
-- **Malformed JSON bodies are 400 with the route's code**, for example `INVALID_SESSION` "会话参数无效", `INVALID_MESSAGE`, `INVALID_DRAFT`, `INVALID_PROVIDER`. A body over the limit (2 MiB for JSON; uploads: 50 MiB of files + 1 MiB) is `413 PAYLOAD_TOO_LARGE`. The TypeScript kernel lets some malformed bodies through as `{}` or answers 409 (item 2).
+- **Malformed JSON bodies are 400 with the route's code**, for example `INVALID_SESSION` "会话参数无效", `INVALID_MESSAGE`, `INVALID_DRAFT`, `INVALID_PROVIDER`. A body over the limit (2 MiB for JSON; uploads: 50 MiB of files + 1 MiB) is `413 PAYLOAD_TOO_LARGE`. The TypeScript kernel lets some malformed bodies through as `{}` or answers 409 (item 2). The session `title` is the same in both kernels: a `title` that is not a string or null is `400 INVALID_SESSION` "会话参数无效" in both, and the title rule (see the README, Small world) is checked identically.
 - **`PUT /api/sessions/{id}/draft`** answers 400 `INVALID_DRAFT` for a malformed draft; an unknown session stays 409 "会话不存在" like the TypeScript kernel (item 4).
 - **`POST /api/providers` checks `type`**: anything but the documented provider types is `400 INVALID_PROVIDER`.
 - **`500 INTERNAL_ERROR` carries only "内核内部错误"**; the TypeScript kernel puts the exception message in the body. The detail goes to the log.
