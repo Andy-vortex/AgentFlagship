@@ -139,7 +139,8 @@ def check_dialogs(page, out):
     drawer = page.get_by_role('dialog', name='工作记录与项目记忆')
     expect(drawer).to_be_visible()
     expect(drawer).to_have_attribute('aria-modal', 'true')
-    assert drawer.evaluate('d => d.contains(document.activeElement)')
+    # Focus moves in right after the drawer mounts (an effect), so wait for it rather than read it at once.
+    page.wait_for_function('() => document.querySelector("[data-testid=history-drawer]").contains(document.activeElement)')
     rows = drawer.get_by_test_id('history-session-row')
     assert rows.count() >= 1 and rows.evaluate_all('rs => rs.every(r => r.tagName === "BUTTON")')
     shots('history')
@@ -161,6 +162,7 @@ def check_dialogs(page, out):
     first = box.get_attribute('aria-activedescendant')
     assert first and page.evaluate('id => document.getElementById(id).getAttribute("aria-selected")', first) == 'true', first
     page.keyboard.press('ArrowDown')
+    expect(box).not_to_have_attribute('aria-activedescendant', first)  # React renders the move a moment later
     second = box.get_attribute('aria-activedescendant')
     assert second and second != first, (first, second)
     shots('palette')
@@ -231,7 +233,7 @@ def check_dialogs(page, out):
     expect(preview).to_have_attribute('role', 'dialog'); expect(preview).to_have_attribute('aria-modal', 'true')
     # The visually hidden 「附件预览：」 is its own box, so Chrome puts a space before the file name.
     expect(preview).to_have_accessible_name(re.compile(r'^附件预览：\s*note\.txt$'))
-    assert preview.evaluate('d => d.contains(document.activeElement)')
+    page.wait_for_function('() => document.querySelector("[data-testid=attachment-preview]").contains(document.activeElement)')
     shots('attachment-preview')
     tab_stays_inside(page, preview, 'attachment preview', 4)
     page.keyboard.press('Escape')
