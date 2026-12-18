@@ -350,6 +350,23 @@ pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Vec<C
     consent::package_script_commands(&git.stdout, &names)
 }
 
+/// The line-ending settings the candidate was checked out with, as `-c` arguments for the
+/// checks' own git, which reads no system or global configuration. Git for Windows sets
+/// `core.autocrlf=true` in its system configuration, so the kernel's checkout has CRLF files;
+/// judged without that setting, files written just now (racily clean) read as modified and a
+/// clean candidate looked changed. These two settings only convert line endings; they run nothing.
+async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Vec<String> {
+    let mut args = Vec::new();
+    for (key, allowed) in [("core.autocrlf", &["true", "false", "input"][..]), ("core.eol", &["lf", "crlf", "native"][..])] {
+        let got = crate::worktree::git_limited(cwd, &["config", "--get", key], limit).await;
+        let value = got.stdout.trim().to_ascii_lowercase();
+        if got.ok && allowed.contains(&value.as_str()) {
+            args.extend(["-c".to_string(), format!("{key}={value}")]);
+        }
+    }
+    args
+}
+
 /// `runTrustedChecks`. `approved` says whether the user approved exactly these commands.
 pub async fn run_trusted_checks(
     cwd: &Path,
@@ -381,10 +398,12 @@ pub async fn run_trusted_checks(
     }
     let env = consent::checks_env(&scratch);
     let git_limit = limit.min(Duration::from_secs(10));
+    let line_endings = checkout_line_endings(&cwd, git_limit).await;
     let git = |args: Vec<String>| {
-        let (cwd, env) = (cwd.clone(), env.clone());
+        let (cwd, env, line_endings) = (cwd.clone(), env.clone(), line_endings.clone());
         async move {
             let mut all = vec!["-c".to_string(), "core.fsmonitor=false".into()];
+            all.extend(line_endings);
             all.extend(args);
             let refs: Vec<&str> = all.iter().map(String::as_str).collect();
             run("git", &refs, &cwd, &env, git_limit).await
@@ -634,6 +653,18 @@ mod tests {
         i.diff = "diff --git a/x b/x\n+password = \"hunter2hunter2\"\n".into();
         let v = review_run(&i, Some(|_: &'static str, _: String| async { Ok::<_, String>(String::new()) }), Duration::from_secs(1)).await;
         assert_eq!(v.reasons[0].message, "候选材料可能包含敏感信息，未发送给模型，请人工复核。");
+    }
+
+    #[tokio::test]
+    async fn the_checks_judge_the_candidate_with_its_checkout_line_endings() {
+        let dir = crate::util::test_dir("check-eol");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "true"]);
+        git(&["config", "core.eol", "bogus"]);
+        let args = checkout_line_endings(&dir, Duration::from_secs(10)).await;
+        assert_eq!(args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str()).collect::<Vec<_>>(), ["core.autocrlf=true"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
