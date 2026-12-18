@@ -10,6 +10,7 @@ import type { Duplex } from 'node:stream';
 import { createAdaptorServer } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { localAccess, SOCKET_PROTOCOL } from './local-access.js';
+import { uiContentSecurityPolicies } from './ui-csp.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   DEFAULT_KERNEL_PORT,
@@ -42,7 +43,11 @@ import {
 } from '@agent-office/shared';
 import { ProjectWorkbench, actionSchema } from './db/workbench.js';
 import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
-import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
+import { ProviderKeyRequiredError } from './db/queries-settings.js';
+import { planProviderTest } from './providers/provider-test-request.js';
+import { isKnownWorkspace, resolvesOutside } from './utils/workspace-boundary.js';
+import { getAgentHubRootDir, getHistoryDbPath } from './db/database.js';
+import { openKernelDatabase } from './db/kernel-database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
@@ -55,6 +60,7 @@ import { ModelQuotaTracker } from './scanner/model-quota-tracker.js';
 import { Orchestrator } from './supervisor/orchestrator.js';
 import { SkillManager } from './supervisor/skill-manager.js';
 import { UploadManager } from './uploads/upload-manager.js';
+import { receiveMultipartUploads, UploadRejectedError, type StagedUpload } from './uploads/multipart-stream.js';
 import { appendKernelLog, readRecentKernelLogs } from './utils/logger.js';
 
 interface WsClientContext {
@@ -209,7 +215,7 @@ export async function startKernelServer(options?: {
   const defaultWorkspacePath = options?.workspacePath ?? process.cwd();
 
   await snapshotBeforeWorkbench(options?.dbPath ?? getHistoryDbPath());
-  const db = initDatabase(options?.dbPath);
+  const db = openKernelDatabase(options?.dbPath);
   const repo = new KernelRepository(db);
   const workbench = new ProjectWorkbench(db, repo);
   const uploadManager = new UploadManager(repo);
@@ -632,16 +638,13 @@ export async function startKernelServer(options?: {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
     }
 
-    const formData = await c.req.formData().catch(() => null);
-    if (!formData) {
-      return errorJson(c, 400, '无效的 multipart/form-data 请求', 'INVALID_FORM_DATA');
-    }
-
-    const uploadedFiles: File[] = [];
-    for (const [, value] of formData.entries()) {
-      if (value instanceof File) {
-        uploadedFiles.push(value);
-      }
+    // Files are streamed to disk under size and count limits, never buffered whole.
+    let uploadedFiles: StagedUpload[];
+    try {
+      uploadedFiles = await receiveMultipartUploads(c.req.raw, uploadManager.ensureSessionUploadDir(sessionId));
+    } catch (err) {
+      if (err instanceof UploadRejectedError) return c.json({ error: err.message, code: err.code }, err.status);
+      throw err;
     }
 
     if (uploadedFiles.length === 0) {
@@ -649,16 +652,12 @@ export async function startKernelServer(options?: {
     }
 
     const savedAttachments: Attachment[] = [];
-    for (const file of uploadedFiles) {
-      const arrayBuf = await file.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      const saved = await uploadManager.saveUploadedFile({
-        sessionId,
-        originalName: file.name,
-        mimeType: file.type,
-        buffer,
-      });
-      savedAttachments.push(saved);
+    try {
+      for (const file of uploadedFiles) {
+        savedAttachments.push(await uploadManager.saveStagedUpload({ sessionId, ...file }));
+      }
+    } finally {
+      await Promise.all(uploadedFiles.map(file => fs.promises.rm(file.tempPath, { force: true })));
     }
 
     return c.json(
@@ -903,7 +902,13 @@ export async function startKernelServer(options?: {
     if (!body?.name?.trim() || !body.baseUrl?.trim()) {
       return errorJson(c, 400, '服务商名称与 Base URL 不能为空', 'INVALID_PROVIDER');
     }
-    const provider = repo.upsertProvider(body);
+    let provider;
+    try {
+      provider = repo.upsertProvider(body);
+    } catch (err) {
+      if (err instanceof ProviderKeyRequiredError) return errorJson(c, 400, err.message, 'API_KEY_REQUIRED');
+      throw err;
+    }
     const providers = repo.listProviders(true);
     const customAgents = repo.listCustomAgents();
     await quotaTracker.refreshProviders(repo.listProviders(false), customAgents);
@@ -942,15 +947,9 @@ export async function startKernelServer(options?: {
       return errorJson(c, 400, 'Base URL 不能为空', 'INVALID_TEST_REQUEST');
     }
 
-    let resolvedApiKey = body.apiKey;
-    if (body.providerId && (!resolvedApiKey || resolvedApiKey.includes('****'))) {
-      const stored = repo.getProviderRawById(body.providerId);
-      if (stored) {
-        resolvedApiKey = stored.apiKey;
-      }
-    }
-
-    const result = await providerRouter.testAndFetchModels(body, resolvedApiKey);
+    const plan = planProviderTest(body, (id) => repo.getProviderRawById(id));
+    if (!plan.ok) return c.json(plan.result);
+    const result = await providerRouter.testAndFetchModels(body, plan.apiKey);
     return c.json(result);
   });
 
@@ -1268,6 +1267,22 @@ export async function startKernelServer(options?: {
   // AST 代码骨架索引与精准查档 (Repo Map / Symbol / References)
   // ==========================================================================
 
+  // Index routes read source code: an explicit workspacePath must be a project the kernel already knows.
+  app.use('/api/repo/*', async (c, next) => {
+    const requested = [c.req.query('workspacePath')];
+    if (c.req.method === 'POST') {
+      const body = (await c.req.json().catch(() => null)) as { workspacePath?: unknown } | null;
+      requested.push(typeof body?.workspacePath === 'string' ? body.workspacePath : undefined);
+    }
+    const known = [defaultWorkspacePath, ...repo.listSessions().map((s) => s.workspacePath)];
+    for (const value of requested) {
+      if (value?.trim() && !isKnownWorkspace(value.trim(), known)) {
+        return errorJson(c, 403, '只能访问已打开的项目目录', 'WORKSPACE_FORBIDDEN');
+      }
+    }
+    await next();
+  });
+
   const resolveRepoTargetWorkspace = (sessionId?: string, explicitWorkspace?: string): string => {
     if (explicitWorkspace?.trim()) {
       return path.resolve(explicitWorkspace.trim());
@@ -1455,6 +1470,9 @@ export async function startKernelServer(options?: {
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
       return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
     }
+    if (await resolvesOutside(resolvedRoot, targetPath)) {
+      return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
+    }
 
     try {
       const lstat = await fs.promises.lstat(targetPath);
@@ -1514,6 +1532,9 @@ export async function startKernelServer(options?: {
     const targetPath = path.resolve(resolvedRoot, relPath);
     const relCheck = path.relative(resolvedRoot, targetPath);
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+      return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
+    }
+    if (await resolvesOutside(resolvedRoot, targetPath)) {
       return errorJson(c, 403, '禁止越权访问工作区之外的路径', 'PATH_FORBIDDEN');
     }
 
@@ -1611,6 +1632,7 @@ export async function startKernelServer(options?: {
     const uiRootDir = path.resolve(resolvedUiDistRaw);
     const indexHtmlPath = path.join(uiRootDir, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
+      const cspFor = uiContentSecurityPolicies(uiRootDir);
       app.get('*', (c) => {
         const reqPath = c.req.path || '/';
         if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/ws' || reqPath.startsWith('/ws/')) {
@@ -1655,6 +1677,7 @@ export async function startKernelServer(options?: {
         return c.body(data, 200, {
           'Content-Type': contentType,
           'Cache-Control': cacheControl,
+          'Content-Security-Policy': cspFor(targetFile),
         });
       });
     }

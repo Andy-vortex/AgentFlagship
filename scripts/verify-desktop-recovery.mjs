@@ -75,13 +75,14 @@ async function runChild({ scenario, phase, workspace, baseline }) {
   const log = join(root, 'events.jsonl');
   const record = data => appendFileSync(log, `${JSON.stringify({ phase, ...data })}\n`);
   const events = () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const { initDatabase, getHistoryDbPath } = await import('../packages/kernel/src/db/database.ts');
+  const { getHistoryDbPath } = await import('../packages/kernel/src/db/database.ts');
+  const { openKernelDatabase } = await import('../packages/kernel/src/db/kernel-database.ts');
   const { KernelRepository } = await import('../packages/kernel/src/db/repository.ts');
   const { WorktreeManager } = await import('../packages/kernel/src/pty/worktree-manager.ts');
   assert.equal(getHistoryDbPath(), join(root, '.agenthub', 'history.db'));
   if (phase.startsWith('check-')) {
     const { RunIntegration } = await import('../packages/kernel/src/pty/run-integration.ts');
-    const db = initDatabase();
+    const db = openKernelDatabase();
     try {
       const repo = new KernelRepository(db);
       const manager = new WorktreeManager();
@@ -112,7 +113,7 @@ async function runChild({ scenario, phase, workspace, baseline }) {
   const { SkillManager } = await import('../packages/kernel/src/supervisor/skill-manager.ts');
   const { PtyManager } = await import('../packages/kernel/src/pty/pty-manager.ts');
   const { Orchestrator } = await import('../packages/kernel/src/supervisor/orchestrator.ts');
-  const db = initDatabase();
+  const db = openKernelDatabase();
   const repo = new KernelRepository(db);
   const scanner = new CliScanner();
   // 只接入明确指定的两个真实二进制，避免扫描或启动额外成员。

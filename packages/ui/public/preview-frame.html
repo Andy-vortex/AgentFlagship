@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'" />
+<script>
+  // Shows one HTML document sent by the embedding page. Runs in a sandboxed iframe with an opaque origin.
+  addEventListener('message', function show(event) {
+    var data = event.data;
+    if (event.source !== parent || !data || data.type !== 'af-preview' || typeof data.html !== 'string') return;
+    removeEventListener('message', show);
+    document.open();
+    document.write(data.html);
+    document.close();
+  });
+</script>
+</head>
+<body></body>
+</html>

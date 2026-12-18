@@ -14,6 +14,8 @@ import {
 import { type DbRow, asString, asOptionalString, asNumber, safeParseJson, maskApiKey, MODEL_ROUTING_POLICY_KEY, CLI_MODEL_OVERRIDES_KEY } from './repository-records.js';
 
 import type { RepositoryPorts } from './repository.js';
+import { openProviderKey, secretBoxFor } from './secret-box.js';
+import { sameProviderEndpoint } from '../providers/provider-endpoint.js';
 
 type Port = Pick<RepositoryPorts,
   'db' |
@@ -30,7 +32,8 @@ type Port = Pick<RepositoryPorts,
 // ============================================================================
 
 export function mapProviderRow(this: Port, row: DbRow, maskKey: boolean): ProviderConfig {
-  const rawKey = asString(row.api_key);
+  // The column holds ciphertext; callers only ever see the decrypted or masked value.
+  const rawKey = openProviderKey(this.db, asString(row.id), asString(row.api_key));
   const masked = maskApiKey(rawKey);
   return {
     id: asString(row.id),
@@ -64,10 +67,17 @@ export function upsertProvider(this: Port, input: UpsertProviderRequest & { isVe
   const id = existing ? existing.id : input.id ?? `prov_${randomUUID().slice(0, 8)}`;
 
   // 编辑时如果传入空字符串或包含 **** 的脱敏占位符，则保留原有 API Key
-  const incomingKey = input.apiKey.trim();
+  const incomingKey = (input.apiKey ?? '').trim();
   const shouldKeepExistingKey =
     existing !== null && (incomingKey.length === 0 || incomingKey.includes('****'));
-  const finalApiKey = shouldKeepExistingKey ? existing.apiKey : incomingKey;
+  // A saved key follows its endpoint: moving it to another address needs the key typed again.
+  if (shouldKeepExistingKey && existing.apiKey && !sameProviderEndpoint(existing.baseUrl, input.baseUrl)) {
+    throw new ProviderKeyRequiredError();
+  }
+  // Keeping a key reuses the stored value unchanged, so a value that cannot be opened right now is not lost.
+  const finalApiKey = shouldKeepExistingKey
+    ? asString((this.db.prepare('SELECT api_key FROM providers WHERE id = ?').get(existing.id) as DbRow | undefined)?.api_key)
+    : secretBoxFor(this.db).seal(incomingKey);
 
   const models = input.models && input.models.length > 0
     ? input.models
@@ -120,6 +130,13 @@ export function upsertProvider(this: Port, input: UpsertProviderRequest & { isVe
     ...saved,
     apiKey: saved.maskedApiKey ?? maskApiKey(saved.apiKey),
   };
+}
+
+export class ProviderKeyRequiredError extends Error {
+  constructor() {
+    super('更改了 Base URL，请重新填写 API Key');
+    this.name = 'ProviderKeyRequiredError';
+  }
 }
 
 export function deleteProvider(this: Port, providerId: string): boolean {
