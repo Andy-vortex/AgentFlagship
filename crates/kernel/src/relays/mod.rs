@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -27,6 +28,8 @@ pub use routes::routes;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 const CACHE_MS: i64 = 5_000;
+/// Scans voided by a consent change before one is kept.
+const SCAN_ATTEMPTS: usize = 3;
 
 pub use cli_configs::normalize_url;
 
@@ -172,13 +175,36 @@ struct Raw {
 pub struct Cache {
     last: Mutex<Option<Raw>>,
     magpie_key: Mutex<Option<String>>,
+    /// Bumped by every consent change.
+    generation: AtomicU64,
 }
 
 impl Cache {
     /// `forget`: after a consent change nothing read under the old consent is reused.
+    /// A scan still running keeps nothing (its generation is past).
     pub fn forget(&self) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *last = None;
         *self.magpie_key.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Keeps a scan begun at `generation`, unless the consent changed since: then what it read
+    /// is dropped and `false` returned. Checked and stored under the same lock as [`Cache::forget`].
+    fn keep(&self, generation: u64, raw: Raw, magpie_key: Option<String>) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        if let Some(key) = magpie_key {
+            *self.magpie_key.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
+        }
+        *last = Some(raw);
+        true
     }
 
     fn has_snapshot(&self) -> bool {
@@ -319,17 +345,27 @@ async fn scan_generic(bindings: &[Binding], known: Vec<String>, at: i64) -> Vec<
 
 /// A full scan; files are read off the async threads.
 async fn scan_now(state: &crate::server::Shared) -> crate::error::ApiResult<Raw> {
+    // A consent change during the scan voids it; scan again under the new consent.
+    for _ in 0..SCAN_ATTEMPTS {
+        let generation = state.relays.generation();
+        let (raw, key) = scan_once(state).await?;
+        if state.relays.keep(generation, raw.clone(), key) {
+            return Ok(raw);
+        }
+    }
+    Err(crate::error::ApiError::internal("本地中转扫描期间读取授权一直在变化，请稍后重新扫描"))
+}
+
+/// One scan under the consent of the moment, and the Magpie key it found.
+async fn scan_once(state: &crate::server::Shared) -> crate::error::ApiResult<(Raw, Option<String>)> {
     let grants: Vec<String> = state.db.call(|conn| crate::repo::source_grants(conn)).await?.into_iter().map(|(id, _)| id).collect();
     let home = state.home.clone();
     let files = tokio::task::spawn_blocking(move || read_files(&home, &grants))
         .await
         .map_err(|e| crate::error::ApiError::internal(format!("relay scan: {e}")))?;
-    if let Some(key) = files.bindings.iter().find_map(|b| b.magpie_api_key.clone()) {
-        *state.relays.magpie_key.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
-    }
-    let raw = build(&files, &state.relays.magpie_key()).await;
-    *state.relays.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(raw.clone());
-    Ok(raw)
+    let found = files.bindings.iter().find_map(|b| b.magpie_api_key.clone());
+    let key = found.clone().unwrap_or_else(|| state.relays.magpie_key());
+    Ok((build(&files, &key).await, found))
 }
 
 /// The relays and bindings for what was read.

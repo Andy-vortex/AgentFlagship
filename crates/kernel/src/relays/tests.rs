@@ -97,3 +97,21 @@ fn bindings_are_read_only_with_consent_and_keys_stay_inside() {
     assert!(!format!("{:?}", with.bindings).contains("secret-token"));
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn a_scan_that_outlives_a_consent_change_is_not_kept() {
+    // A scan reads files under the consent it started with; when the user withdraws a source
+    // while it runs, what it read (keys included) must not come back into the cache.
+    let cache = Cache::default();
+    let raw = Raw { relays: vec![json!({"id": "magpie"})], bindings: Vec::new(), scanned_at: 1 };
+    let started = cache.generation();
+    cache.forget();
+    assert!(!cache.keep(started, raw.clone(), Some("read-before-withdrawal".into())));
+    assert!(!cache.has_snapshot());
+    assert_eq!(cache.magpie_key(), "magpie");
+
+    let current = cache.generation();
+    assert!(cache.keep(current, raw, Some("read-under-current-consent".into())));
+    assert!(cache.has_snapshot());
+    assert_eq!(cache.magpie_key(), "read-under-current-consent");
+}
