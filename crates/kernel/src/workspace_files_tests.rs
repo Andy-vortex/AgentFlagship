@@ -125,13 +125,17 @@ fn asset_types_follow_the_extension_only() {
 
 #[test]
 fn the_tree_hides_ignored_sensitive_and_linked_entries_and_lists_directories_first() {
-    let (_root, workspace, outside) = fixture("wsfiles-tree");
+    let (_root, workspace, _) = fixture("wsfiles-tree");
     std::fs::write(workspace.join(".env"), "SECRET=1\n").unwrap();
     std::fs::create_dir_all(workspace.join("node_modules/x")).unwrap();
     std::fs::write(workspace.join("B.md"), "").unwrap();
     std::fs::write(workspace.join("a.md"), "").unwrap();
+    // A link to the fixture's folder outside the workspace (Unix only, like the other link cases).
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, workspace.join("linked")).unwrap();
+    {
+        let outside = workspace.parent().unwrap().join("outside");
+        std::os::unix::fs::symlink(&outside, workspace.join("linked")).unwrap();
+    }
     let nodes = tree(&workspace, 4, 300);
     let names: Vec<&str> = nodes.iter().map(|n| n["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["src", "a.md", "B.md", "logo.svg"]);
