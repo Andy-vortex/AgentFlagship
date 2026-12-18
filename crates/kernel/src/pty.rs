@@ -427,7 +427,6 @@ async fn stop_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
     type Exits = Arc<Mutex<Vec<(String, Arc<PtyExit>)>>>;
@@ -540,6 +539,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stubborn_terminal_child_and_its_grandchild_are_ended_after_the_grace_period() {
+        use std::time::Instant;
+
         let dir = crate::util::test_dir("pty-stubborn");
         let file = dir.join("pids.json");
         let grandchild = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});require('fs').writeFileSync(process.argv[1],'');setInterval(()=>{},1000)";

@@ -4,6 +4,7 @@
 
 use super::*;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Instant;
 
 fn node(script: &str, args: &[&str]) -> Spec {
