@@ -38,11 +38,6 @@ jobs:
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
     steps:
-      # Runner images default to CRLF checkouts on Windows; the tests compare file
-      # contents and build their own Git repositories, so keep LF everywhere.
-      - name: Keep LF line endings in Git
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
