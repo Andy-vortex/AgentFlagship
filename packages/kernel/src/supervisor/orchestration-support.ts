@@ -42,6 +42,8 @@ export interface ThreadRuntimeState {
   exitCode: number | null;
   onClosed?: (code: number) => void;
   awaitingExit?: boolean;
+  /** 超过确认时限仍有进程存活，已放弃等待：现场须隔离。 */
+  exitAbandoned?: { reason: string; pids: number[] };
   closed?: Promise<void>;
   logBuffer: string;
   assistantOutput: string;
