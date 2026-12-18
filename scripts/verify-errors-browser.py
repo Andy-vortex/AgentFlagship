@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
                             stdout=subprocess.PIPE, text=True)
-    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking', '--log-net-log=' + str(out / 'netlog.json')])  # PROBE netlog
+    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
     errors, deletes = [], []
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             return [s['title'] for s in (body if isinstance(body, list) else body['sessions'])]
 
         def start():
-            print('PROBE mark goto', flush=True); page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
             page.locator('[data-kernel-status=connected]').wait_for()
 
         def row(title):
@@ -123,13 +123,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         row('断网时删的对话').click()
         expect(toast).to_contain_text('已删除「断网时删的对话」')
         page.mouse.move(5, 5)
-        import time  # PROBE
-        t_term = time.monotonic(); proc.terminate()
-        try:
-            proc.wait(timeout=40)
-            print('PROBE fixture exited %.2fs after SIGTERM' % (time.monotonic() - t_term), flush=True)
-        except subprocess.TimeoutExpired:
-            print('PROBE fixture still alive 40s after SIGTERM', flush=True); proc.kill(); proc.wait()
+        proc.terminate(); proc.wait(timeout=10)
         banner = page.get_by_test_id('error-banner')
         expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
         expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本机内核')

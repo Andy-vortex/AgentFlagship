@@ -1,5 +1,4 @@
 // 只对临时 Git 项目和内存库运行；不探测机器上的成员，不调用外部模型 CLI。
-import './teardown-probe.mts';
 import { resolve, join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
