@@ -72,7 +72,7 @@ export async function dispatchProposedTasks(this: Port,
   if (existing) return existing;
   // 防止工作区别名绕过每工作区并发限制。
   let workspace = path.resolve(session.workspacePath);
-  try { workspace = fs.realpathSync(session.workspacePath); } catch { /* 交给正常阻塞流程汇报 */ }
+  try { workspace = fs.realpathSync.native(session.workspacePath); } catch { /* 交给正常阻塞流程汇报 */ }
   const snapshot = this.deps.repo.getManagedRun(runId);
   const calls:CallEntry[] = snapshot?.calls?.map(c=>c.status==='pending'?{...c,status:'interrupted'}:c) ?? [];
   const run: ManagedRun = {
