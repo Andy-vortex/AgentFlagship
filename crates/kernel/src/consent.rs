@@ -88,37 +88,45 @@ fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Opti
         .optional()?)
 }
 
-/// A character that can make the text shown for approval differ from the text that runs: every
-/// control character but tab (Unicode Cc, line breaks included), every format character (Cf:
-/// bidirectional controls, zero-width characters, the byte order mark, tag characters…), and the
-/// line and paragraph separators U+2028, U+2029.
+/// A character that can make the text shown for approval differ from the text that runs. A fixed
+/// code point list, shared with the TypeScript kernel and the UI (so it does not depend on the
+/// Unicode version of the runtime): C0 controls but tab (line breaks included), DEL and C1, no-break
+/// and other odd spaces, fillers, variation selectors, zero-width and bidirectional controls, the
+/// line and paragraph separators, the byte order mark, interlinear annotation, shorthand format
+/// controls, musical format controls, and tags with their variation selectors supplement.
 pub fn is_hidden_character(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0000..=0x0008
+            | 0x000A..=0x001F
+            | 0x007F..=0x009F
+            | 0x00A0
+            | 0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x1680
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x2000..=0x200F
+            | 0x2028..=0x202F
+            | 0x205F..=0x206F
+            | 0x3000
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
+/// A hidden character as the refusal shows it: `\u202E`, or `\u{E0001}` outside the basic plane.
+pub fn escape_hidden(c: char) -> String {
     let n = c as u32;
-    (c.is_control() && c != '\t')
-        || matches!(
-            n,
-            0x00AD
-                | 0x0600..=0x0605
-                | 0x061C
-                | 0x06DD
-                | 0x070F
-                | 0x0890..=0x0891
-                | 0x08E2
-                | 0x180E
-                | 0x200B..=0x200F
-                | 0x2028..=0x202E
-                | 0x2060..=0x2064
-                | 0x2066..=0x206F
-                | 0xFEFF
-                | 0xFFF9..=0xFFFB
-                | 0x110BD
-                | 0x110CD
-                | 0x13430..=0x1343F
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0001
-                | 0xE0020..=0xE007F
-        )
+    if n > 0xFFFF { format!("\\u{{{n:X}}}") } else { format!("\\u{n:04X}") }
 }
 
 /// The first hidden character in a command's name or text, if any.
@@ -134,9 +142,9 @@ pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
     if let Some((name, c)) = hidden_character(&set.commands) {
         return Err(ApiError::bad_request(
             format!(
-                "命令「{}」里有不可见的控制字符或格式字符（U+{:04X}），界面显示的内容可能和实际执行的不一样，不能登记授权。请在 {} 里删掉这个字符后再试",
-                name.chars().filter(|ch| !is_hidden_character(*ch)).collect::<String>(),
-                c as u32,
+                "命令「{}」里有不可见的控制字符或格式字符（{}），界面显示的内容可能和实际执行的不一样，不能登记授权。请在 {} 里删掉这个字符后再试",
+                name.chars().map(|ch| if is_hidden_character(ch) { escape_hidden(ch) } else { ch.to_string() }).collect::<String>(),
+                escape_hidden(c),
                 set.origin
             ),
             "WORKSPACE_COMMAND_HIDDEN_CHARACTERS",
@@ -466,16 +474,72 @@ mod tests {
         ] {
             let command = format!("node --test{hidden} && echo ok");
             let error = check_commands(&conn, &set(&command)).unwrap_err();
-            assert_eq!(error.code, Some("WORKSPACE_COMMAND_HIDDEN_CHARACTERS"), "U+{:04X}", hidden as u32);
-            assert!(error.message.contains(&format!("U+{:04X}", hidden as u32)), "{}", error.message);
+            assert_eq!(error.code, Some("WORKSPACE_COMMAND_HIDDEN_CHARACTERS"), "{}", escape_hidden(hidden));
+            assert!(error.message.contains(&escape_hidden(hidden)), "{}", error.message);
             assert!(!is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &set(&command).commands).unwrap());
         }
+        // The edges of the shared list.
+        for hidden in [
+            '\u{8}',
+            '\u{a0}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1680}',
+            '\u{17b5}',
+            '\u{2000}',
+            '\u{202f}',
+            '\u{205f}',
+            '\u{206f}',
+            '\u{3000}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{fffb}',
+            '\u{1bca3}',
+            '\u{1d173}',
+            '\u{e0000}',
+            '\u{e0fff}',
+        ] {
+            assert!(is_hidden_character(hidden), "{}", escape_hidden(hidden));
+        }
+        for shown in ['\t', ' ', '\u{a1}', '\u{2030}', '\u{2070}', '\u{fe10}', '\u{fffc}', '\u{e1000}', '项', 'é', '✓'] {
+            assert!(!is_hidden_character(shown), "{}", escape_hidden(shown));
+        }
+
+        // The samples shared with the TypeScript kernel and the UI.
+        for passes in ["node a.js", "node\ta.js"] {
+            assert_eq!(check_commands(&conn, &set(passes)).unwrap()["status"], "pending", "{passes:?}");
+        }
+        for (refused, shown) in [
+            ("node a.js\u{202E}", "\\u202E"),
+            ("node\u{200B} a.js", "\\u200B"),
+            ("node a.js\nrm -rf x", "\\u000A"),
+            ("node\u{A0}a.js", "\\u00A0"),
+            ("node a.js\u{E0001}", "\\u{E0001}"),
+        ] {
+            let error = check_commands(&conn, &set(refused)).unwrap_err();
+            assert!(error.message.contains("命令「test」") && error.message.contains(shown), "{refused:?}: {}", error.message);
+        }
+
         let mut named = set("node --test");
         named.commands[0].name = "te\u{202e}st".into();
-        assert!(check_commands(&conn, &named).is_err(), "the name is shown too");
-        assert!(list_requests(&conn, None).unwrap().is_empty(), "nothing was recorded");
-        // Tabs, ordinary spaces and visible non-ASCII text stay allowed.
-        assert_eq!(check_commands(&conn, &set("node\t--test \"项目 ✓\" é")).unwrap()["status"], "pending");
+        let error = check_commands(&conn, &named).unwrap_err();
+        assert!(error.message.contains("命令「te\\u202Est」"), "the name is shown too: {}", error.message);
+        assert_eq!(list_requests(&conn, None).unwrap().len(), 2, "only the two clean sets were recorded");
+
+        // A record approved before this rule (or written by another kernel) does not count.
+        let hidden = vec![cmd("test", "node a.js\u{202E}")];
+        let hash = command_hash("/w", PACKAGE_SCRIPTS_SOURCE, &hidden);
+        conn.execute(
+            "INSERT INTO workspace_command_approvals (id, workspace_key, content_hash, source, origin, commands_json, status, created_at, decided_at)
+             VALUES ('old', '/w', ?, 'package.json', 'x', '[]', 'approved', 1, 2)",
+            [hash],
+        )
+        .unwrap();
+        assert!(!is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &hidden).unwrap());
+        assert!(check_commands(&conn, &CommandSet { commands: hidden, ..set("x") }).is_err());
     }
 
     #[test]
