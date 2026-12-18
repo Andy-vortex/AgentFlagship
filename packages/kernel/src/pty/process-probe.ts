@@ -5,15 +5,18 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-/** 读取 ps 输出；命令存在但返回非零时仍尽量使用其标准输出。 */
-async function readCommand(command: string, args: string[]): Promise<string | null> {
+/**
+ * 读取命令输出；命令自行退出但返回非零时（如 lsof 部分条目无权读取）仍使用其标准输出。
+ * 超时被杀、被信号结束、输出超限、命令不存在等情况下输出可能不完整，一律返回 null（无法检查）。
+ */
+export async function readCommand(command: string, args: string[], timeoutMs = 10_000, maxBuffer = 16 * 1024 * 1024): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 10_000 });
+    const { stdout } = await execFileAsync(command, args, { encoding: 'utf8', maxBuffer, timeout: timeoutMs });
     return stdout;
   } catch (err) {
-    const error = err as { code?: unknown; stdout?: unknown };
-    if (error.code === 'ENOENT' || typeof error.stdout !== 'string') return null;
-    return error.stdout;
+    const error = err as { code?: unknown; killed?: unknown; signal?: unknown; stdout?: unknown };
+    const exitedOnItsOwn = typeof error.code === 'number' && error.killed !== true && !error.signal;
+    return exitedOnItsOwn && typeof error.stdout === 'string' ? error.stdout : null;
   }
 }
 

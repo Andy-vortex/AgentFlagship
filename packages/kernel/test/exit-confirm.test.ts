@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import type { AgentInfo, ProposedTask } from '@agent-office/shared';
 import { initDatabase } from '../src/db/database.js';
 import { KernelRepository } from '../src/db/repository.js';
-import { groupMembers, processesInside } from '../src/pty/process-probe.js';
+import { groupMembers, processesInside, readCommand } from '../src/pty/process-probe.js';
 import { PtyManager, type ExitUnconfirmedInfo, type PtyManagerOptions } from '../src/pty/pty-manager.js';
 import { RunIntegration } from '../src/pty/run-integration.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
@@ -56,6 +56,23 @@ spawn(process.execPath, ['-e', "process.on('SIGHUP',()=>{});process.on('SIGTERM'
 const wait = () => fs.existsSync(pidFile) ? process.exit(0) : setTimeout(wait, 10);
 wait();
 `;
+
+// 探测命令自身的失败不得被当成“没有进程”：只有命令自行退出时才使用其输出。
+test('探测命令超时被杀：即使已输出部分内容也返回 null（无法检查）', {timeout:20_000}, async () => {
+  const out = await readCommand(process.execPath, ['-e', "process.stdout.write('1 1 S\\n');setInterval(()=>{},1000)"], 300);
+  assert.equal(out, null);
+});
+
+test('探测命令输出超过上限：返回 null（无法检查）', {timeout:20_000}, async () => {
+  const out = await readCommand(process.execPath, ['-e', "process.stdout.write('x'.repeat(4096))"], 10_000, 1024);
+  assert.equal(out, null);
+});
+
+test('探测命令自行以非零状态退出但有输出：使用其输出；命令不存在返回 null', {timeout:20_000}, async () => {
+  const out = await readCommand(process.execPath, ['-e', "process.stdout.write('p42\\nn/tmp\\n');process.exitCode=1"]);
+  assert.equal(out, 'p42\nn/tmp\n');
+  assert.equal(await readCommand('agentflagship-no-such-command', []), null);
+});
 
 for (const usePty of [true, false]) {
   const mode = usePty ? 'node-pty' : 'child_process';
