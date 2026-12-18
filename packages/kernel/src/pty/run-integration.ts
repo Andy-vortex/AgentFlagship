@@ -1,3 +1,4 @@
+import { isRegisteredWorktree } from './git-paths.js';
 import { withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import { lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
@@ -115,10 +116,7 @@ async function registeredHead(input: Pick<RecoveryGitBase, 'workspace' | 'reposi
     commonDir(cwd), checkedOutBranch(cwd), head(cwd),
     git(input.workspace, 'worktree', 'list', '--porcelain', '-z'),
   ]);
-  const registered = worktrees.split('\0\0').some((block) => {
-    const fields = paths(block);
-    return fields[0] === `worktree ${cwd}` && fields.includes(`branch ${ref}`) && fields.includes(`HEAD ${sha}`);
-  });
+  const registered = isRegisteredWorktree(worktrees, cwd, [`branch ${ref}`, `HEAD ${sha}`]);
   if (repository !== input.repository || !registered || branch !== ref || !ref.startsWith('refs/heads/')) {
     throw new Error('Git repository, worktree or branch does not match the recovery record');
   }
@@ -329,10 +327,7 @@ export class RunIntegration {
       head(cwd),
       git(this.workspace, 'worktree', 'list', '--porcelain', '-z'),
     ]);
-    const registered = worktrees.split('\0\0').some((block) => {
-      const fields = paths(block);
-      return fields[0] === `worktree ${cwd}` && fields.includes(`branch ${branch}`);
-    });
+    const registered = isRegisteredWorktree(worktrees, cwd, [`branch ${branch}`]);
     if (!registered || branch !== `refs/heads/${ctx.branchName}`) {
       throw new Error('Git child worktree or branch does not match the assigned context');
     }
