@@ -1,0 +1,175 @@
+name: UI screenshots
+
+# Real-Chrome screenshots of the main screen and the 3D office against the isolated fixture
+# kernel, plus the 3D desk browser check. Manual dispatch, plus pushes to this one tooling
+# branch only: GitHub does not register a dispatch-only workflow that is not on the default
+# branch, so the first run has to come from a push here. Never runs on PRs or other branches.
+# The same job also runs the base branch's own verify-desk-browser (default ui/office-3d-rewrite,
+# a read-only checkout of that branch), then commits the PNGs and an index.md to the orphan
+# branch ci/ui-screenshots-output with the built-in token: one new commit per run, never forced.
+on:
+  push:
+    branches: [ci/ui-screenshots]
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner image
+        type: choice
+        default: ubuntu-24.04
+        options:
+          - ubuntu-24.04
+          - macos-15
+      base_ref:
+        description: Base branch whose own verify-desk-browser also runs
+        type: string
+        default: ui/office-3d-rewrite
+
+permissions:
+  contents: read
+
+# One publisher at a time, so two runs never race on the output branch.
+concurrency:
+  group: ui-screenshots-output
+  cancel-in-progress: false
+
+jobs:
+  screenshots:
+    runs-on: ${{ inputs.os || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    # Write only to push the output branch; the token is handed to the publish step alone,
+    # every checkout keeps persist-credentials off.
+    permissions:
+      contents: write
+    env:
+      BASE_REF: ${{ inputs.base_ref || 'ui/office-3d-rewrite' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the UI
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none, so text renders as boxes)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh family | sort -u | head -5
+      - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install --quiet playwright
+          "$RUNNER_TEMP/pw/bin/python" -c "import playwright, importlib.metadata as m; print('playwright', m.version('playwright'))"
+          (google-chrome --version || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version) || true
+      - name: Screenshots
+        id: shots
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/pw/bin/python" scripts/ui-screenshots.py "$RUNNER_TEMP/out" 2>&1 | tee "$RUNNER_TEMP/out/ui-screenshots.log"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: verify-desk-browser
+        id: desk
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/verify-desk"
+          "$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/out/verify-desk" 2>&1 | tee "$RUNNER_TEMP/out/verify-desk.log"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Check out the base branch (read-only)
+        if: always()
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.BASE_REF }}
+          path: _base
+          persist-credentials: false
+      - name: Build the base branch UI
+        id: base_build
+        if: always()
+        working-directory: _base
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter "@agent-office/ui..." build
+      - name: verify-desk-browser on the base branch
+        id: base_desk
+        if: always() && steps.base_build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/base/verify-desk"
+          "$RUNNER_TEMP/pw/bin/python" _base/scripts/verify-desk-browser.py "$RUNNER_TEMP/base/verify-desk" 2>&1 | tee "$RUNNER_TEMP/base/verify-desk.log"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Record results
+        if: always()
+        shell: bash
+        run: |
+          printf 'runner=%s\nscreenshots=%s\nverify_desk=%s\nbase_ref=%s\nbase_build=%s\nbase_verify_desk=%s\n' "${{ inputs.os || 'ubuntu-24.04' }}" "${{ steps.shots.outcome }}" "${{ steps.desk.outcome }}" "$BASE_REF" "${{ steps.base_build.outcome }}" "${{ steps.base_desk.outcome }}" | tee "$RUNNER_TEMP/out/results.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: ui-screenshots-${{ inputs.os || 'ubuntu-24.04' }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Publish PNGs to ci/ui-screenshots-output
+        if: always()
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+          OUTPUT: ci/ui-screenshots-output
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          g() { git -c "http.${REMOTE%%/${GITHUB_REPOSITORY}.git}/.extraheader=$auth" "$@"; }
+          base_sha=$(git -C _base rev-parse HEAD 2>/dev/null || echo unavailable)
+          pub="$RUNNER_TEMP/publish"
+          git init -q "$pub"; cd "$pub"
+          git remote add origin "$REMOTE"
+          if g ls-remote --exit-code --heads origin "$OUTPUT" >/dev/null; then
+            g fetch -q --depth=1 origin "refs/heads/$OUTPUT"
+            git checkout -q -b "$OUTPUT" FETCH_HEAD
+            git rm -rq --ignore-unmatch .
+          else
+            git checkout -q --orphan "$OUTPUT"
+          fi
+          copy() { # copy() <from> <to>: PNGs, logs and report.json only
+            [ -d "$1" ] || return 0
+            (cd "$1" && find . -type f \( -name '*.png' -o -name '*.log' -o -name 'report.json' -o -name 'results.txt' \) -print0) |
+              while IFS= read -r -d '' f; do mkdir -p "$2/$(dirname "$f")"; cp "$1/$f" "$2/$f"; done
+          }
+          copy "$RUNNER_TEMP/out" source
+          copy "$RUNNER_TEMP/base" base
+          {
+            echo "# UI screenshots"
+            echo
+            echo "- Source branch: \`${GITHUB_REF_NAME}\`"
+            echo "- Source SHA: \`${GITHUB_SHA}\`"
+            echo "- Base branch (verify-desk-browser only): \`${BASE_REF}\` at \`${base_sha}\`"
+            echo "- Run: ${RUN_URL}"
+            echo "- Runner: ${{ inputs.os || 'ubuntu-24.04' }}"
+            echo "- Outcomes: screenshots=${{ steps.shots.outcome }}, verify_desk=${{ steps.desk.outcome }}, base_build=${{ steps.base_build.outcome }}, base_verify_desk=${{ steps.base_desk.outcome }}"
+            echo
+            echo "## Files"
+            echo
+            find source base -type f 2>/dev/null | sort | sed 's/.*/- `&`/'
+          } > index.md
+          git add -A
+          git -c user.name=Claude -c user.email=noreply@anthropic.com commit -q \
+            -m "ui screenshots of ${GITHUB_REF_NAME}@${GITHUB_SHA::7}" -m "Run: ${RUN_URL}" \
+            -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+          g push origin "HEAD:refs/heads/$OUTPUT"
+          echo "published $(git rev-parse HEAD) to $OUTPUT"
+      - name: Fail the job if a step failed
+        if: steps.shots.outcome == 'failure' || steps.desk.outcome == 'failure'
+        run: exit 1
