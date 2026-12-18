@@ -9,8 +9,9 @@ import { initDatabase } from '../src/db/database.js';
 import { KernelRepository } from '../src/db/repository.js';
 import { groupMembers, processesInside } from '../src/pty/process-probe.js';
 import { PtyManager, type ExitUnconfirmedInfo, type PtyManagerOptions } from '../src/pty/pty-manager.js';
+import { RunIntegration } from '../src/pty/run-integration.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
-import { WorktreeQuarantine, appSettingsQuarantineStore } from '../src/pty/worktree-quarantine.js';
+import { WorktreeQuarantine, appSettingsQuarantineStore, type QuarantineStore } from '../src/pty/worktree-quarantine.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 
 const posix = process.platform !== 'win32';
@@ -138,7 +139,7 @@ test('超过确认时限仍有存活进程：放弃等待，只回调 onExit，�
 // ---------------------------------------------------------------------------
 // 调度层：真实的工作树与本机 CLI 替身。第一次执行不交付文件（触发返工），第二次写入交付文件。
 // ---------------------------------------------------------------------------
-async function fixture(t: TestContext, pty: PtyManagerOptions, firstCall = '') {
+async function fixture(t: TestContext, pty: PtyManagerOptions, firstCall = '', wrapStore = (store: QuarantineStore) => store) {
   const cwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-confirm-')));
   const oldHome = process.env.HOME;
   process.env.HOME = cwd;
@@ -164,7 +165,7 @@ exit 0
   const db = initDatabase(':memory:');
   const repo = new KernelRepository(db);
   const session = repo.createSession({}, repoPath, 'supervisor');
-  const worktreeManager = new WorktreeManager({quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db))});
+  const worktreeManager = new WorktreeManager({quarantine: new WorktreeQuarantine(wrapStore(appSettingsQuarantineStore(db)))});
   const ptyManager = new PtyManager({ killGraceMs:300, ...pty });
   const released: number[] = [];
   const orchestrator = new Orchestrator({repo, worktreeManager, ptyManager, uploadManager:{formatAttachmentsForCli:()=>''},
@@ -174,7 +175,7 @@ exit 0
     kind:'cli', status:'IDLE', progress:0, modelId:'test-free', executablePath: id === 'supervisor' ? '/unit-test-cli' : cli });
   Object.assign(orchestrator, {getAgents:()=>['worker1','supervisor'].map(agent), broadcastAgentsUpdated() {}, listPrerequisiteSkills:()=>[]});
   t.after(async () => {
-    await orchestrator.shutdown(); db.close();
+    if (db.isOpen) { await orchestrator.shutdown(); db.close(); }
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
     rmSync(cwd, {force:true, recursive:true});
   });
@@ -188,7 +189,7 @@ exit 0
     await waitFor('线程结束并释放工位', () => released.length > 0 && ['DONE','FAILED'].includes(thread()?.status ?? ''), 30_000);
     return thread()!;
   };
-  return { db, repo, plan, session, worktreeManager, released, thread, callDirs, settled, repoPath, cwd };
+  return { db, repo, plan, session, worktreeManager, ptyManager, orchestrator, released, thread, callDirs, settled, repoPath, cwd };
 }
 
 test('退出未确认期间不释放工位、不清理、不返工；确认结束后照常返工', {timeout:60_000, skip:SKIP}, async t => {
@@ -266,6 +267,12 @@ test('清理前发现进程停留在工作树内：只报告不结束，隔离�
   assert.ok(entry, '原目录已隔离');
   assert.ok(entry.pids.includes(pid));
   assert.equal(th.attempt, 2);
+  // 组外进程停留在工作树内只导致隔离，线程本身不判失败，交付与回执照常进行。
+  assert.equal(th.status, 'DONE', `线程不应失败：${th.latestLine}`);
+  assert.ok(th.receipt, '返工后的交付回执照常生成');
+  const attempts = f.repo.getManagedRun(`run_${f.plan.planId}`)?.attempts ?? [];
+  assert.equal(attempts.length, 2);
+  for (const attempt of attempts) assert.ok(attempt.exitedAt, '每次执行都记录了退出回执');
 });
 
 test('内核重启：回收已无进程的隔离目录，仍有进程的继续隔离', {timeout:30_000, skip:SKIP}, async t => {
@@ -304,4 +311,111 @@ test('内核重启：回收已无进程的隔离目录，仍有进程的继续�
   // 剩余的隔离目录也不会被孤儿清理删除。
   await after.pruneStaleWorktrees(new Set());
   assert.ok(existsSync(busy.executionPath));
+});
+
+test('运行集成移除候选工作树前发现进程停留：只报告不结束，隔离而不移除；无进程后可回收', {timeout:30_000, skip:SKIP}, async t => {
+  if (await processesInside(os.tmpdir()) === null) { t.skip('本机无法检查进程工作目录'); return; }
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-candidate-')));
+  const saved = {HOME: process.env.HOME, TMPDIR: process.env.TMPDIR};
+  process.env.HOME = scratch;
+  process.env.TMPDIR = scratch;
+  const db = initDatabase(':memory:');
+  t.after(() => {
+    db.close();
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(scratch, {force:true, recursive:true});
+  });
+  const repoPath = path.join(scratch, 'repo'); mkdirSync(repoPath);
+  git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
+  writeFileSync(path.join(repoPath,'README.md'), 'fixture\n');
+  git(repoPath,'add','.'); git(repoPath,'commit','-m','fixture');
+  const manager = new WorktreeManager({quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db))});
+  const guard = (target: {executionPath: string; workspacePath: string}) => manager.guardCandidateRemoval(target);
+
+  // 无进程停留时照常移除候选工作树与分支。
+  const clean = await RunIntegration.open(repoPath, 'clean');
+  await clean.close(false, guard);
+  assert.equal(existsSync(clean.executionPath), false);
+  assert.equal(existsSync(path.dirname(clean.executionPath)), false, '临时目录一并移除');
+  assert.equal(git(repoPath, 'branch', '--list', clean.candidateBranch), '');
+
+  const busy = await RunIntegration.open(repoPath, 'busy');
+  const child = spawn('sleep', ['300'], {cwd:busy.executionPath, detached:true, stdio:'ignore'});
+  child.unref();
+  const pid = child.pid!;
+  t.after(() => killAll([pid]));
+  for (let i = 0; i < 100 && !(await processesInside(busy.executionPath))?.includes(pid); i++) await sleep(20);
+
+  await assert.rejects(busy.close(false, guard), /quarantined, not removed/);
+  assert.ok(existsSync(busy.executionPath), '候选工作树未被移除');
+  assert.equal(alive(pid), true, '停留进程只报告，不被结束');
+  assert.match(git(repoPath, 'branch', '--list', busy.candidateBranch), /run-busy/, '候选分支保留');
+  const [entry] = new WorktreeQuarantine(appSettingsQuarantineStore(db)).list();
+  assert.equal(entry?.path, busy.executionPath, '候选工作树已加入隔离清单');
+  assert.ok(entry.pids.includes(pid));
+  assert.equal(entry.workspacePath, busy.workspace);
+  await busy.close(false, guard);
+  assert.ok(existsSync(busy.executionPath), '再次关闭也不移除隔离目录');
+
+  // 进程结束后，重启回收移除工作树登记与临时目录，候选分支保留。
+  killAll([pid]);
+  await waitFor('停留进程结束', () => !alive(pid));
+  const result = await new WorktreeManager({quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db))}).reclaimQuarantined();
+  assert.deepEqual(result, {reclaimed:[busy.executionPath], kept:[]});
+  assert.equal(existsSync(path.dirname(busy.executionPath)), false, '临时目录已回收');
+  assert.doesNotMatch(git(repoPath, 'worktree', 'list'), /checkout/);
+  assert.match(git(repoPath, 'branch', '--list', busy.candidateBranch), /run-busy/);
+});
+
+test('进程池放弃退出确认后，迟到的退出、重试与超时都不再回调', {timeout:20_000, skip:SKIP}, async t => {
+  const survivor = lingerer(t);
+  const pool = new PtyManager({ exitConfirmRetryMs:30, exitConfirmTimeoutMs:300, usePty:false, groupProbe: async () => [survivor] });
+  const events: string[] = [];
+  const hooks = (name: string) => ({
+    confirmGroupExit: {onUnconfirmed: () => events.push(`${name}:unconfirmed`), onAbandoned: () => events.push(`${name}:abandoned`)},
+    onClosed: () => events.push(`${name}:closed`), onExit: () => events.push(`${name}:exit`),
+  });
+  // 组长已退出、处于退出未确认状态的执行成员。
+  await pool.spawnProcess({command:process.execPath, args:['-e', ''], cwd:os.tmpdir(), closeStdin:true, onData() {}, ...hooks('a')});
+  await waitFor('进入退出未确认', () => events.includes('a:unconfirmed'));
+  // 组长仍在运行的执行成员：放弃后组长被结束，其退出同样不再回调。
+  const b = await pool.spawnProcess({command:'sleep', args:['300'], cwd:os.tmpdir(), closeStdin:true, onData() {}, ...hooks('b')});
+  t.after(() => killAll([b.pid!]));
+  // 普通进程（非执行成员）不受影响。
+  const plain = new Promise<void>(resolve => {
+    void pool.spawnProcess({command:process.execPath, args:['-e', 'setTimeout(()=>{},200)'], cwd:os.tmpdir(), closeStdin:true,
+      onData() {}, onExit: () => resolve()});
+  });
+
+  assert.equal(pool.cancelExitConfirmations(), 2);
+  assert.equal(pool.markExitUnconfirmed(b.id), false, '已放弃的记录不再受理');
+  await plain;
+  await waitFor('组长已被结束', () => !alive(b.pid!));
+  await sleep(600); // 超过确认时限与多次重试间隔
+  assert.deepEqual(events, ['a:unconfirmed'], '放弃后不再回调 onClosed/onExit/onAbandoned');
+  assert.equal(alive(survivor), true, '与进程组无关的进程不会被结束');
+});
+
+test('内核关闭：退出未确认的执行成员在数据库关闭后不再写库或抛出未处理异常', {timeout:60_000, skip:SKIP}, async t => {
+  const survivor = lingerer(t);
+  let dbOpen = () => true;
+  const lateWrites: string[] = [];
+  const f = await fixture(t, {exitConfirmRetryMs:30, exitConfirmTimeoutMs:3_500, groupProbe: async () => [survivor]}, '',
+    store => ({read: () => store.read(), write: entries => {
+      if (!dbOpen()) lateWrites.push(entries.map(e => e.path).join(','));
+      store.write(entries);
+    }}));
+  dbOpen = () => f.db.isOpen;
+  const stray: unknown[] = [];
+  const onStray = (error: unknown) => { stray.push(error); };
+  process.on('unhandledRejection', onStray);
+  process.on('uncaughtException', onStray);
+  t.after(() => { process.off('unhandledRejection', onStray); process.off('uncaughtException', onStray); });
+
+  await waitFor('进入退出未确认', () => /退出未确认/.test(f.thread()?.latestLine ?? ''));
+  await f.orchestrator.shutdown();
+  f.db.close();
+  await sleep(5_000); // 超过确认时限：未修复时此时会放弃等待并隔离（写入已关闭的数据库）
+  assert.deepEqual(lateWrites, [], '数据库关闭后不应再写隔离清单');
+  assert.deepEqual(stray, [], '不应出现未处理的异常');
 });

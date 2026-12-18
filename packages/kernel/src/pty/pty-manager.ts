@@ -513,6 +513,28 @@ export class PtyManager {
     return true;
   }
 
+  /**
+   * 内核关闭（数据库关闭之前）调用：放弃所有尚未结算的退出确认。
+   * 清除重试定时器，最后补发一次 SIGKILL，并把记录标记为已结束，
+   * 此后迟到的组长退出、进行中的检查与超时都不再回调 onClosed/onExit/onAbandoned。
+   * 返回被放弃的执行成员数量。
+   */
+  cancelExitConfirmations(): number {
+    let cancelled = 0;
+    for (const [id, record] of this.processes) {
+      if (record.exited || !this.confirming(record)) continue;
+      cancelled++;
+      if (record.killTimer) clearTimeout(record.killTimer);
+      record.killTimer = undefined;
+      if (record.unconfirmed) clearInterval(record.unconfirmed.timer);
+      record.unconfirmed = undefined;
+      signalGroup(record.handle.pid!, 'SIGKILL', !record.leaderExit);
+      record.exited = true;
+      this.processes.delete(id);
+    }
+    return cancelled;
+  }
+
   /** 已请求停止的进程退出后，清理仍留在同一进程组里的孙进程。 */
   private reap(record: InternalProcessRecord): void {
     if (record.killTimer) clearTimeout(record.killTimer);

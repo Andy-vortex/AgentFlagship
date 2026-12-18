@@ -7,6 +7,7 @@ import type { FileDiffEntry, WorkspaceCommand, WorkspaceCommandStatus } from '@a
 import { getAgentHubRootDir } from '../db/database.js';
 import { appendKernelLog } from '../utils/logger.js';
 import { processesInside } from './process-probe.js';
+import { isRunCandidatePath } from './run-integration.js';
 import { WorktreeQuarantine, type QuarantineEntry } from './worktree-quarantine.js';
 
 const execFileAsync = promisify(execFile);
@@ -184,10 +185,13 @@ export class WorktreeManager {
     return path.join(getAgentHubRootDir(), 'worktrees');
   }
 
-  /** 只有内核托管目录（worktrees 根目录之下）才会被隔离、清理或复用。 */
+  /**
+   * 只有内核托管目录（worktrees 根目录之下）才会被隔离、清理或复用；
+   * 运行集成的候选工作树（系统临时目录下 agentoffice-run-*\/checkout）也可被隔离。
+   */
   private isManagedPath(target: string): boolean {
     const base = path.resolve(this.getWorktreesBaseDir());
-    return path.resolve(target).startsWith(`${base}${path.sep}`);
+    return path.resolve(target).startsWith(`${base}${path.sep}`) || isRunCandidatePath(target);
   }
 
   isQuarantined(target: string): boolean {
@@ -224,6 +228,14 @@ export class WorktreeManager {
     if (pids.length === 0) return false;
     appendKernelLog('WARN', 'WORKTREE', `${action}前发现进程仍停留在工作树内（仅报告，未结束）：PID ${pids.join(', ')}`);
     return this.quarantineWorktree(target, `${action}前发现进程仍停留在工作树内`, pids);
+  }
+
+  /**
+   * 运行集成移除候选工作树之前的占用检查（与清理托管工作树同一规则）：
+   * 目录内仍有进程时只报告、不结束，并隔离该目录。返回 true 表示已隔离、不得移除。
+   */
+  guardCandidateRemoval(target: { executionPath: string; workspacePath: string }): Promise<boolean> {
+    return this.guardOccupied(target, '移除候选工作树');
   }
 
   /** 选出可用的执行目录：跳过已隔离或仍有进程停留的目录。 */
@@ -702,6 +714,8 @@ export class WorktreeManager {
         appendKernelLog('WARN', 'WORKTREE', `隔离目录回收失败，继续隔离：${entry.path}`);
         continue;
       }
+      // 候选工作树位于专用临时目录中，回收后一并移除已空的临时目录（非空时保留）。
+      if (isRunCandidatePath(entry.path)) await fs.promises.rmdir(path.dirname(entry.path)).catch(() => {});
       this.quarantine.remove(entry.path);
       reclaimed.push(entry.path);
       appendKernelLog('INFO', 'WORKTREE', `隔离目录内已无进程，已回收：${entry.path}`);
