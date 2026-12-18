@@ -123,6 +123,12 @@ export async function shutdown(this: Port): Promise<void> {
     await Promise.race([Promise.all(exits), new Promise<void>(resolve => { deadline = setTimeout(resolve, 2000); })]);
     clearTimeout(deadline);
   }
+  // 数据库随后关闭：仍处于退出确认中的执行成员不再重试或回调，迟到的退出一律忽略。
+  try {
+    this.deps.ptyManager.cancelExitConfirmations();
+  } catch {
+    // 未接入进程池（仅 API 执行成员的测试装配）时无需处理
+  }
   this.activeThreads.clear();
 }
 
@@ -503,7 +509,7 @@ export function cleanupSessionState(this: Port, sessionId: string): void {
       batch.managed.cancelled = true;
       batch.managed.controller.abort();
       const integration = batch.managed.integration;
-      if (integration) void integration.close(integration.sourceRef !== integration.originalHead).catch(() => {});
+      if (integration) void integration.close(integration.sourceRef !== integration.originalHead, t => this.deps.worktreeManager.guardCandidateRemoval(t)).catch(() => {});
     }
     for (const tid of batch.threadIds) {
       this.threadRunIdMap.delete(tid);
