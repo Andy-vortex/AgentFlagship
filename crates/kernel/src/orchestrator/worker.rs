@@ -116,13 +116,7 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
     super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
     let (args, mut env) = cli_args(id, &text, dir, job.level, model.as_deref());
     let level = job.level;
-    let preview = match id {
-        "claude" => format!("--effort {}{}", level.as_str(), model.as_ref().map(|m| format!(" --model {m}")).unwrap_or_default()),
-        "codex" => {
-            format!("-c model_reasoning_effort={}{}", level.as_str(), model.as_ref().map(|m| format!(" -m {m}")).unwrap_or_default())
-        }
-        _ => model.as_ref().map(|m| format!("-m {m}")).unwrap_or_default(),
-    };
+    let preview = super::receipt::cli_preview(id, level, model.as_deref());
     let program = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     rt.append(
         state,
