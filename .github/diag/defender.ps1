@@ -46,15 +46,27 @@ function Measure-Round($label) {
   Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
 }
 
-Measure-Round 'round 1, default setting'
+Measure-Round 'round 1, runner default'
+$excl = @($pref.ExclusionPath)
 if ($wasOn) {
   Set-MpPreference -DisableRealtimeMonitoring $true
   Start-Sleep -Seconds 3
   Measure-Round 'round 2, real-time monitoring disabled'
   Set-MpPreference -DisableRealtimeMonitoring $false
-  Start-Sleep -Seconds 3
-  Measure-Round 'round 3, real-time monitoring re-enabled'
 } else {
-  'Real-time protection was already off on this runner; nothing to compare.'
+  # The runner ships with real-time scanning off and C:\ and D:\ excluded. For the comparison,
+  # turn scanning on and lift those exclusions for this step only, then put both back.
+  try {
+    if ($excl.Count) { Remove-MpPreference -ExclusionPath $excl }
+    Set-MpPreference -DisableRealtimeMonitoring $false
+    Start-Sleep -Seconds 5
+    Measure-Round 'round 2, real-time monitoring ON, no path exclusions'
+  } catch { "could not turn scanning on: $($_.Exception.Message)" }
+  finally {
+    Set-MpPreference -DisableRealtimeMonitoring $true
+    if ($excl.Count) { Add-MpPreference -ExclusionPath $excl }
+  }
 }
-"Restored: RealTimeProtectionEnabled=$((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+Start-Sleep -Seconds 3
+Measure-Round 'round 3, runner default restored'
+"Restored: RealTimeProtectionEnabled=$((Get-MpComputerStatus).RealTimeProtectionEnabled) exclusions=[$((Get-MpPreference).ExclusionPath -join '; ')]"

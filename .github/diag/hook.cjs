@@ -8,7 +8,8 @@ if (dir && require('node:worker_threads').isMainThread) {
   const cp = require('node:child_process');
   const Module = require('node:module');
   const file = path.join(dir, `p-${process.pid}.jsonl`);
-  const w = (o) => { try { fs.appendFileSync(file, JSON.stringify({ t: Date.now(), pid: process.pid, ...o }) + '\n'); } catch {} };
+  const iid = process.pid + '.' + Date.now();
+  const w = (o) => { try { fs.appendFileSync(file, JSON.stringify({ t: Date.now(), pid: process.pid, i: iid, ...o }) + '\n'); } catch {} };
   const short = (s, n = 100) => String(s).replace(/\\/g, '/').slice(-n);
   const stack = () => new Error().stack.split('\n').slice(2, 12).map((s) => s.trim().replace(/\\/g, '/').replace(/^at .*node_modules\/\.pnpm\//, 'at ~'));
   w({ ev: 'start', ppid: process.ppid, argv: process.argv.slice(1).map((s) => short(s, 120)), execArgv: process.execArgv.map((s) => short(s, 80)), testCtx: process.env.NODE_TEST_CONTEXT ?? null });

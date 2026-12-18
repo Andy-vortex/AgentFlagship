@@ -8,12 +8,16 @@ for (const f of readdirSync(dir).filter((f) => /^p-\d+\.jsonl$/.test(f))) {
   for (const line of readFileSync(join(dir, f), 'utf8').split('\n')) if (line) { try { recs.push(JSON.parse(line)); } catch {} }
 }
 recs.sort((a, b) => a.t - b.t);
-const starts = new Map(recs.filter((r) => r.ev === 'start').map((r) => [r.pid, r]));
-const exits = new Map(recs.filter((r) => r.ev === 'exit').map((r) => [r.pid, r]));
+const starts = new Map(recs.filter((r) => r.ev === 'start').map((r) => [r.i ?? r.pid, r]));
+const exits = new Map(recs.filter((r) => r.ev === 'exit').map((r) => [r.i ?? r.pid, r]));
+const startList = [...starts.values()];
+const instanceOf = (pid, t) => startList.find((s) => s.pid === pid && s.t >= t - 50 && s.t <= t + 15000);
 const runners = [...starts.values()].filter((s) => s.execArgv.includes('--test') && !s.testCtx).sort((a, b) => a.t - b.t);
 const runner = runners[0];
-const runnerPids = new Set(runners.map((r) => r.pid));
+const runnerPids = new Set(runners.map((r) => r.i ?? r.pid));
+const runnerOsPids = new Set(runners.map((r) => r.pid));
 const T0 = runner ? runner.t : recs[0]?.t ?? 0;
+const runnerHandles = '';
 const sec = (t) => ((t - T0) / 1000).toFixed(1);
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))] : NaN; };
 const out = (s = '') => console.log(s);
@@ -21,13 +25,13 @@ const out = (s = '') => console.log(s);
 // Every spawn with its lifetime, to name the owner of a PID at a given time.
 const spawns = recs.filter((r) => r.ev === 'spawn');
 const cexit = new Map();
-for (const r of recs.filter((r) => r.ev === 'cexit')) cexit.set(r.pid + ':' + r.child + ':' + r.t, r);
+for (const r of recs.filter((r) => r.ev === 'cexit')) { const k = (r.i ?? r.pid) + ':' + r.child; if (!cexit.has(k)) cexit.set(k, []); cexit.get(k).push(r); }
 const lives = spawns.map((s) => {
-  const e = recs.find((r) => r.ev === 'cexit' && r.pid === s.pid && r.child === s.child && r.t >= s.t);
+  const e = (cexit.get((s.i ?? s.pid) + ':' + s.child) || []).find((r) => r.t >= s.t);
   const tf = s.args.find((a) => /\.test\.ts$/.test(a));
-  return { pid: s.child, parent: s.pid, from: s.t, to: e ? e.t : Infinity, what: tf ? tf.split('/').pop() : s.file.split('/').pop() + ' ' + s.args.join(' ').slice(0, 110), code: e?.code, signal: e?.signal, args: s.args };
+  return { pid: s.child, parent: s.i ?? s.pid, inst: instanceOf(s.child, s.t)?.i, from: s.t, to: e ? e.t : Infinity, what: tf ? tf.split('/').pop() : s.file.split('/').pop() + ' ' + s.args.join(' ').slice(0, 110), code: e?.code, signal: e?.signal, args: s.args };
 });
-const ptys = recs.filter((r) => r.ev === 'pty').map((p) => ({ ...p, exitAt: recs.find((r) => r.ev === 'ptyexit' && r.pid === p.pid && r.ptyPid === p.ptyPid && r.t >= p.t)?.t }));
+const ptys = recs.filter((r) => r.ev === 'pty').map((p) => ({ ...p, exitAt: recs.find((r) => r.ev === 'ptyexit' && r.i === p.i && r.ptyPid === p.ptyPid && r.t >= p.t)?.t }));
 const owner = (pid, t) => [
   ...lives.filter((l) => l.pid === pid && l.from <= t + 50 && l.to >= t - 50).map((l) => `${l.what} (parent ${l.parent}, exit ${l.code ?? '-'}${l.signal ? '/' + l.signal : ''} at +${sec(l.to)}s)`),
   ...ptys.filter((p) => p.ptyPid === pid && p.t <= t + 50 && (p.exitAt ?? Infinity) >= t - 50).map((p) => `pty ${p.file} (parent ${p.pid}, exited +${p.exitAt ? sec(p.exitAt) : '-'}s)`),
@@ -43,18 +47,18 @@ const at = (t) => {
   if (best === null) return '';
   const rs = byT.get(String(best));
   const n = (name) => rs.filter((r) => r[1] === name).length;
-  const rh = rs.filter((r) => runnerPids.has(Number(r[2]))).map((r) => r[4]).join('/') || '-';
+  const rh = rs.filter((r) => runnerOsPids.has(Number(r[2]))).map((r) => r[4]).join('/') || '-';
   return `node=${n('node.exe')} conhost=${n('conhost.exe')} OpenConsole=${n('OpenConsole.exe')} git=${n('git.exe')} cmd=${n('cmd.exe')} runnerHandles=${rh}`;
 };
 
 out('## 1. Test files (spawned by the runner); process counts from the first sample after the file ended');
 const fileRuns = lives.filter((l) => runnerPids.has(l.parent) && /\.test\.ts$/.test(l.what));
 out('start(s)  wall(s)  code  graceful-exit  file');
-for (const l of fileRuns) out(`${sec(l.from).padStart(7)} ${((l.to - l.from) / 1000).toFixed(1).padStart(8)} ${String(l.code).padStart(5)}  ${exits.has(l.pid) ? 'yes (' + exits.get(l.pid).code + ')' : 'NO'}  ${l.what.padEnd(36)} ${at(l.to)}`);
+for (const l of fileRuns) out(`${sec(l.from).padStart(7)} ${((l.to - l.from) / 1000).toFixed(1).padStart(8)} ${String(l.code).padStart(5)}  ${exits.has(l.inst) ? 'yes (' + exits.get(l.inst).code + ')' : 'NO'}  ${l.what.padEnd(36)} ${at(l.to)}`);
 
 out('\n## 2. node-pty');
 const ptyKills = recs.filter((r) => r.ev === 'ptykill');
-const afterExit = ptyKills.filter((k) => { const p = ptys.find((p) => p.ptyPid === k.ptyPid && p.pid === k.pid); return p?.exitAt && p.exitAt <= k.t; });
+const afterExit = ptyKills.filter((k) => { const p = ptys.find((p) => p.ptyPid === k.ptyPid && p.i === k.i); return p?.exitAt && p.exitAt <= k.t; });
 const agents = lives.filter((l) => l.args.some((a) => /conpty_console_list_agent/.test(a)));
 const attach = recs.filter((r) => r.ev === 'uncaught' && /AttachConsole/.test(r.message));
 out(`pty spawns: ${ptys.length}; pty.kill() calls: ${ptyKills.length} (after the program had exited: ${afterExit.length})`);
@@ -98,7 +102,7 @@ for (const r of recs.filter((r) => (r.ev === 'uncaught' && !/AttachConsole/.test
 
 out('\n## 7. Active resources in test-file processes, last sample of each');
 for (const l of fileRuns) {
-  const last = recs.filter((r) => r.ev === 'res' && r.pid === l.pid).at(-1);
+  const last = recs.filter((r) => r.ev === 'res' && r.i === l.inst).at(-1);
   if (last) out(`  ${l.what} at +${sec(last.t)}s (exit +${sec(l.to)}s): ${JSON.stringify(last.counts)} rss=${last.rssMiB}MiB`);
 }
 
@@ -111,7 +115,7 @@ if (sampleRows.length) {
   for (const [t, rs] of byT) {
     const tt = Number(t); if (tt < next) continue; next = tt + 30000;
     const c = names.map((n) => String(rs.filter((r) => r[1] === n).length).padStart(8)).join('');
-    const rh = rs.filter((r) => runnerPids.has(Number(r[2]))).map((r) => r[4]).join('/') || '-';
+    const rh = rs.filter((r) => runnerOsPids.has(Number(r[2]))).map((r) => r[4]).join('/') || '-';
     const mh = Math.max(0, ...rs.filter((r) => r[1] === 'node.exe').map((r) => Number(r[4])));
     const tot = rs.find((r) => r[1] === '_total');
     out(`${sec(tt).padStart(7)} ${c}  ${String(rh).padStart(13)}  ${String(mh).padStart(14)}  ${String(tot?.[2] ?? '-').padStart(8)}  ${String(tot?.[4] ?? '-').padStart(10)}`);

@@ -40,10 +40,6 @@ jobs:
           "CPUs: $env:NUMBER_OF_PROCESSORS"; node -p "require('os').availableParallelism()"
           git --version; node --version
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize | Format-List
-      - name: Defender timing (diagnostic only)
-        continue-on-error: true
-        shell: pwsh
-        run: ./.github/diag/defender.ps1
       - name: Kernel tests with diagnostics
         id: kernel
         continue-on-error: true
@@ -69,6 +65,27 @@ jobs:
         if: always()
         shell: pwsh
         run: node .github/diag/analyze.mjs $env:AF_DIAG_DIR
+      - name: node-pty PID reuse repro (diagnostic only)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          foreach ($v in 'kill-on-exit', 'none', 'close-only', 'conpty-dll') { node .github/diag/pid-reuse.mjs $v 24 }
+      - name: Defender timing (diagnostic only)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: ./.github/diag/defender.ps1
+      - name: Raw diagnostic data (base64 tar.gz)
+        if: always()
+        shell: pwsh
+        run: |
+          $tgz = Join-Path $env:RUNNER_TEMP 'afdiag.tgz'
+          tar -czf $tgz -C $env:AF_DIAG_DIR .
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($tgz))
+          "AFDIAG64-BEGIN $((Get-Item $tgz).Length) bytes"
+          for ($i = 0; $i -lt $b.Length; $i += 8000) { 'AFDIAG64 ' + $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) }
+          'AFDIAG64-END'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

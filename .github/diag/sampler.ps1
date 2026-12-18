@@ -12,7 +12,8 @@ while ($true) {
     }
     $all = Get-Process
     $h = ($all | Measure-Object -Property HandleCount -Sum).Sum
-    $rows += "$t,_total,$($all.Count),0,$h,0,"
+    $cpu = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+    $rows += "$t,_total,$($all.Count),0,$h,$cpu,"
   } catch { $rows += "$t,_error,0,0,0,0,$($_.Exception.Message -replace ',',';')" }
   Add-Content -Path $Out -Value $rows -Encoding utf8
   Start-Sleep -Seconds 3
