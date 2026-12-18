@@ -6,7 +6,8 @@ theme buttons write); color_scheme emulation is set to match so system-following
 Writes main-<theme>.png, office3d-<theme>.png, console-<theme>.log and report.json. Only generated projects.
 With the workbench docked beside the chat (split view) it also checks the conversation header at several window
 widths and with the process pane open: every part inside the header, no two parts overlapping, no button clipping its
-own content. Writes header-<case>-<theme>.png per check and split-<case>-<theme>.png for the narrow ones; any problem
+own content, the subtitle's segments either shown whole or wrapped out of sight (split-1920 is the ~585px column that
+used to show 「last…」). Writes header-<case>-<theme>.png per check and split-<case>-<theme>.png for the narrow ones; any problem
 fails the run.
 """
 import json, shutil, socket, subprocess, sys, tempfile, time
@@ -41,13 +42,33 @@ HEADER_GEOMETRY = """(() => {
       if (span.textContent && (t.left < r.left - 0.5 || t.right > r.right + 0.5)) problems.push(name + ' label clipped');
     }
   }
+  // The subtitle shows only its first line: each segment must be either fully on it, uncut, or
+  // wrapped out of sight below it; never cut to an ellipsis like 「你和 3 位成员 · last…」.
+  const sub = h.querySelector('[data-testid=conversation-subtitle]');
+  let subtitle = null;
+  if (!sub) problems.push('subtitle missing');
+  else {
+    const S = sub.getBoundingClientRect(), shown = [], hidden = [];
+    for (const el of sub.children) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= S.bottom + 0.5) {
+        shown.push(el.textContent);
+        if (r.right > S.right + 0.5 || el.scrollWidth > el.clientWidth + 1) problems.push('subtitle cut: ' + el.textContent);
+      } else {
+        hidden.push(el.textContent);
+        if (r.top < S.bottom - 0.5) problems.push('subtitle half shown: ' + el.textContent);
+      }
+    }
+    if (!shown.length) problems.push('subtitle empty');
+    subtitle = {shown: shown.join(''), hidden: hidden.join('')};
+  }
   for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
     const [a, ra] = rects[i], [b, rb] = rects[j];
     if (ra.width > 0 && rb.width > 0 && ra.right > rb.left + 0.5 && rb.right > ra.left + 0.5) problems.push(a + ' overlaps ' + b);
   }
   return {layout: h.dataset.layout, width: Math.round(H.width),
           labels: [...h.querySelectorAll('[role=tab] span, [data-testid=topbar-inspector-toggle] span')].map(s => s.textContent).filter(Boolean),
-          avatars: left.querySelectorAll(':scope > span').length > 0, problems};
+          avatars: left.querySelectorAll(':scope > span').length > 0, subtitle, problems};
 })()"""
 
 
