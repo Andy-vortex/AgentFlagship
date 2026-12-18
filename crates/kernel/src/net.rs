@@ -3,7 +3,8 @@
 //!
 //! Rules for every request (audit item P1-14 and the fork's endpoint rules):
 //! - only `https://` anywhere, or `http://` to a loopback host; never a user name or password in
-//!   the address ([`check_address`]);
+//!   the address ([`check_address`]); a `*.localhost` name is pinned to loopback and never looked
+//!   up, so plain http to it cannot leave the machine;
 //! - a connect time limit and a total time limit (the body included);
 //! - the answer body is read up to a byte limit; a longer body is an error, never silently cut;
 //! - no redirects are followed (a redirect is reported as the status it is);
@@ -12,7 +13,7 @@
 //!
 //! Nothing here logs a header or a body, so keys never reach the log.
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use reqwest::Url;
@@ -141,8 +142,23 @@ impl Answer {
     }
 }
 
-fn client(connect_timeout: Duration) -> Result<reqwest::Client, NetError> {
-    reqwest::Client::builder()
+/// The loopback addresses a `*.localhost` name is pinned to (RFC 6761 6.3), or `None` for any
+/// other host. Such names count as this machine in [`is_loopback_host`], so plain http is allowed
+/// to them; but the Windows resolver (and a Linux one without nss-myhostname) sends them to DNS,
+/// which may answer with an address elsewhere. They are therefore never resolved at all. Literal
+/// `localhost` and IP literals keep the ordinary path. Port 0 means "the port of the URL".
+fn pinned_loopback(host: &str) -> Option<Vec<SocketAddr>> {
+    let host = host.to_ascii_lowercase();
+    (host.len() > ".localhost".len() && host.ends_with(".localhost"))
+        .then(|| vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), SocketAddr::from((Ipv6Addr::LOCALHOST, 0))])
+}
+
+fn client(connect_timeout: Duration, host: Option<&str>) -> Result<reqwest::Client, NetError> {
+    let mut builder = reqwest::Client::builder();
+    if let Some((host, addrs)) = host.and_then(|h| pinned_loopback(h).map(|a| (h, a))) {
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+    builder
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
@@ -158,7 +174,7 @@ pub async fn send(request: Request<'_>) -> Result<Answer, NetError> {
     let deadline = request.total_timeout;
     let limit = request.body_limit;
     let run = async move {
-        let client = client(request.connect_timeout)?;
+        let client = client(request.connect_timeout, url.host_str())?;
         let mut builder = client.request(request.method, url);
         for (name, value) in request.headers {
             builder = builder.header(name, value);
@@ -326,6 +342,41 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(send(Request::get(&url, Duration::from_millis(300))).await.unwrap_err(), NetError::Timeout);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn dot_localhost_names_reach_loopback_without_the_system_resolver() {
+        // Audit item 8: plain http is allowed to `*.localhost`, so the name must never be
+        // looked up in DNS (the Windows resolver does that); it is pinned to loopback instead.
+        // The label is random so no hosts entry or DNS answer can exist for it.
+        let server = stub::start(vec![stub::Reply::json(200, "{\"ok\":true}")]).await;
+        let port = server.base.rsplit(':').next().unwrap().to_string();
+        let name = format!("af-{}-{}.localhost", std::process::id(), port);
+        let url = format!("http://{name}:{port}/v1/models");
+        let answer = send(Request::get(&url, Duration::from_secs(5))).await.unwrap();
+        assert_eq!(answer.status, 200);
+        let seen = server.requests.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("GET /v1/models "), "{}", seen[0]);
+        assert!(seen[0].to_ascii_lowercase().contains(&format!("host: {name}:{port}")), "{}", seen[0]);
+
+        // Nested labels are pinned too.
+        let url = format!("http://x.y.{name}:{port}/");
+        assert_eq!(send(Request::get(&url, Duration::from_secs(5))).await.unwrap().status, 200);
+    }
+
+    #[tokio::test]
+    async fn literal_localhost_still_uses_the_ordinary_resolver() {
+        let server = stub::start(vec![stub::Reply::json(200, "{}")]).await;
+        let port = server.base.rsplit(':').next().unwrap().to_string();
+        let url = format!("http://localhost:{port}/x");
+        assert_eq!(send(Request::get(&url, Duration::from_secs(5))).await.unwrap().status, 200);
+        assert_eq!(pinned_loopback("localhost"), None);
+        assert_eq!(pinned_loopback("127.0.0.1"), None);
+        assert_eq!(pinned_loopback("api.example.com"), None);
+        assert_eq!(pinned_loopback("localhost.example.com"), None);
+        assert_eq!(pinned_loopback("evil-localhost"), None);
+        assert!(pinned_loopback("a.localhost").is_some());
     }
 
     #[tokio::test]

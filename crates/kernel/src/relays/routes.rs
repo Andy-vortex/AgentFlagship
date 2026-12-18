@@ -8,7 +8,7 @@ use axum::response::Response;
 use axum::routing::{get, post, put};
 use serde_json::{Value, json};
 
-use super::{Raw, ccswitch, openai_v1, snapshot};
+use super::{Raw, ccswitch, on_this_machine, openai_v1, snapshot};
 use crate::error::{ApiError, ApiResult};
 use crate::plan_routes::routing_state;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
@@ -67,6 +67,12 @@ async fn import_payload(state: &Shared, body: &Value, relay_id: &str) -> ApiResu
     let kind = relay["kind"].as_str().unwrap_or_default();
     if kind == "magpie" || kind == "generic-local" {
         let Some(base) = relay["baseUrl"].as_str() else { return Ok(None) };
+        if !on_this_machine(base) {
+            return Err(ApiError::bad_request(
+                super::elsewhere_summary(relay["name"].as_str().unwrap_or("中转"), base),
+                "INVALID_LOCAL_RELAY_IMPORT",
+            ));
+        }
         let models: Vec<String> =
             relay["models"].as_array().into_iter().flatten().filter_map(|m| m["modelId"].as_str().map(str::to_string)).collect();
         let free = regex::Regex::new(r"(?i)(?:^|[:/_\-.])free(?:$|[:/_\-.])").expect("free pattern");
