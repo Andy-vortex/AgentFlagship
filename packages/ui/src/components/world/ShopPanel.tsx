@@ -1,0 +1,259 @@
+// The shop (block B15, design 6.7): a side panel of the 3D office, 360 wide (an overlay in a narrow
+// view). Tabs by catalog category; each item shows its price, who pays (the catalog decides: clothes
+// from the member's wallet, the rest from the treasury), and its state for the chosen member. Buying
+// asks first (who pays, how much, what is left), then sends one purchase with an idempotency key; the
+// kernel's answer decides (prices, balances and "can buy" are never computed here). Failures use the
+// shared world copy (describeWorldFailure) plus the design's extra line ("还差 18", "先买「大开间」").
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { WorldCatalogItem } from '@agent-office/shared';
+import { Loader2, X } from 'lucide-react';
+import { useOfficeStore } from '../../store/useOfficeStore';
+import { purchaseIntentKey, useWorldStore, type PurchasePayer } from '../../world/store.ts';
+import { describeWorldFailure } from '../../world/api.ts';
+import { currencyName, formatCoinAmount } from './walletFormat.ts';
+import {
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
+  type ShopTab,
+} from './shopModel.ts';
+import { useShopEntry } from './shopEntry.ts';
+import { useDialogFocus } from './useDialogFocus.ts';
+import { useFocusRescue } from './useFocusRescue.ts';
+import ShopItemRow, { type PurchaseFlow } from './ShopItemRow';
+
+export interface ShopPanelProps {
+  onClose: () => void;
+  /** Where focus goes when the panel closes (the toolbar's 商店 button). */
+  returnTo: React.RefObject<HTMLElement | null>;
+  /** The member selected in the office, the default 「给谁买」. */
+  defaultMemberId?: string | null;
+  onOpenWardrobe?: (memberId: string) => void;
+  onOpenArrange?: () => void;
+}
+
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange }: ShopPanelProps) {
+  const world = useWorldStore();
+  const agents = useOfficeStore((s) => s.agents);
+  const entry = useShopEntry();
+  const currency = currencyName(world.catalog);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
+  const [tab, setTab] = useState<ShopTab>(entry.tab);
+  const members = useMemo(() => shopMembers(world.members, agents), [world.members, agents]);
+  const [chosen, setMemberId] = useState<string | null>(entry.memberId ?? defaultMemberId);
+  // The chosen member, or the first one when nobody (or somebody who left) is chosen.
+  const memberId = chosen && members.some((m) => m.agentId === chosen) ? chosen : members[0]?.agentId ?? null;
+  const [flow, setFlow] = useState<PurchaseFlow | null>(null);
+  const flowPayer = useRef<PurchasePayer | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+
+  // A new request (the wallet's 「去商店」, another toolbar click) takes its tab and member.
+  const [seenSeq, setSeenSeq] = useState(entry.seq);
+  if (seenSeq !== entry.seq) {
+    setSeenSeq(entry.seq);
+    setTab(entry.tab);
+    if (entry.memberId) setMemberId(entry.memberId);
+  }
+  useEffect(() => { void useWorldStore.getState().loadCatalog(); }, []);
+
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  const stableClose = useCallback(() => closeRef.current(), []);
+  useDialogFocus(panelRef, true, stableClose, returnTo);
+  // 买 turns into the confirmation, buttons wait while a request runs: focus follows (to the confirmation, the
+  // result, or back to the item's 买), so Esc keeps closing the shop and nothing else.
+  const lastItem = useRef<string | null>(null);
+  const rescueTarget = useCallback(() => panelRef.current?.querySelector<HTMLElement>('[data-flow-focus]')
+    ?? (lastItem.current ? panelRef.current?.querySelector<HTMLElement>(`[data-item-id="${lastItem.current}"] [data-testid=shop-buy]:not([disabled])`) : null)
+    ?? null, []);
+  useFocusRescue(panelRef, rescueTarget);
+
+  const busy = flow?.stage === 'busy';
+  const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
+  const items = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
+  const tabInfo = SHOP_TABS.find((t) => t.id === tab) ?? SHOP_TABS[0];
+
+  const pickTab = (next: ShopTab) => {
+    if (busy) return;
+    setFlow(null);
+    setTab(next);
+  };
+  const onTabKey = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const at = SHOP_TABS.findIndex((t) => t.id === tab);
+    const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? SHOP_TABS.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    const next = SHOP_TABS[(to + SHOP_TABS.length) % SHOP_TABS.length].id;
+    pickTab(next);
+    panelRef.current?.querySelector<HTMLButtonElement>(`[data-shop-tab="${next}"]`)?.focus();
+  };
+
+  const balanceFor = (payer: PurchasePayer) => (payer.kind === 'member' ? world.balances.members[payer.agentId] ?? 0 : world.balances.treasury);
+  const nameFor = (payer: PurchasePayer) => (payer.kind === 'member' ? members.find((m) => m.agentId === payer.agentId)?.name ?? payer.agentId : '公司金库');
+
+  const startBuy = (item: WorldCatalogItem) => {
+    const payer = payerFor(item, memberId);
+    if (!payer || busy) return;
+    flowPayer.current = payer;
+    lastItem.current = item.id;
+    setFlow({ itemId: item.id, stage: 'confirm', text: confirmText(item, payer, nameFor(payer), balanceFor(payer), currency) });
+  };
+
+  const confirm = async (item: WorldCatalogItem) => {
+    const payer = flowPayer.current;
+    if (!payer || !flow || flow.itemId !== item.id || flow.stage === 'busy' || flow.stage === 'done') return;
+    const text = flow.text;
+    setFlow({ itemId: item.id, stage: 'busy', text });
+    const outcome = await useWorldStore.getState().purchase(item.id, payer);
+    if (!alive.current) return;
+    if (outcome.ok) {
+      setFlow({ itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle' });
+      return;
+    }
+    const failure = purchaseFailure(outcome.error, { item, data: useWorldStore.getState(), payer, currency });
+    if (failure.refreshCatalog) void useWorldStore.getState().loadCatalog(true);
+    setFlow({ itemId: item.id, stage: 'failed', failure, retryable: outcome.retryable, text });
+  };
+
+  const equipNow = async (item: WorldCatalogItem) => {
+    const payer = flowPayer.current;
+    if (!flow || flow.stage !== 'done' || !item.slot || payer?.kind !== 'member') return;
+    const ownedId = flow.ownedId;
+    setFlow({ ...flow, equip: 'busy' });
+    const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);
+    if (!alive.current) return;
+    setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id
+      ? { ...f, equip: outcome.ok ? 'done' : { failed: describeWorldFailure('equipItem', outcome.error).headline } } : f));
+  };
+
+  const header = tab === 'apparel'
+    ? (memberId ? `${memberName} 的钱包：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
+    : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
+
+  return (
+    <div
+      ref={panelRef}
+      className="o3d-panel o3d-panel--wide o3d-shop"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      data-testid="shop-panel"
+    >
+      <div className="o3d-row">
+        <h2 id={titleId} className="o3d-panel__title o3d-row__label" style={{ margin: 0 }}>商店</h2>
+        <button type="button" className="o3d-btn o3d-card__close" aria-label="关闭商店" onClick={onClose}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <Body
+        world={world}
+        render={() => (
+          <>
+            <div className="o3d-shop-tabs" role="tablist" aria-label="商品分类">
+              {SHOP_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  data-shop-tab={t.id}
+                  data-testid={`shop-tab-${t.id}`}
+                  aria-selected={t.id === tab}
+                  tabIndex={t.id === tab ? 0 : -1}
+                  className="o3d-btn"
+                  onClick={() => pickTab(t.id)}
+                  onKeyDown={onTabKey}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div role="tabpanel" aria-label={tabInfo.label} className="o3d-shop-body">
+              {tab === 'apparel' && (
+                <label className="o3d-row">
+                  <span className="o3d-panel__note">给谁买</span>
+                  <select
+                    className="o3d-select"
+                    data-testid="shop-member-select"
+                    value={memberId ?? ''}
+                    disabled={busy || members.length === 0}
+                    onChange={(e) => { setFlow(null); setMemberId(e.target.value || null); }}
+                  >
+                    {members.length === 0 && <option value="">还没有成员</option>}
+                    {members.map((m) => <option key={m.agentId} value={m.agentId}>{m.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <div className="o3d-panel__note" data-testid="shop-balance">{header}</div>
+              <div className="o3d-panel__note">{tabInfo.note}</div>
+              {catalogOutdated(world) && <div className="o3d-panel__note" role="status" data-testid="shop-catalog-outdated">{CATALOG_OUTDATED_TEXT}</div>}
+              {items.length === 0 ? (
+                <p className="o3d-panel__note" data-testid="shop-empty">这一类还没有商品。</p>
+              ) : (
+                <ul className="o3d-shop-list" aria-label={`${tabInfo.label}商品`}>
+                  {items.map((item) => {
+                    const status = shopItemStatus(world, item, memberId);
+                    const own = flow && flow.itemId === item.id ? flow : null;
+                    const payer = payerFor(item, memberId);
+                    const inFlight = payer ? !!world.purchases[purchaseIntentKey(item.id, payer)]?.inFlight : false;
+                    return (
+                      <ShopItemRow
+                        key={item.id}
+                        item={item}
+                        status={status}
+                        currency={currency}
+                        flow={own}
+                        inFlight={inFlight}
+                        onBuy={() => startBuy(item)}
+                        onConfirm={() => void confirm(item)}
+                        onCancel={() => setFlow(null)}
+                        onEquip={item.category === 'apparel' ? () => void equipNow(item) : undefined}
+                        onWardrobe={item.category === 'apparel' && onOpenWardrobe && flowPayer.current?.kind === 'member'
+                          ? () => onOpenWardrobe((flowPayer.current as { agentId: string }).agentId) : undefined}
+                        onArrange={item.category === 'furniture' ? onOpenArrange : undefined}
+                      />
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
+      />
+    </div>
+  );
+}
+
+/** Loading, failure and the shop itself: the world first, then the catalog. */
+function Body({ world, render }: { world: ReturnType<typeof useWorldStore.getState>; render: () => React.ReactNode }) {
+  if (world.status === 'error' && world.error) {
+    const f = describeWorldFailure('loadWorld', world.error);
+    return (
+      <div role="alert" data-testid="shop-world-error">
+        <p className="o3d-shop-flow__head">{f.headline}</p>
+        <p className="o3d-panel__note">{f.hint}</p>
+        <button type="button" className="o3d-btn" data-autofocus onClick={() => void useWorldStore.getState().load()}>重试</button>
+      </div>
+    );
+  }
+  if (world.status !== 'ready' || (!world.catalog && world.catalogStatus !== 'error')) {
+    return (
+      <p className="o3d-panel__note o3d-row" data-testid="shop-loading">
+        <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取商店…
+      </p>
+    );
+  }
+  if (!world.catalog) {
+    const f = world.catalogError ? describeWorldFailure('loadCatalog', world.catalogError) : { headline: '加载商店失败', hint: '再试一次。' };
+    return (
+      <div role="alert" data-testid="shop-catalog-error">
+        <p className="o3d-shop-flow__head">{f.headline}</p>
+        <p className="o3d-panel__note">{f.hint}</p>
+        <button type="button" className="o3d-btn" data-autofocus onClick={() => void useWorldStore.getState().loadCatalog(true)}>重试</button>
+      </div>
+    );
+  }
+  return <>{render()}</>;
+}
+
+export default ShopPanel;

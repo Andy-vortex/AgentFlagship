@@ -12,6 +12,7 @@ import { walletMemberRows, walletVisible, type LedgerFilter } from './walletMode
 import { memberLabel } from './ledgerText.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
 import { LedgerDrawer } from './LedgerDrawer';
+import { goToShop } from './shopEntry.ts';
 
 /** The treasury number rolls to a new value (design 6.6); with reduced motion it jumps. */
 function useCountUp(value: number, reduced: boolean): number {
@@ -193,6 +194,14 @@ const WalletPopover: React.FC<{
               className="h-7 px-2 rounded-md ao-btn-quiet text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer"
             >
               金库的进出
+            </button>
+            <button
+              type="button"
+              data-testid="wallet-open-shop"
+              onClick={() => { onClose(); goToShop(); }}
+              className="h-7 px-2 rounded-md ao-btn-quiet text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer"
+            >
+              去商店
             </button>
           </div>
         </>
