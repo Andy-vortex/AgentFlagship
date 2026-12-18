@@ -107,6 +107,22 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
     (args, env)
 }
 
+/// The flags the thread log shows before the prompt (`effortFlagPreview` of ops-workers.ts).
+pub fn cli_preview(agent: &str, level: Level, model: Option<&str>) -> String {
+    let level = level.as_str();
+    let model = model.filter(|m| !m.is_empty());
+    let with = |flag: &str| model.map(|m| format!(" {flag} {m}")).unwrap_or_default();
+    match agent {
+        "claude" => format!("--effort {level}{}", with("--model")),
+        "codex" => format!("-c model_reasoning_effort={level}{}", with("-m")),
+        "antigravity" => format!("--effort {level} --output-format stream-json{}", with("--model")),
+        "grok" => format!("--output-format streaming-json{}", with("-m")),
+        "copilot" => format!("--output-format json{}", with("--model")),
+        "cursor" | "codebuddy" | "gemini" | "qwen" | "kimi" => format!("--output-format stream-json{}", with("--model")),
+        _ => model.map(|m| format!("-m {m}")).unwrap_or_default(),
+    }
+}
+
 /// The worker prompt (`buildWorkerPromptParts`); the context blocks come from worker_prompt.rs.
 pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revision: bool, blocks: &super::worker_prompt::Blocks) -> String {
     let mut prefix = Vec::new();
@@ -536,6 +552,23 @@ mod tests {
         assert_eq!(args_of("gemini", Some("  ")).0, ["-p", "do it", "--output-format", "stream-json"]);
         assert_eq!(args_of("gemini", Some("")).0, ["-p", "do it", "--output-format", "stream-json"]);
         assert_eq!(args_of("copilot", Some(" m2 ")).0[5..], ["--model", "m2"]);
+    }
+
+    #[test]
+    fn the_logged_flags_follow_the_typescript_kernel() {
+        let shown = |agent: &str, model: Option<&str>| cli_preview(agent, Level::High, model);
+        assert_eq!(shown("claude", Some("m1")), "--effort high --model m1");
+        assert_eq!(shown("claude", None), "--effort high");
+        assert_eq!(shown("codex", Some("m1")), "-c model_reasoning_effort=high -m m1");
+        assert_eq!(shown("antigravity", Some("m1")), "--effort high --output-format stream-json --model m1");
+        assert_eq!(shown("grok", Some("m1")), "--output-format streaming-json -m m1");
+        assert_eq!(shown("copilot", None), "--output-format json");
+        for agent in ["cursor", "codebuddy", "gemini", "qwen", "kimi"] {
+            assert_eq!(shown(agent, Some("m1")), "--output-format stream-json --model m1");
+        }
+        assert_eq!(shown("aider", Some("m1")), "-m m1");
+        assert_eq!(shown("opencode", None), "");
+        assert_eq!(shown("gemini", Some("")), "--output-format stream-json");
     }
 
     #[test]
