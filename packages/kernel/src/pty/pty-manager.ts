@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
+import { closeExitedConpty } from './conpty-close.js';
 
 const require = createRequire(import.meta.url);
 
@@ -133,13 +134,33 @@ export class PtyManager {
 
         ptyProc.onExit(({ exitCode, signal }) => {
           // On Windows the pseudo console, its input pipe and node-pty's output thread stay open
-          // after the program exits until kill() closes them; left open they keep the kernel's
+          // after the program exits until something closes them; left open they keep the kernel's
           // event loop alive and leak a console host per run.
+          //
+          // Here the program has already exited by itself (an explicit kill() below sets
+          // record.exited first), so only those are closed: node-pty's own kill() would also
+          // fork a helper that cannot attach to the exited console and then, five seconds later,
+          // kill the shell's PID, which Windows may have reused by then (see conpty-close.ts).
+          // A stop requested while the program runs still goes through kill() unchanged.
+          //
+          // This is Windows-only and covers only that already-exited case. The separate POSIX
+          // change on branch fix/p0-worker-timeout-kill, which SIGKILLs the process group after
+          // a worker exits naturally so that its descendants are gone before cleanup, is a
+          // different concern; nothing here kills a Windows descendant tree, which would need
+          // a Job Object.
           if (process.platform === 'win32' && !record.exited) {
+            let closed = false;
             try {
-              ptyProc.kill();
+              closed = closeExitedConpty(ptyProc);
             } catch {
-              // Already closed.
+              // Fall back to kill() below.
+            }
+            if (!closed) {
+              try {
+                ptyProc.kill();
+              } catch {
+                // Already closed.
+              }
             }
           }
           options.onClosed?.(signal ? 1 : exitCode);
