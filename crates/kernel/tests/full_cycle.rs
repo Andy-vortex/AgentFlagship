@@ -125,7 +125,11 @@ fn prepare(root: &Path) -> Folders {
     let mut dirs = vec![bin.clone()];
     dirs.push(node.parent().unwrap().to_path_buf());
     dirs.push(git_exe.parent().unwrap().to_path_buf());
-    if !cfg!(windows) {
+    // Basic tools the kernel runs (`which`; on Windows `where`). No AI CLI lives in these.
+    if cfg!(windows) {
+        let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        dirs.push(system_root.join("System32"));
+    } else {
         dirs.extend([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
     }
     let plan = json!({
