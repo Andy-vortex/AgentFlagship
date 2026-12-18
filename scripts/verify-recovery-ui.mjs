@@ -361,3 +361,119 @@ test('HTML 预览默认只显示源码，点击运行后才在受限沙箱中执
   for (const directive of ["default-src 'none'", "connect-src 'none'", "form-action 'none'"]) assert.ok(PREVIEW_CSP.includes(directive), directive);
   assert.doesNotMatch(PREVIEW_CSP, /https?:|\*/);
 });
+
+test('HTML 预览：提示如实说明跳转防不住，不再提供新窗口；预览宿主页移除 WebRTC', async () => {
+  const { createFeedbackMarkdownComponents, PREVIEW_RUN_HINT, PREVIEW_LEFT_NOTICE } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const { pre } = createFeedbackMarkdownComponents({});
+  const html = renderToStaticMarkup(pre({ children: createElement('code', { className: 'language-html' }, '<!doctype html><p>x</p>') }));
+  assert.doesNotMatch(html, /已禁止联网|新窗口/);
+  assert.ok(html.includes(`title="${PREVIEW_RUN_HINT}"`));
+  assert.match(PREVIEW_RUN_HINT, /不能直接联网/);
+  assert.match(PREVIEW_RUN_HINT, /无法完全阻止/);
+  assert.match(PREVIEW_LEFT_NOTICE, /已停止显示/);
+  const { readFileSync } = await import('node:fs');
+  const frame = readFileSync(new URL('../packages/ui/public/preview-frame.html', import.meta.url), 'utf8');
+  const hostScript = frame.slice(frame.indexOf('<script>'), frame.indexOf('</script>'));
+  assert.match(hostScript, /\(webkit\)\?RTC/);
+  assert.ok(hostScript.indexOf('delete window[name]') < hostScript.indexOf('document.write'), 'WebRTC 必须在内容运行前移除');
+});
+
+test('HTML 预览：只在第一次加载时投递一次；之后再加载（自行跳转、刷新）判为离开，不再投递', async () => {
+  const { handlePreviewFrameLoad } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const sent = [];
+  const target = { postMessage: (data, origin) => sent.push([data, origin]) };
+  const state = { loads: 0 };
+  assert.equal(handlePreviewFrameLoad(state, null, '<p>a</p>'), 'no-window');
+  assert.equal(state.loads, 0);
+  assert.equal(handlePreviewFrameLoad(state, target, '<p>a</p>'), 'delivered');
+  assert.deepEqual(sent, [[{ type: 'af-preview', html: '<p>a</p>' }, '*']]);
+  // document.close() 在宿主页里会再触发一次 load
+  assert.equal(handlePreviewFrameLoad(state, target, '<p>a</p>'), 'rendered');
+  assert.equal(handlePreviewFrameLoad(state, target, '<p>a</p>'), 'left');
+  assert.equal(handlePreviewFrameLoad(state, target, '<p>a</p>'), 'left');
+  assert.equal(sent.length, 1, '离开后不能把内容再发给新加载的页面');
+});
+
+test('HTML 预览：只运行用户点过的那份内容；内容变化（流式输出）后回到“运行预览”', async () => {
+  const { isPreviewApproved, buildPreviewSrcDoc } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const first = buildPreviewSrcDoc('<p>一</p>', 'html');
+  const streamed = buildPreviewSrcDoc('<p>一</p><script>x()</script>', 'html');
+  assert.equal(isPreviewApproved(null, first), false);
+  assert.equal(isPreviewApproved(first, first), true);
+  assert.equal(isPreviewApproved(first, streamed), false);
+  assert.equal(isPreviewApproved('', ''), true);
+});
+
+test('清空备用模型保存失败时恢复表单原值；成功时保持清空', async () => {
+  const { clearFallbackDraft } = await vite.ssrLoadModule('/src/components/RoutingPolicyTab.tsx');
+  const run = async save => {
+    const events = [];
+    let draft = { modelId: 'gpt-x', label: '备用' };
+    await clearFallbackDraft({
+      draft, save,
+      setDraft: d => { draft = d; events.push(['draft', d.modelId]); },
+      setSaving: v => events.push(['saving', v]),
+      setSavedNotice: v => events.push(['notice', v]),
+      setSaveError: v => events.push(['error', v]),
+    });
+    return { draft, events };
+  };
+  const failed = await run(async () => { throw new Error('数据库写入失败'); });
+  assert.deepEqual(failed.draft, { modelId: 'gpt-x', label: '备用' });
+  assert.deepEqual(failed.events.find(e => e[0] === 'error' && e[1]), ['error', '未保存，仍按上次的设置运行：数据库写入失败']);
+  assert.deepEqual(failed.events.at(-1), ['saving', false]);
+  const ok = await run(async () => ({}));
+  assert.deepEqual(ok.draft, { modelId: '', label: '' });
+  assert.ok(ok.events.some(e => e[0] === 'notice' && e[1] === '已清除备用模型'));
+  assert.ok(!ok.events.some(e => e[0] === 'error' && e[1]));
+});
+
+test('安装确认弹层：Tab 在弹层内循环，外面的点击才关闭，触发按钮标明弹出对话框', async () => {
+  const { trapTabTarget, isOutsidePress, CliInstallButton } = await vite.ssrLoadModule('/src/components/CliInstallButton.tsx');
+  assert.equal(trapTabTarget(3, 2, false), 0);
+  assert.equal(trapTabTarget(3, 0, true), 2);
+  assert.equal(trapTabTarget(3, 1, false), null);
+  assert.equal(trapTabTarget(3, 1, true), null);
+  assert.equal(trapTabTarget(3, -1, false), 0);
+  assert.equal(trapTabTarget(3, -1, true), 2);
+  assert.equal(trapTabTarget(0, -1, false), null);
+  const node = name => ({ name, contains: n => n === name || n === name + '-child' });
+  const panel = node('panel'), trigger = node('trigger');
+  assert.equal(isOutsidePress('panel-child', [panel, trigger]), false);
+  assert.equal(isOutsidePress('trigger', [panel, trigger]), false);
+  assert.equal(isOutsidePress('elsewhere', [panel, trigger]), true);
+  assert.equal(isOutsidePress('elsewhere', [null, trigger]), true);
+  const item = { id: 'codex', displayName: 'Codex', installMode: 'in-app', installCommand: 'npm i -g x' };
+  const html = renderToStaticMarkup(createElement(CliInstallButton, { item, onInstall() {} }));
+  assert.match(html, /aria-haspopup="dialog"/);
+  assert.match(html, /aria-expanded="false"/);
+});
+
+test('模型输出里的图片和文件地址只在两个前缀下才带令牌去取', async () => {
+  const { isTokenAssetPath, previewAsset } = await vite.ssrLoadModule('/src/components/LocalPreview.tsx');
+  const { buildWorkspaceAssetUrl } = await vite.ssrLoadModule('/src/components/ChatMarkdown.tsx');
+  const rel = buildWorkspaceAssetUrl('out/a.png', 's/1', 't1');
+  assert.equal(rel, '/api/workspace/asset?path=out%2Fa.png&sessionId=s%2F1&threadId=t1');
+  assert.equal(isTokenAssetPath(rel), true);
+  assert.equal(buildWorkspaceAssetUrl('../a.png'), null);
+  assert.equal(buildWorkspaceAssetUrl('/etc/passwd'), null);
+  assert.equal(buildWorkspaceAssetUrl('file:///c:/a.png'), null);
+  assert.equal(buildWorkspaceAssetUrl('http://127.0.0.1:3001/api/workspace/index'), 'http://127.0.0.1:3001/api/workspace/index');
+  for (const ok of ['/api/uploads/s1/a.png', '/api/uploads/s%2F1/a%20b.png', '/api/workspace/asset?path=a.png']) {
+    assert.equal(isTokenAssetPath(ok), true, ok);
+  }
+  for (const bad of [
+    '/api/workspace/index', '/api/relay/probe', '/api/sessions', '/api/workspace/asset', '/api/workspace/asset?',
+    '/api/uploads/', '/api/uploads/s1', '/api/uploads/s1/a/b', '/api/uploads/../sessions/x', '/api/uploads/s1/..',
+    '/api/workspace/asset/../index?x=1', '/api/uploads/%2e%2e/x', '/api/uploads/s1/%2E%2E', '/api/./workspace/asset?path=a',
+    '/api/uploads/s1/a.png#x', '/api/uploads/s1\\a.png', '/api/uploads/s1/a%5c.png', '//evil.example/api/uploads/s/a',
+    '/API/uploads/s1/a.png', 'http://127.0.0.1:3001/api/uploads/s1/a.png', '/api/uploads/s1/a b.png',
+  ]) assert.equal(isTokenAssetPath(bad), false, bad);
+  // 不在两个前缀下的 /api/ 链接：拦下默认跳转，也不带令牌去取
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({}); };
+  let prevented = false;
+  await previewAsset({ preventDefault() { prevented = true; }, currentTarget: { getAttribute: () => '/api/workspace/index?rebuild=1' } });
+  assert.equal(prevented, true);
+  assert.equal(calls, 0);
+});
