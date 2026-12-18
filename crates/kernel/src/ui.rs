@@ -60,9 +60,16 @@ pub fn inline_script_hashes(html: &str) -> Vec<String> {
         if has_src_attribute(attributes) {
             continue;
         }
-        hashes.push(format!("'sha256-{}'", util::sha256_base64(&html.as_bytes()[tag_end + 1..body_end])));
+        let text = normalize_newlines(&html[tag_end + 1..body_end]);
+        hashes.push(format!("'sha256-{}'", util::sha256_base64(text.as_bytes())));
     }
     hashes
+}
+
+/// The HTML input stream preprocessing step: CRLF and a lone CR become LF before tokenizing, so
+/// the script text a browser hashes for CSP never holds a CR (the file may, after a CRLF checkout).
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Position of the next `</script\s*>` from `from`: (start of the closing tag, end of it).
@@ -226,6 +233,24 @@ mod tests {
         let html = "<html><SCRIPT>a()</script ><script src=\"/x.js\"></script><scripts>no</scripts><script type=module>b</script></html>";
         let hashes = inline_script_hashes(html);
         assert_eq!(hashes, vec![format!("'sha256-{}'", util::sha256_base64(b"a()")), format!("'sha256-{}'", util::sha256_base64(b"b"))]);
+    }
+
+    #[test]
+    fn script_hashes_use_the_newlines_a_browser_sees() {
+        // Audit item 27: HTML parsing turns CRLF and a lone CR into LF before the script text
+        // exists, so the hash must be taken over that text, whatever line endings the file has.
+        let lf = "<html>\n<script>\n  var a = 1;\n  init(a);\n</script>\n</html>\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let cr = lf.replace('\n', "\r");
+        let expected = format!("'sha256-{}'", util::sha256_base64(b"\n  var a = 1;\n  init(a);\n"));
+        assert_eq!(inline_script_hashes(lf), vec![expected.clone()]);
+        assert_eq!(inline_script_hashes(&crlf), vec![expected.clone()]);
+        assert_eq!(inline_script_hashes(&cr), vec![expected.clone()]);
+        // Mixed endings inside one script; a CRLF pair counts once, never as two newlines.
+        let mixed = "<script>\r\n  var a = 1;\r  init(a);\n</script>";
+        assert_eq!(inline_script_hashes(mixed), vec![expected.clone()]);
+        assert_eq!(app_csp(&crlf), app_csp(lf));
+        assert!(app_csp(&crlf).contains(&expected));
     }
 
     #[test]
