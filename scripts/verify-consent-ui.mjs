@@ -129,7 +129,9 @@ test('a command with hidden characters is labelled and cannot be allowed from th
 const source = (id, granted) => ({ id, name: id, paths: ['/home/' + id], reads: '模型名称', includesSecrets: false, granted });
 
 test('the source panel shows a failed first read with a retry instead of loading forever', async () => {
-  assert.match(renderToStaticMarkup(createElement(ExternalSourcesPanel, {})), /正在读取列表…/);
+  const first = renderToStaticMarkup(createElement(ExternalSourcesPanel, {}));
+  assert.match(first, /正在读取列表…/);
+  assert.match(first, /读入整个文件，只取用写明的内容/, 'says the whole file is read');
   let fail = true;
   const api = { list: async () => { if (fail) throw new Error('内核没有响应'); return { sources: [source('claude', false)] }; },
     set: async () => { throw new Error('unused'); } };

@@ -24,7 +24,7 @@ export const ExternalSourcesView: React.FC<ExternalSourcesViewProps> = ({ state,
         <span>允许读取哪些工具的配置</span>
       </div>
       <p className="text-[11px] text-ao-muted">
-        默认一个都不读。勾选后，本应用才会打开下面列出的文件，只取写明的内容。取消勾选后不再读取；
+        默认一个都不读。勾选后，本应用才会打开下面列出的文件：读入整个文件，只取用写明的内容，其他内容不保存、不发送。取消勾选后不再读取；
         已经导入到服务商列表的条目会保留，因为它们已经是你在本应用里的设置，不需要可以在服务商列表里删除。
       </p>
       {error && <div role="alert" className="text-[11px] text-red-600 dark:text-red-400">{error}</div>}

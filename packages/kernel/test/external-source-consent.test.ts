@@ -152,6 +152,11 @@ test('consent routes list every source as not agreed, and grant and withdraw per
   const first = await list();
   assert.deepEqual(first.sources.map((s) => s.id), [...EXTERNAL_SOURCE_IDS]);
   assert.ok(first.sources.every((s) => !s.granted));
+  for (const s of first.sources) {
+    // The whole file is read and then picked from; the description must not claim otherwise.
+    assert.doesNotMatch(s.reads, /不读取/, s.id);
+    if (!s.reads.startsWith('取')) assert.match(s.reads, /^读入整个文件，只取用/, s.id);
+  }
   const cc = first.sources.find((s) => s.id === 'cc-switch')!;
   assert.deepEqual(cc.paths, [join(home, '.cc-switch', 'cc-switch.db')]);
   assert.equal(cc.includesSecrets, true);
