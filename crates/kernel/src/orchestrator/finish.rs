@@ -284,8 +284,12 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     }
     persist_logged(state, &run, phase).await;
     let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    let rid = run.run_id.clone();
+    let planned =
+        state.db.call(move |conn| super::runs::get_run(conn, &rid)).await.ok().flatten().is_some_and(|r| super::runs::truthy(&r["planId"]));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
+        && !retain_for_checks(phase, &run.evidence, planned)
         && !(resumed && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
@@ -353,11 +357,38 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     }
 }
 
+/// `retainForChecks`: a planned run blocked only by a missing dependency that an offline
+/// preparation could supply keeps its candidate work tree, so the `prepare` recovery can check it.
+fn retain_for_checks(phase: &str, evidence: &serde_json::Map<String, Value>, planned: bool) -> bool {
+    phase == "BLOCKED"
+        && evidence.get("blockReason") == Some(&json!("MISSING_DEPENDENCY"))
+        && evidence.get("preflight").is_some_and(|p| p["eligible"] == true)
+        && planned
+}
+
 async fn get_line(state: &Shared, thread: &Value) -> String {
     let current = get_thread(state, s(thread, "id")).await.unwrap_or_else(|| thread.clone());
     if current["status"] == "DONE" {
         "已回传".into()
     } else {
         current["latestLine"].as_str().filter(|l| !l.is_empty()).unwrap_or("未通过").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_planned_eligible_run_missing_a_dependency_keeps_its_candidate() {
+        let evidence = |reason: &str, eligible: bool| {
+            json!({"blockReason": reason, "preflight": {"eligible": eligible}}).as_object().cloned().unwrap()
+        };
+        assert!(retain_for_checks("BLOCKED", &evidence("MISSING_DEPENDENCY", true), true));
+        assert!(!retain_for_checks("BLOCKED", &evidence("MISSING_DEPENDENCY", true), false), "no plan id");
+        assert!(!retain_for_checks("BLOCKED", &evidence("MISSING_DEPENDENCY", false), true), "not eligible");
+        assert!(!retain_for_checks("BLOCKED", &evidence("CHECK_PERMISSION", true), true));
+        assert!(!retain_for_checks("NEEDS_REWORK", &evidence("MISSING_DEPENDENCY", true), true));
+        assert!(!retain_for_checks("BLOCKED", &serde_json::Map::new(), true));
     }
 }

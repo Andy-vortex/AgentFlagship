@@ -85,8 +85,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     let integration = run.integration.clone().ok_or("候选工作树不存在")?;
     let base = integration.original_head.clone();
     let cwd = integration.execution_path.clone();
-    let mut preflight =
-        json!({"sha": sha, "manager": "未知", "scripts": [], "locks": [], "eligible": false, "note": "缺少可核对的可信清单，需人工准备"});
+    // `prepareLock`: set only by the `prepare` recovery, for this one review.
+    let prepare_lock = super::preflight::take_prepare_lock(&run.run_id);
+    let mut preflight = super::preflight::preflight(&cwd, &base, sha).await;
     run.evidence.insert("preflight".into(), preflight.clone());
     let describe = |id: &str| {
         let files: Vec<&str> = run
@@ -192,6 +193,22 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     };
     let checks = if truncated {
         vec![]
+    } else if let Some(lock) = &prepare_lock {
+        let prepared = super::preflight::prepared_checks(
+            &cwd,
+            sha,
+            &base,
+            &approved,
+            |c| approvals && c == commands.as_slice(),
+            Duration::from_secs(180),
+            lock,
+        )
+        .await;
+        prepared.unwrap_or_else(|e| {
+            crate::logging::warn("REVIEW", "离线准备未完成", json!({"error": e}));
+            preflight["note"] = json!(super::preflight::NOTE_UNPREPARED);
+            vec![]
+        })
     } else {
         review::run_trusted_checks(
             &cwd,
@@ -209,6 +226,12 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         .map(|c| json!({"name": c.name, "exitCode": c.observed_exit_code.or(c.exit_code), "status": if c.environment_missing { "missing" } else { match c.exit_code { None => "unknown", Some(0) => "passed", _ => "failed" } }}))
         .collect::<Vec<_>>());
     run.evidence.insert("preflight".into(), preflight);
+    if prepare_lock.is_some() {
+        if checks.is_empty() {
+            run.evidence.insert("blockReason".into(), json!("MISSING_DEPENDENCY"));
+        }
+        integration.assert_ready().await.map_err(|e| e.to_string())?;
+    }
     let still_approved = |state: &Shared| {
         let (state, key, set, approved) = (state.clone(), key.clone(), set.clone(), approved.clone());
         async move {
@@ -278,9 +301,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         m["status"] = json!(status);
         m["elapsedMs"] = json!(util::now_ms() - started);
     }
-    // A failed check that points at one delivered file goes back to that file's task
-    // (no lock-file preparation runs here, so `prepareLock` never holds).
+    // A failed check that points at one delivered file goes back to that file's task, except
+    // after a prepared review, which only checks the same commit again.
     if verdict.verdict == "NEEDS_REWORK"
+        && prepare_lock.is_none()
         && !run.aborted()
         && checks.iter().any(|c| c.exit_code.is_some_and(|e| e != 0))
         && still_approved(state).await
@@ -337,7 +361,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             })
             .collect();
         run.evidence.insert("impact".into(), json!(impact));
-        if !run.aborted() && requeue(state, run, &verdict.reasons, sha).await {
+        if prepare_lock.is_none() && !run.aborted() && requeue(state, run, &verdict.reasons, sha).await {
             return Ok(Outcome::Requeued);
         }
     }

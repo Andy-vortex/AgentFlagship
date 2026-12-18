@@ -22,7 +22,7 @@
     "flow-delivery.test.ts": { "status": "not-yet" },
     "flow-insights.test.ts": { "status": "pass" },
     "flow-plan.test.ts": { "status": "pass" },
-    "flow-review-integrity.test.ts": { "status": "not-yet" },
+    "flow-review-integrity.test.ts": { "status": "pass" },
     "flow-run.test.ts": { "status": "pass" },
     "flow-team.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-usage.test.ts": { "status": "pass" },
