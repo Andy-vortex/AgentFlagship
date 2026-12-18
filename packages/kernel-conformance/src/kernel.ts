@@ -100,7 +100,7 @@ export interface ApiOptions {
   params?: Record<string, string>;
   query?: Record<string, string>;
   body?: unknown;
-  rawBody?: BodyInit;
+  rawBody?: NonNullable<RequestInit['body']>;
   headers?: Record<string, string>;
   token?: string | null;
   /** Skip schema validation; only for responses the contract leaves undeclared on purpose. */
@@ -268,7 +268,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     closeStdin: () => { child.stdin?.end(); },
     exited,
     stop,
-    async api(key, opts = {}) {
+    async api<T = unknown>(key: string, opts: ApiOptions = {}): Promise<ApiResult<T>> {
       const op = operation(key);
       let url = op.path.replace(/\{(\w+)\}/g, (_, name: string) => {
         const value = opts.params?.[name];
@@ -279,7 +279,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       const headers: Record<string, string> = { ...opts.headers };
       const token = opts.token === undefined ? ready!.token : opts.token;
       if (token !== null) headers.Authorization = 'Bearer ' + token;
-      let body: BodyInit | undefined = opts.rawBody;
+      let body: RequestInit['body'] = opts.rawBody;
       if (opts.body !== undefined) {
         headers['Content-Type'] ??= 'application/json';
         body = JSON.stringify(opts.body);
@@ -288,7 +288,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       const type = response.headers.get('content-type');
       const parsed = type?.includes('application/json') ? await response.json() : await response.arrayBuffer();
       if (!opts.unchecked) checkResponse(key, response.status, type, parsed);
-      return { status: response.status, body: parsed, headers: response.headers };
+      return { status: response.status, body: parsed as T, headers: response.headers };
     },
     async ws<E extends ServerEvent = ServerEvent>() {
       const result = await upgrade(ready!.port, { origin: base, protocols: ['agentflagship.v1', 'auth.' + ready!.token] });
