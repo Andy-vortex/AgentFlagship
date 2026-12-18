@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { repoRoot } from '../src/contract.js';
 import { startKernel, type Kernel } from '../src/kernel.js';
+import { dbPath, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES } from '../src/world-db.js';
 
 // Database version 7 (stage 2), as docs/kernel-contract/process.md ("SQLite database") and the
 // design's section 2 describe it: a new database is at version 7 with every world table and one
 // world_profile row whose economy_started_at is the moment of creation; an older database is
 // backed up as history.db.schema-v<N>.bak, upgraded step by step to 7 with its data and its other
 // tables kept, economy_started_at set to the moment of the upgrade; a restart runs no step again;
-// a database above version 7 is refused and left byte for byte as it was. Read from the database
+// a database above version 7 is refused (exit 1) and left byte for byte as it was. Read from the database
 // file with node:sqlite once the kernel has stopped.
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
@@ -20,24 +20,13 @@ import { startKernel, type Kernel } from '../src/kernel.js';
 const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
-/** In an order that drops a table before the one it refers to. */
-const WORLD_TABLES = ['member_equipment', 'member_profiles', 'world_owned_items', 'world_balances', 'world_ledger', 'world_profile'];
-/** The objects version 7 adds, as `type | name` (as in cross-kernel-db.test.ts). */
-const V7_OBJECTS = [
-  'index | sqlite_autoindex_member_equipment_1', 'index | sqlite_autoindex_member_equipment_2', 'index | sqlite_autoindex_member_profiles_1',
-  'index | sqlite_autoindex_world_balances_1', 'index | sqlite_autoindex_world_ledger_1', 'index | sqlite_autoindex_world_owned_items_1',
-  'index | sqlite_autoindex_world_owned_items_2', 'index | world_ledger_agent', 'index | world_ledger_run', 'index | world_owned_owner',
-  'table | member_equipment', 'table | member_profiles', 'table | sqlite_sequence', 'table | world_balances', 'table | world_ledger',
-  'table | world_owned_items', 'table | world_profile',
-  'trigger | world_ledger_no_delete', 'trigger | world_ledger_no_overwrite', 'trigger | world_ledger_no_update', 'trigger | world_ledger_post',
-];
 const STEPS = [
   [1, 'baseline_v1_core_and_fts'], [2, 'v2_repo_code_index'], [3, 'v3_blueprints_and_context_packs'], [4, 'v4_token_efficiency_telemetry'],
   [5, 'delivery_ledger_and_stage_claims'], [6, 'consent_gates'], [7, 'world_profiles_and_ledger'],
 ] as const;
 
 const dataDir = (home: string) => path.join(home, '.agenthub');
-const dbFile = (home: string) => path.join(dataDir(home), 'history.db');
+const dbFile = dbPath;
 
 function read<T>(file: string, query: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(file, { readOnly: true });
@@ -45,16 +34,12 @@ function read<T>(file: string, query: (db: DatabaseSync) => T): T {
 }
 
 const plain = (rows: unknown[]) => rows.map(row => JSON.parse(JSON.stringify(row, (_, v) => (typeof v === 'bigint' ? Number(v) : v))));
-const userVersion = (file: string) => read(file, db => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version));
+const userVersion = userVersionOf;
 const migrations = (file: string) => read(file, db => plain(db.prepare('SELECT version, name, applied_at FROM schema_migrations ORDER BY version').all()));
 const worldProfile = (file: string) => read(file, db => plain(db.prepare('SELECT * FROM world_profile').all()));
 
-/** sqlite_master as `type | name | sql` (whitespace folded), without the planner's statistics tables. */
-function schema(file: string): string[] {
-  return read(file, db => (db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_stat*' ORDER BY type, name").all() as { type: string; name: string; sql: string | null }[])
-    .map(r => [r.type, r.name, (r.sql ?? '').replace(/\s+/g, ' ').trim()].join(' | ')));
-}
-const names = (rows: string[]) => rows.map(row => row.split(' | ').slice(0, 2).join(' | '));
+const schema = schemaOf;
+const names = (rows: string[]) => rows.map(objectName);
 
 /** The upgrade backups in the data folder. */
 const backups = (home: string) => readdirSync(dataDir(home)).filter(f => /^history\.db\.schema-v\d+\.bak$/.test(f)).sort();
@@ -85,17 +70,6 @@ function oldRows(file: string): unknown[] {
     ...db.prepare("SELECT id, title, workspace_path, supervisor_agent_id, created_at, updated_at FROM sessions WHERE id = 'old'").all(),
     ...db.prepare("SELECT id, session_id, sender_id, type, content, timestamp FROM messages WHERE id = 'old-message'").all(),
   ]));
-}
-
-/** The schema of release 1.2.0 (version 4, packages/desktop/test/history-v1.2.0.sql) with one session and its message. */
-function seedVersion4(home: string, workspace: string): void {
-  mkdirSync(dataDir(home), { recursive: true });
-  const db = new DatabaseSync(dbFile(home));
-  try {
-    db.exec(readFileSync(path.join(repoRoot, 'packages', 'desktop', 'test', 'history-v1.2.0.sql'), 'utf8'));
-    db.prepare(`INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('old', '旧版会话', ?, 'claude', 1, 1)`).run(workspace);
-    db.exec(`INSERT INTO messages (id, session_id, sender_id, type, content, timestamp) VALUES ('old-message', 'old', 'user', 'USER_TEXT', '旧版历史消息', 2)`);
-  } finally { db.close(); }
 }
 
 describe('database version 7', { skip }, () => {
@@ -202,23 +176,22 @@ describe('database version 7', { skip }, () => {
     }
   });
 
-  it('a database above version 7 is refused: the kernel does not start and leaves every database file byte for byte as it was', async t => {
+  it('a database above version 7 is refused: exit code 1, a message naming the version, history.db byte for byte as it was, no backup', async t => {
     const first = await startKernel(t);
     await stopped(first);
     const db = new DatabaseSync(dbFile(first.home));
     try { db.exec('PRAGMA user_version = 8'); } finally { db.close(); }
     assert.ok(!existsSync(dbFile(first.home) + '-wal'), 'no write-ahead log left before the start');
     const before = sha256(dbFile(first.home));
-    await assert.rejects(restart(t, first), (error: Error) => {
+    await assert.rejects(restart(t, first), (error: Error & { exitCode?: number | null }) => {
       assert.match(error.message, /kernel exited before it was ready/);
+      assert.equal(error.exitCode, 1, 'exit code 1 (process.md)');
       assert.match(error.message, /数据库版本 8/, 'the refusal names the version found');
       return true;
     });
     assert.equal(sha256(dbFile(first.home)), before, 'history.db is byte for byte as it was');
-    // Opening a WAL database read-only may leave an empty -wal and a -shm index behind; neither
-    // holds data. A -wal with content would be a write.
-    const wal = dbFile(first.home) + '-wal';
-    if (existsSync(wal)) assert.equal(readFileSync(wal).length, 0, 'nothing was written to the write-ahead log');
+    // That no other file appears either (no -wal, no -shm: the version is read without opening the
+    // database for writing, ruling 11) is checked in world-pending.test.ts until the kernel does so.
     assert.equal(userVersion(dbFile(first.home)), 8);
     assert.deepEqual(backups(first.home), [], 'no backup of a database it does not upgrade');
     assert.ok(!existsSync(dbFile(first.home) + '.schema-v8.bak'));

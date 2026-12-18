@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
-import { repoRoot } from '../src/contract.js';
 import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { dbPath, seedVersion4 } from '../src/world-db.js';
 
 // World and member profiles (stage 2), against docs/kernel-contract/world-operations.json
 // (GET /api/world, PATCH /api/world/profile, PATCH /api/world/members/{agentId}), the events
@@ -13,6 +11,12 @@ import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 // `revision`). Every response is checked against openapi.yaml by kernel.api(), so every error
 // status and code a case meets must be one the contract declares for the route.
 // The session title rule (PATCH /api/sessions/{id}) is in sessions.test.ts, not here.
+// Where the contract was silent, the planner's rulings on the W6 report decide (cited as "ruling N"):
+// 1 a request that changes nothing keeps revision and updatedAt and sends no event; 2 the world's
+// revision starts at 1, a member's at 0; 4 text is trimmed first (the JavaScript trim() set: with
+// U+FEFF and U+3000, without U+0085), then checked; 5 a malformed agentId is 400
+// INVALID_MEMBER_PROFILE; 6 PATCH {} on a never edited member writes nothing; 7 U+200D only between
+// emoji (that case is in world-pending.test.ts until the kernel follows the ruling).
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
@@ -123,19 +127,6 @@ async function unchanged(w: World, request: () => Promise<{ status: number; body
 /** Characters as the contract counts them (code points). */
 const chars = (text: string) => [...text].length;
 
-/**
- * A database of version 4 (the schema of release 1.2.0, packages/desktop/test/history-v1.2.0.sql)
- * with one session, put where the kernel looks for its data before it starts.
- */
-function seedVersion4(home: string, workspace: string): void {
-  mkdirSync(path.join(home, '.agenthub'), { recursive: true });
-  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'));
-  try {
-    db.exec(readFileSync(path.join(repoRoot, 'packages', 'desktop', 'test', 'history-v1.2.0.sql'), 'utf8'));
-    db.prepare(`INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('old', '旧版会话', ?, 'claude', 1, 1)`).run(workspace);
-  } finally { db.close(); }
-}
-
 describe('world profile', { skip }, () => {
   it('GET /api/world on a new database: the contract shape, every current member with a default profile, empty balances and inventory', async t => {
     const startedBefore = Date.now();
@@ -144,7 +135,7 @@ describe('world profile', { skip }, () => {
     const world = snap.world;
     assert.ok(chars(world.displayName) >= 1 && chars(world.displayName) <= 24, 'a default world name within the limit');
     assert.equal(world.displayName, world.displayName.trim(), 'stored trimmed');
-    assert.ok(Number.isInteger(world.revision) && world.revision >= 0, 'revision is a whole number');
+    assert.equal(world.revision, 1, 'the world revision starts at 1 (ruling 2)');
     assert.ok(Number.isInteger(world.updatedAt) && Number.isInteger(world.economyStartedAt));
     assert.ok(world.economyStartedAt >= startedBefore - 1000 && world.economyStartedAt <= Date.now(), 'payroll starts when the database was created');
     const agents = await kernel.api<any>('GET /api/agents');
@@ -318,15 +309,12 @@ describe('world profile', { skip }, () => {
     await refused(w, () => patchMember(w.kernel, 'no-such-member', { displayName: '幽灵' }), 404, 'MEMBER_NOT_FOUND', 'unknown member');
     await refused(w, () => patchMember(w.kernel, 'no-such-member', {}), 404, 'MEMBER_NOT_FOUND', 'unknown member, empty request');
     assert.equal(memberOf(await snapshot(w.kernel), 'no-such-member'), undefined);
-    // The contract restricts agentId to 1..128 of [A-Za-z0-9._:@-] but names no code for a
-    // malformed one: a refusal with a code the route declares (400 or 404) is what it allows.
-    for (const agentId of ['bad id', 'x'.repeat(129), '名字', 'a/b']) {
-      const before = await snapshot(w.kernel);
-      const answer = await patchMember(w.kernel, agentId, { displayName: '坏' });
-      assert.ok([400, 404].includes(answer.status), `${JSON.stringify(agentId)}: ${answer.status}`);
-      assert.equal(answer.body.code, answer.status === 400 ? 'INVALID_MEMBER_PROFILE' : 'MEMBER_NOT_FOUND');
-      assert.deepEqual(await snapshot(w.kernel), before);
+    // agentId is 1..128 of [A-Za-z0-9._:@-]; anything else is 400 INVALID_MEMBER_PROFILE (ruling 5).
+    for (const agentId of ['bad id', 'x'.repeat(129), '名字', 'a/b', 'a#b']) {
+      await refused(w, () => patchMember(w.kernel, agentId, { displayName: '坏' }), 400, 'INVALID_MEMBER_PROFILE', `agentId ${JSON.stringify(agentId)}`);
     }
+    const longest = 'x'.repeat(128);
+    await refused(w, () => patchMember(w.kernel, longest, { displayName: '长' }), 404, 'MEMBER_NOT_FOUND', '128 characters: well formed, unknown');
   });
 
   it('a member that is no longer installed keeps its profile with known = false and can still be edited', async t => {
@@ -374,6 +362,33 @@ describe('world profile', { skip }, () => {
     const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
     assert.equal(old.status, 200);
     assert.equal(old.body.session.session.title, '旧版会话');
+  });
+
+  it('text is trimmed before it is checked: TAB and line breaks at either end go (ruling 4; U+FEFF and U+0085 are in world-pending.test.ts)', async t => {
+    const w = await open(t);
+    for (const [label, sent] of [['TAB and LF', '\t名字\n'], ['CR LF', '\r\n名字 '], ['mixed', ' \t\u3000名字\r\n\u3000']] as const) {
+      const world = await changed(w, () => renameWorld(w.kernel, { displayName: sent }), 'WORLD_PROFILE_UPDATED', 'world name, ' + label);
+      assert.equal(world.displayName, '名字', label);
+      await changed(w, () => renameWorld(w.kernel, { displayName: '别的名字' }), 'WORLD_PROFILE_UPDATED', 'rename in between');
+    }
+    await refused(w, () => renameWorld(w.kernel, { displayName: '\t\u3000\n' }), 400, 'INVALID_WORLD_PROFILE', 'nothing left after trimming');
+    const member = await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '\t小林\n', toneText: '\t语气\r\n', catchphrase: '\n稳了\t' }), 'MEMBER_PROFILE_UPDATED', 'member texts');
+    assert.deepEqual([member.displayName, member.toneText, member.catchphrase], ['小林', '语气', '稳了']);
+    const blank = await changed(w, () => patchMember(w.kernel, MEMBER, { toneText: '\n\t', catchphrase: '\r\n' }), 'MEMBER_PROFILE_UPDATED', 'blank texts');
+    assert.deepEqual([blank.toneText, blank.catchphrase], ['', '']);
+  });
+
+  it('PATCH {} on a member never edited answers its default profile and writes nothing: revision 0, updatedAt null, no event, no row (ruling 6)', async t => {
+    const w = await open(t);
+    const before = memberOf(await snapshot(w.kernel), MEMBER);
+    assert.deepEqual([before.revision, before.updatedAt], [0, null]);
+    await unchanged(w, () => patchMember(w.kernel, MEMBER, {}), before, 'empty request');
+    await unchanged(w, () => patchMember(w.kernel, MEMBER, { displayName: null, characterKey: null, tonePreset: 'default', toneText: ' ', catchphrase: '' }), before, 'the defaults again');
+    await w.kernel.stop();
+    const db = new DatabaseSync(dbPath(w.kernel.home), { readOnly: true });
+    try {
+      assert.equal(Number((db.prepare('SELECT count(*) AS n FROM member_profiles').get() as { n: number }).n), 0, 'no profile row was written');
+    } finally { db.close(); }
   });
 
   it('no world event on the socket broke the schema', async t => {
