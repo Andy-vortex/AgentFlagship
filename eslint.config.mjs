@@ -6,14 +6,28 @@ import tseslint from 'typescript-eslint';
 
 // ESLint's own "recommended" set, read from the installed rules so that no extra
 // package is needed for it (it is the same list @eslint/js ships as recommended).
-const eslintRecommended = {
-  ...Object.fromEntries(
-    [...builtinRules].filter(([, rule]) => rule.meta?.docs?.recommended).map(([name]) => [name, 'error']),
-  ),
-  // Every match in this code base is deliberate: stripping terminal escape codes from
-  // CLI output and rejecting control characters in paths. Re-check if that changes.
-  'no-control-regex': 'off',
-};
+const eslintRecommended = Object.fromEntries(
+  [...builtinRules].filter(([, rule]) => rule.meta?.docs?.recommended).map(([name]) => [name, 'error']),
+);
+
+// Files whose regular expressions match control characters on purpose: stripping
+// terminal escape codes from CLI output, or rejecting control characters in paths.
+// no-control-regex stays on everywhere else; add a file here only for the same reasons.
+const controlCharacterFiles = [
+  'packages/kernel/src/scanner/cli-installer.ts',
+  'packages/kernel/src/scanner/model-quota-tracker.ts',
+  'packages/kernel/src/supervisor/cli-output-cleaner.ts',
+  'packages/kernel/src/supervisor/ops-prompts.ts',
+  'packages/kernel/src/supervisor/ops-receipts.ts',
+  'packages/kernel/src/supervisor/orchestration-support.ts',
+  'packages/kernel/src/supervisor/readback.ts',
+  'packages/kernel/src/supervisor/task-graph.ts',
+  'packages/ui/src/components/ChatFormatting.tsx',
+  'packages/ui/src/components/InspectorPane.tsx',
+  'packages/ui/src/store/useOfficeStore.ts',
+  'packages/ui/src/utils/modelQuota.ts',
+  'packages/ui/src/utils/threadBatches.ts',
+];
 
 const unusedVars = ['error', {
   args: 'all', argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_',
@@ -103,5 +117,9 @@ export default [
       // and scripts/lint-budget.json caps their count so the debt cannot grow.
       ...Object.fromEntries(uiDebtRules.map((rule) => [rule, 'warn'])),
     },
+  },
+  {
+    files: controlCharacterFiles,
+    rules: { 'no-control-regex': 'off' },
   },
 ];
