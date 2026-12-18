@@ -53,6 +53,11 @@ if(scenario==='ADVICE'){
 } else if (scenario === 'DESK_FAILURE') {
   repo.createThread({sessionId:session.id,agentId:'gemini',agentName:'Gemini CLI',title:'复核预约接口',latestLine:'未成功退出',
     status:'FAILED',progress:30,targetFiles:[],executionSpec:'测试场景',attachments:[],logSnapshot:'fixture-only-exit',attempt:1,maxAttempts:3});
+} else if (scenario === 'REVIEWING' || scenario === 'REWORKING') {
+  // 一位成员的线程停在验收或返工（只写库，不启动任何执行器）：3D 名牌、名片、键盘列表和名单要说同一个词。
+  repo.createThread({sessionId:session.id,agentId:'codex',agentName:'Codex CLI',title:'检查重复预约',
+    latestLine:scenario==='REVIEWING'?'正在抓取 Diff 并进行质量验收...':'按验收意见修改',status:scenario,progress:scenario==='REVIEWING'?88:20,
+    targetFiles:[],executionSpec:'测试场景',attachments:[],logSnapshot:'fixture-only',attempt:scenario==='REWORKING'?2:1,maxAttempts:3});
 } else if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
   const git=(...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');git('config','user.name','Fixture');git('config','user.email','demo@example.invalid');

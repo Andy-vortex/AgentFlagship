@@ -1,10 +1,11 @@
 // The card of one member: what they are doing and three plain actions.
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import { ACTIVITY_LABEL, type OfficeMember } from '../logic/members.ts';
+import type { OfficeMember } from '../logic/members.ts';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { mention, openDeskAction, openProcess } from '../actions';
 import { Avatar } from './Avatar';
+import { StatusBadge } from './Lists';
 import { useEscape } from './useEscape';
 
 interface MemberCardProps {
@@ -46,7 +47,7 @@ export function MemberCard({ member, profile, connected, onClose, onEditProfile 
         </button>
       </div>
       <div>
-        <span className="o3d-chip" data-wait={member.activity === 'waitingUser' || undefined}>{ACTIVITY_LABEL[member.activity]}</span>
+        <StatusBadge member={member} className="o3d-chip" />
       </div>
       <p className="o3d-card__doing" style={{ margin: 0 }}>{member.doing}</p>
       {member.detail && <div className="o3d-card__detail" title={member.detail}>{member.detail}</div>}

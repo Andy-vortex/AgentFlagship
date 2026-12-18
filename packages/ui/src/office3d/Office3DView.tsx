@@ -8,7 +8,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { layoutOffice } from './logic/layout.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
-import { describeRoom, type OfficeMember } from './logic/members.ts';
+import type { OfficeMember } from './logic/members.ts';
 import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
@@ -20,7 +20,7 @@ import type { DeskView, ScreenState } from './scene/Room';
 import type { ScenePerson } from './scene/OfficeCanvas';
 import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
 import { MemberCard } from './ui/MemberCard';
-import { FallbackList, KeyboardList } from './ui/Lists';
+import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
 import { ArrangePanel } from './ui/ArrangePanel';
 import { DeskInbox } from './ui/DeskInbox';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
@@ -186,7 +186,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
-      <p className="o3d-sr" aria-live="polite">{describeRoom(members.filter(m => m.activity !== 'absent'))}</p>
+      <StatusAnnouncer members={members} />
 
       {broken ? fallback(broken, broken === 'unsupported' ? undefined : retry) : (
         <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
