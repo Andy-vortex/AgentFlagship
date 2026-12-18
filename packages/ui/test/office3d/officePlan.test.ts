@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_ON_SCREEN, deskSeat, walkPath, type Spot, type Vec2 } from '../../src/office3d/logic/layout.ts';
-import { activePieces } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, activePieces } from '../../src/office3d/logic/furniture.ts';
+import { roomInstances } from '../../src/office3d/scene/instancing.ts';
 import type { Activity } from '../../src/office3d/logic/members.ts';
 import {
   CELL, DESK_COLS, DESK_ROWS, OCCUPANCY, ZONE_IDS, createOfficePlanner, defaultZoneOf, deskRowsFor, occupancy,
@@ -339,5 +340,21 @@ test('furniture, places and the anchors of optional pieces are inside the room, 
     // The optional pieces of 「布置办公室」 resolve against the new room.
     const pieces = activePieces(new Map([['plant', { on: true, spot: 0 }], ['coatRack', { on: true, spot: 0 }]]), plan);
     assert.equal(pieces.length, 2);
+  }
+});
+
+test('the instanced room (scene/instancing.ts) draws the office plan as it is: one set per desk, the lounge, the plants', () => {
+  for (const world of [T0, HALL]) {
+    for (const n of [0, 6, 20, 25]) {
+      const layout = planOffice(world, people(n));
+      const inst = roomInstances(layout.plan, layout.desks, []);
+      const shown = Math.min(n, MAX_ON_SCREEN);
+      const desks = inst.models.filter(m => m.model === FURNITURE_MODELS.desk);
+      assert.equal(desks.reduce((sum, m) => sum + m.matrices.length, 0), shown, `${n}: one desk model per person`);
+      assert.equal(inst.chairs.length, shown);
+      assert.equal(inst.screens.length, shown);
+      assert.equal(inst.models.filter(m => m.model === FURNITURE_MODELS.plantSmall2 && m.cast)[0].matrices.length, layout.plan.plants.length);
+      for (const m of inst.models) for (const x of m.matrices) assert.ok(x.elements.every(Number.isFinite), `${n}: ${m.key} placed`);
+    }
   }
 });
