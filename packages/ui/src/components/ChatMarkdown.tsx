@@ -1,5 +1,6 @@
 import { previewAsset, usePreviewImage } from './LocalPreview';
 import React, { useMemo, useState } from 'react';
+import { PREVIEW_CSP, PREVIEW_FRAME_PATH } from '../utils/previewCsp';
 import {
   Check,
   Code2,
@@ -12,18 +13,28 @@ import {
   Minimize2,
 } from 'lucide-react';
 
+const PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}" />`;
+
+/** 把策略放在文档最前面（doctype 之后），保证先于任何脚本、样式和资源生效 */
+function withPreviewCsp(doc: string): string {
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(doc);
+  if (!doctype) return PREVIEW_CSP_META + doc;
+  return doctype[0] + PREVIEW_CSP_META + doc.slice(doctype[0].length);
+}
+
 /** 构造安全的独立预览 HTML 文档 */
-function buildPreviewSrcDoc(code: string, lang: string): string {
+export function buildPreviewSrcDoc(code: string, lang: string): string {
   const trimmed = code.trim();
   const lower = trimmed.toLowerCase();
   if (lower.includes('<!doctype') || lower.includes('<html')) {
-    return trimmed;
+    return withPreviewCsp(trimmed);
   }
   const isPureSvg = lang === 'svg' || (lower.startsWith('<svg') && !lower.includes('<body'));
   if (isPureSvg) {
     return `<!doctype html>
 <html lang="zh-CN">
 <head>
+  ${PREVIEW_CSP_META}
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
@@ -38,6 +49,7 @@ function buildPreviewSrcDoc(code: string, lang: string): string {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
+  ${PREVIEW_CSP_META}
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </head>
@@ -45,9 +57,10 @@ function buildPreviewSrcDoc(code: string, lang: string): string {
 </html>`;
 }
 
-/** HTML / SVG 成品实时可视化预览组件（默认展示渲染结果，支持切换源码/放大/新窗口/下载） */
+/** HTML / SVG 成品可视化预览组件（默认展示源码，用户点击「运行预览」后才执行，支持放大/新窗口/下载） */
 const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, lang }) => {
-  const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview');
+  const [viewMode, setViewMode] = useState<'preview' | 'code'>('code');
+  const [hasRun, setHasRun] = useState(false);
   const [tall, setTall] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -87,7 +100,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium text-ao-primary">
             <Eye className="w-3.5 h-3.5 text-emerald-500" />
-            <span>{isSvg ? 'SVG 实时预览' : 'HTML 实时预览'}</span>
+            <span>{isSvg ? 'SVG 预览' : 'HTML 预览'}</span>
           </span>
           <span className="text-ao-muted font-mono-tabular">{lineCount} 行</span>
         </div>
@@ -95,7 +108,11 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setViewMode('preview')}
+            title={hasRun ? undefined : '内容来自模型输出，点击后才会运行其中的脚本（已禁止联网）'}
+            onClick={() => {
+              setHasRun(true);
+              setViewMode('preview');
+            }}
             className={`h-6 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
@@ -103,7 +120,7 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
             }`}
           >
             <Eye className="w-3 h-3" />
-            <span>预览</span>
+            <span>{hasRun ? '预览' : '运行预览'}</span>
           </button>
           <button
             type="button"
@@ -156,9 +173,14 @@ const HtmlSvgPreviewBlock: React.FC<{ code: string; lang: string }> = ({ code, l
 
       {viewMode === 'preview' ? (
         <iframe
+          key={srcDoc}
           title="HTML/SVG 实时预览"
           sandbox="allow-scripts"
-          srcDoc={srcDoc}
+          src={PREVIEW_FRAME_PATH}
+          referrerPolicy="no-referrer"
+          onLoad={(event) =>
+            event.currentTarget.contentWindow?.postMessage({ type: 'af-preview', html: srcDoc }, '*')
+          }
           style={{ height: tall ? '560px' : '380px' }}
           className="w-full bg-white border-0 block"
         />
@@ -242,7 +264,9 @@ const MarkdownImageCard: React.FC<{
     [src, sessionId, threadId],
   );
 
-  const imageSrc = usePreviewImage(resolvedSrc);
+  // Remote images in model output would be fetched without any click; show the address instead.
+  const isRemote = Boolean(resolvedSrc && /^https?:/i.test(resolvedSrc));
+  const imageSrc = usePreviewImage(isRemote ? null : resolvedSrc);
   if (!resolvedSrc || !imageSrc || failed) {
     return (
       <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-md border border-ao-hairline bg-ao-canvas text-[11.5px] text-ao-secondary">

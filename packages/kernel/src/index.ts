@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_KERNEL_PORT } from '@agent-office/shared';
-import { initDatabase } from './db/database.js';
+import { openKernelDatabase } from './db/kernel-database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
@@ -31,7 +31,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 async function runStdioMcpMode(): Promise<void> {
-  const db = initDatabase();
+  const db = openKernelDatabase();
   const repo = new KernelRepository(db);
   const uploadManager = new UploadManager(repo);
   const scanner = new CliScanner();

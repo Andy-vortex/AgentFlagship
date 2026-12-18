@@ -1551,29 +1551,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   },
 
   updateRoutingPolicy: async (patch) => {
-    const s = get();
-    const localNext: ModelRoutingPolicy = {
-      ...s.routingPolicy,
-      ...patch,
-      updatedAt: Date.now(),
-    };
-    try {
-      const res = await apiClient.updateRoutingPolicy(patch);
-      saveLocalRoutingPolicy(res.policy);
-      set({ routingPolicy: res.policy, routingPool: res.pool });
-      return res.policy;
-    } catch {
-      // 兼容旧版未重启后端：同步持久化到本地并即时刷新候选池视图
-      saveLocalRoutingPolicy(localNext);
-      const pool = summarizeRoutingPool({
-        supervisorAgentId: s.activeSession?.supervisorAgentId ?? 'claude',
-        agents: s.agents,
-        providers: s.providers,
-        policy: localNext,
-      });
-      set({ routingPolicy: localNext, routingPool: pool });
-      return localNext;
-    }
+    // Only a confirmed save may change the policy shown here; failures propagate to the caller.
+    const res = await apiClient.updateRoutingPolicy(patch);
+    saveLocalRoutingPolicy(res.policy);
+    set({ routingPolicy: res.policy, routingPool: res.pool });
+    return res.policy;
   },
 
   simulateRoutingPolicy: async (override) => {

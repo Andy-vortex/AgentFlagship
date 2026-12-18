@@ -199,6 +199,9 @@ export function buildThinkingProviderOptions(
   return undefined;
 }
 
+/** Upper bound for one connectivity test, end to end. */
+export const PROVIDER_TEST_TIMEOUT_MS = 15_000;
+
 const DEFAULT_OPENAI_FALLBACK_MODELS = [
   'gpt-4o',
   'gpt-4o-mini',
@@ -260,7 +263,8 @@ export class ProviderRouter {
    */
   async testAndFetchModels(
     req: TestProviderRequest,
-    resolvedApiKey?: string
+    resolvedApiKey?: string,
+    timeoutMs = PROVIDER_TEST_TIMEOUT_MS
   ): Promise<TestProviderResult> {
     const apiKey = (resolvedApiKey ?? req.apiKey ?? '').trim();
     if (!apiKey) {
@@ -272,33 +276,33 @@ export class ProviderRouter {
     }
 
     const startedAt = Date.now();
+    // One deadline for the whole test, including reading the body and the fallback probe.
+    const signal = AbortSignal.timeout(timeoutMs);
     if (req.type === 'anthropic') {
-      return this.testAnthropicProvider(req.baseUrl, apiKey, req.modelId, startedAt);
+      return this.testAnthropicProvider(req.baseUrl, apiKey, req.modelId, startedAt, signal);
     }
-    return this.testOpenAICompatibleProvider(req.baseUrl, apiKey, req.modelId, startedAt);
+    return this.testOpenAICompatibleProvider(req.baseUrl, apiKey, req.modelId, startedAt, signal);
   }
 
   private async testOpenAICompatibleProvider(
     rawBaseUrl: string,
     apiKey: string,
     explicitModelId: string | undefined,
-    startedAt: number
+    startedAt: number,
+    signal: AbortSignal
   ): Promise<TestProviderResult> {
     const baseUrl = normalizeOpenAIBaseUrl(rawBaseUrl);
     const modelsEndpoint = `${baseUrl}/models`;
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(modelsEndpoint, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        signal: controller.signal,
+        signal,
       });
-      clearTimeout(timer);
 
       if (res.ok) {
         const payload = (await res.json()) as { data?: Array<{ id?: string }> };
@@ -329,6 +333,8 @@ export class ProviderRouter {
           model: openai(probeModel),
           prompt: 'ping',
           maxTokens: 4,
+          maxRetries: 0,
+          abortSignal: signal,
         });
         return {
           ok: true,
@@ -360,22 +366,20 @@ export class ProviderRouter {
     rawBaseUrl: string,
     apiKey: string,
     explicitModelId: string | undefined,
-    startedAt: number
+    startedAt: number,
+    signal: AbortSignal
   ): Promise<TestProviderResult> {
     const baseUrl = normalizeAnthropicBaseUrl(rawBaseUrl);
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
       const res = await fetch(`${baseUrl}/models`, {
         method: 'GET',
         headers: {
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
         },
-        signal: controller.signal,
+        signal,
       });
-      clearTimeout(timer);
 
       if (res.ok) {
         const payload = (await res.json()) as { data?: Array<{ id?: string }> };
@@ -401,6 +405,8 @@ export class ProviderRouter {
         model: anthropic(probeModel),
         prompt: 'ping',
         maxTokens: 4,
+        maxRetries: 0,
+        abortSignal: signal,
       });
       return {
         ok: true,
