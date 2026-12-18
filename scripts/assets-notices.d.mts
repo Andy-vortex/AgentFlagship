@@ -13,15 +13,40 @@ export interface AssetFacts {
   images: string[];
 }
 
-export interface AssetEvidence {
+/** A licence page (or other) record: no kind, and none of the download fields of an official pack. */
+export interface AssetPageEvidence {
+  kind?: undefined;
   url: string;
   quote: string;
   checkedAt: string;
   note?: string;
+  pack?: undefined;
+  packVersion?: undefined;
+  downloadUrl?: undefined;
+  zipFile?: undefined;
+  zipBytes?: undefined;
+  zipSha256?: undefined;
 }
 
-/** One file entry of packages/ui/public/models/ASSETS.json. */
-export interface AssetFileEntry {
+/** A recorded download of an official kenney.nl pack (kind "official-pack"). */
+export interface AssetOfficialPackEvidence {
+  kind: 'official-pack';
+  url: string;
+  quote: string;
+  checkedAt: string;
+  pack: string;
+  packVersion: string;
+  downloadUrl: string;
+  zipFile: string;
+  zipBytes: number;
+  zipSha256: string;
+  note?: string;
+}
+
+export type AssetEvidence = AssetPageEvidence | AssetOfficialPackEvidence;
+
+/** Fields every file entry of packages/ui/public/models/ASSETS.json has. */
+interface AssetFileEntryBase {
   file: string;
   kind: 'model' | 'texture';
   sha256: string;
@@ -30,7 +55,6 @@ export interface AssetFileEntry {
   pack: string;
   author: string;
   sourceUrl: string;
-  provenance: 'official' | 'mirror';
   mirror?: { repo: string; commit: string; url: string; gitBlobSha1: string };
   license: string;
   licenseUrl: string;
@@ -39,6 +63,28 @@ export interface AssetFileEntry {
   evidence: string[];
   note?: string;
 }
+
+/** A file byte-identical to official.pathInZip in the official zip that official.evidence records. */
+export interface AssetOfficialFileEntry extends AssetFileEntryBase {
+  provenance: 'official';
+  official: { evidence: string; pathInZip: string };
+  officialComparison?: undefined;
+}
+
+/** How the official zip's counterpart of a mirror file compares: it differs (its sha256 and bytes), or there is none. */
+export type AssetOfficialComparison =
+  | { evidence: string; pathInZip: string; result: 'different'; sha256: string; bytes: number }
+  | { evidence: string; pathInZip: string; result: 'missing' };
+
+/** A file taken from the GitHub mirror; officialComparison says why it is not the official file. */
+export interface AssetMirrorFileEntry extends AssetFileEntryBase {
+  provenance: 'mirror';
+  official?: undefined;
+  officialComparison: AssetOfficialComparison;
+}
+
+/** One file entry of packages/ui/public/models/ASSETS.json. */
+export type AssetFileEntry = AssetOfficialFileEntry | AssetMirrorFileEntry;
 
 export type AssetKeyTarget = { kind: 'file'; file: string } | { kind: 'procedural' };
 
