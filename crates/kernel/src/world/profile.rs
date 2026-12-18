@@ -236,25 +236,14 @@ pub fn update_world(conn: &mut Connection, body: &Value) -> ApiResult<(Value, bo
     Ok((world, changed))
 }
 
-/// `PATCH /api/world/members/{agentId}` against the built-in catalog; see [`update_member_with`].
-pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
-    update_member_with(conn, agent_id, body, known, &validate::catalog_character)
-}
-
-/// Changes the fields present in `body` (the parsed `UpdateMemberProfileRequest`) of `agent_id`;
-/// `displayName` or `characterKey` null restores the default. `known`: the member is in the current
-/// agent list. `is_character` says whether a well-formed `characterKey` is a character item of the
-/// catalog. Returns the `WorldMemberProfile` and whether it changed.
+/// `PATCH /api/world/members/{agentId}`: changes the fields present in `body` (the parsed
+/// `UpdateMemberProfileRequest`) of `agent_id`; `displayName` or `characterKey` null restores the
+/// default. `characterKey` must be the id of a character item of the built-in catalog. `known`: the
+/// member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
 ///
 /// Order of the checks: the path id and every field (400), then whether the member exists (404),
 /// then the revision (409).
-pub fn update_member_with(
-    conn: &mut Connection,
-    agent_id: &str,
-    body: &Value,
-    known: bool,
-    is_character: &dyn Fn(&str) -> bool,
-) -> ApiResult<(Value, bool)> {
+pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
     let invalid = |message: &str| ApiError::bad_request(message, INVALID_MEMBER);
     if !validate::is_agent_id(agent_id) {
         return Err(invalid("成员 id 无效"));
@@ -270,7 +259,7 @@ pub fn update_member_with(
     let character_key = match body.get("characterKey") {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(Value::String(key)) if validate::is_character_key(key, is_character) => Some(Some(key.clone())),
+        Some(Value::String(key)) if validate::is_character_key(key) => Some(Some(key.clone())),
         Some(_) => return Err(invalid("人物形象不在目录里")),
     };
     let tone_preset = match body.get("tonePreset") {
@@ -360,12 +349,8 @@ mod tests {
 
     use super::*;
 
-    fn characters(id: &str) -> bool {
-        id.starts_with("character.")
-    }
-
     fn patch(conn: &mut Connection, agent: &str, body: Value, known: bool) -> ApiResult<(Value, bool)> {
-        update_member_with(conn, agent, &body, known, &characters)
+        update_member(conn, agent, &body, known)
     }
 
     fn refused(result: ApiResult<(Value, bool)>) -> (u16, &'static str) {
@@ -583,6 +568,12 @@ mod tests {
             json!({ "tonePreset": null }),
             json!({ "tonePreset": 1 }),
             json!({ "characterKey": "character.Male-a" }),
+            json!({ "characterKey": "character.male-z" }),
+            json!({ "characterKey": "apparel.top.shirt-red" }),
+            json!({ "characterKey": ["character.male-a"] }),
+            json!({ "characterKey": { "id": "character.male-a" } }),
+            json!({ "displayName": "a\u{200d}b" }),
+            json!({ "displayName": "\u{200d}😀" }),
             json!({ "characterKey": "furniture.desk" }),
             json!({ "characterKey": "../character.male-a" }),
             json!({ "characterKey": "" }),
@@ -601,11 +592,48 @@ mod tests {
         for preset in validate::TONE_PRESETS {
             patch(&mut conn, "codex", json!({ "tonePreset": preset }), true).unwrap();
         }
-        // The built-in catalog decides for update_member: an id it does not list is refused.
-        assert_eq!(
-            refused(update_member(&mut conn, "codex", &json!({ "characterKey": "character.not-in-the-catalog" }), true)),
-            (400, "INVALID_MEMBER_PROFILE")
-        );
+    }
+
+    #[test]
+    fn every_character_of_the_catalog_can_be_chosen_and_reset() {
+        let mut conn = util::test_conn("member-profile-characters");
+        let items = super::super::catalog::catalog()["items"].as_array().cloned().unwrap();
+        let characters: Vec<String> =
+            items.iter().filter(|i| i["category"] == "character").map(|i| i["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(characters.len(), 8);
+        for (n, id) in characters.iter().enumerate() {
+            let (member, changed) = patch(&mut conn, "codex", json!({ "characterKey": id }), true).unwrap();
+            assert!(changed, "{id}");
+            assert_eq!((member["characterKey"].as_str(), member["revision"].as_i64()), (Some(id.as_str()), Some(n as i64 + 1)));
+        }
+        let (member, changed) = patch(&mut conn, "codex", json!({ "characterKey": null }), true).unwrap();
+        assert!(changed && member["characterKey"].is_null());
+        // A character's asset key is not a characterKey.
+        for item in items.iter().filter(|i| i["category"] == "character" && i["assetKey"] != i["id"]) {
+            let body = json!({ "characterKey": item["assetKey"] });
+            assert_eq!(refused(patch(&mut conn, "codex", body.clone(), true)), (400, "INVALID_MEMBER_PROFILE"), "{body}");
+        }
+    }
+
+    #[test]
+    fn texts_are_trimmed_like_session_titles_and_joined_emoji_are_kept() {
+        let mut conn = util::test_conn("member-profile-texts");
+        let (member, changed) = patch(
+            &mut conn,
+            "codex",
+            json!({ "displayName": "\u{feff}小码👨\u{200d}💻\u{3000}", "toneText": "\u{2028}说话温和\u{feff}", "catchphrase": "🏳\u{fe0f}\u{200d}🌈" }),
+            true,
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(member["displayName"], "小码👨\u{200d}💻");
+        assert_eq!(member["toneText"], "说话温和");
+        assert_eq!(member["catchphrase"], "🏳\u{fe0f}\u{200d}🌈");
+        // U+0085 is not trimmed (JavaScript trim) and is a control character.
+        assert_eq!(refused(patch(&mut conn, "codex", json!({ "catchphrase": "好\u{85}" }), true)), (400, "INVALID_MEMBER_PROFILE"));
+        let (world, changed) = update_world(&mut conn, &json!({ "displayName": "\u{feff}总部👩\u{1f3fd}\u{200d}💻" })).unwrap();
+        assert!(changed && world["displayName"] == "总部👩\u{1f3fd}\u{200d}💻");
+        assert_eq!(refused(update_world(&mut conn, &json!({ "displayName": "总部\u{200d}" }))), (400, "INVALID_WORLD_PROFILE"));
     }
 
     #[test]
