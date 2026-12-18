@@ -3,7 +3,7 @@
 //!
 //! Each thread gets `<data>/worktrees/<sessionId>/<threadId>` on branch `agentoffice/<threadId>`.
 //! Every git call goes through the child process layer with a fixed argv, a 15 s limit and
-//! `core.fsmonitor=false`; commands that change work-tree metadata (`worktree`, `branch`) run one
+//! `core.fsmonitor=false`; commands that change work-tree metadata (`worktree`, `branch`, `update-ref`) run one
 //! at a time per common git folder. Setup commands from `.agentoffice.json` run only after the user
 //! approved their exact text (consent.rs), without a shell. Nothing outside the worktrees folder is
 //! ever removed.
@@ -40,35 +40,67 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Git {
 
 /// [`git`] with another time limit (managed-run integration waits 30 s, as in TypeScript).
 pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
-    let run = || async {
-        let mut argv = vec!["-c", "core.fsmonitor=false"];
-        argv.extend_from_slice(args);
-        let spec = Spec::new("git", argv)
-            .cwd(cwd)
-            .env(Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
-            .time_limit(limit)
-            .output(Output::Capture(GIT_OUTPUT_BYTES));
-        match process::run(spec).await {
-            Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
-            Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
-        }
-    };
-    if !matches!(args.first(), Some(&"worktree") | Some(&"branch")) {
-        return run().await;
+    if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
+        return run_git(cwd, args, limit).await;
     }
-    // withWorktreeMetadata: one metadata change at a time per common git folder.
-    let common = Box::pin(git_limited(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit)).await;
-    let Some(key) = common.ok.then(|| common.stdout.trim_end_matches(['\r', '\n']).to_string()) else {
-        return run().await;
+    let lock = metadata_lock(cwd, limit).await;
+    let _turn = match &lock {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
     };
+    run_git(cwd, args, limit).await
+}
+
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Git {
+    let mut argv = vec!["-c", "core.fsmonitor=false"];
+    argv.extend_from_slice(args);
+    let spec = Spec::new("git", argv)
+        .cwd(cwd)
+        .env(Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
+        .time_limit(limit)
+        .output(Output::Capture(GIT_OUTPUT_BYTES));
+    match process::run(spec).await {
+        Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
+        Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
+    }
+}
+
+/// withWorktreeMetadata: one metadata change at a time per common git folder.
+async fn metadata_lock(cwd: &Path, limit: Duration) -> Option<Arc<tokio::sync::Mutex<()>>> {
+    let common = run_git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit).await;
+    let key = common.ok.then(|| common.stdout.trim_end_matches(['\r', '\n']).to_string())?;
     let key = std::fs::canonicalize(&key).unwrap_or_else(|_| PathBuf::from(key));
-    let lock = {
-        static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-        let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(key).or_default().clone()
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
+    Some(map.entry(key).or_default().clone())
+}
+
+/// Delete a local branch the kernel created, without `git branch -D`: that command always
+/// rewrites `.git/config` (lock and rename) to drop `branch.<name>.*`, even when there is none,
+/// and on Windows a git process reading the shared config from another work tree at that moment
+/// fails with "Permission denied". The kernel writes no config for its branches.
+/// Like `branch -D`, a branch that a registered work tree uses is refused. With `expected_sha`,
+/// git deletes the branch only while it still points there; without it, a missing branch is no
+/// error. Runs in the metadata queue of the common git folder.
+pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>, limit: Duration) -> Git {
+    let reference = format!("refs/heads/{branch}");
+    let lock = metadata_lock(cwd, limit).await;
+    let _turn = match &lock {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
     };
-    let _turn = lock.lock().await;
-    run().await
+    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit).await;
+    if !list.ok {
+        return list;
+    }
+    let used = format!("branch {reference}");
+    if list.stdout.split('\0').any(|entry| entry == used) {
+        let stderr = format!("error: cannot delete branch '{branch}' used by a worktree");
+        return Git { ok: false, stdout: String::new(), stderr };
+    }
+    let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
+    args.extend(expected_sha);
+    run_git(cwd, &args, limit).await
 }
 
 /// `WorktreeContext`.
@@ -287,7 +319,8 @@ impl Worktrees {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
-        git(workspace, &["branch", "-D", &branch]).await;
+        // A missing branch is fine here.
+        delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
         if !added.ok || !dir.exists() {
@@ -357,7 +390,7 @@ impl Worktrees {
             let _ = std::fs::remove_dir_all(&context.execution_path);
         }
         if let Some(branch) = &context.branch_name {
-            git(&context.workspace_path, &["branch", "-D", branch]).await;
+            delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
         }
     }
 

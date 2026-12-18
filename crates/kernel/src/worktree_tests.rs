@@ -136,3 +136,52 @@ async fn prune_removes_folders_of_sessions_that_are_gone() {
     assert!(worktrees.base().join("kept").join("t1").exists());
     assert!(!worktrees.base().join("gone").exists());
 }
+
+/// What a rewrite of `.git/config` by lock and rename would change.
+/// Windows keeps the creation time across such a rename and stable Rust has no file index
+/// there, so the modification time is what shows it.
+fn config_stamp(path: &Path) -> (String, SystemTime, Option<u64>) {
+    let meta = std::fs::metadata(path).unwrap();
+    #[cfg(unix)]
+    let file_id = Some(std::os::unix::fs::MetadataExt::ino(&meta));
+    #[cfg(not(unix))]
+    let file_id = None;
+    (std::fs::read_to_string(path).unwrap(), meta.modified().unwrap(), file_id)
+}
+
+#[tokio::test]
+async fn branches_are_deleted_without_rewriting_the_git_config() {
+    let ws = repo("wt-ref").await;
+    let data_dir = test_dir("wt-ref-data");
+    let worktrees = Worktrees::new(&data_dir);
+    let (db, _db_dir) = db("wt-ref-db");
+    let config = ws.join(".git").join("config");
+    let before = config_stamp(&config);
+
+    // prepare removes a leftover branch first; a missing one is no error.
+    let context = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert!(context.is_git_worktree);
+    assert!(delete_branch(&ws, "agentoffice/never-existed", None, GIT_TIME_LIMIT).await.ok);
+    // Like `branch -D`: a branch a work tree uses stays.
+    let used = delete_branch(&ws, "agentoffice/t1", None, GIT_TIME_LIMIT).await;
+    assert!(!used.ok && used.stderr.contains("used by a worktree"), "{used:?}");
+    assert!(git(&ws, &["rev-parse", "--verify", "refs/heads/agentoffice/t1"]).await.ok);
+
+    worktrees.cleanup(&context).await;
+    assert!(!context.execution_path.exists());
+    assert!(!git(&ws, &["rev-parse", "--verify", "refs/heads/agentoffice/t1"]).await.ok, "branch removed");
+    let after = config_stamp(&config);
+    assert_eq!(after, before, ".git/config untouched");
+    assert!(!after.0.contains("[branch"), "{}", after.0);
+
+    // With an expected commit, git deletes the branch only while it still points there.
+    let sha = git(&ws, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
+    assert!(git(&ws, &["branch", "agentoffice/moved"]).await.ok);
+    let other = "0".repeat(39) + "1";
+    assert!(!delete_branch(&ws, "agentoffice/moved", Some(&other), GIT_TIME_LIMIT).await.ok);
+    assert_eq!(git(&ws, &["rev-parse", "refs/heads/agentoffice/moved"]).await.stdout.trim(), sha);
+    assert!(delete_branch(&ws, "agentoffice/moved", Some(&sha), GIT_TIME_LIMIT).await.ok);
+    assert!(!git(&ws, &["rev-parse", "--verify", "refs/heads/agentoffice/moved"]).await.ok);
+    assert!(!delete_branch(&ws, "agentoffice/moved", Some(&sha), GIT_TIME_LIMIT).await.ok, "gone with an expected commit");
+    db.close();
+}

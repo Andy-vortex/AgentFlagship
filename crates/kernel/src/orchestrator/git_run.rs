@@ -626,7 +626,11 @@ impl RunIntegration {
             if sha != state.integrated {
                 return fail(format!("Git candidate branch changed; not deleting {}", self.candidate_branch));
             }
-            git(&self.workspace, &["branch", "-D", "--", &self.candidate_branch]).await?;
+            // git compares again, so a branch moved after the check above is not deleted either.
+            let deleted = worktree::delete_branch(&self.workspace, &self.candidate_branch, Some(&sha), GIT_TIME_LIMIT).await;
+            if !deleted.ok {
+                return fail(format!("Git candidate branch not deleted ({}): {}", self.candidate_branch, deleted.stderr.trim()));
+            }
         }
         state.closed = true;
         Ok(())
