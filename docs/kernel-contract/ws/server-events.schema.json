@@ -1023,6 +1023,28 @@
         "deliveryCheck": {
           "$ref": "#/$defs/DeliveryVerificationResult"
         },
+        "quarantine": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "pids": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "required": [
+            "path",
+            "reason",
+            "pids"
+          ]
+        },
         "verifiedAt": {
           "type": "number"
         }
@@ -1036,6 +1058,60 @@
         "summary",
         "files",
         "verifiedAt"
+      ]
+    },
+    "ExitConfirmation": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "unconfirmed",
+            "abandoned"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "outsiders": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "since": {
+          "type": "number"
+        },
+        "retryMs": {
+          "type": "number"
+        },
+        "timeoutMs": {
+          "type": "number"
+        },
+        "containment": {
+          "enum": [
+            "job",
+            "subreaper",
+            "group",
+            "degraded"
+          ]
+        },
+        "quarantinedPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "pids",
+        "since",
+        "retryMs",
+        "timeoutMs"
       ]
     },
     "FileDiffEntry": {
@@ -2198,6 +2274,9 @@
         },
         "worktreePath": {
           "type": "string"
+        },
+        "exitConfirmation": {
+          "$ref": "#/$defs/ExitConfirmation"
         },
         "createdAt": {
           "type": "number"

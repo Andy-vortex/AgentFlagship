@@ -4875,6 +4875,21 @@ components:
             $ref: "#/components/schemas/FileDiffEntry"
         deliveryCheck:
           $ref: "#/components/schemas/DeliveryVerificationResult"
+        quarantine:
+          type: "object"
+          properties:
+            path:
+              type: "string"
+            reason:
+              type: "string"
+            pids:
+              type: "array"
+              items:
+                type: "number"
+          required:
+            - "path"
+            - "reason"
+            - "pids"
         verifiedAt:
           type: "number"
       required:
@@ -4886,6 +4901,44 @@ components:
         - "summary"
         - "files"
         - "verifiedAt"
+    ExitConfirmation:
+      type: "object"
+      properties:
+        state:
+          enum:
+            - "unconfirmed"
+            - "abandoned"
+        reason:
+          type: "string"
+        pids:
+          type: "array"
+          items:
+            type: "number"
+        outsiders:
+          type: "array"
+          items:
+            type: "number"
+        since:
+          type: "number"
+        retryMs:
+          type: "number"
+        timeoutMs:
+          type: "number"
+        containment:
+          enum:
+            - "job"
+            - "subreaper"
+            - "group"
+            - "degraded"
+        quarantinedPath:
+          type: "string"
+      required:
+        - "state"
+        - "reason"
+        - "pids"
+        - "since"
+        - "retryMs"
+        - "timeoutMs"
     ExternalSourceInfo:
       type: "object"
       properties:
@@ -6973,6 +7026,8 @@ components:
           type: "string"
         worktreePath:
           type: "string"
+        exitConfirmation:
+          $ref: "#/components/schemas/ExitConfirmation"
         createdAt:
           type: "number"
         updatedAt:
