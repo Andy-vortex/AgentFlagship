@@ -188,7 +188,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
     <div className="flex items-center gap-1 text-ao-body text-ao-secondary">
       <Inbox size={14}/>交付回执
       <button type="button" onClick={()=>openHistory(true)} className="ml-auto rounded-md px-2 py-0.5 hover:bg-ao-hover hover:underline">
-        等我处理 {waiting.length} ↗
+        等你处理 · {waiting.length} ↗
       </button>
     </div>
     <DeliveryCard key={first.runId} item={first}/>
@@ -214,7 +214,7 @@ export function PendingList() {
   if (failed) return <p className="p-3 text-ao-body text-ao-muted">暂时无法读取待办，请重新打开历史。</p>;
   if (!pending.length) return null;
   return <section className="p-3 space-y-2 text-ao-body text-ao-secondary">
-    <h3 className="font-semibold text-ao-primary">等我处理 · {pending.length}</h3>
+    <h3 className="font-semibold text-ao-primary">等你处理 · {pending.length}</h3>
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>

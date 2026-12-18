@@ -360,10 +360,10 @@ def verify(browser, case):
                         card.get_by_text('只核对目标').click()
                         expect(card.get_by_role('alert')).to_contain_text('草稿')
                         assert (Path(temp)/'last-seat/notes.txt').read_text()=='draft'
-                        page.get_by_text('等我处理 1 ↗',exact=True).first.click()
-                        page.get_by_text('等我处理 · 1',exact=True).first.wait_for()
+                        page.get_by_text('等你处理 · 1 ↗',exact=True).first.click()
+                        page.get_by_text('等你处理 · 1',exact=True).first.wait_for()
                         page.get_by_label('关闭历史抽屉').wait_for()
-                        page.locator('aside').filter(has_text='等我处理 · 1').get_by_text('验收通过，待合入',exact=True).click()
+                        page.locator('aside').filter(has_text='等你处理 · 1').get_by_text('验收通过，待合入',exact=True).click()
                         page.get_by_label('关闭历史抽屉').wait_for(state='detached')
                         page.get_by_test_id('view-tab-2d').click()
                         expect(page.get_by_test_id('flow-run-summary')).to_contain_text('验收通过，待合入')

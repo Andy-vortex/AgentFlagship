@@ -44,3 +44,19 @@ test('header: the conversation header follows its own width, not window breakpoi
   assert.deepEqual(src.match(/(?<![\w-])(sm|md|lg|xl|2xl):[\w[\]-]+/g) ?? [], []);
   assert.match(src, /headerLayout\(/);
 });
+
+test('header: a subtitle that does not fit drops the project name whole instead of cutting it to 「last…」', () => {
+  // At a 585px column (split view in a 1920px window) the full layout leaves the title block about 90px:
+  // 「你和 3 位成员」 fits, 「 · last-seat」 does not. One ellipsis over the whole line showed 「你和 3 位成员 · last…」.
+  // The subtitle is now a wrapping row clipped to one line, so the project segment either shows in full or
+  // moves to the hidden second line; the hover title keeps the whole text and the path.
+  const src = readFileSync(new URL('../src/components/ConversationHeader.tsx', import.meta.url), 'utf8');
+  const subtitle = src.match(/<p\s[^>]*data-testid="conversation-subtitle"[^>]*>([\s\S]*?)<\/p>/);
+  assert.ok(subtitle, 'subtitle element');
+  const [open, body] = [subtitle[0].slice(0, subtitle[0].indexOf('>') + 1), subtitle[1]];
+  for (const cls of ['h-4', 'leading-[16px]', 'overflow-hidden', 'flex', 'flex-wrap']) assert.match(open, new RegExp(`[" ]${cls.replace(/[[\]]/g, '\\$&')}[" ]`), cls);
+  assert.doesNotMatch(open, /\btruncate\b/, 'no ellipsis over the whole subtitle');
+  assert.match(open, /title=\{project \? `\$\{who\} · \$\{session\?\.workspacePath\}` : who\}/);
+  assert.match(body, /<span className="min-w-0 max-w-full truncate">\{who\}<\/span>/);
+  assert.match(body, /\{project && <span className="whitespace-pre">\{` · \$\{project\}`\}<\/span>\}/);
+});
