@@ -34,6 +34,39 @@ const LICENSE_STATUSES = new Set(['verified', 'unverified']);
 const PROVENANCES = new Set(['official', 'mirror']);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const HEX = (n) => new RegExp(`^[0-9a-f]{${n}}$`);
+/** Hosts an official pack may come from (world ruling 16: kenney.nl only). */
+const OFFICIAL_HOSTS = new Set(['kenney.nl']);
+const OFFICIAL_COMPARISON_RESULTS = new Set(['different', 'missing']);
+
+function hostOf(url) {
+  try { return new URL(url).protocol === 'https:' ? new URL(url).hostname : null; } catch { return null; }
+}
+
+/** A relative path inside a zip: forward slashes, no absolute path, no drive letter, no `..`. */
+function isSafeZipPath(p) {
+  return typeof p === 'string' && p.length > 0 && !p.startsWith('/') && !p.includes('\\') && !/^[A-Za-z]:/.test(p)
+    && !p.split('/').some((seg) => seg === '..' || seg === '');
+}
+
+/** Problems of an evidence entry that records an official pack download (kind "official-pack"). */
+function officialPackProblems(id, e) {
+  const out = [];
+  if (!OFFICIAL_HOSTS.has(hostOf(e.url))) out.push(`evidence ${id}: an official pack's page must be on kenney.nl`);
+  if (!OFFICIAL_HOSTS.has(hostOf(e.downloadUrl))) out.push(`evidence ${id}: an official pack's downloadUrl must be on kenney.nl`);
+  for (const k of ['pack', 'packVersion', 'zipFile']) if (typeof e[k] !== 'string' || !e[k].trim()) out.push(`evidence ${id}: ${k} is missing`);
+  if (!Number.isInteger(e.zipBytes) || e.zipBytes <= 0) out.push(`evidence ${id}: zipBytes must be a positive integer`);
+  if (!HEX(64).test(e.zipSha256 ?? '')) out.push(`evidence ${id}: zipSha256 is not 64 hex digits`);
+  return out;
+}
+
+/** The official-pack evidence `id` names for an entry of `pack`, or a problem string. */
+function officialRef(evidence, id, pack, what) {
+  const e = typeof id === 'string' && Object.hasOwn(evidence, id) ? evidence[id] : undefined;
+  if (!e) return `${what} ${id} is not recorded`;
+  if (e.kind !== 'official-pack') return `${what} ${id} is not an official-pack record`;
+  if (e.pack !== pack) return `${what} ${id} is the ${e.pack} pack, not ${pack}`;
+  return null;
+}
 
 /** Paths of every file under `dir`, relative to it, with forward slashes, sorted. */
 export function listFiles(dir) {
@@ -121,6 +154,8 @@ export function checkAssets(manifest, actual, registry) {
     if (typeof e?.url !== 'string' || !e.url.startsWith('https://')) p(`evidence ${id}: url must be https`);
     if (typeof e?.quote !== 'string' || !e.quote.trim()) p(`evidence ${id}: quote is empty`);
     if (!DATE.test(e?.checkedAt ?? '')) p(`evidence ${id}: checkedAt must be YYYY-MM-DD`);
+    if (e?.kind !== undefined && e.kind !== 'official-pack') p(`evidence ${id}: unknown kind ${JSON.stringify(e.kind)}`);
+    if (e?.kind === 'official-pack') problems.push(...officialPackProblems(id, e));
   }
   const files = Array.isArray(manifest?.files) ? manifest.files : [];
   const byFile = new Map();
@@ -137,9 +172,32 @@ export function checkAssets(manifest, actual, registry) {
     for (const k of ['pack', 'author', 'sourceUrl', 'licenseUrl']) if (typeof entry[k] !== 'string' || !entry[k]) p(`${f}: ${k} is missing`);
     if (!DATE.test(entry.checkedAt ?? '')) p(`${f}: checkedAt must be YYYY-MM-DD`);
     if (!Array.isArray(entry.evidence) || entry.evidence.length === 0) p(`${f}: no evidence for the licence`);
-    else for (const id of entry.evidence) if (!evidence[id]) p(`${f}: evidence ${id} is not recorded`);
-    if (entry.provenance === 'mirror' && (typeof entry.mirror?.url !== 'string' || !HEX(40).test(entry.mirror?.gitBlobSha1 ?? ''))) {
-      p(`${f}: a mirror copy needs mirror.url and mirror.gitBlobSha1`);
+    else for (const id of entry.evidence) if (!Object.hasOwn(evidence, id)) p(`${f}: evidence ${id} is not recorded`);
+    if (entry.provenance === 'official') {
+      // Byte-identical to a file in an official kenney.nl zip whose download is recorded as evidence.
+      const bad = officialRef(evidence, entry.official?.evidence, entry.pack, 'official.evidence');
+      if (bad) p(`${f}: ${bad}`);
+      else if (!entry.evidence?.includes(entry.official.evidence)) p(`${f}: official.evidence ${entry.official.evidence} is not in its evidence list`);
+      if (!isSafeZipPath(entry.official?.pathInZip)) p(`${f}: official.pathInZip must be a relative path inside the zip`);
+      if (entry.officialComparison !== undefined) p(`${f}: an official file has no officialComparison`);
+    }
+    if (entry.provenance === 'mirror') {
+      if (typeof entry.mirror?.url !== 'string' || !HEX(40).test(entry.mirror?.gitBlobSha1 ?? '')) {
+        p(`${f}: a mirror copy needs mirror.url and mirror.gitBlobSha1`);
+      }
+      // A mirror copy must say why it is not official: how the official zip's file differs, or that it has none.
+      const c = entry.officialComparison;
+      if (!c) p(`${f}: a mirror copy needs officialComparison (why it is not the official file)`);
+      else {
+        const bad = officialRef(evidence, c.evidence, entry.pack, 'officialComparison.evidence');
+        if (bad) p(`${f}: ${bad}`);
+        if (!isSafeZipPath(c.pathInZip)) p(`${f}: officialComparison.pathInZip must be a relative path inside the zip`);
+        if (!OFFICIAL_COMPARISON_RESULTS.has(c.result)) p(`${f}: officialComparison.result must be different or missing`);
+        if (c.result === 'different') {
+          if (!HEX(64).test(c.sha256 ?? '') || !Number.isInteger(c.bytes)) p(`${f}: officialComparison needs the official file's sha256 and bytes`);
+          else if (c.sha256 === entry.sha256) p(`${f}: the official file is identical, so provenance must be official`);
+        }
+      }
     }
     if (!HEX(64).test(entry.sha256 ?? '')) p(`${f}: sha256 is not 64 hex digits`);
 
@@ -226,20 +284,37 @@ export function renderNotices(manifest) {
   lines.push('| --- | --- | --- | --- | --- | ---: | ---: | --- |');
   for (const e of files) {
     const status = e.licenseStatus === 'verified' ? '已核实' : '**未核实**';
-    const from = e.provenance === 'official' ? '官方' : `镜像（[${md(e.mirror?.repo ?? 'mirror')}](${e.mirror?.url})）`;
+    const pack = manifest.evidence?.[e.official?.evidence];
+    const from = e.provenance === 'official' ? `官方（${md(pack?.pack ?? '')} ${md(pack?.packVersion ?? '')}）` : `镜像（[${md(e.mirror?.repo ?? 'mirror')}](${e.mirror?.url})）`;
     lines.push(`| \`${md(e.file)}\` | [${md(e.pack)}](${e.sourceUrl})（${md(e.author)}） | [${md(e.license)}](${e.licenseUrl}) | ${status} | ${from} | ${e.bytes} | ${e.triangles ?? '—'} | \`${e.sha256.slice(0, 16)}\` |`);
   }
-  const mirrored = files.filter((e) => e.provenance === 'mirror').length;
-  if (mirrored) {
+  const official = files.filter((e) => e.provenance === 'official');
+  if (official.length) {
     lines.push('');
-    lines.push(`取自镜像的 ${mirrored} 个文件与镜像在所记提交里的同名文件逐字节相同（git blob 一致，测试会复核）；`
-      + '它们与 kenney.nl 官方素材包里的文件是否相同，没有核对（核对需要下载官方包）。');
+    lines.push(`标“官方”的 ${official.length} 个文件与 kenney.nl 官方压缩包里 \`official.pathInZip\` 所指的文件逐字节相同（sha256 和字节数一致）；`
+      + '压缩包的下载地址、sha256 和版本记在下面的许可依据里。');
+  }
+  const mirrored = files.filter((e) => e.provenance === 'mirror');
+  if (mirrored.length) {
+    lines.push('');
+    lines.push(`取自镜像的 ${mirrored.length} 个文件与镜像在所记提交里的同名文件逐字节相同（git blob 一致，测试会复核），`
+      + '但与官方压缩包里的对应文件不同或官方包里没有，所以仍记为镜像：');
+    lines.push('');
+    for (const e of mirrored) {
+      const c = e.officialComparison ?? {};
+      const pack = manifest.evidence?.[c.evidence];
+      const what = c.result === 'missing' ? '官方包里没有' : `官方包里的文件不同（${c.bytes} 字节，sha256 前 16 位 \`${String(c.sha256).slice(0, 16)}\`）`;
+      lines.push(`- \`${md(e.file)}\`：${md(pack?.pack ?? '?')} ${md(pack?.packVersion ?? '?')} 的 \`${md(c.pathInZip ?? '?')}\`，${what}`);
+    }
   }
   lines.push('');
-  lines.push('许可依据（核对时页面上的原话）：');
+  lines.push('许可依据（核对时页面上或官方压缩包 License.txt 里的原话）：');
   lines.push('');
   for (const [id, e] of Object.entries(manifest.evidence).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- \`${id}\`：<${e.url}>，“${md(e.quote)}”（${e.checkedAt}）${e.note ? `。${e.note}` : ''}`);
+    const zip = e.kind === 'official-pack'
+      ? `；官方压缩包 \`${md(e.zipFile)}\`（${md(e.pack)} ${md(e.packVersion)}，${e.zipBytes} 字节，sha256 \`${e.zipSha256}\`），下载地址 <${e.downloadUrl}>`
+      : '';
+    lines.push(`- \`${id}\`：<${e.url}>，“${md(e.quote)}”（${e.checkedAt}）${zip}${e.note ? `。${e.note}` : ''}`);
   }
   const keys = Object.entries(manifest.assetKeys ?? {}).sort(([a], [b]) => a.localeCompare(b));
   if (keys.length) {
