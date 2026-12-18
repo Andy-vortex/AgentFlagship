@@ -5,6 +5,7 @@ import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
 import { openProject, ProjectWorkbench } from './ProjectWorkbench';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
+import { WalletChip } from './world/WalletChip';
 
 /** The small world's name (settings → 小世界 → 办公室); "AgentFlagship" without one. */
 const WorldNameLabel: React.FC = () => {
@@ -38,6 +39,7 @@ export const TopBar: React.FC = () => {
       <img src="/agentflagship-icon.png" alt="AgentFlagship" className="w-5 h-5 rounded-md object-cover shrink-0" />
       <WorldNameLabel />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
+      <WalletChip />
       {inElectron && (
         <button
           type="button"
