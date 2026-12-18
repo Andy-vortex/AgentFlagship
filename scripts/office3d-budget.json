@@ -1,12 +1,12 @@
 {
   "about": "Caps for scripts/verify-office3d-perf.mjs: 20 stand-in people (__AO_OFFICE3D_TEAM__ = 20), clock 12:00, 1440x900 page, 3D view in the side dock, headless Chrome. Counts per rendered frame. Change a cap only with a reason in the PR.",
-  "stage": "tightened after the instanced room (B3) and the zoned office plan (B2): recorded values plus a margin below 100 draw calls per pass, so 100 extra draw calls still fail; a key already below its target is capped at or under the target. textures stays above its target (two bone textures per person), capped at the recorded value plus a small margin.",
+  "stage": "tightened after the instanced room (B3), the zoned office plan (B2) and one shared skeleton per person (B5): recorded values plus a margin below 100 draw calls per pass, so 100 extra draw calls still fail; a key already below its target is capped at or under the target. textures is now below its target (one bone texture per person instead of two: 50 -> 30) and capped at the recorded value plus a small margin.",
   "limits": {
     "mainCalls": 160,
     "shadowCalls": 100,
     "mainTriangles": 45000,
     "geometries": 120,
-    "textures": 64,
+    "textures": 34,
     "programs": 16,
     "textureBytes": 12582912
   },
@@ -22,10 +22,10 @@
   "recorded": {
     "mainCalls": 88,
     "shadowCalls": 57,
-    "mainTriangles": 33771,
+    "mainTriangles": 34659,
     "geometries": 60,
-    "textures": 50,
-    "programs": 12,
-    "textureBytes": 10264573
+    "textures": 30,
+    "programs": 13,
+    "textureBytes": 10244093
   }
 }

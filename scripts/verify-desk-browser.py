@@ -83,6 +83,78 @@ def check_camera_keys(page):
     dialog.get_by_test_id('office3d-shortcuts-done').click(); expect(dialog).to_have_count(0); expect(btn).to_be_focused()
     assert zone()=='board',zone()
 
+# Idle moves (B5: office3d/logic/idle.ts, hooks/useIdleMotion.ts) on the 20-person stand-in team, own fixture kernel.
+# With the test idle clock below, droid (resting on the sofa) sets off about 4 s after the view opens; the
+# value is pinned by packages/ui/test/office3d/idle.test.ts, change both together. Motion on: droid's name tag
+# moves. Reduced motion: once the models are in, nothing moves and the canvas draws nothing (WebGL draw calls
+# counted in the page), although the schedule would have droid walk in that time.
+IDLE_CLOCK=1797595349383
+IDLE_DRAWS=("(()=>{const c={draws:0};window.__AO_B5_DRAWS__=c;for(const P of [WebGL2RenderingContext.prototype,"
+    "WebGLRenderingContext.prototype])for(const k of ['drawElements','drawArrays','drawElementsInstanced','drawArraysInstanced'])"
+    "{const f=P[k];if(f)P[k]=function(...a){c.draws++;return f.apply(this,a)}}})();")
+def check_idle_motion(browser,root,out):
+    import time
+    with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+        url=f'http://127.0.0.1:{port}/'
+        proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+            'scripts/delivery-fixture.mts',str(port),'EMPTY'],cwd=root,stdout=subprocess.PIPE,text=True,
+            env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'))
+        try:
+            assert any(line.startswith('AF_READY') for line in proc.stdout)
+            for reduced in (False,True):
+                ctx=browser.new_context(viewport={'width':1440,'height':900},locale='zh-CN',reduced_motion='reduce' if reduced else 'no-preference')
+                page=ctx.new_page(); page.set_default_timeout(12000)
+                errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
+                page.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
+                page.add_init_script(f'window.__AO_OFFICE3D_TEAM__=20;window.__AO_OFFICE3D_CLOCK__=720;window.__AO_OFFICE3D_IDLE_CLOCK__={IDLE_CLOCK};'+IDLE_DRAWS)
+                name='idle-reduced' if reduced else 'idle-walk'
+                try:
+                    page.goto(url,wait_until='domcontentloaded'); connect(page,tmp)
+                    page.locator('[data-kernel-status=connected]').wait_for()
+                    page.get_by_test_id('view-tab-3d').click()
+                    expect(page.get_by_test_id('desk-tag')).to_have_count(20,timeout=30000)
+                    opened=time.monotonic()
+                    tags=lambda: page.evaluate("()=>Object.fromEntries([...document.querySelectorAll('[data-testid=desk-tag]')]"
+                        ".map(t=>{const r=t.getBoundingClientRect();return [t.dataset.member,Math.round(r.x)+','+Math.round(r.y)]}))")
+                    draws=lambda: page.evaluate('()=>window.__AO_B5_DRAWS__.draws')
+                    if not reduced:
+                        # Settled first (camera framing, tag layout), then droid moves while most tags stay put.
+                        start=tags(); page.wait_for_timeout(1000)
+                        while tags()!=start and time.monotonic()-opened<12:
+                            start=tags(); page.wait_for_timeout(1000)
+                        moved=None
+                        while moved is None and time.monotonic()-opened<22:
+                            page.wait_for_timeout(500)
+                            now=tags(); changed=[k for k in start if now.get(k)!=start[k]]
+                            if 'droid' in changed and len(changed)<10: moved=round(time.monotonic()-opened,1)
+                        page.screenshot(path=str(out/(name+'.png')))
+                        assert moved is not None,'droid never left the sofa'
+                        print('PASS idle walk: droid moved',moved,'s after the view opened',flush=True)
+                    else:
+                        # Wait until the models are in and nothing draws any more, then watch through droid's slot.
+                        last=-1
+                        while draws()!=last and time.monotonic()-opened<25:
+                            last=draws(); page.wait_for_timeout(1500)
+                        began=round(time.monotonic()-opened,1); before=tags(); d0=draws()
+                        page.wait_for_timeout(8000)
+                        after=tags(); d1=draws()
+                        page.screenshot(path=str(out/(name+'.png')))
+                        assert began<12,('still drawing at',began)
+                        assert d1==d0,('reduced motion drew',d1-d0,'calls')
+                        assert after==before,[k for k in before if before[k]!=after.get(k)]
+                        print('PASS idle reduced motion: nothing moved or drew from',began,'s to',began+8,'s',flush=True)
+                    assert not errors,errors
+                except Exception:
+                    page.screenshot(path=str(out/(name+'-failed.png')))
+                    raise
+                finally:
+                    ctx.close()
+        finally:
+            if proc.poll() is None:
+                proc.terminate(); proc.wait(timeout=10)
+
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
@@ -193,4 +265,5 @@ with sync_playwright() as api:
                 page.close()
                 if proc.poll() is None:
                     proc.terminate(); proc.wait(timeout=10)
+    check_idle_motion(browser,root,out)
     browser.close()

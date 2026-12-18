@@ -30,6 +30,7 @@ import { DeskInbox } from './ui/DeskInbox';
 import { useProfileEditor, useWorldMemberNames } from '../components/world/memberProfileEntry.ts';
 import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import { ShortcutHelp } from './ui/ShortcutHelp';
+import { useIdleMotion } from './hooks/useIdleMotion';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
@@ -105,6 +106,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     const spot = layout.spots.get(m.id);
     return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
   }), [shown, profiles, layout]);
+
+  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  const scenePeople = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -271,7 +275,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
           <Suspense fallback={null}>
             <OfficeCanvas
-              people={people}
+              people={scenePeople}
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
