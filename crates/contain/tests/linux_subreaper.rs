@@ -61,3 +61,21 @@ fn orphans_are_adopted_listed_killed_and_reaped() {
     let cgroup = probe_cgroup();
     eprintln!("cgroup v2 probe: {cgroup:?}, usable={}", cgroup.usable());
 }
+
+#[test]
+fn a_stopped_shim_is_resumed_through_its_pin() {
+    let child = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    let pinned = contain::posix::Pinned::new(child.id()).unwrap();
+    assert!(!contain::linux::resume_if_stopped(&pinned).unwrap(), "running: nothing to do");
+    assert!(pinned.signal(Signal::Stop).unwrap());
+    let state = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        stat[stat.rfind(')').unwrap() + 1..].trim_start().chars().next().unwrap()
+    };
+    assert!(until(Duration::from_secs(10), || state() == 'T'), "stopped");
+    assert!(contain::linux::resume_if_stopped(&pinned).unwrap());
+    assert!(until(Duration::from_secs(10), || state() != 'T'), "running again");
+    assert!(pinned.signal(Signal::Kill).unwrap());
+    pinned.reap().unwrap();
+    drop(child);
+}

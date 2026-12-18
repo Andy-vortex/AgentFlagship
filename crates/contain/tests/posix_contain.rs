@@ -240,3 +240,20 @@ fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
     drop(leader);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_token_is_found_when_argv0_is_empty() {
+    let token = Token::generate().unwrap();
+    let child = Command::new("/bin/sleep")
+        .arg0("")
+        .arg("60")
+        // The token is the first environment entry (std sorts the variables by name).
+        .env_clear()
+        .env(TOKEN_ENV, token.to_hex())
+        .env("ZZ_AFTER_THE_TOKEN", "1")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(token_of(child.id()), Some(token), "an empty argv[0] does not hide the first environment entry");
+    finish(child);
+}

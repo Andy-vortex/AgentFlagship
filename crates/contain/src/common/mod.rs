@@ -20,6 +20,7 @@
 
 pub mod identity;
 pub mod member;
+pub mod procargs;
 pub mod protocol;
 pub mod shim_args;
 pub mod token;

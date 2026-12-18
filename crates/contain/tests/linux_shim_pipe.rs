@@ -202,7 +202,8 @@ fn bye_says_not_drained_when_a_member_cannot_be_killed() {
     let out = scratch("undrained");
     let server = server();
     // A root process in the subtree: the shim (this user) cannot signal it.
-    let script = r#"sudo -n sh -c 'echo $$ > "$OUT/root.tmp"; mv "$OUT/root.tmp" "$OUT/root"; exec sleep 300' & exit 0"#;
+    // sudo resets the environment, so OUT is passed on explicitly.
+    let script = r#"sudo -n env OUT="$OUT" sh -c 'echo $$ > "$OUT/root.tmp"; mv "$OUT/root.tmp" "$OUT/root"; exec sleep 300' & exit 0"#;
     let (mut shim, launch) = start_pipe_shim(&server, script, &out, true);
     let pinned = Pinned::group_leader(shim.id()).unwrap();
     server.gate().bind_pid(&launch.key, shim.id());

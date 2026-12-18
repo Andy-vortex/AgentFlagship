@@ -180,6 +180,17 @@ impl Pidfd {
     }
 }
 
+/// Resumes a pinned shim that a member stopped (`SIGSTOP`, the H3 variant): when `/proc` shows it
+/// stopped (`T` or `t`), sends `SIGCONT` through the pin. Returns whether it was stopped. Call it
+/// before a request to the shim and when a request times out. Only helps while the kernel is
+/// alive; after a kernel crash nothing can resume the shim (a documented boundary).
+pub fn resume_if_stopped(shim: &crate::posix::Pinned) -> io::Result<bool> {
+    match stat(shim.pid())? {
+        Some(s) if s.state == 'T' || s.state == 't' => Ok(shim.signal(crate::posix::Signal::Cont)?),
+        _ => Ok(false),
+    }
+}
+
 /// Makes this process a child subreaper (`PR_SET_CHILD_SUBREAPER`, Linux 3.4): orphaned
 /// descendants are re-parented to it instead of init (design 2.2). Not inherited by children;
 /// kept across `execve`.
