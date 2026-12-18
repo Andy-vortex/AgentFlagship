@@ -31,10 +31,10 @@ function request(preview: RecoveryPreview, action: RecoveryRequest['action']): R
 
 /** 在独立目录中构造真实提交和线程，只模拟中断时刻、外部执行器及复核模型。 */
 async function interrupt(t: TestContext, point: Point) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'recovery-matrix-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'recovery-matrix-')));
   const workspace = join(root, 'workspace');
   const file = join(root, 'history.sqlite');
-  const originalEnv = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const originalEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   let db = initDatabase(file);
   let repo = new KernelRepository(db);
   let service: Orchestrator | undefined;
@@ -46,16 +46,21 @@ async function interrupt(t: TestContext, point: Point) {
     }
     rmSync(root, { recursive: true, force: true });
   });
-  process.env.HOME = process.env.TMPDIR = root;
+  process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   mkdirSync(workspace);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
+  const show = (spec: string) => execFileSync('git', ['show', spec], { cwd: workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Tester');
   git('config', 'user.email', 'test@example.test');
   const tasks = point === '候选已集成首项' ? [task('api'), task('docs', ['api'])] : [task('api')];
   writeFileSync(join(workspace, 'package.json'), JSON.stringify({ name: 'matrix', scripts: { test: 'node check.cjs' } }));
+  // The project's own check reads its checkout, which has CRLF files where Git converts line endings.
   writeFileSync(join(workspace, 'check.cjs'), tasks.map(({ id }) =>
-    `require('node:assert/strict').equal(require('node:fs').readFileSync('${id}.txt','utf8'), '${id} verified\\n');`).join('\n'));
+    `require('node:assert/strict').equal(require('node:fs').readFileSync('${id}.txt','utf8').replace(/\\r\\n/g, '\\n'), '${id} verified\\n');`).join('\n'));
   git('add', '.');
   git('commit', '-qm', 'baseline');
   const baseline = git('rev-parse', 'HEAD');
@@ -147,7 +152,7 @@ async function interrupt(t: TestContext, point: Point) {
     };
     return { service, feedback, preview, confirm: (req: RecoveryRequest) => current.confirmRecovery(sessionId, runId, req) };
   }
-  return { workspace, sessionId, baseline, snapshot, reopen, start, calls, reviews, git, tasks,
+  return { workspace, sessionId, baseline, snapshot, reopen, start, calls, reviews, git, show, tasks,
     get repo() { return repo; }, messages: () => repo.listMessagesBySession(sessionId) };
 }
 
@@ -216,7 +221,10 @@ for (const point of points) {
       assert.equal(f.git('rev-parse', 'HEAD'), reviewed.expectedSha);
       assert.equal(history(), `${reviewed.expectedSha}\n${originalHistory}`);
       assert.equal(f.git('status', '--porcelain'), '');
-      for (const { id } of f.tasks) assert.equal(readFileSync(join(f.workspace, `${id}.txt`), 'utf8'), `${id} verified\n`);
+      for (const { id } of f.tasks) {
+        assert.equal(f.show(`${reviewed.expectedSha}:${id}.txt`), `${id} verified\n`);
+        assert.equal(readFileSync(join(f.workspace, `${id}.txt`), 'utf8').replace(/\r\n/g, '\n'), `${id} verified\n`);
+      }
       assert.deepEqual(f.calls, expectedCalls);
       assert.equal(f.messages().filter(m => m.planPayload?.previousPlanId === planId).length, 1);
     });

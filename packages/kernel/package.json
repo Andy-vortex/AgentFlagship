@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts --dev-ui",
     "build": "tsc -p tsconfig.json",
-    "test": "tsx --test test/*.test.ts",
+    "test": "node scripts/test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node --import tsx dist/index.js --dev-ui"
   },
