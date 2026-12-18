@@ -31,6 +31,14 @@ import {
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 
 type RosterFilter = 'all' | 'ready' | 'busy' | 'offline';
+
+/** What an empty roster means under each filter, instead of a blank area. */
+const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
+  all: '还没有成员。扫描一下本机装好的 CLI，或在设置里添加。',
+  ready: '没有在岗的成员。',
+  busy: '没有正在执行的成员。',
+  offline: '没有未安装的成员。',
+};
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
 
@@ -237,6 +245,35 @@ export const OfficeDirectoryView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {filteredAgents.length === 0 && (
+          <div
+            role="status"
+            data-testid="directory-roster-empty"
+            className="rounded-lg border border-dashed border-ao-hairline px-4 py-6 flex flex-col items-center gap-2 text-center text-ao-body text-ao-muted"
+          >
+            <Users className="w-4 h-4" aria-hidden="true" />
+            <p>{ROSTER_EMPTY_TEXT[rosterFilter]}</p>
+            {rosterFilter === 'all' ? (
+              <button
+                type="button"
+                onClick={() => void scanAgents()}
+                disabled={scanningAgents}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
+              >
+                扫描本机 CLI
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRosterFilter('all')}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
+              >
+                看全部成员
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
           {filteredAgents.map(({ agent, activeThread, latestThread, isBusy, isSupervisor, quota }) => {
