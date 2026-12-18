@@ -84,6 +84,19 @@ interface InternalProcessRecord {
   recheck?: boolean;
 }
 
+/**
+ * Typed input as a terminal should get it, as the Rust kernel's pty.rs `enter_keys`. A Windows
+ * pseudoconsole reads input as key presses: only a carriage return is the Enter key, while a line
+ * feed is Ctrl+Enter and ends no line, so a program reading lines never saw input that ended in
+ * `\n` (the intervene input, or a client that sends `\n`). On Windows each line break (`\r\n` or a
+ * lone `\n`) becomes `\r`, as a terminal's own Enter key and paste send it. A POSIX terminal ends
+ * a line on either, so the text is left as it is there.
+ */
+export function enterKeys(data: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32' || !data.includes('\n')) return data;
+  return data.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+}
+
 /** SIGTERM 之后等待多久再对整个进程组发送 SIGKILL。 */
 export const KILL_GRACE_MS = 1500;
 /** 退出未确认时重试结束进程组的间隔。 */
@@ -337,7 +350,7 @@ export class PtyManager {
     const record = this.processes.get(id);
     if (!record || record.exited) return false;
     if (record.ptyProcess) {
-      record.ptyProcess.write(data);
+      record.ptyProcess.write(enterKeys(data));
       return true;
     }
     if (record.childProcess?.stdin && !record.childProcess.stdin.destroyed) {

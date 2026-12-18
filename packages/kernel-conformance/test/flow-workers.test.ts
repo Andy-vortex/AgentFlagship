@@ -55,7 +55,8 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     assert.equal(input.body.ok, true);
     assert.equal(input.body.thread.id, thread.id);
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('stub-echo:继续写'), 30_000);
-    events.send({ type: 'PTY_INPUT', threadId: thread.id, data: '从终端输入\n' });
+    // Enter, as the UI terminal (xterm.js) sends it: a Windows console only ends a line on \r.
+    events.send({ type: 'PTY_INPUT', threadId: thread.id, data: '从终端输入\r' });
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('stub-echo:从终端输入'), 30_000);
     events.send({ type: 'PTY_RESIZE', threadId: thread.id, cols: 100, rows: 30 });
     const aborted = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'abort' } });

@@ -178,3 +178,30 @@ test('Windows: a batch file that is not an npm shim refuses arguments cmd.exe wo
   assert.equal(await run(pool, path.join(dir, 'tool.bat'), ['install', 'a&b'], dir), 0);
   assert.equal(readFileSync(marker, 'utf8').trim(), '"install" "a&b"');
 });
+
+test('terminal input: on Windows each line break is sent as Enter (\\r), elsewhere as typed', async () => {
+  const { enterKeys } = await import('../src/pty/pty-manager.js');
+  assert.equal(enterKeys('继续写\n', 'win32'), '继续写\r');
+  assert.equal(enterKeys('a\r\nb\nc\r', 'win32'), 'a\rb\rc\r');
+  assert.equal(enterKeys('no break', 'win32'), 'no break');
+  assert.equal(enterKeys('继续写\n', 'linux'), '继续写\n');
+});
+
+test('node-pty: a line written with \\n reaches a program that reads whole lines', { timeout: 30_000 }, async (t) => {
+  const dir = tempDir(t, 'af-launch-input-');
+  const script = path.join(dir, 'read-line.cjs');
+  writeFileSync(script, "process.stdout.write('ready\\n');\n" +
+    "require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => { process.stdout.write('got:' + line + '\\n'); process.exit(0); });\n");
+  const pool = new PtyManager();
+  let output = '';
+  let handle = '';
+  let sent = false;
+  // Writes once the program is ready and its handle is known, whichever comes last.
+  const send = () => { if (!sent && handle && output.includes('ready')) { sent = true; pool.write(handle, '继续写\n'); } };
+  const closed = new Promise<number>((resolve, reject) => {
+    pool.spawnProcess({ command: process.execPath, args: [script], cwd: dir, onExit() {}, onClosed: resolve,
+      onData: (data) => { output += data; send(); } }).then((h) => { handle = h.id; send(); }, reject);
+  });
+  assert.equal(await closed, 0, output);
+  assert.match(output, /got:继续写/);
+});

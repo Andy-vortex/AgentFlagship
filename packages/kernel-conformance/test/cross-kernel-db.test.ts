@@ -680,13 +680,7 @@ const doneThread = (kernel: Kernel, sessionId: string, title: string) =>
   until(async () => (await threadsOf(kernel, sessionId)).find(th => th.title === title && th.status === 'DONE'), `thread ${title} DONE`, 120_000)
     .catch(async error => { throw new Error((error as Error).message + JSON.stringify(await threadsOf(kernel, sessionId)) + kernelLogTail(kernel)); });
 
-// The TypeScript kernel of this line cannot start an npm-installed CLI (an npm cmd-shim) on Windows:
-// its planner spawns the .cmd file without a shell, which Node refuses (fixed on main by 14e542e, not
-// merged into the rust line). So with the TypeScript kernel as A these cases are not registered on
-// Windows; they run on Linux and macOS, and on Windows when AO_KERNEL_CMD names another kernel.
-const runsHere = process.platform !== 'win32' || !!process.env.AO_KERNEL_CMD;
-
-if (runsHere) describe('switching kernels in the middle of supervised runs', { skip }, () => {
+describe('switching kernels in the middle of supervised runs', { skip }, () => {
   for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
     it(`${label}: the second kernel lists every run and carries the interrupted ones on`, { timeout: 600_000 }, async t => {
       const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
