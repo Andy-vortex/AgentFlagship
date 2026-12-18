@@ -158,7 +158,8 @@ test('顺序提示不改变验收映射；成员费用不把 CLI 估算当成已
   const f=await batch(t,'rework');const r=structuredClone(f.snapshot);
   r.tasks!.forEach((t,i)=>{t.estimatedOrder=i+1;});
   r.tasks!.reverse();
-  assert.ok(hasReview(r));
+  assert.ok(hasReview(r), JSON.stringify({feedback:f.feedback.content, phase:r.phase, blockReason:r.blockReason, review:r.review,
+    checks:r.preflight?.results, attempts:r.attempts?.map(a=>[a.taskId,a.receipt,a.exitCode,a.invalidated])}));
   const profiles=()=>projectInsights(f.root,f.repo.listSessions(),[r]).profiles;
   assert.equal(profiles().reduce((n,item)=>n+(item.quality?.priced??0),0),0);
   for(const c of r.calls!)if(c.role==='worker' && c.task==='docs')Object.assign(c,{channel:'api',source:'api',input:100,output:100,
