@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { allowlistPath, evaluateAudit, readJson, validateAllowlist } from './audit-gate-lib.mjs';
+import { allowlistPath, dayNumber, evaluateAudit, readJson, validateAllowlist, warnDays } from './audit-gate-lib.mjs';
 
 const cli = fileURLToPath(new URL('./audit-gate.mjs', import.meta.url));
 // Same fields as one advisory in the output of `pnpm audit --json` (pnpm 12).
@@ -14,8 +14,8 @@ const advisory = (id, severity, module_name = 'pkg') => ({
   vulnerable_versions: '<2.0.0', patched_versions: '>=2.0.0', severity, cwe: [], github_advisory_id: id, url: 'u',
 });
 const report = (...list) => ({ advisories: Object.fromEntries(list.map((a, i) => [String(i), a])), metadata: {} });
-const entry = (id, expires = '2099-01-01') => ({
-  id, package: 'pkg', severity: 'high', expires, reason: 'fix only in next major; tracked separately',
+const entry = (id, expires = '2099-01-01', severity = 'high') => ({
+  id, package: 'pkg', severity, expires, reason: 'fix only in next major; tracked separately',
 });
 const ID_A = 'GHSA-mrhx-c7xc-m3w5';
 const ID_B = 'GHSA-c6wh-w8c3-cv3g';
@@ -47,12 +47,56 @@ test('audit gate passes allowlisted advisories and lists lower severities withou
   assert.equal(result.ok, true);
   assert.equal(result.known.length, 1);
   assert.equal(result.other.length, 1);
+  assert.deepEqual(result.expiring, []);
 });
 
-test('audit gate fails once an allowlist entry has expired', () => {
-  const result = evaluateAudit(report(advisory(ID_A, 'high')), [entry(ID_A, '2026-12-01')], '2026-12-17');
+test('audit gate honours an entry through its expiry day and fails the day after', () => {
+  const list = [entry(ID_A, '2027-03-31')];
+  assert.equal(evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-03-31').ok, true);
+  const after = evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-04-01');
+  assert.equal(after.ok, false);
+  assert.match(after.failures[0], /expired on 2027-03-31/);
+});
+
+test('audit gate compares expiry as dates, not as text', () => {
+  // As text, '2027-4-1' sorts after '2027-03-31'; as a date it is not even valid.
+  assert.ok(Number.isNaN(dayNumber('2027-4-1')));
+  assert.ok(Number.isNaN(dayNumber('2027-02-30')));
+  assert.equal(dayNumber('2027-04-01') - dayNumber('2027-03-31'), 1);
+  assert.equal(dayNumber('2028-01-01') - dayNumber('2027-12-31'), 1);
+  const result = evaluateAudit(report(advisory(ID_A, 'high')), [entry(ID_A, '2027-4-1')], '2027-03-01');
   assert.equal(result.ok, false);
-  assert.match(result.failures[0], /expired/);
+  assert.match(result.failures.join('\n'), /real YYYY-MM-DD date/);
+  assert.equal(evaluateAudit(report(), [], 'yesterday').ok, false);
+});
+
+test(`audit gate warns from ${warnDays} days before an entry expires, without failing`, () => {
+  const list = [entry(ID_A, '2027-03-31')];
+  const early = evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-02-28');
+  assert.equal(early.ok, true);
+  assert.deepEqual(early.expiring, []);
+  const first = evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-03-01');
+  assert.equal(first.ok, true);
+  assert.equal(first.expiring.length, 1);
+  assert.match(first.expiring[0], /expires on 2027-03-31 \(30 days left\)/);
+  const last = evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-03-31');
+  assert.equal(last.ok, true);
+  assert.match(last.expiring[0], /\(0 days left\)/);
+  assert.deepEqual(evaluateAudit(report(advisory(ID_A, 'high')), list, '2027-04-01').expiring, []);
+});
+
+test('audit gate stops covering an advisory whose severity rose above the allowlisted one', () => {
+  const result = evaluateAudit(report(advisory(ID_A, 'critical')), [entry(ID_A, '2099-01-01', 'high')], '2026-12-17');
+  assert.equal(result.ok, false);
+  assert.match(result.failures[0], /severity raised from high to critical/);
+  // An entry written for critical still covers the advisory if it drops to high.
+  assert.equal(evaluateAudit(report(advisory(ID_A, 'high')), [entry(ID_A, '2099-01-01', 'critical')], '2026-12-17').ok, true);
+});
+
+test('audit gate does not let an entry cover the same id reported for another package', () => {
+  const result = evaluateAudit(report(advisory(ID_A, 'high', 'other-pkg')), [entry(ID_A)], '2026-12-17');
+  assert.equal(result.ok, false);
+  assert.match(result.failures[0], /is for pkg, not other-pkg/);
 });
 
 test('audit gate reports allowlist entries that are no longer needed', () => {
@@ -66,17 +110,19 @@ test('audit gate fails when the audit output is not a report', () => {
   assert.equal(evaluateAudit(null, [], '2026-12-17').ok, false);
 });
 
-test('allowlist entries need a GHSA id, a written reason and an expiry date', () => {
-  assert.equal(validateAllowlist([{ id: 'CVE-1', package: 'x', reason: 'short', expires: 'soon' }]).length, 3);
+test('allowlist entries need a GHSA id, a package, a gated severity, a written reason and an expiry date', () => {
+  assert.equal(validateAllowlist([{ id: 'CVE-1', package: 'x', severity: 'moderate', reason: 'short', expires: 'soon' }]).length, 4);
+  assert.equal(validateAllowlist({}).length, 1);
   assert.deepEqual(validateAllowlist(readJson(allowlistPath, 'allowlist')), []);
 });
 
-test('audit gate command passes a covered report', (t) => {
+test('audit gate command passes a covered report and prints the expiry warning', (t) => {
   const dir = tempDir(t);
   const file = writeJson(dir, 'audit.json', report(advisory(ID_A, 'high'), advisory(ID_B, 'low')));
-  const list = writeJson(dir, 'allow.json', [entry(ID_A)]);
-  const child = run([file, '--allowlist', list]);
+  const list = writeJson(dir, 'allow.json', [entry(ID_A, '2027-03-31')]);
+  const child = run([file, '--allowlist', list, '--today', '2027-03-20']);
   assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /^::warning title=Audit allowlist entry expiring::pkg GHSA-mrhx-c7xc-m3w5 expires on 2027-03-31 \(11 days left\)/m);
   assert.match(child.stdout, /audit gate: ok/);
 });
 
