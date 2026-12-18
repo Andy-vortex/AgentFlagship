@@ -217,7 +217,8 @@ const PROBE: &str = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});co
 /// The child: `node child.js <how> <end> <dir>` starts the grandchild `g.js` and, once the probe
 /// grows, writes `pids.json`. `how`: `same` (plain child), `detached` (POSIX `setsid`, Windows
 /// `DETACHED_PROCESS`), `cmd-start` (`cmd /c start /b`, Windows), `new-console` (`cmd /c start`
-/// without `/b`, Windows, CI only). `end`: `exit` (exits on its own once the probe grows),
+/// without `/b`, Windows, CI only). `end`: `exit` (exits on its own once the probe grows and the
+/// test has created `go`, so the test can pin the grandchild first),
 /// `stubborn` (ignores SIGTERM, runs until killed), `obeys` (exits on SIGTERM).
 const CHILD: &str = r#"
 const fs=require('fs'),path=require('path'),{spawn}=require('child_process');
@@ -235,7 +236,8 @@ else{const b=how==='cmd-start'?'/b ':'';
 let written=false;
 setInterval(()=>{let n=0;try{n=fs.statSync(probe).size}catch{}
   if(n>=3&&!written){written=true;fs.writeFileSync(path.join(dir,'pids.json'),JSON.stringify({child:process.pid,grandchild:gp}));
-    if(end==='exit')process.exit(0);}},20);
+    }
+  if(written&&end==='exit'&&fs.existsSync(path.join(dir,'go')))process.exit(0);},20);
 "#;
 
 struct Family {
@@ -254,6 +256,11 @@ impl Family {
         let script = self.dir.join("child.js").to_string_lossy().into_owned();
         let dir = self.dir.to_string_lossy().into_owned();
         Spec::new("node", [script, how.to_string(), end.to_string(), dir]).cwd(self.dir.to_path_buf())
+    }
+
+    /// Lets an `exit` child end.
+    fn go(&self) {
+        std::fs::write(self.dir.join("go"), "").unwrap();
     }
 
     fn probe(&self) -> PathBuf {
@@ -314,6 +321,7 @@ async fn a_grandchild_left_behind_by_a_natural_exit_is_ended() {
     let running = spawn_in(family.spec("same", "exit"), &registry()).unwrap();
     let (_, grandchild) = family.started().await;
     let grandchild = grandchild.map(Watched::new);
+    family.go();
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(0), "{finished:?}");
     assert!(!finished.stopped && !finished.timed_out);
@@ -372,6 +380,7 @@ async fn a_windows_grandchild_whose_parent_exited_is_ended() {
     let running = spawn_in(family.spec("detached", "exit"), &registry()).unwrap();
     let (_, grandchild) = family.started().await;
     let grandchild = Watched::new(grandchild.unwrap());
+    family.go();
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(0));
     assert!(grandchild.gone().await);
@@ -384,7 +393,10 @@ async fn a_windows_grandchild_whose_parent_exited_is_ended() {
 #[tokio::test]
 async fn a_windows_grandchild_started_through_cmd_start_is_ended() {
     let family = Family::new("win-start");
-    let finished = spawn_in(family.spec("cmd-start", "exit"), &registry()).unwrap().wait().await;
+    let running = spawn_in(family.spec("cmd-start", "exit"), &registry()).unwrap();
+    family.started().await;
+    family.go();
+    let finished = running.wait().await;
     assert_eq!(finished.code, Some(0));
     assert!(stopped_growing(&family.probe()).await, "the grandchild is gone when the run is reported");
 }
@@ -410,7 +422,10 @@ async fn a_windows_grandchild_in_a_new_console_is_ended() {
         return;
     }
     let family = Family::new("win-console");
-    let finished = spawn_in(family.spec("new-console", "exit"), &registry()).unwrap().wait().await;
+    let running = spawn_in(family.spec("new-console", "exit"), &registry()).unwrap();
+    family.started().await;
+    family.go();
+    let finished = running.wait().await;
     assert_eq!(finished.code, Some(0));
     assert!(stopped_growing(&family.probe()).await);
 }

@@ -255,9 +255,12 @@ impl Tree {
     pub fn release(&self) {}
 }
 
-/// Waits until [`Tree::is_empty`] or `limit`; `true` once empty.
+/// Waits until [`Tree::is_empty`] or `limit`; `true` once empty. Checks at once, then after
+/// 1, 2, 4 … 20 ms: right after a normal exit the tree is usually empty already (Windows: a quick
+/// `QueryInformationJobObject`), so a normal exit costs no fixed wait and starts no process.
 pub async fn wait_empty(tree: &Tree, limit: Duration) -> bool {
     let start = tokio::time::Instant::now();
+    let mut pause = Duration::from_millis(1);
     loop {
         if tree.is_empty() {
             return true;
@@ -265,7 +268,8 @@ pub async fn wait_empty(tree: &Tree, limit: Duration) -> bool {
         if start.elapsed() >= limit {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_millis(20));
     }
 }
 
