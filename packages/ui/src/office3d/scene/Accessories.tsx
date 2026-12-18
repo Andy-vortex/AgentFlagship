@@ -119,11 +119,11 @@ function wearableParts(shape: WearableShape, color: string): Part[] {
       ];
     case 'headphones':
       return [
-        part(new THREE.TorusGeometry(0.58, 0.045, 4, 14, Math.PI), color, [0, 0.02, 0], [0, 0, 0], [1, 0.95, 1]),
-        part(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 10), color, [-0.58, 0.0, 0], [0, 0, Math.PI / 2]),
-        part(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 10), color, [0.58, 0.0, 0], [0, 0, Math.PI / 2]),
-        part(new THREE.CylinderGeometry(0.11, 0.11, 0.13, 10), '#d9534f', [-0.6, 0.0, 0], [0, 0, Math.PI / 2]),
-        part(new THREE.CylinderGeometry(0.11, 0.11, 0.13, 10), '#d9534f', [0.6, 0.0, 0], [0, 0, Math.PI / 2]),
+        part(new THREE.TorusGeometry(0.58, 0.045, 3, 10, Math.PI), color, [0, 0.02, 0], [0, 0, 0], [1, 0.95, 1]),
+        part(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 8), color, [-0.58, 0.0, 0], [0, 0, Math.PI / 2]),
+        part(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 8), color, [0.58, 0.0, 0], [0, 0, Math.PI / 2]),
+        part(new THREE.CylinderGeometry(0.11, 0.11, 0.13, 8), '#d9534f', [-0.6, 0.0, 0], [0, 0, Math.PI / 2]),
+        part(new THREE.CylinderGeometry(0.11, 0.11, 0.13, 8), '#d9534f', [0.6, 0.0, 0], [0, 0, Math.PI / 2]),
       ];
     case 'party-hat':
       return [
@@ -137,8 +137,8 @@ function wearableParts(shape: WearableShape, color: string): Part[] {
       const y = -0.06;
       const z = 0.53;
       const rim = (x: number) => round
-        ? part(new THREE.TorusGeometry(0.14, 0.028, 4, 14), color, [x, y, z])
-        : part(new THREE.TorusGeometry(0.17, 0.034, 4, 4), color, [x, y, z], [0, 0, Math.PI / 4], [1.1, 0.8, 1]);
+        ? part(new THREE.TorusGeometry(0.14, 0.028, 3, 10), color, [x, y, z])
+        : part(new THREE.TorusGeometry(0.17, 0.034, 3, 4), color, [x, y, z], [0, 0, Math.PI / 4], [1.1, 0.8, 1]);
       return [
         rim(-0.2), rim(0.2),
         part(new THREE.BoxGeometry(0.12, 0.03, 0.03), color, [0, y + 0.02, z]),
