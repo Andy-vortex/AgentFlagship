@@ -122,7 +122,11 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     const review = kernel.calls().find(c => c.event === 'review');
     assert.match(String(review?.candidateSha), /^[0-9a-f]{40}$/);
     assert.ok(existsSync(path.join(kernel.workspace, 'src', 'core.ts')), 'merged into the workspace');
-    assert.equal(readFileSync(path.join(kernel.workspace, 'docs', 'core.md'), 'utf8'), '# core\n\ncore 等于 1。\n');
+    // The work tree follows the user's own line-ending settings (Git for Windows checks out CRLF by
+    // default); the merged commit itself holds the worker's text exactly, LF included.
+    assert.equal(readFileSync(path.join(kernel.workspace, 'docs', 'core.md'), 'utf8').replace(/\r\n/g, '\n'), '# core\n\ncore 等于 1。\n');
+    assert.equal(kernel.git('show', 'HEAD:docs/core.md'), '# core\n\ncore 等于 1。');
+    assert.match(kernel.git('ls-files', '--eol', 'docs/core.md'), /^i\/lf\s/, 'the merged blob keeps LF line endings');
   });
 
   it('final state is readable through the session routes; the delivery check of a merged run is idempotent', { timeout: 60_000 }, async () => {
