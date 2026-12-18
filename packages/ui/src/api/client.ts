@@ -1,4 +1,5 @@
 import { kernelFetch } from './session';
+import { kernelHttpError, kernelTransportError } from './errors';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -84,23 +85,31 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await kernelFetch(url, {
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await kernelFetch(url, {
+      ...init,
+      headers,
+    });
+  } catch (err) {
+    // Offline kernel, timeout, cancellation: a KernelError whose message is already Chinese (api/errors.ts).
+    throw kernelTransportError(err);
+  }
 
   if (!res.ok) {
-    let errMsg = `HTTP ${res.status}`;
+    let text: string;
     try {
-      const errBody = (await res.json()) as Partial<ApiErrorResponse>;
-      if (errBody.error) {
-        errMsg = errBody.details ? `${errBody.error}: ${errBody.details}` : errBody.error;
-      }
-    } catch {
-      const text = await res.text().catch(() => '');
-      if (text) errMsg = text;
+      text = await res.text();
+    } catch (err) {
+      throw kernelTransportError(err);
     }
-    throw new Error(errMsg);
+    let body: Partial<ApiErrorResponse> | undefined;
+    try {
+      body = text ? (JSON.parse(text) as Partial<ApiErrorResponse>) : undefined;
+    } catch {
+      body = undefined;
+    }
+    throw kernelHttpError(res.status, body, text);
   }
 
   if (res.status === 204) {
@@ -276,10 +285,11 @@ export const apiClient = {
     return 'session' in res ? res.session : res;
   },
 
-  /** 删除指定历史会话 */
-  deleteSession(sessionId: string): Promise<{ ok: boolean }> {
+  /** 删除指定历史会话（内核立即删除，不能撤销；撤销由界面在发出请求前完成） */
+  deleteSession(sessionId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
+      signal,
     });
   },
 

@@ -1,0 +1,128 @@
+import React, { useEffect, useRef } from 'react';
+import { Trash2, Undo2 } from 'lucide-react';
+import { useOfficeStore } from '../store/useOfficeStore';
+import { UNDO_DELETE_MS } from '../store/deleteUndo';
+
+const SECONDS = Math.round(UNDO_DELETE_MS / 1000);
+
+/**
+ * 「已删除 · 撤销」: one row per conversation waiting to be deleted (store/deleteUndo.ts).
+ * The clock stops while the pointer or keyboard focus is on the toast.
+ * Also tells the user about deletes the last window closed before sending.
+ */
+export const UndoDeleteToast: React.FC = () => {
+  const pending = useOfficeStore((s) => s.pendingDeletes);
+  const interrupted = useOfficeStore((s) => s.interruptedDeletes);
+  const undoDelete = useOfficeStore((s) => s.undoDelete);
+  const holdDeletes = useOfficeStore((s) => s.holdDeletes);
+  const finish = useOfficeStore((s) => s.finishInterruptedDeletes);
+  const keep = useOfficeStore((s) => s.keepInterruptedDeletes);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const newest = pending.at(-1)?.session.id;
+
+  // The delete button sat in the row that just vanished, so keyboard focus fell to the page. Hand it to 「撤销」.
+  useEffect(() => {
+    if (!newest) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    rootRef.current?.querySelector<HTMLButtonElement>(`[data-undo-id="${CSS.escape(newest)}"]`)?.focus();
+  }, [newest]);
+
+  // Nothing on screen any more: never leave the clock stopped.
+  useEffect(() => {
+    if (!pending.length) holdDeletes(false);
+  }, [pending.length, holdDeletes]);
+
+  // Pointer or keyboard focus on the toast stops the clock (the toast itself is not a control).
+  const visible = pending.length > 0 || interrupted.length > 0;
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const hold = () => holdDeletes(true);
+    const pointerOut = () => { if (!el.contains(document.activeElement)) holdDeletes(false); };
+    const focusOut = (e: FocusEvent) => { if (!el.contains(e.relatedTarget as Node | null) && !el.matches(':hover')) holdDeletes(false); };
+    el.addEventListener('pointerenter', hold);
+    el.addEventListener('pointerleave', pointerOut);
+    el.addEventListener('focusin', hold);
+    el.addEventListener('focusout', focusOut);
+    return () => {
+      el.removeEventListener('pointerenter', hold);
+      el.removeEventListener('pointerleave', pointerOut);
+      el.removeEventListener('focusin', hold);
+      el.removeEventListener('focusout', focusOut);
+    };
+  }, [visible, holdDeletes]);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      ref={rootRef}
+      data-testid="undo-delete-toast"
+      className="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] w-[min(440px,calc(100vw-32px))] flex flex-col gap-2"
+    >
+      <div role="status" aria-live="polite" className="flex flex-col gap-2">
+        {pending.map((p) => (
+          <div
+            key={p.session.id}
+            data-testid="undo-delete-row"
+            data-session-id={p.session.id}
+            className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-drawer px-3 py-2 flex items-center gap-2 text-ao-body text-ao-primary"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0 text-ao-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate" title={p.session.title || '未命名对话'}>
+              已删除「{p.session.title || '未命名对话'}」
+            </span>
+            {p.committing ? (
+              <span className="shrink-0 text-ao-caption text-ao-muted">正在删除…</span>
+            ) : (
+              <button
+                type="button"
+                data-undo-id={p.session.id}
+                data-testid="undo-delete"
+                onClick={() => undoDelete(p.session.id)}
+                aria-label={`撤销删除「${p.session.title || '未命名对话'}」`}
+                title={`${SECONDS} 秒内可以撤销；指向这里时暂停计时`}
+                className="shrink-0 h-7 px-2.5 rounded-md bg-ao-active hover:bg-ao-hover text-ao-primary font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>撤销</span>
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+      {interrupted.length > 0 && (
+        <div
+          role="alert"
+          data-testid="interrupted-deletes"
+          className="rounded-xl bg-ao-surface border border-amber-500/40 shadow-ao-drawer px-3 py-2 text-ao-body text-ao-primary"
+        >
+          <p className="break-words">
+            上次关闭前有 {interrupted.length} 段对话还没来得及删除，现在仍然保留着：
+            {interrupted.slice(0, 3).map((i) => `「${i.title}」`).join('、')}
+            {interrupted.length > 3 ? ` 等 ${interrupted.length} 段` : ''}
+          </p>
+          <div className="mt-2 flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="interrupted-keep"
+              onClick={keep}
+              className="h-7 px-2.5 rounded-md text-ao-secondary hover:text-ao-primary hover:bg-ao-hover cursor-pointer"
+            >
+              保留
+            </button>
+            <button
+              type="button"
+              data-testid="interrupted-delete"
+              onClick={finish}
+              className="h-7 px-2.5 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-700 dark:text-red-300 font-medium cursor-pointer"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

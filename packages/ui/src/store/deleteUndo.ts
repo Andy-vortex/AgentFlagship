@@ -1,0 +1,288 @@
+import type { SessionSummary } from '@agent-office/shared';
+import type { StateCreator } from 'zustand';
+import { apiClient } from '../api/client';
+import { describeFailure, KernelError, type UiError } from '../api/errors';
+import { forgetDraft } from './composerDraft';
+import { refreshBoardSoon } from './workbench';
+import type { OfficeStoreState } from './useOfficeStore';
+
+/**
+ * Deleting a conversation in the kernel is immediate and cannot be undone (DELETE /api/sessions/:id drops the
+ * row, the uploads and the worktrees). Undo therefore lives here: the row disappears from the list at once,
+ * and the real request is only sent when the undo window ends.
+ *
+ * Rules, in order of priority:
+ * - Never delete something the user may still want: closing or reloading the window inside the undo window
+ *   sends nothing. The id is kept in localStorage and the next start asks whether to finish the deletion.
+ * - Never let the user believe it is gone when it is not: if the request fails, the row comes back and the
+ *   error says so. If the outcome is unknown (no response), the kernel is asked once more before deciding.
+ */
+export const UNDO_DELETE_MS = 5000;
+/** After the user leaves the toast, at least this long remains to reach 「撤销」 again. */
+export const UNDO_RESUME_MIN_MS = 2000;
+/** A delete without an answer within this time is treated as 「unknown」 and re-checked. */
+export const DELETE_REQUEST_TIMEOUT_MS = 15000;
+export const PENDING_DELETES_KEY = 'ao.pendingDeletes';
+
+export interface PendingDelete {
+  session: SessionSummary;
+  /** Where the row was, to put it back in the same place. */
+  index: number;
+  /** epoch ms when the request will be sent; ignored while paused. */
+  deadline: number;
+  /** Set while the toast is hovered or focused: ms left when paused. */
+  pausedLeft?: number;
+  /** The request is in flight; too late to undo. */
+  committing?: boolean;
+  wasActive: boolean;
+  /** The conversation the screen moved to when the deleted one was open. */
+  fallbackId?: string;
+}
+
+export interface InterruptedDelete {
+  id: string;
+  title: string;
+}
+
+export interface DeleteUndoSlice {
+  pendingDeletes: PendingDelete[];
+  /** Deletes that were waiting when the window closed last time; the conversations still exist. */
+  interruptedDeletes: InterruptedDelete[];
+  /** Hide the conversation now and delete it after UNDO_DELETE_MS unless undone. */
+  deleteSession: (sessionId: string) => Promise<void>;
+  undoDelete: (sessionId: string) => void;
+  /** Send the request now (end of the undo window). */
+  commitDelete: (sessionId: string) => Promise<void>;
+  /** Stop the clock while the user is on the toast; restart it when they leave. */
+  holdDeletes: (held: boolean) => void;
+  /** Bootstrap: read leftovers from the last window, keep only those the kernel still has. */
+  restoreInterruptedDeletes: (existing: SessionSummary[]) => void;
+  finishInterruptedDeletes: () => void;
+  keepInterruptedDeletes: () => void;
+}
+
+type Stored = InterruptedDelete[];
+
+function storage(): Storage | null {
+  try {
+    return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readStored(): Stored {
+  try {
+    const raw = storage()?.getItem(PENDING_DELETES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => item && typeof item === 'object' && typeof (item as InterruptedDelete).id === 'string'
+      ? [{ id: (item as InterruptedDelete).id, title: String((item as InterruptedDelete).title ?? '') }] : []);
+  } catch {
+    return [];
+  }
+}
+
+function writeStored(items: Stored) {
+  try {
+    const s = storage();
+    if (!s) return;
+    if (items.length) s.setItem(PENDING_DELETES_KEY, JSON.stringify(items));
+    else s.removeItem(PENDING_DELETES_KEY);
+  } catch {
+    // Without storage a closed window simply keeps the conversation, which is the safe outcome.
+  }
+}
+
+function remember(entry: InterruptedDelete) {
+  writeStored([...readStored().filter((i) => i.id !== entry.id), entry]);
+}
+
+function forget(id: string) {
+  writeStored(readStored().filter((i) => i.id !== id));
+}
+
+const titleOf = (s: SessionSummary) => s.title || '未命名对话';
+
+export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], DeleteUndoSlice> = (set, get) => {
+  // One timer per conversation; the token makes a late or stale timer a no-op instead of an early delete.
+  const timers = new Map<string, { handle: ReturnType<typeof setTimeout>; token: number }>();
+  let tokens = 0;
+  let held = false;
+
+  const cancel = (id: string) => {
+    const timer = timers.get(id);
+    if (timer) clearTimeout(timer.handle);
+    timers.delete(id);
+  };
+  const schedule = (id: string, ms: number) => {
+    cancel(id);
+    const token = ++tokens;
+    const handle = globalThis.setTimeout(() => {
+      if (timers.get(id)?.token !== token) return;
+      timers.delete(id);
+      void get().commitDelete(id);
+    }, ms);
+    timers.set(id, { handle, token });
+  };
+  const patch = (id: string, change: Partial<PendingDelete>) =>
+    set((s) => ({ pendingDeletes: s.pendingDeletes.map((p) => (p.session.id === id ? { ...p, ...change } : p)) }));
+  const drop = (id: string) => set((s) => ({ pendingDeletes: s.pendingDeletes.filter((p) => p.session.id !== id) }));
+
+  /** Put the row back where it was. */
+  const restore = (entry: PendingDelete) => {
+    set((s) => {
+      if (s.sessions.some((x) => x.id === entry.session.id)) return {};
+      const sessions = [...s.sessions];
+      sessions.splice(Math.min(entry.index, sessions.length), 0, entry.session);
+      return { sessions };
+    });
+  };
+
+  const fail = (error: UiError) => set({ errorBanner: error.headline, errorDetail: error });
+
+  /** After a confirmed delete, leave the deleted conversation if it is still on screen. */
+  const leaveIfOpen = async (id: string) => {
+    if (get().activeSession?.id !== id) return;
+    const next = get().sessions.find((s) => s.id !== id);
+    if (next) await get().switchSession(next.id);
+    else await get().createSession();
+  };
+
+  /** No answer: ask the kernel whether the conversation still exists. true = gone, false = still there, null = unknown. */
+  const confirmGone = async (id: string): Promise<boolean | null> => {
+    try {
+      await apiClient.getSession(id);
+      return false;
+    } catch (err) {
+      if (err instanceof KernelError && err.code === 'SESSION_NOT_FOUND') return true;
+      return null;
+    }
+  };
+
+  return {
+    pendingDeletes: [],
+    interruptedDeletes: [],
+
+    deleteSession: async (id) => {
+      const state = get();
+      if (state.pendingDeletes.some((p) => p.session.id === id)) return;
+      const index = state.sessions.findIndex((s) => s.id === id);
+      const session = index >= 0 ? state.sessions[index] : state.activeSession?.id === id ? state.activeSession : null;
+      if (!session) return;
+      const wasActive = state.activeSession?.id === id;
+      const remaining = state.sessions.filter((s) => s.id !== id);
+      const entry: PendingDelete = { session, index: Math.max(index, 0), deadline: Date.now() + UNDO_DELETE_MS, wasActive };
+      if (held) entry.pausedLeft = UNDO_DELETE_MS;
+      set((s) => ({
+        sessions: remaining,
+        pendingDeletes: [...s.pendingDeletes, entry],
+        interruptedDeletes: s.interruptedDeletes.filter((i) => i.id !== id),
+      }));
+      remember({ id, title: titleOf(session) });
+      if (!held) schedule(id, UNDO_DELETE_MS);
+      if (wasActive) {
+        if (remaining.length > 0) await get().switchSession(remaining[0].id);
+        else await get().createSession();
+        const fallbackId = get().activeSession?.id;
+        if (fallbackId && fallbackId !== id) patch(id, { fallbackId });
+      }
+    },
+
+    undoDelete: (id) => {
+      const entry = get().pendingDeletes.find((p) => p.session.id === id);
+      if (!entry || entry.committing) return;
+      cancel(id);
+      drop(id);
+      forget(id);
+      restore(entry);
+      // Back to the conversation only if the screen is still where the delete sent it.
+      if (entry.wasActive && entry.fallbackId && get().activeSession?.id === entry.fallbackId) void get().switchSession(id);
+    },
+
+    commitDelete: async (id) => {
+      const entry = get().pendingDeletes.find((p) => p.session.id === id);
+      if (!entry || entry.committing) return;
+      cancel(id);
+      patch(id, { committing: true });
+      let gone: boolean | null;
+      let failure: unknown;
+      try {
+        const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(DELETE_REQUEST_TIMEOUT_MS) : undefined;
+        await apiClient.deleteSession(id, signal);
+        gone = true;
+      } catch (err) {
+        failure = err;
+        if (err instanceof KernelError && err.code === 'SESSION_NOT_FOUND') gone = true;
+        // An HTTP answer means the kernel decided; no answer means we do not know what happened.
+        else if (err instanceof KernelError && err.kind === 'http') gone = false;
+        else gone = await confirmGone(id);
+      }
+      const current = get().pendingDeletes.find((p) => p.session.id === id) ?? entry;
+      drop(id);
+      forget(id);
+      if (gone) {
+        forgetDraft(id);
+        refreshBoardSoon();
+        await leaveIfOpen(id);
+        return;
+      }
+      restore(current);
+      const error = describeFailure('deleteSession', failure);
+      fail({
+        ...error,
+        hint: gone === null
+          ? `没能确认是否已经删除，对话先放回列表；连接恢复后刷新页面，以列表为准。${error.hint}`
+          : `对话没有删除，已放回列表。${error.hint}`,
+      });
+    },
+
+    holdDeletes: (next) => {
+      if (held === next) return;
+      held = next;
+      const now = Date.now();
+      for (const p of get().pendingDeletes) {
+        if (p.committing) continue;
+        if (next) {
+          cancel(p.session.id);
+          patch(p.session.id, { pausedLeft: Math.max(0, p.deadline - now) });
+        } else {
+          const left = Math.max(p.pausedLeft ?? p.deadline - now, UNDO_RESUME_MIN_MS);
+          patch(p.session.id, { pausedLeft: undefined, deadline: now + left });
+          schedule(p.session.id, left);
+        }
+      }
+    },
+
+    restoreInterruptedDeletes: (existing) => {
+      const waiting = new Set(get().pendingDeletes.map((p) => p.session.id));
+      const ids = new Map(existing.map((s) => [s.id, s]));
+      const stored = readStored();
+      // Gone already (the request made it before the window closed): nothing to say, forget it.
+      const left = stored.filter((i) => ids.has(i.id) || waiting.has(i.id));
+      if (left.length !== stored.length) writeStored(left);
+      set({
+        interruptedDeletes: left.filter((i) => !waiting.has(i.id)).map((i) => ({ id: i.id, title: titleOf(ids.get(i.id)!) })),
+      });
+    },
+
+    finishInterruptedDeletes: () => {
+      const items = get().interruptedDeletes;
+      set({ interruptedDeletes: [] });
+      // Same path as a fresh delete, so this one can still be undone.
+      for (const item of items) void get().deleteSession(item.id);
+    },
+
+    keepInterruptedDeletes: () => {
+      for (const item of get().interruptedDeletes) forget(item.id);
+      set({ interruptedDeletes: [] });
+    },
+  };
+};
+
+/** Sessions from the kernel minus the ones waiting to be deleted. */
+export function withoutPending(sessions: SessionSummary[], pending: PendingDelete[]): SessionSummary[] {
+  if (!pending.length) return sessions;
+  const ids = new Set(pending.map((p) => p.session.id));
+  return sessions.filter((s) => !ids.has(s.id));
+}

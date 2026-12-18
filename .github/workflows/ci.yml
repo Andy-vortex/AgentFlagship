@@ -120,6 +120,9 @@ jobs:
           google-chrome --version
       - name: verify-desk-browser
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/verify-desk"'
+      # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
+      - name: verify-errors-browser
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors"'
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
