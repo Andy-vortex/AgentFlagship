@@ -1,9 +1,9 @@
 # UI screenshots
 
-- Source branch: `ci/ui-screenshots`
-- Source SHA: `d4d58dd202d6cf8271e9959b4b096c29b55e9fbf`
+- Source branch: `ci/ui-screenshots-polish`
+- Source SHA: `9eca91a4b41a8d60e974d59e3e8476c84273f6d2`
 - Base branch (verify-desk-browser only): `ui/office-3d-rewrite` at `ecb97f4d303a7a5665a0b0fa6fe58839201a13c6`
-- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50307173616/attempts/1
+- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50343030371/attempts/1
 - Runner: ubuntu-24.04
 - Outcomes: screenshots=success, verify_desk=success, base_build=success, base_verify_desk=failure
 

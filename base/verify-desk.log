@@ -24,9 +24,9 @@ Aria snapshot:
 - banner:
   - img "AgentFlagship"
   - text: AgentFlagship
-  - button "af-browser-4ur_yz9h/last-seat":
+  - button "af-browser-_rt7hmg9/last-seat":
     - img
-    - text: af-browser-4ur_yz9h/last-seat
+    - text: af-browser-_rt7hmg9/last-seat
   - button "重新扫描本地 CLI 智能体":
     - img
   - tablist "工作台浮窗视图入口":
@@ -91,11 +91,11 @@ Aria snapshot:
       - img
     - button "打开系统设置":
       - img
-  - text: 我 13:43:39 避免最后一个名额被重复预约 执行方案 · 阶段 1/2 · 已批准 (1 项任务)
+  - text: 我 17:00:54 避免最后一个名额被重复预约 执行方案 · 阶段 1/2 · 已批准 (1 项任务)
   - button "展开方案":
     - text: 展开方案
     - img
-  - text: 13:43:39
+  - text: 17:00:54
   - region "交付回执":
     - img
     - text: 交付回执
@@ -103,7 +103,7 @@ Aria snapshot:
     - article:
       - img
       - heading "验收通过，待合入" [level=3]
-      - code: 52d4e789ced1
+      - code: 45fd4fa67fea
       - text: 01 执行 已回传 1/1 02 验收 通过 03 合入 待合入
       - paragraph: 先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。
       - group: 本轮用量 · 2 次尝试 · 3,950 已记录 Token

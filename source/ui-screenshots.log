@@ -19,6 +19,10 @@
             "过程"
           ],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
@@ -30,6 +34,10 @@
           "width": 374,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
@@ -47,6 +55,10 @@
             "过程"
           ],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员",
+            "hidden": " · last-seat"
+          },
           "problems": [],
           "viewport": {
             "width": 1920,
@@ -58,6 +70,10 @@
           "width": 400,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1500,
@@ -69,6 +85,10 @@
           "width": 511,
           "labels": [],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1280,
@@ -80,6 +100,10 @@
           "width": 399,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1024,
@@ -91,6 +115,10 @@
           "width": 374,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
@@ -118,6 +146,10 @@
             "过程"
           ],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
@@ -129,6 +161,10 @@
           "width": 374,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
@@ -146,6 +182,10 @@
             "过程"
           ],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员",
+            "hidden": " · last-seat"
+          },
           "problems": [],
           "viewport": {
             "width": 1920,
@@ -157,6 +197,10 @@
           "width": 400,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1500,
@@ -168,6 +212,10 @@
           "width": 511,
           "labels": [],
           "avatars": true,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1280,
@@ -179,6 +227,10 @@
           "width": 399,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1024,
@@ -190,6 +242,10 @@
           "width": 374,
           "labels": [],
           "avatars": false,
+          "subtitle": {
+            "shown": "你和 3 位成员 · last-seat",
+            "hidden": ""
+          },
           "problems": [],
           "viewport": {
             "width": 1440,
