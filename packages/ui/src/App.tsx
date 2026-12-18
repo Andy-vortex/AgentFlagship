@@ -14,6 +14,7 @@ import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
+import { MemberProfileHost } from './components/world/MemberProfilePanel';
 
 import { TopBar } from './components/TopBar';
 import { useOfficeStore } from './store/useOfficeStore';
@@ -376,6 +377,7 @@ export const App: React.FC = () => {
       {/* 全局指令面板、抽屉与精密模态框 */}
       <CommandPaletteModal />
       <HistoryDrawer />
+      <MemberProfileHost />
       <OnDemandSettings />
       <AttachmentPreviewModal />
       <UndoDeleteToast />

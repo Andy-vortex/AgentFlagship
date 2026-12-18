@@ -17,6 +17,59 @@ out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏和左栏撑破' * 3  # 84 characters
 
+
+def check_profile_entries_hidden(page, out):
+    """B12, member profile panel: this fixture kernel has no world routes, so no 「改资料」 entry shows on the 3D
+    card, the roster (名单), the left rail or in the command palette, the panel never opens, and the console has
+    no world errors. Uses the 3D view's stand-in team (window.__AO_OFFICE3D_TEAM__) to have someone to open."""
+    import re
+    panel = page.get_by_test_id('member-profile-panel')
+    # Left rail: no F2/right-click entry on member rows (EMPTY may have no installed member; then there is nothing to click).
+    rail = page.get_by_test_id('left-space-rail')
+    slots = rail.locator('button[data-testid^="rail-cli-slot-"]')
+    for i in range(slots.count()):
+        slot = slots.nth(i)
+        assert slot.get_attribute('aria-keyshortcuts') is None, slot.get_attribute('data-testid')
+        assert '改资料' not in (slot.get_attribute('title') or '')
+    if slots.count():
+        slots.first.click(button='right'); slots.first.focus(); page.keyboard.press('F2')
+        page.wait_for_timeout(300)
+        expect(panel).to_have_count(0)
+    # Command palette: no 「修改某某的资料」.
+    page.keyboard.press('Control+K')
+    page.get_by_test_id('command-palette-input').fill('资料')
+    page.wait_for_timeout(200)
+    expect(page.locator('[data-testid^="command-item-profile-"]')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(page.get_by_test_id('global-command-palette')).to_have_count(0)
+    # Roster: cards are there, 「改资料」 is not.
+    page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
+    page.get_by_test_id('view-tab-list').click()
+    roster = page.get_by_test_id('office-directory-view')
+    expect(roster.locator('[data-testid^="directory-agent-card-"]').first).to_be_visible()
+    expect(roster.locator('[data-testid^="directory-edit-profile-"]')).to_have_count(0)
+    expect(roster.get_by_text('改资料')).to_have_count(0)
+    # 3D card (WebGL or the fallback list): the card opens, without 「改资料」.
+    page.get_by_test_id('view-tab-3d').click()
+    member = page.locator('[data-testid=office3d-member-key], [data-testid=office3d-fallback] button[data-member]').first
+    member.wait_for(state='attached', timeout=20000)
+    member.focus(); page.keyboard.press('Enter')
+    card = page.get_by_test_id('office3d-card')
+    expect(card).to_be_visible()
+    expect(card.get_by_role('button', name='找他')).to_be_visible()
+    expect(card.get_by_role('button', name='改资料')).to_have_count(0)
+    page.screenshot(path=str(out/'profile-entries-hidden.png'))
+    card.get_by_role('button', name='关闭名片').click()
+    expect(panel).to_have_count(0)
+    # A 404 for /api/world is how the page learns the kernel has no world routes (once the world data is
+    # loaded at start-up); Chrome logs it as "Failed to load resource". Anything else about the world is an error.
+    world = re.compile(r'world|小世界|成员资料', re.I)
+    bad = [m.text for m in page.console_messages() if m.type == 'error' and not m.text.startswith('Failed to load resource')
+           and world.search(m.text + ' ' + str((m.location or {}).get('url', '')))]
+    bad += [str(e) for e in page.page_errors() if world.search(str(e))]
+    assert not bad, bad
+    print('PASS profile: no 「改资料」 entry on the card, roster, rail or command palette without world routes', flush=True)
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -271,6 +324,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.wait_for_timeout(300)
         expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
         assert saved_title(active) == LONG
+
+        check_profile_entries_hidden(page, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

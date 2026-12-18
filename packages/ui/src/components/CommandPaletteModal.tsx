@@ -20,6 +20,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import { MOTION_FAST } from '../utils/motion';
+import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
 
 interface PaletteActionItem {
   id: string;
@@ -57,6 +58,7 @@ export const CommandPaletteModal: React.FC = () => {
   const startRename = useOfficeStore((s) => s.startRename);
   const activeId = activeSession?.id;
   const activeTitle = activeSession?.title;
+  const profileCommands = useProfileCommands();
 
   const [query, setQuery] = useState('');
   const [highlightIndex, setHighlightIndex] = useState(0);
@@ -273,6 +275,22 @@ export const CommandPaletteModal: React.FC = () => {
       },
     );
 
+    // 5. 成员资料（小世界加载后才有）
+    for (const member of profileCommands) {
+      list.push({
+        id: `profile-${member.agentId}`,
+        group: '成员资料',
+        title: `修改${member.name}的资料`,
+        subtitle: member.known ? member.tool : `${member.tool} · 已卸载`,
+        hint: '资料',
+        icon: <Pencil className="w-3 h-3 text-ao-muted" />,
+        run: () => {
+          setCommandPaletteOpen(false);
+          openMemberProfile(member.agentId, null);
+        },
+      });
+    }
+
     if (agents.some((a) => a.installed)) {
       const firstReady = agents.find((a) => a.installed)!;
       list.push({
@@ -309,6 +327,7 @@ export const CommandPaletteModal: React.FC = () => {
     requestInsertMention,
     startRename,
     setCommandPaletteOpen,
+    profileCommands,
   ]);
 
   const filtered = useMemo(() => {
