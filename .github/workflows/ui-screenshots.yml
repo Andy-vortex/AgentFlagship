@@ -56,6 +56,12 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build the UI
         run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none, so text renders as boxes)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh family | sort -u | head -5
       - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
         run: |
           python3 -m venv "$RUNNER_TEMP/pw"
