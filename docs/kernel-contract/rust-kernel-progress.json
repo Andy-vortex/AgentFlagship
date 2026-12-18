@@ -29,11 +29,11 @@
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
     "parity.test.ts": { "status": "pass" },
-    "world-catalog.test.ts": { "status": "not-yet", "note": "small world: cases written by block W10; the world routes still answer 501 until block W7 is merged" },
+    "world-catalog.test.ts": { "status": "pass", "note": "small world: catalog cases (block W10) against the catalog of block W7" },
     "world-economy.test.ts": { "status": "not-yet", "note": "small world: cases written by block W10; the world routes still answer 501 until block W9 (purchases, equipment) and W8 (salaries to buy with) is merged" },
     "world-migration.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
     "world-persona.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
     "world-profile.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
-    "world-salary.test.ts": { "status": "not-yet", "note": "small world: cases written by block W10; the world routes still answer 501 until block W8 is merged" }
+    "world-salary.test.ts": { "status": "not-yet", "note": "small world: salary cases (block W10) against the payroll of block W8; 12 of 13 pass, the delivery-check case is left for the planner to rule on (see the W8 report)" }
   }
 }
