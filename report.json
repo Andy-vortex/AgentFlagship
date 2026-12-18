@@ -1,0 +1,1505 @@
+{
+  "scenes": [
+    {
+      "name": "main-and-office3d-20",
+      "page": "world-20",
+      "shots": [
+        "main-light-1024.png",
+        "office3d-20-light-1024-dock.png",
+        "office3d-20-light-1024-max.png",
+        "main-light-1024-split.png",
+        "main-light-1280.png",
+        "office3d-20-light-1280-dock.png",
+        "office3d-20-light-1280-max.png",
+        "main-light-1280-split.png",
+        "main-light-1440.png",
+        "office3d-20-light-1440-dock.png",
+        "office3d-20-light-1440-max.png",
+        "main-light-1440-split.png",
+        "main-light-1920.png",
+        "office3d-20-light-1920-dock.png",
+        "office3d-20-light-1920-max.png",
+        "main-light-1920-split.png",
+        "main-dark-1024.png",
+        "office3d-20-dark-1024-dock.png",
+        "office3d-20-dark-1024-max.png",
+        "main-dark-1024-split.png",
+        "main-dark-1280.png",
+        "office3d-20-dark-1280-dock.png",
+        "office3d-20-dark-1280-max.png",
+        "main-dark-1280-split.png",
+        "main-dark-1440.png",
+        "office3d-20-dark-1440-dock.png",
+        "office3d-20-dark-1440-max.png",
+        "main-dark-1440-split.png",
+        "main-dark-1920.png",
+        "office3d-20-dark-1920-dock.png",
+        "office3d-20-dark-1920-max.png",
+        "main-dark-1920-split.png",
+        "main-light-1440-dock-inspector.png"
+      ],
+      "problems": [
+        "error: playwright._impl._errors.TimeoutError: Locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for get_by_test_id(\"topbar-inspector-toggle\")\n    - locator resolved to <button type=\"button\" title=\"收起过程 (⌘J)\" aria-expanded=\"true\" aria-label=\"展开或折叠右侧工作栏（实时终端与代码工作树）\" data-testid=\"topbar-inspector-toggle\" class=\"h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet bg-ao-active text-ao-primary\">…</button>\n  - attempting click action\n    2 × waiting for element to be visible, enabled and stable\n      - element is visible, enabled and stable\n      - scrolling into view if needed\n      - done scrolling\n      - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n    - retrying click action\n    - waiting 20ms\n    2 × waiting for element to be visible, enabled and stable\n      - element is visible, enabled and stable\n      - scrolling into view if needed\n      - done scrolling\n      - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n    - retrying click action\n      - waiting 100ms\n    22 × waiting for element to be visible, enabled and stable\n       - element is visible, enabled and stable\n       - scrolling into view if needed\n       - done scrolling\n       - <div class=\"absolute inset-0 z-30 ao-dim\" data-testid=\"inspector-drawer-backdrop\"></div> intercepts pointer events\n     - retrying click action\n       - wa"
+      ],
+      "writes": [],
+      "seconds": 111.4,
+      "ok": false
+    },
+    {
+      "name": "wallet-popover",
+      "page": "world-20",
+      "shots": [
+        "wallet-popover-light-1440.png",
+        "wallet-popover-dark-1440.png",
+        "wallet-popover-light-1024.png",
+        "wallet-popover-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 3.2,
+      "ok": true
+    },
+    {
+      "name": "ledger",
+      "page": "world-20",
+      "shots": [
+        "ledger-light-1440.png",
+        "ledger-dark-1440.png",
+        "ledger-light-1024.png",
+        "ledger-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 3.4,
+      "ok": true
+    },
+    {
+      "name": "profile-panel",
+      "page": "world-20",
+      "shots": [
+        "profile-panel-light-1440.png",
+        "profile-panel-dark-1440.png",
+        "profile-panel-light-1024.png",
+        "profile-panel-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 3.7,
+      "ok": true
+    },
+    {
+      "name": "rename-inline",
+      "page": "world-20",
+      "shots": [
+        "rename-inline-light-1440.png",
+        "rename-inline-dark-1440.png",
+        "rename-inline-light-1024.png",
+        "rename-inline-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 3.3,
+      "ok": true
+    },
+    {
+      "name": "command-palette",
+      "page": "world-20",
+      "shots": [
+        "command-palette-light-1440.png",
+        "command-palette-dark-1440.png",
+        "command-palette-light-1024.png",
+        "command-palette-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 4.0,
+      "ok": true
+    },
+    {
+      "name": "settings",
+      "page": "world-20",
+      "shots": [
+        "settings-light-1440.png",
+        "settings-dark-1440.png",
+        "settings-light-1024.png",
+        "settings-dark-1024.png",
+        "settings-world-light-1440.png",
+        "settings-world-dark-1440.png",
+        "settings-world-light-1024.png",
+        "settings-world-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 8.9,
+      "ok": true
+    },
+    {
+      "name": "roster-tabs",
+      "page": "world-20",
+      "shots": [
+        "roster-tabs-light-1440.png",
+        "roster-tabs-dark-1440.png",
+        "roster-tabs-light-1024.png",
+        "roster-tabs-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 4.1,
+      "ok": true
+    },
+    {
+      "name": "floating-view-switch",
+      "page": "world-20",
+      "shots": [
+        "floating-view-switch-light-1440.png",
+        "floating-view-switch-dark-1440.png",
+        "floating-view-switch-light-1024.png",
+        "floating-view-switch-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 3.5,
+      "ok": true
+    },
+    {
+      "name": "shop",
+      "page": "world-20",
+      "shots": [
+        "shop-light-1440.png",
+        "shop-dark-1440.png",
+        "shop-light-1024.png",
+        "shop-dark-1024.png",
+        "shop-confirm-light-1440.png",
+        "shop-confirm-dark-1440.png",
+        "shop-result-light-1440.png",
+        "shop-result-dark-1440.png"
+      ],
+      "problems": [],
+      "writes": [
+        "POST /api/world/purchases"
+      ],
+      "seconds": 14.4,
+      "ok": true
+    },
+    {
+      "name": "wardrobe",
+      "page": "world-20",
+      "shots": [
+        "wardrobe-light-1440.png",
+        "wardrobe-dark-1440.png",
+        "wardrobe-light-1024.png",
+        "wardrobe-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 13.3,
+      "ok": true
+    },
+    {
+      "name": "arrange-panel",
+      "page": "world-20",
+      "shots": [
+        "arrange-cursor-light-1440.png",
+        "arrange-cursor-dark-1440.png",
+        "arrange-cursor-light-1024.png",
+        "arrange-cursor-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [
+        "PUT /api/office3d/diy-config"
+      ],
+      "seconds": 13.3,
+      "ok": true
+    },
+    {
+      "name": "payroll-toast",
+      "page": "world-20",
+      "shots": [
+        "payroll-toast-light-1440.png",
+        "payroll-toast-dark-1440.png",
+        "payroll-toast-light-1024.png",
+        "payroll-toast-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 12.3,
+      "ok": true
+    },
+    {
+      "name": "milestone-banner",
+      "page": "world-20",
+      "shots": [
+        "milestone-banner-light-1440.png",
+        "milestone-banner-dark-1440.png",
+        "milestone-banner-light-1024.png",
+        "milestone-banner-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [
+        "POST /api/world/purchases"
+      ],
+      "seconds": 17.2,
+      "ok": true
+    },
+    {
+      "name": "office3d-empty",
+      "page": "empty",
+      "shots": [
+        "office3d-empty-light-1440.png",
+        "office3d-empty-dark-1440.png",
+        "office3d-empty-light-1024.png",
+        "office3d-empty-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 29.2,
+      "ok": true
+    },
+    {
+      "name": "office3d-fallback",
+      "page": "no-webgl",
+      "shots": [
+        "office3d-fallback-light-1440.png",
+        "office3d-fallback-dark-1440.png",
+        "office3d-fallback-light-1024.png",
+        "office3d-fallback-dark-1024.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 8.5,
+      "ok": true
+    },
+    {
+      "name": "office3d-states",
+      "page": "states",
+      "shots": [
+        "office3d-states-light-1440.png",
+        "office3d-states-dark-1440.png",
+        "office3d-states-light-1024.png",
+        "office3d-states-dark-1024.png",
+        "office3d-states-roster-light-1440.png",
+        "office3d-states-roster-dark-1440.png",
+        "office3d-states-offline-light-1440.png",
+        "office3d-states-offline-dark-1440.png"
+      ],
+      "problems": [],
+      "writes": [],
+      "seconds": 22.0,
+      "ok": true
+    }
+  ],
+  "shots": [
+    {
+      "file": "main-light-1024.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-20-light-1024-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-20-light-1024-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "main-light-1024-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "main-light-1280.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "office3d-20-light-1280-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "office3d-20-light-1280-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "main-light-1280-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "main-light-1440.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-20-light-1440-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-20-light-1440-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "main-light-1440-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "main-light-1920.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "office3d-20-light-1920-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "office3d-20-light-1920-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "main-light-1920-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "main-dark-1024.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1024-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1024-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "main-dark-1024-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "main-dark-1280.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1280-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1280-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "main-dark-1280-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1280,
+        800
+      ]
+    },
+    {
+      "file": "main-dark-1440.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1440-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1440-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "main-dark-1440-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "main-dark-1920.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1920-dock.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "office3d-20-dark-1920-max.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "main-dark-1920-split.png",
+      "scene": "main-and-office3d-20",
+      "theme": "dark",
+      "viewport": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "file": "main-light-1440-dock-inspector.png",
+      "scene": "main-and-office3d-20",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wallet-popover-light-1440.png",
+      "scene": "wallet-popover",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wallet-popover-dark-1440.png",
+      "scene": "wallet-popover",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wallet-popover-light-1024.png",
+      "scene": "wallet-popover",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "wallet-popover-dark-1024.png",
+      "scene": "wallet-popover",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "ledger-light-1440.png",
+      "scene": "ledger",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "ledger-dark-1440.png",
+      "scene": "ledger",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "ledger-light-1024.png",
+      "scene": "ledger",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "ledger-dark-1024.png",
+      "scene": "ledger",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "profile-panel-light-1440.png",
+      "scene": "profile-panel",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "profile-panel-dark-1440.png",
+      "scene": "profile-panel",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "profile-panel-light-1024.png",
+      "scene": "profile-panel",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "profile-panel-dark-1024.png",
+      "scene": "profile-panel",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "rename-inline-light-1440.png",
+      "scene": "rename-inline",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "rename-inline-dark-1440.png",
+      "scene": "rename-inline",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "rename-inline-light-1024.png",
+      "scene": "rename-inline",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "rename-inline-dark-1024.png",
+      "scene": "rename-inline",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "command-palette-light-1440.png",
+      "scene": "command-palette",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "command-palette-dark-1440.png",
+      "scene": "command-palette",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "command-palette-light-1024.png",
+      "scene": "command-palette",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "command-palette-dark-1024.png",
+      "scene": "command-palette",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "settings-light-1440.png",
+      "scene": "settings",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "settings-dark-1440.png",
+      "scene": "settings",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "settings-light-1024.png",
+      "scene": "settings",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "settings-dark-1024.png",
+      "scene": "settings",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "settings-world-light-1440.png",
+      "scene": "settings",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "settings-world-dark-1440.png",
+      "scene": "settings",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "settings-world-light-1024.png",
+      "scene": "settings",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "settings-world-dark-1024.png",
+      "scene": "settings",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "roster-tabs-light-1440.png",
+      "scene": "roster-tabs",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "roster-tabs-dark-1440.png",
+      "scene": "roster-tabs",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "roster-tabs-light-1024.png",
+      "scene": "roster-tabs",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "roster-tabs-dark-1024.png",
+      "scene": "roster-tabs",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "floating-view-switch-light-1440.png",
+      "scene": "floating-view-switch",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "floating-view-switch-dark-1440.png",
+      "scene": "floating-view-switch",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "floating-view-switch-light-1024.png",
+      "scene": "floating-view-switch",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "floating-view-switch-dark-1024.png",
+      "scene": "floating-view-switch",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "shop-light-1440.png",
+      "scene": "shop",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "shop-dark-1440.png",
+      "scene": "shop",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "shop-light-1024.png",
+      "scene": "shop",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "shop-dark-1024.png",
+      "scene": "shop",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "shop-confirm-light-1440.png",
+      "scene": "shop",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "shop-confirm-dark-1440.png",
+      "scene": "shop",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "shop-result-light-1440.png",
+      "scene": "shop",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "shop-result-dark-1440.png",
+      "scene": "shop",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wardrobe-light-1440.png",
+      "scene": "wardrobe",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wardrobe-dark-1440.png",
+      "scene": "wardrobe",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "wardrobe-light-1024.png",
+      "scene": "wardrobe",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "wardrobe-dark-1024.png",
+      "scene": "wardrobe",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "arrange-cursor-light-1440.png",
+      "scene": "arrange-panel",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "arrange-cursor-dark-1440.png",
+      "scene": "arrange-panel",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "arrange-cursor-light-1024.png",
+      "scene": "arrange-panel",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "arrange-cursor-dark-1024.png",
+      "scene": "arrange-panel",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "payroll-toast-light-1440.png",
+      "scene": "payroll-toast",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "payroll-toast-dark-1440.png",
+      "scene": "payroll-toast",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "payroll-toast-light-1024.png",
+      "scene": "payroll-toast",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "payroll-toast-dark-1024.png",
+      "scene": "payroll-toast",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "milestone-banner-light-1440.png",
+      "scene": "milestone-banner",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "milestone-banner-dark-1440.png",
+      "scene": "milestone-banner",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "milestone-banner-light-1024.png",
+      "scene": "milestone-banner",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "milestone-banner-dark-1024.png",
+      "scene": "milestone-banner",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-empty-light-1440.png",
+      "scene": "office3d-empty",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-empty-dark-1440.png",
+      "scene": "office3d-empty",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-empty-light-1024.png",
+      "scene": "office3d-empty",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-empty-dark-1024.png",
+      "scene": "office3d-empty",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-fallback-light-1440.png",
+      "scene": "office3d-fallback",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-fallback-dark-1440.png",
+      "scene": "office3d-fallback",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-fallback-light-1024.png",
+      "scene": "office3d-fallback",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-fallback-dark-1024.png",
+      "scene": "office3d-fallback",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-states-light-1440.png",
+      "scene": "office3d-states",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-states-dark-1440.png",
+      "scene": "office3d-states",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-states-light-1024.png",
+      "scene": "office3d-states",
+      "theme": "light",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-states-dark-1024.png",
+      "scene": "office3d-states",
+      "theme": "dark",
+      "viewport": [
+        1024,
+        768
+      ]
+    },
+    {
+      "file": "office3d-states-roster-light-1440.png",
+      "scene": "office3d-states",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-states-roster-dark-1440.png",
+      "scene": "office3d-states",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-states-offline-light-1440.png",
+      "scene": "office3d-states",
+      "theme": "light",
+      "viewport": [
+        1440,
+        900
+      ]
+    },
+    {
+      "file": "office3d-states-offline-dark-1440.png",
+      "scene": "office3d-states",
+      "theme": "dark",
+      "viewport": [
+        1440,
+        900
+      ]
+    }
+  ],
+  "header": {
+    "main-light-1024": {
+      "layout": "full",
+      "width": 972,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-light-1024": {
+      "layout": "tight",
+      "width": 399,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-light-1024": {
+      "layout": "tight",
+      "width": 399,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-light-1280": {
+      "layout": "full",
+      "width": 1020,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-light-1280": {
+      "layout": "icons",
+      "width": 511,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-light-1280": {
+      "layout": "icons",
+      "width": 511,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-light-1440": {
+      "layout": "full",
+      "width": 1180,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-light-1440": {
+      "layout": "tight",
+      "width": 374,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-light-1440": {
+      "layout": "tight",
+      "width": 374,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-light-1920": {
+      "layout": "full",
+      "width": 1660,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-light-1920": {
+      "layout": "full",
+      "width": 585,
+      "subtitle": {
+        "shown": "你和 3 位成员",
+        "hidden": " · last-seat"
+      },
+      "problems": []
+    },
+    "split-light-1920": {
+      "layout": "full",
+      "width": 585,
+      "subtitle": {
+        "shown": "你和 3 位成员",
+        "hidden": " · last-seat"
+      },
+      "problems": []
+    },
+    "main-dark-1024": {
+      "layout": "full",
+      "width": 972,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-dark-1024": {
+      "layout": "tight",
+      "width": 399,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-dark-1024": {
+      "layout": "tight",
+      "width": 399,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-dark-1280": {
+      "layout": "full",
+      "width": 1020,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-dark-1280": {
+      "layout": "icons",
+      "width": 511,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-dark-1280": {
+      "layout": "icons",
+      "width": 511,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-dark-1440": {
+      "layout": "full",
+      "width": 1180,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-dark-1440": {
+      "layout": "tight",
+      "width": 374,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "split-dark-1440": {
+      "layout": "tight",
+      "width": 374,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "main-dark-1920": {
+      "layout": "full",
+      "width": 1660,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    },
+    "dock-dark-1920": {
+      "layout": "full",
+      "width": 585,
+      "subtitle": {
+        "shown": "你和 3 位成员",
+        "hidden": " · last-seat"
+      },
+      "problems": []
+    },
+    "split-dark-1920": {
+      "layout": "full",
+      "width": 585,
+      "subtitle": {
+        "shown": "你和 3 位成员",
+        "hidden": " · last-seat"
+      },
+      "problems": []
+    },
+    "dock-inspector-light-1440": {
+      "layout": "tight",
+      "width": 374,
+      "subtitle": {
+        "shown": "你和 3 位成员 · last-seat",
+        "hidden": ""
+      },
+      "problems": []
+    }
+  },
+  "browser_version": "158.0.8127.88",
+  "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "ok": false,
+  "seconds": 287.2
+}

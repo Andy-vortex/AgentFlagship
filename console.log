@@ -1,0 +1,98 @@
+[   4.68s] kernel ADVICE on http://127.0.0.1:36769/
+[   4.82s] world fixture on http://127.0.0.1:34603
+[ 119.35s] FAIL main-and-office3d-20 (33 pictures, 111.4 s): error: playwright._impl._errors.TimeoutError: Locator.click: Timeout 15000ms exceeded.
+Call log:
+  - waiting for get_by_test_id("topbar-inspector-toggle")
+    - locator resolved to <button type="button" title="收起过程 (⌘J)" aria-expanded="true" aria-label="展开或折叠右侧工作栏（实时终端与代码工作树）" data-testid="topbar-inspector-toggle" class="h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet bg-ao-active text-ao-primary">…</button>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - <div class="absolute inset-0 z-30 ao-dim" data-testid="inspector-drawer-backdrop"></div> intercepts pointer events
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - <div class="absolute inset-0 z-30 ao-dim" data-testid="inspector-drawer-backdrop"></div> intercepts pointer events
+    - retrying click action
+      - waiting 100ms
+    22 × waiting for element to be visible, enabled and stable
+       - element is visible, enabled and stable
+       - scrolling into view if needed
+       - done scrolling
+       - <div class="absolute inset-0 z-30 ao-dim" data-testid="inspector-drawer-backdrop"></div> intercepts pointer events
+     - retrying click action
+       - wa
+[ 122.56s] PASS wallet-popover (4 pictures, 3.2 s)
+[ 126.01s] PASS ledger (4 pictures, 3.4 s)
+[ 129.74s] PASS profile-panel (4 pictures, 3.7 s)
+[ 133.09s] PASS rename-inline (4 pictures, 3.3 s)
+[ 137.11s] PASS command-palette (4 pictures, 4.0 s)
+[ 146.05s] PASS settings (8 pictures, 8.9 s)
+[ 150.14s] PASS roster-tabs (4 pictures, 4.1 s)
+[ 153.61s] PASS floating-view-switch (4 pictures, 3.5 s)
+[ 168.04s] PASS shop (8 pictures, 14.4 s)
+[ 181.31s] PASS wardrobe (4 pictures, 13.3 s)
+[ 194.57s] PASS arrange-panel (4 pictures, 13.3 s)
+[ 206.92s] PASS payroll-toast (4 pictures, 12.3 s)
+[ 224.08s] PASS milestone-banner (4 pictures, 17.2 s)
+[ 254.05s] PASS office3d-empty (4 pictures, 29.2 s)
+[ 263.25s] PASS office3d-fallback (4 pictures, 8.5 s)
+[ 264.24s] kernel STATES on http://127.0.0.1:35223/
+[ 286.99s] PASS office3d-states (8 pictures, 22.0 s)
+world-20 console.warning: [.WebGL-0x8c40036d200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels http://127.0.0.1:36769/
+world-20 console.warning: [.WebGL-0x8c40036d200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels http://127.0.0.1:36769/
+world-20 console.warning: [.WebGL-0x8c40036d200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels http://127.0.0.1:36769/
+world-20 console.warning: [.WebGL-0x8c40036d200]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat) http://127.0.0.1:36769/
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+world-20 console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+empty console.error: Failed to load resource: the server responded with a status of 404 (Not Found) http://127.0.0.1:36769/api/world
+empty console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:36769/assets/OfficeCanvas-CoANIHG-.js
+no-webgl console.error: Failed to load resource: the server responded with a status of 404 (Not Found) http://127.0.0.1:36769/api/world
+states console.error: Failed to load resource: the server responded with a status of 404 (Not Found) http://127.0.0.1:35223/api/world
+states console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:35223/assets/OfficeCanvas-CoANIHG-.js
+states console.log: THREE.WebGLRenderer: Context Lost. http://127.0.0.1:35223/assets/OfficeCanvas-CoANIHG-.js
+states console.error: WebSocket connection to 'ws://127.0.0.1:35223/ws' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED 
+states console.error: WebSocket connection to 'ws://127.0.0.1:35223/ws' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED 

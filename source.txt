@@ -1,0 +1,3 @@
+branch=ui/w-b17-screenshots
+sha=7c5d641b01024aa56892b64d36af8882af2eefc6
+run=https://github.com/Andy-vortex/AgentFlagship/actions/runs/50401852911/attempts/1
