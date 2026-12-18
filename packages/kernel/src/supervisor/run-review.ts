@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { npmCommand, type NpmCommand } from '../utils/npm-command.js';
 
 export const MAX_REVIEW_DIFF_BYTES = 64 * 1024;
 const MAX_CHECK_OUTPUT_BYTES = 16 * 1024;
@@ -292,7 +293,11 @@ function runProcess(
     const noResult = { exitCode: null, output: '', outputTruncated: false };
     if (signal?.aborted) return resolve(noResult);
     const group = process.platform !== 'win32';
-    const child = spawn(bin, args, { cwd, env, shell: false, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });
+    let command: NpmCommand;
+    try { command = bin === 'npm' ? npmCommand(args) : { file: bin, args }; } catch { return resolve(noResult); }
+    const child = spawn(command.file, command.args, {
+      cwd, env, shell: false, detached: group, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: command.windowsVerbatimArguments,
+    });
     const buffer = Buffer.alloc(MAX_CHECK_OUTPUT_BYTES);
     let used = 0;
     let truncated = false;

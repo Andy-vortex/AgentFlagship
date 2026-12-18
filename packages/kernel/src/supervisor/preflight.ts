@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { VerificationPlan } from '@agent-office/shared';
+import { defaultNpmCache, npmCommand } from '../utils/npm-command.js';
 import { runTrustedChecks, type RunTrustedChecksInput } from './run-review.js';
 
 const exec = promisify(execFile);
@@ -52,14 +53,15 @@ export async function preparedChecks(input: RunTrustedChecksInput & {trustedBase
   try {
     const env = {PATH:process.env.PATH, HOME:home, USERPROFILE:home, TMPDIR:home, CI:'1',
       SYSTEMROOT:process.env.SYSTEMROOT, GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0',
-      npm_config_cache:join(homedir(),'.npm'), npm_config_update_notifier:'false'};
+      npm_config_cache:defaultNpmCache(), npm_config_update_notifier:'false'};
     const opts = {cwd:copy, signal, env, timeout:90000};
     await exec('git',['clone','--no-local','--no-checkout','--',cwd,copy],{...opts,cwd:home});
     await exec('git',['checkout','--detach',sha],opts);
     const plan = await preflight(copy,base,sha,signal);
     if (!plan.eligible || plan.lockHash !== lockHash) throw new Error('清单或锁已变化');
     await appendFile(join(copy,'.git/info/exclude'),'\n/node_modules/\n');
-    await exec('npm',['ci','--offline','--ignore-scripts','--no-audit','--no-fund','--no-workspaces'],opts);
+    const npm = npmCommand(['ci','--offline','--ignore-scripts','--no-audit','--no-fund','--no-workspaces']);
+    await exec(npm.file,npm.args,{...opts,windowsVerbatimArguments:npm.windowsVerbatimArguments});
     return await runTrustedChecks({...input,cwd:copy});
   } finally {
     await rm(home,{recursive:true,force:true});
