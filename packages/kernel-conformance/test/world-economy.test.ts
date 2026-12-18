@@ -50,11 +50,14 @@ type Payer = { kind: 'member'; agentId: string } | { kind: 'treasury' };
 /** Another current member, who never earns anything here. */
 const OTHER = 'claude';
 const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
-/** Salaries of one fixture run: twelve high-tier tasks, 300 each, 30 of it to the treasury (design 3.1). */
+/** Salary of one high-tier task: 300, 30 of it to the treasury (design 3.1). */
+const PER_TASK = { member: 270, treasury: 30 };
+/** A plan of more than twelve tasks runs in stages; the fixture plans at most this many per run. */
 const RUN_TASKS = 12;
-const PER_RUN = { member: RUN_TASKS * 270, treasury: RUN_TASKS * 30 };
-/** At most this many fixture runs; a catalog that needs more for its owned limit fails that case with the numbers. */
-const MAX_RUNS = 6;
+/** Enough for every case but the owned limit: the cheapest furniture (100) from the treasury. */
+const MIN_TASKS = 4;
+/** At most this many fixture tasks; a catalog that needs more for its owned limit fails that case with the numbers. */
+const MAX_TASKS = 36;
 
 const memberPayer = (agentId: string = WORKER): Payer => ({ kind: 'member', agentId });
 const TREASURY: Payer = { kind: 'treasury' };
@@ -62,10 +65,11 @@ let requestCounter = 0;
 /** A request id of the contract's form (8..64 of [A-Za-z0-9_-]). */
 const newRequestId = () => `req-${process.pid}-${++requestCounter}-${Math.random().toString(36).slice(2, 10)}`;
 
-function highTask(i: number): PlanTask {
-  const id = `earn${String(i).padStart(2, '0')}`;
-  // High tier: two architecture words and two implementation words (see world-salary.test.ts).
-  return task(id, `earn/${id}.txt`, { title: `重构架构，实现并修复 earn/${id}.txt`, dependsOn: i > 1 ? [`earn${String(i - 1).padStart(2, '0')}`] : [] });
+const earnId = (i: number) => `earn${String(i).padStart(2, '0')}`;
+/** The i-th fixture task, high tier (two architecture and two implementation words, see world-salary.test.ts), after the one before it in its run. */
+function highTask(i: number, first: number): PlanTask {
+  const id = earnId(i);
+  return task(id, `earn/${id}.txt`, { title: `重构架构，实现并修复 earn/${id}.txt`, dependsOn: i > first ? [earnId(i - 1)] : [] });
 }
 const writes = (t: PlanTask): WorkerRule => ({ match: `[执行单] ${t.id} `, write: { [t.targetFiles[0]]: t.id + '\n' }, lines: ['已写入 ' + t.targetFiles[0]] });
 
@@ -86,26 +90,34 @@ describe('purchases and equipment', { skip }, () => {
   let catalog: Catalog;
   let funds: Balances;
   before(async () => {
-    seed = await startFlowKernel(fixture, { script: { plan: { tasks: [highTask(1)] }, workers: [writes(highTask(1))] } });
+    const started = Date.now();
+    const elapsed = () => ((Date.now() - started) / 1000).toFixed(1) + ' s';
+    const timings: string[] = [];
+    const setup = task('setup', 'earn/setup.txt');
+    seed = await startFlowKernel(fixture, { script: { plan: { tasks: [setup] }, workers: [writes(setup)] } });
     const events = await seed.ws<any>();
     const sessionId = (await seed.api<any>('GET /api/bootstrap')).body.activeSession.session.id as string;
     assert.equal((await seed.api('PUT /api/routing-policy', { body: policyFor(seed.workspace) })).status, 200);
     await grantTestCommand(seed, events, sessionId);
+    timings.push('start and consent ' + elapsed());
     const answer = await seed.api<Catalog>('GET /api/world/catalog');
     assert.equal(answer.status, 200);
     catalog = answer.body;
-    // Enough runs that the cheapest owned limit can be reached, and at least one.
+    // Just enough tasks that the cheapest owned limit can be reached, and the other cases paid for.
     const limit = ownedLimitItem(catalog);
-    const need = limit ? limit.cost / (limit.item.payer === 'member' ? PER_RUN.member : PER_RUN.treasury) : 1;
-    const runs = Math.min(MAX_RUNS, Math.max(1, Math.ceil(need)));
-    const tasks = Array.from({ length: RUN_TASKS }, (_, i) => highTask(i + 1));
-    for (let run = 0; run < runs; run++) {
+    const need = limit ? Math.ceil(limit.cost / (limit.item.payer === 'member' ? PER_TASK.member : PER_TASK.treasury)) : 0;
+    const count = Math.min(MAX_TASKS, Math.max(MIN_TASKS, need));
+    for (let first = 1; first <= count; first += RUN_TASKS) {
+      const tasks = Array.from({ length: Math.min(RUN_TASKS, count - first + 1) }, (_, i) => highTask(first + i, first));
       seed.setScript({ plan: { tasks }, workers: tasks.map(writes) });
       const runId = await approveNextPlan(seed, events, sessionId);
       await waitForDelivery(seed, sessionId, runId, ['MERGED'], 300_000);
+      await events.waitFor('LEDGER_APPENDED', e => e.entries.some((x: LedgerEntry) => (x.salary as { runId?: string } | undefined)?.runId === runId), 60_000);
+      timings.push(`${tasks.length} tasks paid at ${elapsed()}`);
     }
+    console.log('# fixture: ' + timings.join(', '));
     funds = (await seed.api<Snapshot>('GET /api/world')).body.balances;
-    assert.deepEqual(funds, { treasury: runs * PER_RUN.treasury, members: { [WORKER]: runs * PER_RUN.member } }, 'the fixture earned its salaries');
+    assert.deepEqual(funds, { treasury: count * PER_TASK.treasury, members: { [WORKER]: count * PER_TASK.member } }, 'the fixture earned its salaries');
     await seed.stop();
   }, { timeout: 30 * 60_000 });
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
