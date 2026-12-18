@@ -62,7 +62,10 @@ export interface WorkspaceCommandRequest {
 
 export interface DecideWorkspaceCommandsRequest {
   decision: 'approve' | 'refuse';
-  /** 必须与界面展示的那一份一致，防止确认的不是看到的命令 */
+  /**
+   * 界面所显示记录的内容哈希，不一致时不改动（409）。同一条记录的哈希永远不变（内容变了就是另一条记录），
+   * 所以这里只核对请求和记录对得上；“确认的就是看到的命令”靠的是记录内容写入后不可改，不是这个字段。
+   */
   contentHash: string;
 }
 
