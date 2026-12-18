@@ -132,6 +132,16 @@ export class PtyManager {
         });
 
         ptyProc.onExit(({ exitCode, signal }) => {
+          // On Windows the pseudo console, its input pipe and node-pty's output thread stay open
+          // after the program exits until kill() closes them; left open they keep the kernel's
+          // event loop alive and leak a console host per run.
+          if (process.platform === 'win32' && !record.exited) {
+            try {
+              ptyProc.kill();
+            } catch {
+              // Already closed.
+            }
+          }
           options.onClosed?.(signal ? 1 : exitCode);
           if (record.exited) return;
           record.exited = true;
