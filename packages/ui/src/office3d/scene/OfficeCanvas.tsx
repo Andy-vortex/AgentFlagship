@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { benchOverride } from '../logic/demoTeam.ts';
+import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot } from '../logic/layout.ts';
 import type { LightState } from '../logic/lighting.ts';
 import type { Placement } from '../logic/furniture.ts';
@@ -69,8 +71,111 @@ function recordStats(key: string, gl: THREE.WebGLRenderer, extra: Record<string,
   } };
 }
 
-/** Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all. */
-function FrameDriver({ visible, activityToken, onFrameTiming }: { visible: boolean; activityToken: string; onFrameTiming: (ms: number) => void }) {
+function publishStats(entries: Record<string, unknown>) {
+  const w = window as unknown as StatsWindow;
+  w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), ...entries };
+}
+
+type AnyAttribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+
+function attributeBytes(a: AnyAttribute): number {
+  return 'isInterleavedBufferAttribute' in a && a.isInterleavedBufferAttribute ? a.data.array.byteLength : (a as THREE.BufferAttribute).array.byteLength;
+}
+
+/** Rough GPU bytes of what the scene holds: distinct geometries, distinct textures and shadow maps. */
+function estimateGpuBytes(scene: THREE.Scene): GpuBytesEstimate {
+  const seen = new Set<string>();
+  let geometries = 0;
+  let textures = 0;
+  let renderTargets = 0;
+  const addTexture = (tex: THREE.Texture | null | undefined) => {
+    if (!tex?.isTexture || seen.has(tex.uuid)) return;
+    seen.add(tex.uuid);
+    const image = tex.image as { width?: number; height?: number } | null | undefined;
+    const mipmaps = tex.generateMipmaps && tex.minFilter !== THREE.NearestFilter && tex.minFilter !== THREE.LinearFilter;
+    textures += textureBytes(image?.width ?? 0, image?.height ?? 0, mipmaps, tex.type === THREE.FloatType ? 16 : 4);
+  };
+  scene.traverse(o => {
+    const mesh = o as THREE.Mesh & Partial<THREE.SkinnedMesh>;
+    const geometry = mesh.geometry;
+    if (geometry?.isBufferGeometry && !seen.has(geometry.uuid)) {
+      seen.add(geometry.uuid);
+      for (const a of Object.values(geometry.attributes)) geometries += attributeBytes(a);
+      if (geometry.index) geometries += geometry.index.array.byteLength;
+    }
+    const materials = mesh.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
+    for (const m of materials) {
+      for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) addTexture(v as THREE.Texture);
+    }
+    if (mesh.isSkinnedMesh) addTexture(mesh.skeleton?.boneTexture);
+    const light = o as THREE.DirectionalLight;
+    if (light.isLight && light.shadow?.map) renderTargets += renderTargetBytes(light.shadow.map.width, light.shadow.map.height);
+  });
+  if ((scene.background as THREE.Texture | null)?.isTexture) addTexture(scene.background as THREE.Texture);
+  addTexture(scene.environment);
+  return { geometries, textures, renderTargets, total: geometries + textures + renderTargets };
+}
+
+/**
+ * Benchmark mode only (test only; mounted when `window.__AO_OFFICE3D_BENCH__ === true`): publishes the
+ * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame` and a memory estimate as
+ * `__AO_OFFICE3D_STATS__.gpuBytesEstimate`. three resets `renderer.info.render` after the shadow pass, so
+ * the shadow pass is counted around `shadowMap.render` and what `info.render` holds afterwards is the main
+ * pass. Without the switch this component is not mounted and the renderer is not touched.
+ */
+function FrameProbe() {
+  const gl = useThree(s => s.gl);
+  const scene = useThree(s => s.scene);
+  const runtime = useSceneRuntime();
+  const shadow = useRef({ calls: 0, triangles: 0 });
+  const gpu = useRef<GpuBytesEstimate | null>(null);
+  const rendered = useRef(0);
+  const renderer = useRef('');
+
+  useEffect(() => {
+    renderer.current = rendererName(gl);
+    const map = gl.shadowMap;
+    const original = map.render;
+    map.render = function (this: THREE.WebGLShadowMap, ...args: Parameters<THREE.WebGLShadowMap['render']>) {
+      const info = gl.info.render;
+      const calls = info.calls;
+      const triangles = info.triangles;
+      original.apply(this, args);
+      shadow.current = { calls: info.calls - calls, triangles: info.triangles - triangles };
+    };
+    return () => {
+      map.render = original;
+    };
+  }, [gl]);
+
+  useFrame(() => {
+    // Runs before this frame is rendered: renderer.info still holds the previous frame.
+    const info = gl.info;
+    if (info.render.frame === 0) return;
+    rendered.current += 1;
+    // The scene walk is the costly part; refresh it once a second at 30 fps.
+    if (gpu.current === null || rendered.current % 30 === 0) gpu.current = estimateGpuBytes(scene);
+    const frame = combinePasses(
+      { calls: info.render.calls, triangles: info.render.triangles, points: info.render.points, lines: info.render.lines },
+      shadow.current,
+      { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
+    );
+    publishStats({
+      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      gpuBytesEstimate: gpu.current,
+    });
+  });
+  return null;
+}
+
+/**
+ * Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all.
+ * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
+ * timing, so the quality level the view started with stays put while the numbers are read.
+ */
+function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
+  visible: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+}) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const animateUntil = useRef(0);
@@ -92,7 +197,11 @@ function FrameDriver({ visible, activityToken, onFrameTiming }: { visible: boole
     let samples: number[] = [];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      runtime.setAnimate(!runtime.reducedMotion && now < animateUntil.current);
+      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
+      if (bench) {
+        invalidate();
+        return;
+      }
       if (runtime.busy) {
         if (last > 0) samples.push(now - last);
         last = now;
@@ -112,7 +221,7 @@ function FrameDriver({ visible, activityToken, onFrameTiming }: { visible: boole
     raf = requestAnimationFrame(loop);
     invalidate();
     return () => cancelAnimationFrame(raf);
-  }, [visible, runtime, invalidate]);
+  }, [visible, runtime, invalidate, bench]);
   return null;
 }
 
@@ -147,6 +256,8 @@ function SceneRoot(props: OfficeCanvasProps) {
     invalidate();
   }, [gl, invalidate, props.dark]);
   const peak = useRef({ geometries: 0, textures: 0 });
+  // Test-only benchmark switch, read once per mounted canvas (see logic/demoTeam.ts).
+  const [bench] = useState(() => benchOverride(window));
 
   useEffect(() => {
     return () => {
@@ -186,21 +297,25 @@ function SceneRoot(props: OfficeCanvasProps) {
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan} />
-      <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} />
+      <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector onAnchors={props.onAnchors} />
+      {bench && <FrameProbe />}
     </SceneContext.Provider>
   );
 }
 
-function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
+function rendererName(gl: THREE.WebGLRenderer): string {
   try {
     const ctx = gl.getContext();
     const ext = ctx.getExtension('WEBGL_debug_renderer_info');
-    const name = ext ? String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
-    return /swiftshader|llvmpipe|software|basic render/i.test(name);
+    return ext ? String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
   } catch {
-    return false;
+    return '';
   }
+}
+
+function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
+  return /swiftshader|llvmpipe|software|basic render/i.test(rendererName(gl));
 }
 
 export default function OfficeCanvas(props: OfficeCanvasProps) {
