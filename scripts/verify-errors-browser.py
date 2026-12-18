@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # 4. Empty roster filter.
         page.get_by_test_id('view-tab-list').click()
-        page.get_by_role('button', name='执行中 (0)').click()
+        page.get_by_role('tab', name='执行中 (0)').click()  # the roster's filters are tabs (components/tabList.ts)
         expect(page.get_by_test_id('directory-roster-empty')).to_contain_text('没有正在执行的成员')
         page.get_by_role('button', name='看全部成员').click()
         expect(page.get_by_test_id('directory-roster-empty')).to_have_count(0)

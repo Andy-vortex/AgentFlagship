@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { version as packageVersion } from '../../../../package.json';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Dialog } from './Dialog';
-import { rovingIndex } from './dialogLogic.ts';
+import { tabList } from './tabList.ts';
 import {
   Bot,
   FlaskConical,
@@ -1719,19 +1719,9 @@ export const SettingsModal: React.FC = () => {
 
   const headerMeta = TAB_HEADER_META[activeTab];
   const tabKeys = navGroups.flatMap((group) => group.items.map((item) => item.key));
-  const tabId = (key: SettingsTab) => `settings-tab-button-${key}`;
-  const panelId = 'settings-tab-panel';
-
-  // The categories are a vertical tab list: only the chosen one is in the Tab order, the arrow keys (and
-  // Home/End) move between them and switch at once, as the mouse does.
-  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    const next = rovingIndex(tabKeys.length, tabKeys.indexOf(activeTab), e.key);
-    if (next === null) return;
-    e.preventDefault();
-    const key = tabKeys[next];
-    setSettingsTab(key);
-    document.getElementById(tabId(key))?.focus();
-  };
+  // The categories are a vertical tab list (tabList.ts): only the chosen one is in the Tab order, the
+  // arrow keys (and Home/End) move between them and switch at once, as the mouse does.
+  const tabs = tabList({ keys: tabKeys, active: activeTab, onSelect: setSettingsTab, idPrefix: 'settings', label: '设置分类', orientation: 'vertical' });
 
   return (
     <Dialog
@@ -1752,12 +1742,7 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-ao-caption font-mono-tabular text-ao-muted">⌘,</span>
                 </div>
 
-                <div
-                  role="tablist"
-                  aria-orientation="vertical"
-                  aria-label="设置分类"
-                  className="flex sm:block gap-3 sm:space-y-3"
-                >
+                <div {...tabs.list} className="flex sm:block gap-3 sm:space-y-3">
                 {navGroups.map((group) => (
                   <div key={group.groupLabel} className="space-y-0.5 shrink-0">
                     <div className="hidden sm:block px-2 pb-1 text-ao-caption font-medium text-ao-muted tracking-wide">
@@ -1770,16 +1755,11 @@ export const SettingsModal: React.FC = () => {
                         return (
                           <button
                             key={item.key}
-                            id={tabId(item.key)}
+                            {...tabs.tab(item.key)}
                             type="button"
-                            role="tab"
-                            aria-selected={active}
-                            aria-controls={panelId}
-                            tabIndex={active ? 0 : -1}
                             data-autofocus={active ? '' : undefined}
                             data-testid={`settings-tab-${item.key}`}
                             onClick={() => setSettingsTab(item.key)}
-                            onKeyDown={onTabKeyDown}
                             className={`px-2 py-1 rounded-md text-ao-title flex items-center justify-between gap-2 transition-colors text-left cursor-pointer whitespace-nowrap ${
                               active
                                 ? 'bg-ao-surface text-ao-primary font-medium border border-ao-hairline'
@@ -1837,9 +1817,7 @@ export const SettingsModal: React.FC = () => {
 
             {/* 右侧主配置视图 */}
             <div
-              id={panelId}
-              role="tabpanel"
-              aria-labelledby={tabId(activeTab)}
+              {...tabs.panel()}
               className="flex-1 min-w-0 flex flex-col bg-ao-surface"
             >
               <div className="shrink-0 px-5 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">

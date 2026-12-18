@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { MOTION_BASE } from '../utils/motion';
-import { FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, pickReturnTarget, tabWrapTarget } from './dialogLogic.ts';
+import { FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, pickReturnTarget, portalTarget, returnChain, tabWrapTarget } from './dialogLogic.ts';
 
 export type DialogPlacement = 'center' | 'top' | 'left' | 'right';
 
@@ -27,6 +28,14 @@ export interface DialogProps {
   /** The dimmed backdrop's colour. Default ao-frost-scrim. */
   backdropClassName?: string;
   testId?: string;
+  /**
+   * Where focus goes back on close, ahead of the control that opened the dialog (which stays the next
+   * choice when this one is gone). For a panel opened on someone's behalf, such as a member's profile
+   * opened from the 3D card. Read when the dialog closes.
+   */
+  returnFocus?: HTMLElement | null;
+  /** Mount the dialog on the page body instead of in place (out of a parent's stacking context). */
+  portal?: boolean;
   children: ReactNode;
 }
 
@@ -117,21 +126,25 @@ export const Dialog: React.FC<DialogProps> = ({
   layerClassName = 'z-50',
   backdropClassName = 'ao-frost-scrim',
   testId,
+  returnFocus,
+  portal = false,
   children,
 }) => {
   const id = useId();
   const panelRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
+  const returnFocusRef = useRef(returnFocus);
   useLayoutEffect(() => {
     closeRef.current = onClose;
+    returnFocusRef.current = returnFocus;
   });
   const reduced = useReducedMotionSetting();
 
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
-    const chain = openerChain();
-    if (panel) chains.set(panel, chain);
+    const openers = openerChain();
+    if (panel) chains.set(panel, returnChain(returnFocusRef.current, openers));
     dialogStack.open(id);
     if (panel) {
       const first = initialFocus?.current ?? panel.querySelector<HTMLElement>('[data-autofocus]') ?? focusables(panel)[0] ?? panel;
@@ -155,7 +168,7 @@ export const Dialog: React.FC<DialogProps> = ({
         const active = document.activeElement;
         const lost = !active || active === document.body || !active.isConnected || (panel?.contains(active) ?? false);
         if (!lost) return;
-        pickReturnTarget(chain, usable, fallbackTarget())?.focus({ preventScroll: true });
+        pickReturnTarget(returnChain(returnFocusRef.current, openers), usable, fallbackTarget())?.focus({ preventScroll: true });
       });
     };
     // The latest onClose is read through closeRef; the rest is stable for the dialog's life.
@@ -194,7 +207,7 @@ export const Dialog: React.FC<DialogProps> = ({
   const transition = reduced ? { duration: 0 } : MOTION_BASE;
   const Panel = as === 'aside' ? motion.aside : motion.div;
 
-  return (
+  const layer = (
     <AnimatePresence>
       {open && (
         <div key="dialog-layer" data-handles-escape="" className={`fixed inset-0 flex ${LAYOUT[placement]} ${layerClassName}`}>
@@ -233,6 +246,8 @@ export const Dialog: React.FC<DialogProps> = ({
       )}
     </AnimatePresence>
   );
+  const host = portalTarget(portal, typeof document === 'undefined' ? undefined : document);
+  return host ? createPortal(layer, host) : layer;
 };
 
 export default Dialog;

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { tabList } from './tabList.ts';
 import {
   AtSign,
   Cpu,
@@ -96,6 +97,11 @@ export const OfficeDirectoryView: React.FC = () => {
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
   const [ledgerScope, setLedgerScope] = useState<LedgerScope>('latest');
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus>('all');
+  // The roster's filters and the ledger's two filter rows are tab lists (tabList.ts): one Tab stop each,
+  // the arrow keys move and switch. Both ledger rows control the same list, which names both choices.
+  const rosterTabs = tabList<RosterFilter>({ keys: ['all', 'ready', 'busy', 'offline'], active: rosterFilter, onSelect: setRosterFilter, idPrefix: 'directory-roster', label: '按状态筛选成员' });
+  const scopeTabs = tabList<LedgerScope>({ keys: ['latest', 'all'], active: ledgerScope, onSelect: setLedgerScope, idPrefix: 'directory-ledger-scope', label: '任务范围', panelId: 'directory-ledger-panel' });
+  const statusTabs = tabList<LedgerStatus>({ keys: ['all', 'active', 'done', 'failed'], active: ledgerStatus, onSelect: setLedgerStatus, idPrefix: 'directory-ledger-status', label: '按状态筛选任务', panelId: 'directory-ledger-panel' });
 
   const supervisorId = activeSession?.supervisorAgentId;
   // Same members as the office view, so the state chip says exactly what the name tag says.
@@ -218,6 +224,7 @@ export const OfficeDirectoryView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
+            <div {...rosterTabs.list} className="flex flex-wrap items-center gap-1">
             {(
               [
                 { id: 'all', label: `全部 (${rosterCounts.all})` },
@@ -228,8 +235,10 @@ export const OfficeDirectoryView: React.FC = () => {
             ).map((tab) => (
               <button
                 key={tab.id}
+                {...rosterTabs.tab(tab.id)}
                 type="button"
-                onClick={() => setRosterFilter(tab.id)}
+                data-testid={`directory-roster-filter-${tab.id}`}
+                onClick={() => rosterTabs.select(tab.id)}
                 className={`h-6 px-2 rounded-md text-ao-caption font-mono-tabular border transition-colors cursor-pointer ${
                   rosterFilter === tab.id
                     ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
@@ -239,6 +248,7 @@ export const OfficeDirectoryView: React.FC = () => {
                 {tab.label}
               </button>
             ))}
+            </div>
 
             <button
               type="button"
@@ -262,6 +272,7 @@ export const OfficeDirectoryView: React.FC = () => {
           </div>
         </div>
 
+        <div {...rosterTabs.panel()} className="space-y-3">
         {filteredAgents.length === 0 && (
           <div
             role="status"
@@ -459,6 +470,7 @@ export const OfficeDirectoryView: React.FC = () => {
             );
           })}
         </div>
+        </div>
       </section>
 
       {/* 2. 完整工作流任务执行台账 */}
@@ -475,10 +487,12 @@ export const OfficeDirectoryView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <div className="flex items-center rounded border border-ao-hairline bg-ao-surface p-0.5 text-ao-caption">
+            <div {...scopeTabs.list} className="flex items-center rounded border border-ao-hairline bg-ao-surface p-0.5 text-ao-caption">
               <button
+                {...scopeTabs.tab('latest')}
                 type="button"
-                onClick={() => setLedgerScope('latest')}
+                data-testid="directory-ledger-scope-latest"
+                onClick={() => scopeTabs.select('latest')}
                 className={`px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'latest'
                     ? 'bg-ao-active text-ao-primary font-medium'
@@ -488,8 +502,10 @@ export const OfficeDirectoryView: React.FC = () => {
                 当前轮次 ({runBatches[0]?.threads.length ?? 0})
               </button>
               <button
+                {...scopeTabs.tab('all')}
                 type="button"
-                onClick={() => setLedgerScope('all')}
+                data-testid="directory-ledger-scope-all"
+                onClick={() => scopeTabs.select('all')}
                 className={`px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'all'
                     ? 'bg-ao-active text-ao-primary font-medium'
@@ -500,6 +516,7 @@ export const OfficeDirectoryView: React.FC = () => {
               </button>
             </div>
 
+            <div {...statusTabs.list} className="flex flex-wrap items-center gap-1">
             {(
               [
                 { id: 'all', label: '全部状态' },
@@ -510,8 +527,10 @@ export const OfficeDirectoryView: React.FC = () => {
             ).map((sTab) => (
               <button
                 key={sTab.id}
+                {...statusTabs.tab(sTab.id)}
                 type="button"
-                onClick={() => setLedgerStatus(sTab.id)}
+                data-testid={`directory-ledger-status-${sTab.id}`}
+                onClick={() => statusTabs.select(sTab.id)}
                 className={`h-6 px-2 rounded-md text-ao-caption border cursor-pointer ${
                   ledgerStatus === sTab.id
                     ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
@@ -521,9 +540,11 @@ export const OfficeDirectoryView: React.FC = () => {
                 {sTab.label}
               </button>
             ))}
+            </div>
           </div>
         </div>
 
+        <div {...scopeTabs.panel(statusTabs.tabId(ledgerStatus))}>
         {scopedThreads.length === 0 ? (
           <div className="rounded-lg border border-ao-hairline bg-ao-surface py-9 text-center text-ao-body text-ao-muted">
             当前筛选范围内暂无任务线程记录，可在主聊天框下达指令或使用 `@点名` 直接调度成员。
@@ -628,6 +649,7 @@ export const OfficeDirectoryView: React.FC = () => {
             })}
           </div>
         )}
+        </div>
       </section>
     </div>
   );

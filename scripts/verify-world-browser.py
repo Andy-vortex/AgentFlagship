@@ -225,6 +225,7 @@ def check_dialogs(page, out):
     palette = page.get_by_role('dialog', name='快捷指令')
     box = page.get_by_test_id('command-palette-input')
     expect(palette).to_be_visible(); expect(box).to_be_focused()
+    expect(box).to_have_value('')  # a fresh palette starts with an empty search
     expect(box).to_have_attribute('role', 'combobox')
     expect(box).to_have_attribute('aria-expanded', 'true')
     listbox = page.locator(f'[id="{box.get_attribute("aria-controls")}"]')
@@ -311,6 +312,118 @@ def check_dialogs(page, out):
     expect(chip).to_be_focused()
     print('PASS dialogs: roles and names, focus in, Tab stays in, Esc closes the top layer only, focus back; '
           'history rows, palette combobox, settings tabs, resize handle keys', flush=True)
+
+
+def check_tabs_and_handles(page, out):
+    """P1b: the inspector's view tabs, the roster's and the task list's filters, and the floating workspace's view
+    switch are tab lists (components/tabList.ts): role=tab with aria-selected and aria-controls, only the chosen tab in
+    the Tab order, the arrow keys and Home/End move and switch at once. The docked workspace's edge and the floating
+    window's corner handle take the keyboard (components/separatorKeys.ts). Screenshots: tabs-<name>-{light,dark}.png."""
+    def shots(name):
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(250)
+            page.screenshot(path=str(out/f'tabs-{name}-{scheme}.png'))
+        page.emulate_media(color_scheme='light')
+
+    def tab_keys(prefix, keys):
+        """Starting on the first tab: → goes to the second, End to the last, Home back to the first, ← wraps to the last."""
+        first = page.get_by_test_id(prefix + keys[0])
+        first.click()
+        expect(first).to_have_attribute('aria-selected', 'true'); expect(first).to_have_attribute('tabindex', '0')
+        expect(first).to_have_attribute('role', 'tab')
+        for k in keys[1:]:
+            expect(page.get_by_test_id(prefix + k)).to_have_attribute('tabindex', '-1')
+        panel = page.locator(f'[id="{first.get_attribute("aria-controls")}"]')
+        expect(panel).to_have_attribute('role', 'tabpanel')
+        for key, k in [('ArrowRight', keys[1]), ('End', keys[-1]), ('Home', keys[0]), ('ArrowLeft', keys[-1]), ('ArrowRight', keys[0])]:
+            page.keyboard.press(key)
+            tab = page.get_by_test_id(prefix + k)
+            expect(tab).to_be_focused(); expect(tab).to_have_attribute('aria-selected', 'true')
+            expect(tab).to_have_attribute('tabindex', '0')
+        expect(panel).to_have_attribute('aria-labelledby', re.compile(re.escape(first.get_attribute('id'))))
+        return panel
+
+    import re
+    # ── Inspector tabs (实时终端 / 代码工作树 [/ 任务指令]) ──
+    inspector = page.get_by_test_id('docked-telemetry-inspector')
+    opened = inspector.count() == 0
+    if opened:
+        page.keyboard.press('Control+J')
+    expect(inspector).to_be_visible()
+    names = inspector.locator('[role=tab]').evaluate_all('ts => ts.map(t => t.dataset.testid.replace("inspector-tab-", ""))')
+    assert names[:2] == ['terminal', 'receipt'], names
+    tab_keys('inspector-tab-', names)
+    page.get_by_test_id('inspector-tab-terminal').focus()
+    shots('inspector')
+    if opened:
+        page.keyboard.press('Control+J')
+        expect(inspector).to_have_count(0)
+
+    # ── Roster and task-list filters (名单) ──
+    page.get_by_test_id('view-tab-list').click()
+    expect(page.get_by_test_id('office-directory-view')).to_be_visible()
+    tab_keys('directory-roster-filter-', ['all', 'ready', 'busy', 'offline'])
+    expect(page.get_by_test_id('directory-roster-filter-all')).to_be_focused()
+    shots('roster')
+    tab_keys('directory-ledger-scope-', ['latest', 'all'])
+    ledger = tab_keys('directory-ledger-status-', ['all', 'active', 'done', 'failed'])
+    # Both rows control the same list, which is named by both choices.
+    expect(ledger).to_have_attribute('aria-labelledby', re.compile('directory-ledger-scope-tab-latest directory-ledger-status-tab-all'))
+
+    # ── The docked workspace's edge: ← wider, → narrower (percent), Shift for big steps, Home/End, Enter back to 56 ──
+    edge = page.get_by_test_id('docked-stage-resizer')
+    expect(edge).to_have_attribute('role', 'separator')
+    edge.focus()
+    for key, pct in [('Enter', '56'), ('ArrowLeft', '58'), ('Shift+ArrowRight', '50'), ('Home', '32'), ('End', '74'), ('Enter', '56')]:
+        page.keyboard.press(key); expect(edge).to_have_attribute('aria-valuenow', pct)
+
+    # ── Floating window: its view switch and its corner handle ──
+    page.get_by_test_id('stage-detach-float-btn').click()
+    window = page.get_by_test_id('floating-workspace-window')
+    expect(window).to_be_visible()
+    listed = page.get_by_test_id('float-tab-list')
+    expect(listed).to_have_attribute('aria-selected', 'true')
+    listed.focus()
+    page.keyboard.press('Home')
+    expect(page.get_by_test_id('float-tab-2d')).to_be_focused(); expect(page.get_by_test_id('float-tab-2d')).to_have_attribute('aria-selected', 'true')
+    panel = page.locator('[id="float-view-panel"]')
+    expect(panel).to_have_attribute('role', 'tabpanel'); expect(panel).to_have_attribute('aria-labelledby', 'float-view-tab-2d')
+    page.keyboard.press('ArrowRight'); page.keyboard.press('ArrowRight')
+    expect(listed).to_be_focused(); expect(listed).to_have_attribute('aria-selected', 'true')
+    expect(page.get_by_test_id('office-directory-view')).to_be_visible()
+    shots('floating')
+    corner = page.get_by_test_id('float-resize-handle')
+    corner.focus()
+    page.keyboard.press('Enter')
+    w0, h0 = int(corner.get_attribute('data-width')), int(corner.get_attribute('data-height'))
+    for key, w, h in [('ArrowRight', w0 + 16, h0), ('ArrowDown', w0 + 16, h0 + 16), ('Shift+ArrowLeft', w0 - 48, h0 + 16),
+                      ('Home', 480, 360), ('Enter', w0, h0)]:
+        page.keyboard.press(key)
+        expect(corner).to_have_attribute('data-width', str(w)); expect(corner).to_have_attribute('data-height', str(h))
+    page.get_by_test_id('float-close-btn').click()
+    expect(window).to_have_count(0)
+    print('PASS tabs and handles: inspector, roster and task filters, floating view switch; docked edge and corner keys', flush=True)
+
+
+def check_arrange_focus(page):
+    """P1b, checklist item 23: 「布置办公室」 takes focus when it opens (from the keyboard, too) and hands it back to its
+    toolbar button on Esc; without world routes there is no company furniture, so the grid map stays a picture, not a
+    Tab stop. Picking a cell with the arrow keys and Enter needs placeable furniture, which this fixture kernel's world
+    does not have; test/office3d/gridCursor.test.ts covers the cursor. Runs on the 3D view check_shop_entries_hidden left."""
+    arrange = page.get_by_test_id('office3d-arrange-btn')
+    if not arrange.count():  # the 3D view fell back to its list (no WebGL here): there is no 布置 button to check
+        print('SKIP arrange focus: no 布置 button (3D view without WebGL)', flush=True)
+        return
+    arrange.focus(); page.keyboard.press('Enter')
+    panel = page.get_by_test_id('office3d-arrange')
+    expect(panel).to_be_visible()
+    page.wait_for_function('() => document.querySelector("[data-testid=office3d-arrange]").contains(document.activeElement)')
+    expect(page.get_by_test_id('office3d-arrange-map')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    expect(arrange).to_be_focused()
+    print('PASS arrange: focus moves in on open and back to 布置 on Esc', flush=True)
 
 
 def check_palette_world_names(browser, url, tmp, out):
@@ -709,12 +822,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert saved_title(active) == LONG
 
         check_dialogs(page, out)
+        check_tabs_and_handles(page, out)
         check_profile_entries_hidden(page, out)
         check_wallet_hidden(browser, url, tmp)
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
         check_shop_entries_hidden(page)
         check_payroll_hidden(browser, url, tmp)
+        check_arrange_focus(page)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

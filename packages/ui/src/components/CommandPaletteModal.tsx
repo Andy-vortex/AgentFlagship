@@ -82,8 +82,10 @@ export const CommandPaletteModal: React.FC = () => {
   const [highlightIndex, setHighlightIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  // Clear the search once the palette has closed, not when it opens: opening then shows an empty box from
+  // the first frame, so an arrow key pressed straight after Ctrl+K moves through the full list.
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery('');
     setHighlightIndex(0);
   }, [open]);
