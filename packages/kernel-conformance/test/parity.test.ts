@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { WORKER, policyFor, startFlowKernel, task, until, type FlowKernel } from '../src/flow.js';
+import { WORKER, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // Behaviour the desktop app depends on that the other files did not pin
@@ -131,6 +131,7 @@ describe('direct answers, @ dispatch, /compact and named skills', () => {
     assert.equal(sent.body.message.skillUsed, 'parity-skill');
     const card = await events.waitFor('MESSAGE_UPDATED', e => e.message.sessionId === sessionId && e.message.type === 'PLAN_APPROVAL_CARD', 90_000);
     assert.equal(card.message.planPayload.skillName, 'parity-skill');
+    assert.equal(card.message.skillUsed, 'parity-skill', 'the card message names the skill too');
     const after = await kernel.api<any>('GET /api/sessions/{id}/plugins', { params: { id: sessionId } });
     assert.ok(after.body.items.find((i: { id: string }) => i.id === item.id).calls >= 1, 'the skill use is counted');
   });
@@ -155,6 +156,70 @@ describe('direct answers, @ dispatch, /compact and named skills', () => {
     const sent = await send(sessionId, `@${WORKER} 在工作区根目录写入 hint.txt`);
     assert.equal(sent.status, 201);
     await until(() => kernel.calls().some(c => c.event === 'worker' && c.match === hint), 'the worker prompt carried the delivery hint', 60_000);
+  });
+
+  it('no event seen on the socket broke the schema', () => {
+    assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});
+
+// A plan of more than twelve tasks runs in stages; a merged stage offers the next one
+// (offerNextPlanStage). The first run only collects the consent for the workspace's test command.
+describe('staged plans', () => {
+  let kernel: FlowKernel;
+  let events: EventSocket<any>;
+  const cleanups: Array<() => unknown> = [];
+  // Each worker is matched by a token of its own task text, as the prompt also lists the sibling files.
+  // The tasks form a chain, so one member runs at a time and none spills over to a member whose CLI
+  // takes its prompt another way.
+  const files = Array.from({ length: 13 }, (_, i) => `stage/f${String(i + 1).padStart(2, '0')}.txt`);
+  const spec = (i: number) => `第${i + 1}号：在工作区根目录创建 ${files[i]}，内容为一行文字。`;
+  const workers = files.map((file, i) => ({ match: `第${i + 1}号：`, write: { [file]: file + '\n' }, lines: ['已写入 ' + file] }));
+  before(async () => {
+    kernel = await startFlowKernel({ after: (fn: () => unknown) => { cleanups.push(fn); } }, {
+      script: { plan: { markdown: '## 准备', tasks: [task('first', 'stage/first.txt', { executionSpec: '首个任务：在工作区根目录创建 stage/first.txt。' })] },
+        workers: [{ match: '首个任务：', write: { 'stage/first.txt': 'first\n' }, lines: ['已写入'] }, ...workers] },
+    });
+    events = await kernel.ws<any>();
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
+  });
+  after(async () => { for (const fn of cleanups.reverse()) await fn(); });
+
+  it('a merged stage offers the next stage as a new plan card that starts from the merged commit', { timeout: 300_000 }, async () => {
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '分阶段', workspacePath: kernel.workspace } });
+    const sessionId = created.body.session.session.id;
+    const setup = await requestPlan(kernel, events as EventSocket<PlanCardEvent>, sessionId);
+    const setupId = setup.message.planPayload.planId;
+    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: setupId, messageId: setup.message.id } })).status, 200);
+    const pending = await until(async () => {
+      const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
+      return (commands.body.requests ?? []).find((r: { status: string }) => r.status === 'pending');
+    }, 'the test command waits for consent', 120_000);
+    assert.equal((await kernel.api<any>('POST /api/workspace-commands/{id}/decision', {
+      params: { id: pending.id }, body: { decision: 'approve', contentHash: pending.contentHash } })).status, 200);
+    await until(async () => (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.session.planStatus !== 'EXECUTING' || undefined,
+      'the setup run ended', 60_000);
+    assert.ok(!events.events.some(e => e.type === 'MESSAGE_ADDED' && e.message.planPayload?.previousPlanId === setupId), 'an unmerged run offers no stage');
+
+    kernel.setScript({ plan: { markdown: '## 分阶段方案', tasks: files.map((file, i) => task('s' + (i + 1), file, { executionSpec: spec(i), dependsOn: i ? ['s' + i] : [] })) }, workers });
+    const card = await requestPlan(kernel, events as EventSocket<PlanCardEvent>, sessionId);
+    const plan = card.message.planPayload as any;
+    assert.equal(plan.proposedTasks.length, 12);
+    assert.equal(plan.remainingStages.length, 1);
+    assert.equal(plan.planningInfo.stage, 1);
+    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: plan.planId, messageId: card.message.id } })).status, 200);
+    const offered = await events.waitFor('MESSAGE_ADDED', e => e.message.sessionId === sessionId && e.message.planPayload?.previousPlanId === plan.planId, 150_000);
+    const next = offered.message.planPayload;
+    assert.equal(offered.message.type, 'PLAN_APPROVAL_CARD');
+    assert.equal(next.status, 'PENDING');
+    assert.equal(next.planningInfo.stage, 2);
+    assert.deepEqual(next.remainingStages, []);
+    assert.equal(next.originMessageId, plan.originMessageId);
+    assert.equal(next.previousStageSha, kernel.git('rev-parse', 'HEAD'));
+    assert.deepEqual(next.proposedTasks.map((t: { targetFiles: string[] }) => t.targetFiles[0]), [files[12]]);
+    await events.waitFor('SESSION_UPDATED', e => e.session.id === sessionId && e.session.planStatus === 'AWAITING_PLAN_APPROVAL');
+    const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
+    assert.equal(detail.body.session.messages.filter((m: any) => m.planPayload?.previousPlanId === plan.planId).length, 1, 'offered once');
   });
 
   it('no event seen on the socket broke the schema', () => {

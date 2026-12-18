@@ -304,6 +304,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
         (p.session_id.clone(), p.supervisor.clone(), p.supervisor_name, p.origin_message_id, p.existing_message_id.clone());
+    // `persistPlanMessage` records the plan's skill on the card message too.
+    let skill_used = p.skill_name.clone().map(Some);
     let (message, session) = state
         .db
         .call(move |conn| {
@@ -330,14 +332,14 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                     let patch = MessagePatch {
                         kind: Some(kind.into()),
                         content: Some(content),
-                        skill_used: None,
+                        skill_used: skill_used.clone(),
                         plan_payload: Some(plan.clone()),
                     };
                     store::update_message(&tx, &id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
                 }
                 None => {
                     let m = store::add_message(&tx, &sid, (&sup, &sup_name), kind, &content)?;
-                    let patch = MessagePatch { plan_payload: Some(plan.clone()), ..MessagePatch::default() };
+                    let patch = MessagePatch { plan_payload: Some(plan.clone()), skill_used, ..MessagePatch::default() };
                     store::update_message(&tx, m["id"].as_str().unwrap_or_default(), patch)?
                         .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
                 }

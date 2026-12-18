@@ -368,6 +368,8 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
         emit(state, "MESSAGE_ADDED", "message", m);
     }
     super::finish::recompute(state, &session_id, Some((&run_id, true))).await;
+    // The session's status ends as the TypeScript kernel leaves it: an offered stage waits for approval.
+    super::stages::offer_next(state, &session_id, &run_id, s(run, "candidateSha")).await;
     let held = state.orchestrator.registry().run(&run_id).is_some();
     let (rid, sid) = (run_id.clone(), session_id.clone());
     let updated = state

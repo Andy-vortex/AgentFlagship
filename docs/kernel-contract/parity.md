@@ -206,7 +206,7 @@ section 7.
 | D32 | batch review: check output interleaved | run-review.ts | differs: stdout then stderr | none |
 | D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts | missing | none |
 | D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | same | flow-run |
-| D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts | missing | none |
+| D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts, ops-receipts.ts | same (after a merged or unchanged run and after a recovered run; plan card message also carries `skillUsed` as `persistPlanMessage` does) | parity (staged plans), `stages.rs` tests |
 | D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery |
 | D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | missing | none |
 | D38 | Git command output over its bound | run-integration.ts | differs: counts as failed | `git_run.rs` tests |

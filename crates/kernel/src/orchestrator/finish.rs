@@ -344,6 +344,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     }
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
     recompute(state, &session, Some((&run_id, success))).await;
+    if success && !run.aborted() {
+        super::stages::offer_next(state, &session, &run_id, &sha).await;
+    }
     run.evidence.insert("settled".into(), json!(true));
     if let Err(e) = persist(state, &run, phase, Some(&result)).await {
         logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));

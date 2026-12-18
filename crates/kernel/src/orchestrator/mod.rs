@@ -38,6 +38,7 @@ pub mod route_sim;
 pub mod routing;
 pub mod runs;
 pub mod skill_use;
+pub mod stages;
 pub mod store;
 pub mod teams;
 pub mod text;
