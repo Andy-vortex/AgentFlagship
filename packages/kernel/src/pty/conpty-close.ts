@@ -2,8 +2,8 @@ import type { IPty } from 'node-pty';
 
 /**
  * The node-pty internals that closing an exited ConPTY session needs, as found in node-pty 1.1.0
- * lib/windowsTerminal.js and lib/windowsPtyAgent.js. They are private, so each one is checked
- * before use.
+ * lib/windowsTerminal.js, lib/windowsPtyAgent.js and lib/windowsConoutConnection.js. They are
+ * private, so each one is checked before use.
  */
 interface ConptyTerminalInternals {
   _close?: unknown;
@@ -14,7 +14,7 @@ interface ConptyTerminalInternals {
     _ptyNative?: { kill?: unknown };
     _inSocket?: { destroy?: unknown };
     _outSocket?: { destroy?: unknown };
-    _conoutSocketWorker?: { dispose?: unknown };
+    _conoutSocketWorker?: { dispose?: unknown; _worker?: { terminate?: unknown } };
   };
 }
 
@@ -34,8 +34,18 @@ let warnedUnsupported = false;
  * pseudo console and, unlike the DLL path, terminates nothing), the input and output sockets, and
  * the worker thread that drains the output pipe.
  *
+ * That worker thread is stopped first, and the rest is closed only once it has ended. Closing the
+ * session makes conhost write its final mode resets ("\x1b[?9001l\x1b[?1004l") to the output pipe.
+ * By then node-pty has already closed the socket the thread pipes that output into; if the bytes
+ * reach the thread between that socket's end and its close, the thread writes after FIN, throws
+ * EPIPE ("This socket has been ended by the other party"), and node-pty, which does not listen for
+ * worker errors, lets it surface as an uncaught exception. With the thread gone, conhost's write
+ * goes to a pipe that has no reader, and nothing in Node sees it. The close steps run even if
+ * ending the thread fails.
+ *
  * Returns false, and changes nothing, when the installed node-pty does not have these internals
  * (another version, winpty or the conpty.dll path); the caller then uses kill() as before.
+ * Otherwise returns true at once; the close steps finish asynchronously.
  */
 export function closeExitedConpty(pty: IPty): boolean {
   const terminal = pty as unknown as ConptyTerminalInternals;
@@ -44,7 +54,10 @@ export function closeExitedConpty(pty: IPty): boolean {
   const nativeKill = agent?._ptyNative?.kill;
   const destroyIn = agent?._inSocket?.destroy;
   const destroyOut = agent?._outSocket?.destroy;
-  const disposeWorker = agent?._conoutSocketWorker?.dispose;
+  const conout = agent?._conoutSocketWorker;
+  const disposeWorker = conout?.dispose;
+  const worker = conout?._worker;
+  const terminate = worker?.terminate;
   if (
     !agent ||
     agent._useConpty !== true ||
@@ -54,7 +67,8 @@ export function closeExitedConpty(pty: IPty): boolean {
     typeof nativeKill !== 'function' ||
     typeof destroyIn !== 'function' ||
     typeof destroyOut !== 'function' ||
-    typeof disposeWorker !== 'function'
+    typeof disposeWorker !== 'function' ||
+    typeof terminate !== 'function'
   ) {
     if (!warnedUnsupported) {
       warnedUnsupported = true;
@@ -62,10 +76,15 @@ export function closeExitedConpty(pty: IPty): boolean {
     }
     return false;
   }
-  close.call(terminal);
-  destroyIn.call(agent._inSocket);
-  destroyOut.call(agent._outSocket);
-  nativeKill.call(agent._ptyNative, agent._pty, false);
-  disposeWorker.call(agent._conoutSocketWorker);
+  void Promise.resolve()
+    .then(() => terminate.call(worker))
+    .catch(() => {})
+    .then(() => {
+      close.call(terminal);
+      destroyIn.call(agent._inSocket);
+      destroyOut.call(agent._outSocket);
+      nativeKill.call(agent._ptyNative, agent._pty, false);
+      disposeWorker.call(conout);
+    });
   return true;
 }
