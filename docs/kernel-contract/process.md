@@ -152,7 +152,7 @@ When `AGENT_OFFICE_UI_DIST` (or the `uiDistDir` option) names a folder with `ind
 
 `<kernel> --mcp-stdio` opens the same database under `<home>/.agenthub`, scans CLIs, and serves MCP over stdin/stdout with newline-delimited JSON-RPC 2.0 (the `@modelcontextprotocol/sdk` stdio transport). Server info `{"name":"agent-office-supervisor","version":"0.4.0"}`; capability `tools`. Nothing but MCP frames is written to stdout. Supervisor CLIs start it through `mcp/supervisor-mcp.json`.
 
-Tools (names and input schemas in [`mcp-tools.json`](./mcp-tools.json), checked by the suite): `match_and_load_skill`, `propose_execution_plan`, `dispatch_worker`, `inspect_and_verify`, `search_conversation_history`, `read_history_message`, `get_repo_map`, `find_symbol`, `read_symbol_body`, `find_references`, `get_project_blueprint`. Results are MCP `content` arrays with one JSON text item.
+Tools (names and input schemas in [`mcp-tools.json`](./mcp-tools.json), checked by the suite): `match_and_load_skill`, `propose_execution_plan`, `dispatch_worker`, `inspect_and_verify`, `search_conversation_history`, `read_history_message`, `get_repo_map`, `find_symbol`, `read_symbol_body`, `find_references`, `get_project_blueprint`. Results are MCP `content` arrays with one JSON text item. `dispatch_worker` answers `{"ok":true,"threadId":…,"status":…,"worktreePath"?:…}` and runs the task beside the running kernel on the shared database; a session that requires plan approval refuses it with "当前会话要求先提出方案并由用户确认".
 
 ## CLIs the kernel scans and runs
 
