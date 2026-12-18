@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,19 @@ const posix = process.platform !== 'win32';
 // 已结束但尚未被回收的僵尸进程不算存活（容器里的 init 未必及时回收）。
 const alive = (pid: number) => {
   try { process.kill(pid, 0); } catch { return false; }
-  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return process.platform !== 'linux'; }
+  if (process.platform === 'linux') {
+    try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+  }
+  // macOS 等没有 /proc：用 ps 读取状态，查不到或以 Z 开头都算已结束。
+  try {
+    const stat = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return stat !== '' && !stat.startsWith('Z');
+  } catch { return false; }
+};
+// 被 SIGKILL 的进程在内核里拆除地址空间需要时间，忙碌的机器上可能晚于组长回执；最多等 2 秒。
+const gone = async (pid: number) => {
+  for (const end = Date.now() + 2000; Date.now() < end; await new Promise(r => setTimeout(r, 20))) if (!alive(pid)) return true;
+  return !alive(pid);
 };
 
 // 孙进程装好信号处理后才写就绪文件，避免信号先于处理函数到达。
@@ -71,7 +84,7 @@ for (const usePty of [true, false]) {
     assert.ok(closedAt() - requestedAt >= 250, '应先给出宽限期');
     assert.equal(pool.has(handle.id), false);
     assert.equal(alive(pids.child), false);
-    assert.equal(alive(pids.grandchild), false, '孙进程也应被结束');
+    assert.ok(await gone(pids.grandchild), '孙进程也应被结束');
   });
 
   test(`${mode}：子进程正常响应 SIGTERM 后不留下孙进程`, {timeout:10_000, skip:!posix}, async t => {
@@ -80,6 +93,6 @@ for (const usePty of [true, false]) {
     await closed;
     await new Promise(r => setTimeout(r, 50));
     assert.equal(alive(pids.child), false);
-    assert.equal(alive(pids.grandchild), false, '孙进程也应被结束');
+    assert.ok(await gone(pids.grandchild), '孙进程也应被结束');
   });
 }
