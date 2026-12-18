@@ -1,34 +1,101 @@
-// Profile of a member (display name, real tool name, avatar, character model). Until profiles can be
-// edited, the display name is the tool's own name. The character model is chosen from the member id
-// so it stays the same across sessions; members on screen share a model only when all 8 are in use.
-import { useMemo } from 'react';
+// Profile of a member (display name, real tool name, avatar, look). Until profiles can be edited, the
+// display name is the tool's own name. The look comes from the member's world profile when there is one
+// (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
+// members on screen share a character model only when all 8 are in use.
+import { useMemo, useSyncExternalStore } from 'react';
+import type { WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
-import { assignCharacterModels, buildProfile, type MemberProfile } from '../logic/profile.ts';
+import {
+  characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
+} from '../logic/appearance.ts';
+import { buildProfile, type MemberProfile } from '../logic/profile.ts';
+
+interface Looks {
+  profiles: ReadonlyMap<string, LookProfile>;
+  catalog?: ReadonlyMap<string, Pick<WorldCatalogItem, 'id' | 'assetKey'>>;
+}
+
+const EMPTY: Looks = { profiles: new Map() };
+let worldLooks: Looks | null = null;
+let demoLooks: Looks | null = null;
+const listeners = new Set<() => void>();
 
 /**
- * Profiles for the given members. Models are assigned across every known agent plus these ids, so a
- * member gets the same person here, in the card and in any other caller.
+ * The data entry for looks: the world data layer calls this with every member profile of the world
+ * snapshot (and again on MEMBER_PROFILE_UPDATED), plus the catalog so a characterKey (a catalog item id)
+ * can be turned into its assetKey. Profiles of members not on screen are fine; members without a profile
+ * get the default look. Replaces whatever was set before.
+ */
+export function setWorldLooks(profiles: readonly WorldMemberProfile[], catalog?: readonly WorldCatalogItem[]): void {
+  worldLooks = {
+    profiles: new Map(profiles.map(p => [p.agentId, p])),
+    catalog: catalog ? new Map(catalog.map(i => [i.id, i])) : undefined,
+  };
+  for (const l of listeners) l();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** World looks when set; otherwise the test/demo global `__AO_OFFICE3D_LOOKS__` (read once); otherwise none. */
+function currentLooks(): Looks {
+  if (worldLooks) return worldLooks;
+  if (!demoLooks) {
+    const demo = typeof window === 'undefined' ? null : looksOverride(window);
+    demoLooks = demo ? { profiles: new Map(demo.map(p => [p.agentId, p])) } : EMPTY;
+  }
+  return demoLooks;
+}
+
+const warned = new Set<string>();
+/** A key this build does not know: the default is shown; tell the developer once per key. */
+function warnUnknown(key: string, place: LookPlace): void {
+  if (!import.meta.env.DEV || warned.has(place + ':' + key)) return;
+  warned.add(place + ':' + key);
+  console.warn(`[office3d] unknown appearance key for ${place}: ${JSON.stringify(key)}; using the default`);
+}
+
+function useLooks(): Looks {
+  return useSyncExternalStore(subscribe, currentLooks, currentLooks);
+}
+
+/**
+ * Profiles for the given members. Default characters are assigned across every known agent plus these
+ * ids, so a member gets the same person here, in the card and in any other caller.
  */
 export function useMemberProfiles(ids: readonly string[], toolNames?: ReadonlyMap<string, string>): Map<string, MemberProfile> {
   const agents = useOfficeStore(s => s.agents);
+  const looks = useLooks();
   const key = ids.join('\n');
   return useMemo(() => {
     const list = key ? key.split('\n') : [];
-    const models = assignCharacterModels([...agents.map(a => a.id), ...list]);
+    const all = resolveAppearances([...agents.map(a => a.id), ...list], looks.profiles, { catalog: looks.catalog, onUnknown: warnUnknown });
     const byId = new Map(agents.map(a => [a.id, a]));
     const out = new Map<string, MemberProfile>();
     for (const id of list) {
       const agent = byId.get(id);
       const toolName = agent?.displayName || agent?.name || toolNames?.get(id) || id;
       const theme = getCliTheme(`${id} ${toolName}`, agent?.kind);
-      out.set(id, buildProfile({ id, toolName, kind: agent?.kind }, models.get(id)!, theme));
+      const look = all.get(id)!;
+      out.set(id, buildProfile({ id, toolName, kind: agent?.kind }, characterModelOf(look, id), theme, look));
     }
     return out;
-  }, [agents, key, toolNames]);
+  }, [agents, key, toolNames, looks]);
 }
 
 /** Profile of one member (`cliId` is the agent id). */
 export function useMemberProfile(cliId: string): MemberProfile | undefined {
   return useMemberProfiles([cliId]).get(cliId);
+}
+
+/**
+ * Clothes, headwear, glasses and desk ornament of one member, for the 3D person. The character is not
+ * read from here (the person is given its model); everything else depends on the id and the profile only.
+ */
+export function useMemberLook(agentId: string): Appearance {
+  const looks = useLooks();
+  return useMemo(() => resolveAppearance(looks.profiles.get(agentId), agentId, { catalog: looks.catalog, onUnknown: warnUnknown }), [looks, agentId]);
 }

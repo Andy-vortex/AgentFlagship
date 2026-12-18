@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { pathLength, pointAlong, SEAT_Y, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
+import { Accessories } from './Accessories';
 import { useLoadedModel } from './Model';
 import { useSceneRuntime } from './sceneContext';
 
@@ -185,6 +186,7 @@ export function Person({ id, model, spot, working, selected, onPick }: PersonPro
   return (
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} />}
       {selected && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
           <ringGeometry args={[0.3, 0.36, 48]} />
