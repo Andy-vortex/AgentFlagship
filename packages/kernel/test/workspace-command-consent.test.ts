@@ -144,7 +144,7 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
   assert.equal(existsSync(join(root, '.agenthub', 'worktrees', 'sess', 'thread1')), false, 'the half-made worktree is removed');
 
   const s = store(t);
-  const manager = new WorktreeManager((check) => s.checkCommands(check).status);
+  const manager = new WorktreeManager({ confirmCommands: (check) => s.checkCommands(check).status });
   const first = await manager.prepareWorktree(dir, 'sess', 'thread2').catch((e: unknown) => e);
   assert.ok(first instanceof WorkspaceCommandsNotApprovedError);
   assert.equal(first.status, 'pending');

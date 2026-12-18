@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,23 +8,30 @@ import { PtyManager } from '../src/pty/pty-manager.js';
 
 test('请求停止后仍能收到对应的真实退出回执', {timeout:5000}, async () => {
   const pool = new PtyManager();
-  const exit = Promise.withResolvers<void>();
+  let resolveExit!: () => void;
+  const exit = new Promise<void>(resolve => { resolveExit = resolve; });
   const handle = await pool.spawnProcess({command:process.execPath,args:['-e','setInterval(()=>{},1000)'],
-    cwd:process.cwd(), onData(){}, onExit(){}, onClosed:()=>exit.resolve()});
+    cwd:process.cwd(), onData(){}, onExit(){}, onClosed:()=>resolveExit()});
   assert.ok(pool.kill(handle.id));
-  await exit.promise;
+  await exit;
 });
 
 const posix = process.platform !== 'win32';
 // 已结束但尚未被回收的僵尸进程不算存活（容器里的 init 未必及时回收）。
 const alive = (pid: number) => {
   try { process.kill(pid, 0); } catch { return false; }
-  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return process.platform !== 'linux'; }
+  if (process.platform === 'linux') {
+    try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+  }
+  // macOS 等没有 /proc：用 ps 读取状态，查不到或以 Z 开头都算已结束。
+  try {
+    const stat = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return stat !== '' && !stat.startsWith('Z');
+  } catch { return false; }
 };
-
-// SIGKILL 已发给整个进程组，但内核回收孙进程可能比子进程的关闭回执晚一点；轮询等待，不靠固定睡眠。
+// 被 SIGKILL 的进程在内核里拆除地址空间需要时间，忙碌的机器上可能晚于组长回执；最多等 2 秒。
 const gone = async (pid: number) => {
-  for (let i = 0; i < 80 && alive(pid); i++) await new Promise(r => setTimeout(r, 25));
+  for (const end = Date.now() + 2000; Date.now() < end; await new Promise(r => setTimeout(r, 20))) if (!alive(pid)) return true;
   return !alive(pid);
 };
 
@@ -48,10 +56,11 @@ async function launch(t: TestContext, usePty: boolean, script: string) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-kill-'));
   const pidFile = path.join(dir, 'pids.json');
   const pool = new PtyManager({ killGraceMs: 300, usePty });
-  const closed = Promise.withResolvers<number>();
+  let resolveClosed!: (code: number) => void;
+  const closed = new Promise<number>(resolve => { resolveClosed = resolve; });
   let closedAt = 0;
   const handle = await pool.spawnProcess({command:process.execPath, args:['-e', script, pidFile], cwd:dir, closeStdin:true,
-    onData(){}, onExit(){}, onClosed:code => { closedAt = Date.now(); closed.resolve(code); }});
+    onData(){}, onExit(){}, onClosed:code => { closedAt = Date.now(); resolveClosed(code); }});
   t.after(() => {
     // 无论断言是否通过都清理进程。
     const pids = existsSync(pidFile) ? Object.values(JSON.parse(readFileSync(pidFile, 'utf8')) as Record<string, number>) : [];
@@ -60,7 +69,7 @@ async function launch(t: TestContext, usePty: boolean, script: string) {
   });
   for (let i = 0; i < 200 && !(existsSync(pidFile) && existsSync(pidFile + '.ready')); i++) await new Promise(r => setTimeout(r, 25));
   const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { child: number; grandchild: number };
-  return { pool, handle, pids, closed: closed.promise, closedAt: () => closedAt };
+  return { pool, handle, pids, closed, closedAt: () => closedAt };
 }
 
 for (const usePty of [true, false]) {
@@ -77,7 +86,7 @@ for (const usePty of [true, false]) {
     assert.ok(closedAt() - requestedAt >= 250, '应先给出宽限期');
     assert.equal(pool.has(handle.id), false);
     assert.equal(alive(pids.child), false);
-    assert.equal(await gone(pids.grandchild), true, '孙进程也应被结束');
+    assert.ok(await gone(pids.grandchild), '孙进程也应被结束');
   });
 
   test(`${mode}：子进程正常响应 SIGTERM 后不留下孙进程`, {timeout:10_000, skip:!posix}, async t => {
@@ -86,7 +95,7 @@ for (const usePty of [true, false]) {
     await closed;
     await new Promise(r => setTimeout(r, 50));
     assert.equal(alive(pids.child), false);
-    assert.equal(await gone(pids.grandchild), true, '孙进程也应被结束');
+    assert.ok(await gone(pids.grandchild), '孙进程也应被结束');
   });
 }
 

@@ -10,20 +10,28 @@ import { initDatabase } from '../src/db/database.js';
 import { KernelRepository } from '../src/db/repository.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
+import { defaultNpmCache } from '../src/supervisor/preflight.js';
+import { npmCommand } from '../src/supervisor/run-review.js';
 import type { AgentInfo, ProposedTask } from '@agent-office/shared';
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe']}).trim();
 }
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
-function fixture(t: TestContext, supervisorId = 'supervisor') {
+/**
+ * `reportWithinMs`: wait for feedback until this long after the fixture was made, then fail
+ * with the thread states. Pass it with a test timeout a little longer, so a stuck run names its
+ * step before the runner cancels the test. Without it, keep the old poll count.
+ */
+function fixture(t: TestContext, supervisorId = 'supervisor', reportWithinMs?: number) {
   confirmWorkspaceCommands(t);
+  const deadline = reportWithinMs === undefined ? undefined : Date.now() + reportWithinMs;
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
-  const cwd = realpathSync(root);
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const cwd = realpathSync.native(root);
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
-  git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
+  git(repoPath,'init','-b','main'); git(repoPath,'config','core.autocrlf','false'); git(repoPath,'config','core.eol','lf'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'package.json'), JSON.stringify({name:'fixture',scripts:{test:'node check.cjs'}}));
   writeFileSync(path.join(repoPath,'check.cjs'), "if (!require('fs').existsSync('api.txt')) process.exit(3);\n");
   git(repoPath,'add','.'); git(repoPath,'commit','-m','fixture');
@@ -34,17 +42,18 @@ function fixture(t: TestContext, supervisorId = 'supervisor') {
     scanner:{setAgentRuntimeOverlay() {}}, broadcast() {}, getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
   Object.assign(orchestrator, {getAgents:()=>['worker1','worker2','worker3','worker4','supervisor'].map(agent), broadcastAgentsUpdated() {}, listPrerequisiteSkills:()=>[]});
   async function report(index = 0) {
-    for (let i=0; i<(supervisorId === 'claude' ? 12000 : 1500); i++) {
+    for (let i=0; deadline === undefined ? i<(supervisorId === 'claude' ? 12000 : 1500) : Date.now()<deadline; i++) {
       const message=repo.listMessagesBySession(session.id).filter(m=>m.type==='EXECUTION_FEEDBACK')[index];
       if (message) return message;
       await new Promise(r=>setTimeout(r,20));
     }
-    assert.fail(JSON.stringify(repo.listThreadsBySession(session.id).map(th=>[th.title, th.status, th.latestLine])));
+    assert.fail('feedback '+index+' not received: '+JSON.stringify(repo.listThreadsBySession(session.id).map(th=>[th.title, th.status, th.latestLine])));
   }
   t.after(async () => {
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
-    rmSync(cwd,{force:true,recursive:true});
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
+    rmSync(cwd,{force:true,recursive:true,maxRetries:5,retryDelay:200});
   });
   return {root:repoPath, repo, session, orchestrator, report};
 }
@@ -283,12 +292,21 @@ test('重启只补等待项，双窗口只派一次，复核后须单独确认�
 import { projectDelivery, liveDelivery } from '../src/supervisor/delivery.js';
 import { readFileSync, unlinkSync } from 'node:fs';
 
+// Hang guards only; no assertion here is about speed. The slowest case, prepare, runs
+// npm pack/cache add, a clone, npm ci and the checks twice. Measured on CI (100+ runs each):
+// macOS Intel median 10.5 s, p99 22.5 s, max 30.1 s (hit the old 30 s guard); Windows max
+// 20.8 s; Ubuntu max 5.6 s. The kernel gives each of these steps 90-120 s, and the same flow in
+// delivery-stress.test.ts has a 120 s guard.
+const HANDOFF_TIMEOUT_MS = 120_000;
+const HANDOFF_REPORT_MS = HANDOFF_TIMEOUT_MS - 10_000;
 for (const [scenario, reason] of [
   ['normal','MERGED'], ['unauthorized','CHECK_PERMISSION'], ['draft','AWAITING_MERGE'],
   ['missing','MISSING_DEPENDENCY'], ['prepare','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
 ] as const) {
-  test('交接单 · 两阶段 ' + scenario, {timeout:30000}, async t => {
-    const f = fixture(t);
+  test('交接单 · 两阶段 ' + scenario, {timeout:HANDOFF_TIMEOUT_MS}, async t => {
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    const f = fixture(t, 'supervisor', HANDOFF_REPORT_MS);
     const {repo,orchestrator,root,session:{id:sessionId}} = f;
     if (['prepare','missing','assertion'].includes(scenario)) {
       writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'example', scripts:{test:'node check.cjs'},
@@ -300,8 +318,13 @@ for (const [scenario, reason] of [
         mkdirSync(dir);
         writeFileSync(path.join(dir,'package.json'),JSON.stringify({name:'af-fixture-only',version:'1.0.0'}));
         writeFileSync(path.join(dir,'index.js'),'module.exports = true;');
-        const npm = (...args:string[])=>execFileSync('npm',args,{cwd:dir,encoding:'utf8',env:{
-          PATH:process.env.PATH, HOME:os.homedir(),npm_config_offline:'true',npm_config_ignore_scripts:'true'}});
+        // Cache the package where the kernel's offline preparation looks for it.
+        const npm = (...args:string[])=>{
+          const command = npmCommand(args);
+          return execFileSync(command.file,command.args,{cwd:dir,encoding:'utf8',windowsVerbatimArguments:command.windowsVerbatimArguments,env:{
+            PATH:process.env.PATH, HOME:os.homedir(), USERPROFILE:os.homedir(), npm_config_cache:defaultNpmCache(),
+            npm_config_offline:'true',npm_config_ignore_scripts:'true'}});
+        };
         npm('pack','--silent');
         const tar = 'af-fixture-only-1.0.0.tgz';
         npm('cache','add','./'+tar);
@@ -334,8 +357,10 @@ for (const [scenario, reason] of [
     const plan=await orchestrator.proposeExecutionPlan({sessionId,planMarkdown:'保密样本需求',proposedTasks:[task('api')],
       graphVersion:1,planningInfo:{source:'cli',stage:1,stageCount:2,elapsedMs:1,repair:false,attempts:[]},
       remainingStages:[[task('docs',['docs.txt'],['api'])]]});
+    const setupMs = elapsed();
     await orchestrator.approvePlan(sessionId,{planId:plan.planId});
     await f.report();
+    const firstStageMs = elapsed() - setupMs;
     const runId='run_'+plan.planId;
     const get=()=>repo.getManagedRun(runId)!;
     const cards=()=>repo.listMessagesBySession(sessionId).filter(m=>m.planPayload?.previousPlanId===plan.planId);
@@ -362,8 +387,10 @@ for (const [scenario, reason] of [
       assert.ok(preview?.actions.includes('prepare'),JSON.stringify({preview,plan:receipt.preflight,summary:get().summary}));
       const request = {action:'prepare',revision:preview.revision,expectedSha:sha,idempotencyKey:'offline-test'};
       await assert.rejects(orchestrator.confirmRecovery(sessionId,runId,{...request,expectedSha:base}));
+      const prepareFrom = elapsed();
       await orchestrator.confirmRecovery(sessionId,runId,request);
       await f.report(1);
+      const prepareMs = elapsed() - prepareFrom;
       assert.equal(get().phase,'REVIEWED',JSON.stringify([get().summary,get().preflight]));
       assert.equal(get().review?.sha,sha);
       assert.equal(git(root,'rev-parse','HEAD'),base);
@@ -374,6 +401,8 @@ for (const [scenario, reason] of [
       const entries=projectDelivery(get()).usage!.rows;
       assert.deepEqual(entries.map(e=>e.role),['worker','review']);
       console.log('AF13',JSON.stringify({sha,phase:get().phase,writes,reviews,checks:get().preflight?.results}));
+      // Where the time went, so a slow runner can be told from a slow step.
+      console.log('AF13_MS',JSON.stringify({setup:setupMs,firstStage:firstStageMs,prepare:prepareMs,total:elapsed()}));
     }
     if (scenario !== 'draft') return;
     const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
@@ -408,6 +437,34 @@ for (const [scenario, reason] of [
   });
 }
 
+// On Windows a folder cannot be removed while a process works in it, so shutdown
+// must not return while a member's delivery is still being read back.
+test('shutdown returns only after a delivery read-back already under way has stopped',async t=>{
+  const f=fixture(t);
+  const events:string[]=[];
+  let reading!:()=>void;
+  const started=new Promise<void>(resolve=>{reading=resolve;});
+  const collect=(f.orchestrator as unknown as {collectExecutionReceipt:(...args:unknown[])=>Promise<unknown>}).collectExecutionReceipt.bind(f.orchestrator);
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async (rt:{assistantOutput:string},_:AgentInfo,th:{title:string},dir:string)=>{
+      writeFileSync(path.join(dir,th.title+'.txt'),'done');
+      rt.assistantOutput='已写入指定文件并完成核对。';
+      return 0;
+    },
+    collectExecutionReceipt:async (...args:unknown[])=>{
+      reading();
+      await new Promise(r=>setTimeout(r,300));
+      try { return await collect(...args); } finally { events.push('read-back stopped'); }
+    },
+  });
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'关闭时回读',proposedTasks:[task('api')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  await started;
+  await f.orchestrator.shutdown();
+  events.push('shutdown returned');
+  assert.deepEqual(events,['read-back stopped','shutdown returned']);
+});
+
 test('AF12: a named member without a writer adapter waits for a decision',async t=>{
   const {orchestrator:service,repo,session:{id}}=fixture(t);
   let calls=0;
@@ -441,7 +498,14 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   const calls:string[]=[];
   let peak=0, rss=process.memoryUsage.rss();
   const sample=setInterval(()=>{rss=Math.max(rss,process.memoryUsage.rss());},25);
-  t.after(()=>clearInterval(sample));
+  // Worktree creation is serialized per repository, so on a slow runner the first workers start
+  // further apart than one short worker runs, and the overlap seen would depend on that timing.
+  // The first `limit` workers therefore hold until `limit` of them run at once. A scheduler that
+  // runs fewer at a time never gets there: the guard opens the gate and the test fails below.
+  let waiting=0, waveTimedOut=false, open!:()=>void;
+  const wave=new Promise<void>(resolve=>{open=resolve;});
+  const guard=setTimeout(()=>{waveTimedOut=true;open();},15_000);
+  t.after(()=>clearTimeout(guard));
   // Real child process + Git; deterministic work replaces the model, not the scheduler.
   Object.assign(orchestrator,{
     getAgents:()=>[...members,'supervisor'].map(agent),
@@ -451,6 +515,7 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
       assert.ok(busy.size<=limit);
       dirs.add(dir); calls.push(th.title);
       try{
+        if (waiting<limit) { waiting++; if (busy.size===limit) { clearTimeout(guard); open(); } await wave; }
         await promisify(execFile)(process.execPath,['-e',
           "setTimeout(()=>require('node:fs').writeFileSync(process.argv[1]+'.txt',process.argv[1]),300)",th.title],{cwd:dir,timeout:5000});
         runtime.assistantOutput='已写入指定文件并完成独立工作树检查。';
@@ -461,8 +526,10 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   const plan=await orchestrator.proposeExecutionPlan({sessionId:id,planMarkdown:'并发调度试验',proposedTasks:tasks});
   const base=git(root,'rev-parse','HEAD');
   const cpu=process.cpuUsage(),start=performance.now();
-  await orchestrator.approvePlan(id,{planId:plan.planId});
-  await f.report();
+  try {
+    await orchestrator.approvePlan(id,{planId:plan.planId});
+    await f.report();
+  } finally { clearInterval(sample); }
   const elapsedMs=Math.round(performance.now()-start);
   const consumed=process.cpuUsage(cpu);
   const run=repo.getManagedRun('run_'+plan.planId)!;
@@ -470,6 +537,7 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   assert.equal(run.calls?.length,12);
   assert.equal(dirs.size,12);
   assert.equal(new Set(calls).size,12);
+  assert.equal(waveTimedOut,false,`the first ${limit} workers never ran at the same time`);
   assert.ok(peak>=Math.min(2,limit) && peak<=limit);
   assert.equal(git(root,'rev-parse','HEAD'),base);
   for(const job of tasks) assert.equal(git(root,'show',run.candidateSha+':'+job.id+'.txt'),job.id);
@@ -639,6 +707,17 @@ test('自愈边界：不得把类型检查缺依赖当成可重写的实现问�
   const reasons=repairReasons([{name:'typecheck',exitCode:2,sha:'abc',output:"api.ts(1,8): error TS2307: Cannot find module 'library'"}],'abc',[
     {taskId:'api',receipt:'PASSED',after:'abc',files:['api.ts']} as any],[task('api',['api.ts'])],'/work');
   assert.deepEqual(reasons,[]);
+});
+
+test('自愈定位：Windows 堆栈中的检出目录可写作短名或长名、任一分隔符和盘符大小写，其他目录不算',async()=>{
+  const {checkoutPrefix}=await import('../src/supervisor/repair.js');
+  const prefix=new RegExp('^'+checkoutPrefix('C:\\Users\\RUNNER~1\\Temp\\co','win32',()=>'C:\\Users\\runneradmin\\Temp\\co'));
+  for (const seen of ['C:\\Users\\runneradmin\\Temp\\co\\','c:\\Users\\RUNNER~1\\Temp\\co\\','C:/Users/runneradmin/Temp/co/'])
+    assert.match(seen,prefix,seen);
+  for (const other of ['C:\\Users\\runneradmin\\Temp\\co2\\','D:\\Users\\runneradmin\\Temp\\co\\','C:\\Users\\runneradmin\\Temp\\co.txt'])
+    assert.doesNotMatch(other,prefix,other);
+  assert.match('/work/tree/',new RegExp('^'+checkoutPrefix('/work/tree','linux',p=>p)));
+  assert.doesNotMatch('C:\\work\\tree\\',new RegExp('^'+checkoutPrefix('/work/tree','linux',p=>p)));
 });
 
 test('派工阶段：漏写后仍交当前阶段，已交付的复核修订才更新候选', async t=>{

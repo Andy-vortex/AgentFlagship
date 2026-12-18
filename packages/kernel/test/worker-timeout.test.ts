@@ -23,8 +23,8 @@ const alive = (pid: number) => {
 async function fixture(t: TestContext, workerTimeoutSeconds: number) {
   const cwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-timeout-')));
   const pids: number[] = [];
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
   git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'README.md'), 'fixture\n');
@@ -63,6 +63,7 @@ while :; do sleep 1; done
     for (const pid of [...pids, ...readPids()]) for (const target of [-pid, pid]) { try { process.kill(target, 'SIGKILL'); } catch { /* 已退出 */ } }
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd, {force:true, recursive:true});
   });
 
