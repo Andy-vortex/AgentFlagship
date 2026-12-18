@@ -56,6 +56,8 @@ interface AssetFileEntryBase {
   author: string;
   sourceUrl: string;
   mirror?: { repo: string; commit: string; url: string; gitBlobSha1: string };
+  /** The mirror copy an official file replaced (block B9b), kept as history; not checked against the folder. */
+  previous?: { provenance: 'mirror'; url: string; gitBlobSha1: string; sha256: string; bytes: number; replacedAt: string };
   license: string;
   licenseUrl: string;
   licenseStatus: 'verified' | 'unverified';
