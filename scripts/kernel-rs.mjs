@@ -84,6 +84,10 @@ for (const [file, entry] of Object.entries(progress.files)) {
       problems++;
       console.log(`FAIL      ${file}${tag}: expected to pass (${counts})`);
       console.log(r.output.split('\n').filter(l => /^\s*\u2716|Error/.test(l)).slice(0, 20).join('\n'));
+      // The reporter's details of each failure (message, kernel log lines the test added, stack).
+      const lines = r.output.split('\n');
+      const details = lines.findIndex(l => /^\u2716 failing tests:/.test(l));
+      if (details >= 0) console.log(lines.slice(details, details + 150).join('\n'));
     } else if (entry.status === 'not-yet' && r.full) {
       problems++;
       console.log(`NOW PASS  ${file}${tag}: marked not-yet but passes in full; mark it pass (${counts})`);
