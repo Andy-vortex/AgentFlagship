@@ -8,11 +8,12 @@ import { PtyManager } from '../src/pty/pty-manager.js';
 
 test('请求停止后仍能收到对应的真实退出回执', {timeout:5000}, async () => {
   const pool = new PtyManager();
-  const exit = Promise.withResolvers<void>();
+  let resolveExit!: () => void;
+  const exit = new Promise<void>(resolve => { resolveExit = resolve; });
   const handle = await pool.spawnProcess({command:process.execPath,args:['-e','setInterval(()=>{},1000)'],
-    cwd:process.cwd(), onData(){}, onExit(){}, onClosed:()=>exit.resolve()});
+    cwd:process.cwd(), onData(){}, onExit(){}, onClosed:()=>resolveExit()});
   assert.ok(pool.kill(handle.id));
-  await exit.promise;
+  await exit;
 });
 
 const posix = process.platform !== 'win32';
@@ -55,10 +56,11 @@ async function launch(t: TestContext, usePty: boolean, script: string) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-kill-'));
   const pidFile = path.join(dir, 'pids.json');
   const pool = new PtyManager({ killGraceMs: 300, usePty });
-  const closed = Promise.withResolvers<number>();
+  let resolveClosed!: (code: number) => void;
+  const closed = new Promise<number>(resolve => { resolveClosed = resolve; });
   let closedAt = 0;
   const handle = await pool.spawnProcess({command:process.execPath, args:['-e', script, pidFile], cwd:dir, closeStdin:true,
-    onData(){}, onExit(){}, onClosed:code => { closedAt = Date.now(); closed.resolve(code); }});
+    onData(){}, onExit(){}, onClosed:code => { closedAt = Date.now(); resolveClosed(code); }});
   t.after(() => {
     // 无论断言是否通过都清理进程。
     const pids = existsSync(pidFile) ? Object.values(JSON.parse(readFileSync(pidFile, 'utf8')) as Record<string, number>) : [];
@@ -67,7 +69,7 @@ async function launch(t: TestContext, usePty: boolean, script: string) {
   });
   for (let i = 0; i < 200 && !(existsSync(pidFile) && existsSync(pidFile + '.ready')); i++) await new Promise(r => setTimeout(r, 25));
   const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { child: number; grandchild: number };
-  return { pool, handle, pids, closed: closed.promise, closedAt: () => closedAt };
+  return { pool, handle, pids, closed, closedAt: () => closedAt };
 }
 
 for (const usePty of [true, false]) {
