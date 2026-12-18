@@ -65,18 +65,23 @@ pub fn ensure_ledger_ok() -> ApiResult<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Startup {
     pub balances: ledger::Reconciled,
+    /// Mismatches between purchases and owned items (`ledger::check_inventory`); any makes the
+    /// ledger corrupt, since neither side can be rebuilt from the other.
+    pub inventory: Vec<String>,
     /// Salary entries written for merged runs that were missed (see `payroll::back_pay`).
     pub back_paid: usize,
 }
 
 /// Start-up step, run once after `runs::recover` and before anyone connects, in one IMMEDIATE
 /// transaction: the balances are checked against the ledger (and rebuilt from it when they
-/// differ), then salaries that a failed write left out are paid. With a corrupt ledger nothing
-/// is changed or paid and the world routes answer 503.
+/// differ), purchases are checked against the owned items, then salaries that a failed write
+/// left out are paid. With a corrupt ledger (a negative sum, or purchases and owned items that do
+/// not match) nothing is changed or paid and the money routes answer 503.
 pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let balances = ledger::reconcile(&tx)?;
-    let corrupt = matches!(balances, ledger::Reconciled::Corrupt { .. });
+    let inventory = ledger::check_inventory(&tx)?;
+    let corrupt = matches!(balances, ledger::Reconciled::Corrupt { .. }) || !inventory.is_empty();
     LEDGER_CORRUPT.store(corrupt, Ordering::SeqCst);
     let back_paid = match (corrupt, economy_started_at(&tx)?) {
         (false, Some(started)) => payroll::back_pay(&tx, started)?,
@@ -92,10 +97,13 @@ pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
             logging::error("WORLD", "账本算出负余额，小世界接口暂停服务", json!({ "accounts": accounts }))
         }
     }
+    if !inventory.is_empty() {
+        logging::error("WORLD", "购买记录与库存对不上，小世界接口暂停服务", json!({ "problems": inventory }));
+    }
     if back_paid > 0 {
         logging::info("WORLD", "已补记漏发的薪水", json!({ "count": back_paid }));
     }
-    Ok(Startup { balances, back_paid })
+    Ok(Startup { balances, inventory, back_paid })
 }
 
 /// When salaries started (the moment of the upgrade to version 7); runs merged earlier are never
@@ -116,7 +124,7 @@ mod tests {
         let mut conn = util::test_conn("world-startup");
         let started = economy_started_at(&conn).unwrap().unwrap();
         assert!(started > 0);
-        assert_eq!(startup(&mut conn).unwrap(), Startup { balances: ledger::Reconciled::Consistent, back_paid: 0 });
+        assert_eq!(startup(&mut conn).unwrap(), Startup { balances: ledger::Reconciled::Consistent, inventory: vec![], back_paid: 0 });
         assert!(!ledger_corrupt() && ensure_ledger_ok().is_ok());
         assert!(conn.is_autocommit(), "the transaction is closed");
 
@@ -141,6 +149,7 @@ mod tests {
         .unwrap();
         let corrupt = startup(&mut conn).unwrap();
         assert_eq!(corrupt.balances, ledger::Reconciled::Corrupt { accounts: vec!["member:codex".into()] });
+        assert_eq!(corrupt.inventory, vec!["purchase 2 has 0 owned items".to_string()]);
         assert!(ledger_corrupt());
         let error = ensure_ledger_ok().unwrap_err();
         assert_eq!((error.status, error.code), (StatusCode::SERVICE_UNAVAILABLE, Some("WORLD_LEDGER_CORRUPT")));
@@ -149,5 +158,18 @@ mod tests {
         let mut healthy = util::test_conn("world-startup-healthy");
         startup(&mut healthy).unwrap();
         assert!(!ledger_corrupt(), "a later healthy start clears the flag");
+
+        // Balances that add up but an owned item nobody paid for: corrupt as well.
+        healthy.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        healthy
+            .execute("INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES ('own_00000000000000ff', 'furniture.books', 'treasury', 99, 1)", [])
+            .unwrap();
+        let orphan = startup(&mut healthy).unwrap();
+        assert_eq!(orphan.balances, ledger::Reconciled::Consistent);
+        assert_eq!(orphan.inventory, vec!["owned item own_00000000000000ff has no purchase entry".to_string()]);
+        assert!(ledger_corrupt());
+        let mut fresh = util::test_conn("world-startup-fresh");
+        startup(&mut fresh).unwrap();
+        assert!(!ledger_corrupt());
     }
 }

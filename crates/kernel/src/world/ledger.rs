@@ -233,6 +233,55 @@ pub fn inventory(conn: &Connection) -> ApiResult<Vec<Value>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The `OwnedItem` a purchase entry added, if any.
+pub fn owned_by_entry(conn: &Connection, ledger_id: i64) -> ApiResult<Option<Value>> {
+    Ok(conn
+        .query_row("SELECT id, item_id, owner, acquired_at, ledger_id FROM world_owned_items WHERE ledger_id = ?", [ledger_id], owned_json)
+        .optional()?)
+}
+
+/// Checks that purchases and owned items match one to one: every purchase entry has exactly one
+/// owned item, of its item, owned by the account that paid (`member:<agentId>`, or `treasury`
+/// when no member paid), and every owned item belongs to a purchase entry. Purchases write both in
+/// one transaction, so a mismatch means the file was edited by hand. Returns one line per problem
+/// (empty when consistent); changes nothing.
+pub fn check_inventory(conn: &Connection) -> ApiResult<Vec<String>> {
+    let mut problems = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT l.id, l.item_id, coalesce('member:' || l.agent_id, 'treasury'), count(o.id), min(o.item_id), min(o.owner), max(o.item_id), max(o.owner)
+         FROM world_ledger l LEFT JOIN world_owned_items o ON o.ledger_id = l.id
+         WHERE l.kind = 'purchase' GROUP BY l.id ORDER BY l.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, item, payer, count, min_item, min_owner, max_item, max_owner) = row?;
+        if count != 1 {
+            problems.push(format!("purchase {id} has {count} owned items"));
+        } else if min_item != item || max_item != item || min_owner.as_deref() != Some(payer.as_str()) || max_owner != min_owner {
+            problems.push(format!("purchase {id} and its owned item disagree on item or owner"));
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT o.id FROM world_owned_items o LEFT JOIN world_ledger l ON l.id = o.ledger_id
+         WHERE l.id IS NULL OR l.kind != 'purchase' ORDER BY o.id",
+    )?;
+    for orphan in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        problems.push(format!("owned item {} has no purchase entry", orphan?));
+    }
+    Ok(problems)
+}
+
 /// The ledger part of `WorldSnapshot`, read in one job: `balances`, `inventory`, `ledgerHead`
 /// and `catalogVersion`.
 pub fn snapshot_fields(conn: &Connection) -> ApiResult<Map<String, Value>> {

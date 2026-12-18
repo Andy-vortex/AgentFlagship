@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::profile;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
@@ -108,15 +108,39 @@ async fn equip(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
-    let _ = (state, agent_id, slot, headers, body);
-    Err(ApiError::not_implemented())
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let (answer, event) = change_equipment(&state, agent_id, slot, Some(&bytes)).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(StatusCode::OK, answer))
+}
+
+/// Routes 5 (`body` present) and 6 without the socket side: the answer, and the event to send
+/// after a real change (the transaction is committed by then). Equipment moves no money, so it
+/// keeps working while the ledger is marked corrupt.
+async fn change_equipment(state: &Shared, agent_id: String, slot: String, body: Option<&[u8]>) -> ApiResult<(Value, Option<Value>)> {
+    let request: Option<Value> = body.map(|bytes| parse_json(bytes, "装备参数无效", "INVALID_EQUIPMENT")).transpose()?;
+    let known = known_agents(state).await?.contains(&agent_id);
+    let (member, changed) = state
+        .db
+        .call(move |conn| match &request {
+            Some(request) => super::equip::equip(conn, &agent_id, &slot, request, known),
+            None => super::equip::unequip(conn, &agent_id, &slot, known),
+        })
+        .await?;
+    let event = changed.then(|| profile::member_event(&member));
+    Ok((json!({ "member": member }), event))
 }
 
 /// Route 6: `DELETE /api/world/members/{agentId}/equipment/{slot}` → `{ member }`,
 /// `MEMBER_PROFILE_UPDATED` when something changed.
 async fn unequip(State(state): State<Shared>, Path((agent_id, slot)): Path<(String, String)>) -> ApiResult<Response> {
-    let _ = (state, agent_id, slot);
-    Err(ApiError::not_implemented())
+    let (answer, event) = change_equipment(&state, agent_id, slot, None).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(StatusCode::OK, answer))
 }
 
 /// Route 7: `GET /api/world/ledger?agentId=&account=&before=&limit=` → `LedgerPage`.
@@ -129,9 +153,15 @@ async fn ledger(State(state): State<Shared>, Query(query): Query<HashMap<String,
 
 /// Route 8: `POST /api/world/purchases` (`PurchaseRequest`) → `PurchaseResponse`, `LEDGER_APPENDED`
 /// unless it repeats an earlier request.
+/// 503 `WORLD_LEDGER_CORRUPT` while the ledger is: no money moves then. `LEDGER_APPENDED` (with
+/// the item as `acquired`) is sent by the event forwarder once the purchase is committed.
 async fn purchase(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
-    let _ = (state, headers, body);
-    Err(ApiError::not_implemented())
+    super::ensure_ledger_ok()?;
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let request: Value = parse_json(&bytes, "购买参数无效", "INVALID_PURCHASE")?;
+    let known = known_agents(&state).await?;
+    let answer = state.db.call(move |conn| super::purchase::purchase(conn, &request, &known)).await?;
+    Ok(json_response(StatusCode::OK, answer))
 }
 
 #[cfg(test)]
@@ -143,7 +173,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
-    async fn every_world_route_answers_not_implemented_for_now() {
+    async fn every_world_route_is_served() {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let data = util::test_dir("world-routes");
         let hub = Arc::new(server::Hub::default());
@@ -172,17 +202,18 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let body = || r#"{"x":1}"#;
+        // No route answers 501 any more: a request without the fields each needs is refused by the route itself.
         let calls = [
-            client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()),
-            client.delete(format!("{base}/api/world/members/codex/equipment/top")),
-            client.post(format!("{base}/api/world/purchases")).body(body()),
+            (client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()), 400, "INVALID_EQUIPMENT"),
+            (client.delete(format!("{base}/api/world/members/codex/equipment/top")), 404, "MEMBER_NOT_FOUND"),
+            (client.post(format!("{base}/api/world/purchases")).body(body()), 400, "INVALID_PURCHASE"),
         ];
-        for call in calls {
+        for (call, status, code) in calls {
             let response = call.header("content-type", "application/json").send().await.unwrap();
             let url = response.url().to_string();
-            assert_eq!(response.status().as_u16(), 501, "{url}");
+            assert_eq!(response.status().as_u16(), status, "{url}");
             let answer: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-            assert_eq!(answer["code"], "NOT_IMPLEMENTED", "{url}");
+            assert_eq!(answer["code"], code, "{url}");
         }
         // Route 3 (W7): the built-in catalog.
         let response = client.get(format!("{base}/api/world/catalog")).send().await.unwrap();
@@ -465,10 +496,86 @@ mod tests {
             .body(r#"{"catchphrase":"在"}"#);
         assert_eq!(response.send().await.unwrap().status().as_u16(), 200);
         assert_eq!(fetch("/api/world/catalog".into()).await.0, 200);
+        // No money moves while the ledger is corrupt; equipment (no money) still answers.
+        let response = client
+            .post(format!("{base}/api/world/purchases"))
+            .header("content-type", "application/json")
+            .body(r#"{"itemId":"apparel.desk.duck-yellow","payer":{"kind":"member","agentId":"codex"},"requestId":"req-corrupt-1"}"#);
+        let response = response.send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 503);
+        let answer: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(answer["code"], "WORLD_LEDGER_CORRUPT");
+        let response = client.delete(format!("{base}/api/world/members/codex/equipment/top")).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
 
         let mut healthy = util::test_conn("world-routes-ledger-healthy");
         super::super::startup(&mut healthy).unwrap();
         assert!(!super::super::ledger_corrupt());
+        server.abort();
+        state.db.close();
+    }
+
+    /// Routes 8, 5 and 6 over HTTP: a purchase, its replay, equipping it, the snapshot.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
+    async fn purchases_and_equipment_answer_over_http() {
+        let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let data = util::test_dir("world-routes-purchase");
+        let state = profile_state(&data, vec![cli("codex", true), cli("claude", true)]);
+        state
+            .db
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+                     VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let app = routes(Router::new()).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send = |request: reqwest::RequestBuilder| async move {
+            let response = request.header("content-type", "application/json").send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap())
+        };
+        let buy = r#"{"itemId":"apparel.top.shirt-red","payer":{"kind":"member","agentId":"codex"},"requestId":"req-http-0001"}"#;
+        let (status, first) = send(client.post(format!("{base}/api/world/purchases")).body(buy)).await;
+        assert_eq!(status, 200, "{first}");
+        assert_eq!(
+            (first["duplicate"].clone(), first["balances"].clone()),
+            (json!(false), json!({ "treasury": 30, "members": { "codex": 150 } }))
+        );
+        let (status, replay) = send(client.post(format!("{base}/api/world/purchases")).body(buy)).await;
+        assert_eq!((status, replay["duplicate"].clone(), replay["entry"].clone()), (200, json!(true), first["entry"].clone()));
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body("{not json")).await;
+        assert_eq!((status, answer["code"].as_str()), (400, Some("INVALID_PURCHASE")));
+
+        let owned = first["owned"]["id"].as_str().unwrap();
+        let (status, put) =
+            send(client.put(format!("{base}/api/world/members/codex/equipment/top")).body(format!(r#"{{"ownedId":"{owned}"}}"#))).await;
+        assert_eq!((status, put["member"]["equipment"]["top"]["ownedId"].as_str()), (200, Some(owned)));
+        let (status, answer) = send(client.put(format!("{base}/api/world/members/codex/equipment/top")).body("{not json")).await;
+        assert_eq!((status, answer["code"].as_str()), (400, Some("INVALID_EQUIPMENT")));
+        let (status, snapshot) = send(client.get(format!("{base}/api/world"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(snapshot["members"][0]["equipment"], put["member"]["equipment"]);
+        assert_eq!(snapshot["inventory"], json!([first["owned"]]));
+        assert_eq!(snapshot["ledgerHead"], first["entry"]["id"]);
+        let (status, emptied) = send(client.delete(format!("{base}/api/world/members/codex/equipment/top"))).await;
+        assert_eq!((status, emptied["member"]["equipment"].clone()), (200, json!({})));
+
+        // The events the routes hand back are sent only for real changes.
+        let (_, event) = change_equipment(&state, "codex".into(), "top".into(), None).await.unwrap();
+        assert!(event.is_none(), "emptying an empty slot sends nothing");
+        let body = format!(r#"{{"ownedId":"{owned}"}}"#);
+        let (answer, event) = change_equipment(&state, "codex".into(), "top".into(), Some(body.as_bytes())).await.unwrap();
+        assert_eq!(event, Some(json!({ "type": "MEMBER_PROFILE_UPDATED", "member": answer["member"] })));
         server.abort();
         state.db.close();
     }
