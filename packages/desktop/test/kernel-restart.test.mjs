@@ -117,7 +117,7 @@ test('启动进行中时主动退出：新启动的内核被立即停止，不�
     stopStarted: (r) => { stopped.push(r); },
     onStatus: (s) => statuses.push(s.state),
     now: () => 0,
-    schedule: (fn, ms) => { const t = { cancel() {} }; timers.push(() => fn()); return t; },
+    schedule: (fn, _ms) => { const t = { cancel() {} }; timers.push(() => fn()); return t; },
   });
   restarter.handleUnexpectedExit('code=1');
   timers[0]();
