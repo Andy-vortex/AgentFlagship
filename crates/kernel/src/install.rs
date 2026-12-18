@@ -190,7 +190,7 @@ pub async fn run_install(
     };
     if finished.timed_out {
         let minutes = (limit.as_secs_f64() / 60.0).round().max(1.0);
-        let reason = format!("安装超时（超过 {minutes} 分钟），已停止安装进程");
+        let reason = format!("安装超时（超过 {minutes} 分钟），已停止等待；安装可能仍在后台进行，请稍后点「重新检测本机」查看结果");
         return Ended::Failed { log_line: reason.clone(), error: reason };
     }
     if finished.success() {
@@ -339,7 +339,10 @@ mod tests {
         let (_, report) = recorder();
         let started = std::time::Instant::now();
         let ended = run_install(&program, &args, &std::env::temp_dir(), Duration::from_millis(300), report).await;
-        assert!(matches!(ended, Ended::Failed { ref error, .. } if error.contains("安装超时（超过 1 分钟）")), "{ended:?}");
+        // Audit item 25: killing the process tree does not stop an installer that a system
+        // service runs (msiexec), so the text says only that waiting stopped.
+        let expected = "安装超时（超过 1 分钟），已停止等待；安装可能仍在后台进行，请稍后点「重新检测本机」查看结果";
+        assert_eq!(ended, Ended::Failed { log_line: expected.into(), error: expected.into() });
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
