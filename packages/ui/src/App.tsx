@@ -17,6 +17,7 @@ import { LeftRail } from './components/LeftRail';
 import { hasOpenDialog } from './components/dialogLogic.ts';
 import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
 import { MemberProfileHost } from './components/world/MemberProfilePanel';
+import { PayrollToasts } from './components/world/PayrollToasts';
 
 import { TopBar } from './components/TopBar';
 import { useOfficeStore } from './store/useOfficeStore';
@@ -396,6 +397,7 @@ export const App: React.FC = () => {
       <OnDemandSettings />
       <AttachmentPreviewModal />
       <UndoDeleteToast />
+      <PayrollToasts />
     </div>
   );
 };

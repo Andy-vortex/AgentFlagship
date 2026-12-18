@@ -38,6 +38,7 @@ import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
+import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
@@ -91,6 +92,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const visible = useVisible(rootRef);
   const tagsRef = useRef<TagLayerHandle>(null);
+  const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
 
   const [broken, setBroken] = useState<Broken>(() => (webglAvailable() ? null : 'unsupported'));
@@ -193,6 +195,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const onAnchors = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
     tagsRef.current?.place(anchors, view);
+    coinsRef.current?.place(anchors);
   }, []);
 
   const onRenderer = useCallback(({ software }: { software: boolean }) => {
@@ -348,6 +351,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             impacted={impacted}
             onOpen={id => openCard(id)}
           />
+          <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
           <KeyboardList members={shown} profiles={profiles} onOpen={openCard} onFocusMember={setFocusedId} />
         </SceneErrorBoundary>
       )}

@@ -390,6 +390,42 @@ def check_shop_entries_hidden(page):
     print('PASS shop: no 商店 / 换装 entry and no grid furniture without world routes', flush=True)
 
 
+def check_payroll_hidden(browser, url, tmp):
+    """B16, payday feedback: this fixture kernel has no world routes, so no payroll toast, no screen-reader region
+    for it, no first-expansion banner and no coin float over a head in the 3D office (stand-in team), and the console
+    has nothing about the world or payroll beyond Chrome's own 404 note for the GET /api/world probe."""
+    import re
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(12000)
+    console, page_errors = [], []
+    page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.wait_for_timeout(1500)  # any world request has settled by now
+        expect(page.locator('header').first).to_be_visible()
+        for test_id in ('payroll-toasts', 'payroll-toast', 'payroll-live', 'milestone-live', 'milestone-banner'):
+            expect(page.get_by_test_id(test_id)).to_have_count(0)
+        page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
+        page.get_by_test_id('view-tab-3d').click()
+        member = page.locator('[data-testid=office3d-member-key], [data-testid=office3d-fallback] button[data-member]').first
+        member.wait_for(state='attached', timeout=20000)
+        page.wait_for_timeout(500)
+        expect(page.get_by_test_id('coin-floats')).to_have_count(0)
+        expect(page.get_by_test_id('coin-float')).to_have_count(0)
+        expect(page.get_by_test_id('payroll-toast')).to_have_count(0)
+        worldish = re.compile(r'world|ledger|payroll|salary|milestone|小世界|薪水|发薪|扩建|金币', re.I)
+        probe = re.compile(r'/api/world$')
+        noisy = [c for c in console if c[0] in ('error', 'warning') and (worldish.search(c[1]) or worldish.search(c[2]))
+                 and not (c[1].startswith('Failed to load resource') and probe.search(c[2].split('?')[0]))]
+        assert not noisy, noisy
+        assert not page_errors, page_errors
+        print('PASS payroll hidden: no world routes, no payroll toast, banner or coin float, no world errors in the console', flush=True)
+    finally:
+        page.close()
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -678,6 +714,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
         check_shop_entries_hidden(page)
+        check_payroll_hidden(browser, url, tmp)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)
