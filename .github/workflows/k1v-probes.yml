@@ -43,13 +43,16 @@ jobs:
         run: cargo test --locked -p contain --no-fail-fast -- --nocapture --test-threads 1
       - name: V13 runner job
         if: always()
-        run: timeout 120 cargo run --locked -q -p contain --example v13_runner_job
+        timeout-minutes: 3
+        run: cargo run --locked -q -p contain --example v13_runner_job
       - name: V14 cgroup
         if: always()
-        run: timeout 120 cargo run --locked -q -p contain --example v14_cgroup
+        timeout-minutes: 3
+        run: cargo run --locked -q -p contain --example v14_cgroup
       - name: V4 node detached
         if: always()
-        run: timeout 120 cargo run --locked -q -p contain --example v4_node_detached
+        timeout-minutes: 3
+        run: cargo run --locked -q -p contain --example v4_node_detached
       - name: V2 and V12 stand-in through the prototype shim
         if: always()
         run: |
@@ -78,6 +81,10 @@ jobs:
             run shim-design-raw --shim "--sig design" $STEPS -- node $S --raw
             run shim-fixed-cooked --shim "--sig fixed" $STEPS -- node $S
             run shim-fixed-raw --shim "--sig fixed" $STEPS -- node $S --raw
+            # Inherited signal dispositions, seen by a program that does not reset them (node does).
+            run sigign-direct --timeout-ms 5000 -- grep -E "^Sig(Ign|Cgt)" /proc/self/status
+            run sigign-shim-design --shim "--sig design" --timeout-ms 5000 -- grep -E "^Sig(Ign|Cgt)" /proc/self/status
+            run sigign-shim-fixed --shim "--sig fixed" --timeout-ms 5000 -- grep -E "^Sig(Ign|Cgt)" /proc/self/status
           else
             $P -- node $S
           fi
