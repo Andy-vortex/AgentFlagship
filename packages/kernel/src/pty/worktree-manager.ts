@@ -157,6 +157,27 @@ function setupCommandList(commands?: unknown): WorkspaceCommand[] {
     .flatMap((command, i) => (command ? [{ name: `setup ${i + 1}`, command }] : []));
 }
 
+/** How a confirmed setup command is handed to the platform shell. */
+export interface SetupShellCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Runs one setup command through the shell exactly as written, the way Node's own `shell: true`
+ * does. On Windows the command goes to cmd.exe verbatim between one pair of quotes that `/s`
+ * strips again; passed as an ordinary argument, Node would escape its inner quotes with
+ * backslashes, which cmd.exe does not understand, and a command with quotes would run as
+ * something other than what was confirmed.
+ */
+export function setupShellCommand(
+  command: string, platform: NodeJS.Platform = process.platform, comspec = process.env.ComSpec,
+): SetupShellCommand {
+  if (platform !== 'win32') return { file: '/bin/sh', args: ['-c', command] };
+  return { file: comspec || 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], windowsVerbatimArguments: true };
+}
+
 export interface WorktreeManagerOptions {
   /** 隔离清单；默认只在内存中保存。 */
   quarantine?: WorktreeQuarantine;
@@ -438,14 +459,15 @@ export class WorktreeManager {
   ): Promise<string[]> {
     if (commands.length === 0) return [];
     const notes: string[] = [];
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
     for (const { command: cmd } of commands) {
       try {
-        const args = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
-        await execFileAsync(shell, args, {
+        const shell = setupShellCommand(cmd);
+        await execFileAsync(shell.file, shell.args, {
           cwd: worktreeDir,
           timeout: 30_000,
           maxBuffer: 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: shell.windowsVerbatimArguments,
         });
         notes.push(`setup OK: ${cmd.slice(0, 60)}`);
       } catch (err) {

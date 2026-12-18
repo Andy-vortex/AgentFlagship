@@ -9,7 +9,7 @@ import type { WorkspaceCommandRequest } from '@agent-office/shared';
 import { initDatabase } from '../src/db/database.js';
 import { ConsentStore, workspaceCommandHash } from '../src/db/consent-store.js';
 import { runTrustedChecks } from '../src/supervisor/run-review.js';
-import { WorkspaceCommandsNotApprovedError, WorktreeManager } from '../src/pty/worktree-manager.js';
+import { setupShellCommand, WorkspaceCommandsNotApprovedError, WorktreeManager } from '../src/pty/worktree-manager.js';
 import { registerConsentRoutes } from '../src/consent-routes.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
 
@@ -175,6 +175,36 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
   assert.ok(refused instanceof WorkspaceCommandsNotApprovedError);
   assert.equal(refused.status, 'refused');
   assert.match(refused.message, /不执行/);
+});
+
+test('a confirmed setup command reaches the shell as written, quotes included', async (t) => {
+  assert.deepEqual(setupShellCommand('echo "a b" && echo c', 'linux'), { file: '/bin/sh', args: ['-c', 'echo "a b" && echo c'] });
+  assert.deepEqual(setupShellCommand('echo "a b" && echo c', 'win32', 'C:\\Windows\\system32\\cmd.exe'), {
+    file: 'C:\\Windows\\system32\\cmd.exe', args: ['/d', '/s', '/c', '"echo "a b" && echo c"'], windowsVerbatimArguments: true,
+  });
+  assert.equal(setupShellCommand('x', 'win32', '').file, 'cmd.exe');
+
+  const root = tempDir(t, 'af-cmd-quote-');
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = root;
+  t.after(() => {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const dir = join(root, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
+  // A quoted script and a quoted argument with a space: both must arrive unchanged.
+  const command = `node -e "require('fs').writeFileSync('quoted.txt', process.argv[1])" "two words"`;
+  writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: [command] } }));
+  git('add', '.'); git('commit', '-qm', 'config');
+  const manager = new WorktreeManager({ confirmCommands: () => 'approved' });
+  const ctx = await manager.prepareWorktree(dir, 'sess', 'quoted');
+  const written = existsSync(join(ctx.executionPath, 'quoted.txt')) ? readFileSync(join(ctx.executionPath, 'quoted.txt'), 'utf8') : null;
+  await manager.cleanupWorktree(ctx);
+  assert.equal(written, 'two words', JSON.stringify(ctx.setupNotes));
 });
 
 // ---- End-to-end through the orchestrator: queued, resumed and MCP-dispatched runs ----
