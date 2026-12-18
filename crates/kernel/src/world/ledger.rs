@@ -1,3 +1,10 @@
+//! **Writers, read this first: an INSERT into `world_ledger` whose `id` or `entry_key` already
+//! exists is skipped silently — 0 rows changed, no UNIQUE error — whatever the conflict clause
+//! (plain INSERT, OR IGNORE, OR REPLACE, upsert). That is how the table stays append-only. Always
+//! check `changes()` (or `execute`'s count) to know whether the entry was written; only then note
+//! it for `LEDGER_APPENDED`. An overdraft, by contrast, always fails the statement with
+//! "world balance cannot go negative".**
+//!
 //! The coin ledger: `world_ledger` is the only source of truth and is append-only; the balances in
 //! `world_balances` are kept by its trigger (sql/007_world.sql) and can always be rebuilt from it.
 //! This file checks and rebuilds the balances at start-up, reads them, and (later) pages the ledger
