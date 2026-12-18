@@ -11,6 +11,7 @@ import { ConsentStore, workspaceCommandHash } from '../src/db/consent-store.js';
 import { runTrustedChecks } from '../src/supervisor/run-review.js';
 import { setupShellCommand, WorkspaceCommandsNotApprovedError, WorktreeManager } from '../src/pty/worktree-manager.js';
 import { registerConsentRoutes } from '../src/consent-routes.js';
+import { describeBlockedCommands } from '../src/supervisor/workspace-commands.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
 
 function tempDir(t: TestContext, prefix: string) {
@@ -100,6 +101,17 @@ test('the command routes list, approve, refuse and revoke', async (t) => {
   assert.equal((await app.request('/api/workspace-commands/' + pending.id, { method: 'DELETE' })).status, 200);
   assert.equal((await app.request('/api/workspace-commands/' + pending.id, { method: 'DELETE' })).status, 404);
   assert.equal(s.getCommandRequest(pending.id), null);
+});
+
+test('the stop notice says that allowing a command runs this round\'s candidate code', (t) => {
+  const s = store(t);
+  const pending = s.checkCommands(SET);
+  const notice = describeBlockedCommands(pending);
+  assert.match(notice, /node check\.cjs/);
+  assert.match(notice, /只是这一行命令文字/, 'what the confirmation covers');
+  assert.match(notice, /每次验收都会用它运行执行成员这一轮改过的候选代码/, 'what it lets run');
+  const refused = s.decideCommands(pending.id, 'refuse', pending.contentHash)!;
+  assert.doesNotMatch(describeBlockedCommands(refused), /候选代码/, 'nothing to explain for a refusal');
 });
 
 test('trusted checks run no workspace script until its exact text is approved', async (t) => {

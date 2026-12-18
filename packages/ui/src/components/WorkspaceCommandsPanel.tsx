@@ -59,7 +59,9 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
         </button>
       </div>
       <p className="text-[11px] text-ao-muted">
-        项目里写好的命令（例如 package.json 的 test）第一次要执行、或内容有变化时，会先停下来等你在这里看过原文再决定。撤销后，下次遇到会重新询问。
+        项目里写好的命令（例如 package.json 的 test）第一次要执行、或内容有变化时，会先停下来等你在这里看过原文再决定。
+        你确认的只是这一行命令文字没变：允许后，每次验收都会用它运行执行成员这一轮改过的候选代码（命令调用的文件可能已被改写），运行时不断网。
+        撤销后，下次遇到会重新询问。
       </p>
       {error && <div className="text-[11px] text-red-600 dark:text-red-400">{error}</div>}
       {requests.length === 0 ? (
