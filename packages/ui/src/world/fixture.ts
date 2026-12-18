@@ -74,6 +74,8 @@ export interface FixtureWorldOptions {
    * 'manual': events wait in a queue until flushEvents(), to test arrival orders.
    */
   eventDelivery?: 'sync' | 'manual';
+  /** The catalog to sell from (default FIXTURE_CATALOG), e.g. a copy of the kernel's built-in one. */
+  catalog?: WorldCatalog;
 }
 
 export interface FixtureWorld {
@@ -148,7 +150,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   const purchases = new Map<string, { request: string; response: PurchaseResponse }>();
   let ownedCounter = 0;
 
-  const catalogById = new Map(FIXTURE_CATALOG.items.map((item) => [item.id, item]));
+  const catalog = options.catalog ?? FIXTURE_CATALOG;
+  const catalogById = new Map(catalog.items.map((item) => [item.id, item]));
 
   function emit(event: WorldServerEvent) {
     emitted.push(clone(event));
@@ -197,7 +200,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       members: [...ids].sort().map(profileOf),
       balances: wallet(),
       inventory: clone(owned),
-      catalogVersion: FIXTURE_CATALOG.version,
+      catalogVersion: catalog.version,
       ledgerHead: ledger.length ? ledger[ledger.length - 1].id : 0,
     };
   }
@@ -427,7 +430,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
         switch (name) {
           case 'getWorld': return corrupt ? fail(503, 'WORLD_LEDGER_CORRUPT', '账本和余额对不上') : { status: 200, body: snapshot() };
           case 'updateWorldProfile': return updateWorld(body);
-          case 'getCatalog': return { status: 200, body: clone(FIXTURE_CATALOG) };
+          case 'getCatalog': return { status: 200, body: clone(catalog) };
           case 'getLedger': return getLedger(url.searchParams);
           case 'purchase': return purchase(body);
           case 'equip': return equip(params.agentId, params.slot, body);

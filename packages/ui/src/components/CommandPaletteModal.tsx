@@ -12,6 +12,7 @@ import {
   Plus,
   Puzzle,
   Search,
+  ShoppingBag,
   Terminal,
   Box,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
 import { paletteMemberName, paletteMemberSubtitle } from './commandPaletteNames.ts';
 import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
+import { goToShop } from './world/shopEntry.ts';
 
 interface PaletteActionItem {
   id: string;
@@ -303,6 +305,22 @@ export const CommandPaletteModal: React.FC = () => {
         hint: '资料',
         icon: <Pencil className="w-3 h-3 text-ao-muted" />,
         run: () => openProfileFromPalette(member.agentId),
+      });
+    }
+
+    // 6. 商店（小世界加载后才有，block B15）：打开 3D 办公室和右侧的商店面板
+    if (worldMembers) {
+      list.push({
+        id: 'open-shop',
+        group: '成员资料',
+        title: '打开商店',
+        subtitle: '给成员买衣服，给公司买家具、装修和扩建',
+        hint: '商店',
+        icon: <ShoppingBag className="w-3 h-3 text-ao-muted" />,
+        run: () => {
+          setCommandPaletteOpen(false);
+          goToShop();
+        },
       });
     }
 
