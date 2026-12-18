@@ -32,7 +32,7 @@
     "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
     "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
     "world-migration.test.ts": { "status": "pass" },
-    "world-pending.test.ts": { "status": "not-yet", "note": "small world: planner rulings 7 (U+200D between emoji) and 11 (a newer database is refused without a -wal or -shm) the kernel does not follow yet; move each case to its file when it passes" },
+    "world-pending.test.ts": { "status": "not-yet", "note": "small world: planner ruling 11 (a newer database is refused without a -wal or -shm) the kernel does not follow yet; block XD moves the case to world-migration.test.ts when it passes" },
     "world-persona.test.ts": { "status": "not-yet", "note": "small world: cases written (W6); pass once the tone block (W4) is in" },
     "world-profile.test.ts": { "status": "pass" },
     "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
