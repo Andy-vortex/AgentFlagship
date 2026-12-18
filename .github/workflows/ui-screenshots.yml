@@ -1,8 +1,12 @@
 name: UI screenshots
 
-# Manual only: real-Chrome screenshots of the main screen and the 3D office against the
-# isolated fixture kernel, plus the 3D desk browser check. Never runs on push or PR.
+# Real-Chrome screenshots of the main screen and the 3D office against the isolated fixture
+# kernel, plus the 3D desk browser check. Manual dispatch, plus pushes to this one tooling
+# branch only: GitHub does not register a dispatch-only workflow that is not on the default
+# branch, so the first run has to come from a push here. Never runs on PRs or other branches.
 on:
+  push:
+    branches: [ci/ui-screenshots]
   workflow_dispatch:
     inputs:
       os:
@@ -18,7 +22,7 @@ permissions:
 
 jobs:
   screenshots:
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.os || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -60,11 +64,11 @@ jobs:
         if: always()
         shell: bash
         run: |
-          printf 'runner=%s\nscreenshots=%s\nverify_desk=%s\n' "${{ inputs.os }}" "${{ steps.shots.outcome }}" "${{ steps.desk.outcome }}" | tee "$RUNNER_TEMP/out/results.txt"
+          printf 'runner=%s\nscreenshots=%s\nverify_desk=%s\n' "${{ inputs.os || 'ubuntu-24.04' }}" "${{ steps.shots.outcome }}" "${{ steps.desk.outcome }}" | tee "$RUNNER_TEMP/out/results.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: ui-screenshots-${{ inputs.os }}
+          name: ui-screenshots-${{ inputs.os || 'ubuntu-24.04' }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
           retention-days: 14
