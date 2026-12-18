@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod accounting;
 mod cli;
 mod cli_configs;
 mod code_index;
@@ -357,7 +358,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
-    let pty = pty::PtyManager::new(server::pty_events(hub.clone()));
+    let pty = pty::PtyManager::new(orchestrator::worker_tap::wrap(server::pty_events(hub.clone())));
     let state = Arc::new(server::AppState {
         access,
         db: database,
@@ -377,6 +378,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
     // In the background, quarantined work trees are reclaimed first; then leftover work trees of
     // sessions that no longer exist are removed.
@@ -436,6 +438,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::join!(children, http);
     // Workers whose exit is still unconfirmed get a last kill; survivors are quarantined.
     orchestrator::exit_confirm::abandon_all(&state).await;
+    // Usage the meter has not written yet is written before the database closes.
+    orchestrator::usage::flush_on_exit(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     // Adopted orphans that carry one of our tokens are killed last.

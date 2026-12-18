@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::complexity::Level;
 use super::text::js_tail;
-use super::{cleaner, routing};
+use super::{cleaner, delivery_check, readback, routing};
 use crate::util;
 use crate::worktree::{self, Context, Worktrees};
 
@@ -239,29 +239,6 @@ fn rework_reason(code: i64, logs: &str) -> (String, String) {
     (format!("子任务进程非正常退出 (exitCode={code})，需核验输出并重试"), tail)
 }
 
-/// The delivery check of the Rust kernel: a writing task must leave its target files in the work
-/// tree (the TypeScript `verifyTaskDelivery` also checks links, pictures and markup).
-fn delivery_check(task: &Value, ctx: &Context, files: &[Value]) -> Result<(), String> {
-    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
-    if read_only {
-        return Ok(());
-    }
-    let missing: Vec<&str> = task["targetFiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|f| std::fs::metadata(ctx.execution_path.join(f)).map(|m| m.len() == 0).unwrap_or(true))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!("目标文件未落地：{}", missing.join("、")));
-    }
-    if files.is_empty() && task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) {
-        return Err("未检测到文件变更".into());
-    }
-    Ok(())
-}
-
 pub struct ReceiptInput<'a> {
     pub thread: &'a Value,
     pub task: &'a Value,
@@ -272,6 +249,14 @@ pub struct ReceiptInput<'a> {
     pub checkpoint: bool,
     pub started_at: i64,
     pub agent: &'a str,
+    /// `currentThreadGoal`: the run's user goal.
+    #[allow(dead_code)] // read by the full delivery check
+    pub goal: &'a str,
+    /// Files earlier passed attempts of the task delivered (`readback::prior_files`).
+    #[allow(dead_code)] // read by the read-back
+    pub prior: &'a [String],
+    /// The answer text the live parser or an API worker kept (`runtime.assistantOutput`).
+    pub assistant: &'a str,
 }
 
 /// `collectExecutionReceipt`.
@@ -284,7 +269,7 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
     let timed_out = input.exit.timed_out || input.log.contains("[超时保护]");
-    let excerpt = cleaner::extract(input.agent, input.log, "", 28_000);
+    let excerpt = cleaner::extract(input.agent, input.log, input.assistant, 28_000);
     let base = |status: &str, summary: String| {
         json!({"status": status, "durationMs": duration, "filesChanged": files.len(), "additions": additions, "deletions": deletions,
                "files": files, "summary": summary, "outputExcerpt": excerpt, "verifiedAt": util::now_ms()})
@@ -330,20 +315,25 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     }
     let limit = regex::Regex::new(r"\[超时保护\](?:\x1b\[[0-9;]*m)?\s*子 CLI 执行超过\s*(\d+)\s*秒").expect("valid");
     let label = limit.captures(input.log).map(|c| format!("{}s", &c[1])).unwrap_or_else(|| "600s".into());
-    let check = match input.ctx {
-        Some(ctx) => delivery_check(input.task, ctx, &files),
-        None => Err("缺少执行工作树".into()),
-    };
-    if let Err(problem) = &check
-        && !timed_out
+    let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
+    if !timed_out
+        && let Some(ctx) = input.ctx
+        && let Err(error) = readback::readback(&input, ctx, &files).await
     {
-        let mut r = base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"));
-        r["testOutput"] = json!(problem);
-        return r;
+        delivery_check::add_readback_failure(&mut check, &error);
     }
-    if timed_out {
-        let mut r = base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"));
-        r["testOutput"] = json!(check.err().unwrap_or_default());
+    let field = delivery_check::receipt_field(&check);
+    let problem = check["summary"].as_str().unwrap_or_default();
+    if check["passed"] != true || timed_out {
+        let mut r = if timed_out {
+            base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"))
+        } else {
+            base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"))
+        };
+        r["testOutput"] = json!(problem);
+        if let Some(field) = field {
+            r["deliveryCheck"] = field;
+        }
         return r;
     }
     let summary = if files.is_empty() {
@@ -353,6 +343,9 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     };
     let mut r = base("PASSED", summary);
     r["testOutput"] = json!(tail);
+    if let Some(field) = field {
+        r["deliveryCheck"] = field;
+    }
     r
 }
 
