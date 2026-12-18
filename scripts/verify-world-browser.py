@@ -121,6 +121,7 @@ def check_dialogs(page, out):
     settings), and focus goes back to the control that opened them. Also: history rows are buttons, the palette's
     search box is a combobox, the settings categories are tabs moved with the arrow keys, and the inspector's
     resize handle takes the arrow keys. Screenshots: dialog-<name>-{light,dark}.png."""
+    import re
     opener = page.get_by_test_id('rail-history-button')
     roster = page.get_by_test_id('office-directory-view')
 
@@ -228,7 +229,8 @@ def check_dialogs(page, out):
         page.wait_for_timeout(250)
     expect(preview).to_be_visible()
     expect(preview).to_have_attribute('role', 'dialog'); expect(preview).to_have_attribute('aria-modal', 'true')
-    expect(preview).to_have_accessible_name('附件预览：note.txt')
+    # The visually hidden 「附件预览：」 is its own box, so Chrome puts a space before the file name.
+    expect(preview).to_have_accessible_name(re.compile(r'^附件预览：\s*note\.txt$'))
     assert preview.evaluate('d => d.contains(document.activeElement)')
     shots('attachment-preview')
     tab_stays_inside(page, preview, 'attachment preview', 4)
