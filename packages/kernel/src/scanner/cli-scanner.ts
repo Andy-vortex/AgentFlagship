@@ -10,6 +10,7 @@ import type {
   CustomAgentConfig,
   ProviderConfig,
 } from '@agent-office/shared';
+import { classifyInstallCommand } from './install-policy.js';
 import type { ModelQuotaTracker } from './model-quota-tracker.js';
 
 const execFileAsync = promisify(execFile);
@@ -304,6 +305,11 @@ export const BUILTIN_CLI_LIST: readonly BuiltinCliDefinition[] = [
   },
 ];
 
+function installModeOf(command: string): Pick<CliStoreItem, 'installMode' | 'installNote'> {
+  const plan = classifyInstallCommand(command);
+  return plan.mode === 'manual' ? { installMode: 'manual', installNote: plan.reason } : { installMode: 'in-app' };
+}
+
 export interface AgentRuntimeOverlay {
   status: AgentStatus;
   progress: number;
@@ -492,6 +498,7 @@ export class CliScanner {
           displayName: def.displayName,
           packageName: def.packageName,
           installCommand: def.installCommand,
+          ...installModeOf(def.installCommand),
           binaryName: def.binaryName,
           description: def.description,
           installed,
@@ -525,6 +532,7 @@ export class CliScanner {
       displayName: def.displayName,
       packageName: def.packageName,
       installCommand: def.installCommand,
+      ...installModeOf(def.installCommand),
       binaryName: def.binaryName,
       description: def.description,
       installed: false,
