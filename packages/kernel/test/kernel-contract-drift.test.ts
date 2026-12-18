@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { startKernelServer } from '../src/server.js';
 import { CliScanner } from '../src/scanner/cli-scanner.js';
-import { contractDir, generate, repoRoot } from './support/contract/generate.js';
+import { checkWorldOperations, contractDir, generate, repoRoot } from './support/contract/generate.js';
 
 // Guards docs/kernel-contract against drift from the kernel: the generated files must match the
 // source, every registered route and every protocol message must be in the contract, and each
@@ -51,9 +51,41 @@ test('every route registered on the running app is in openapi.yaml', async t => 
   const registered = new Set(kernel.app.routes
     .filter(r => r.method !== 'ALL')
     .map(r => r.method + ' ' + (r.path === '*' || r.path === '/*' ? '/{uiPath}' : r.path.replace(/:([A-Za-z]+)/g, '{$1}'))));
-  const documented = new Set(generated.operations);
+  // Operations from world-operations.json (x-kernel: rust-only) are served by the Rust kernel only.
+  const rustOnly = new Set(generated.rustOnly);
+  const documented = new Set(generated.operations.filter(k => !rustOnly.has(k)));
   assert.deepEqual([...registered].filter(k => !documented.has(k)).sort(), [], 'registered but not in the contract');
   assert.deepEqual([...documented].filter(k => !registered.has(k)).sort(), [], 'in the contract but not registered');
+});
+
+test('rust-only operations are exactly the ones world-operations.json declares', () => {
+  const world = (JSON.parse(readFileSync(path.join(contractDir, 'world-operations.json'), 'utf8')) as { operations: { method: string; path: string }[] })
+    .operations.map(o => o.method + ' ' + o.path).sort();
+  assert.deepEqual([...generated.rustOnly].sort(), world);
+  const markers = generated.files['openapi.yaml'].split('\n').filter(line => /^\s*x-kernel:/.test(line));
+  assert.deepEqual(markers.map(line => line.trim()), world.map(() => 'x-kernel: "rust-only"'), 'x-kernel appears only on the declared operations');
+});
+
+interface Op { path: string; description: string; pathParameters?: unknown[]; responses: Record<string, string>; errors?: Record<string, string[]> }
+
+test('world-operations.json is refused when it disagrees with world.ts or with itself', () => {
+  const doc = JSON.parse(readFileSync(path.join(contractDir, 'world-operations.json'), 'utf8')) as { operations: Op[] };
+  assert.equal(checkWorldOperations(doc).length, doc.operations.length);
+  const broken = (change: (ops: Op[]) => void) => {
+    const copy = structuredClone(doc);
+    change(copy.operations);
+    return () => checkWorldOperations(copy);
+  };
+  assert.throws(broken(ops => { ops.pop(); }), /WORLD_ROUTES/);
+  assert.throws(broken(ops => { ops.push({ ...ops[0], path: '/api/world/extra' }); }), /WORLD_ROUTES/);
+  assert.throws(broken(ops => { ops.push({ ...ops[0] }); }), /duplicate/);
+  assert.throws(broken(ops => { ops[0].errors = { '503': ['NOT_A_WORLD_CODE'] }; }), /WORLD_ERROR_CODES/);
+  assert.throws(broken(ops => { ops[0].path = '/world'; }), /outside \/api/);
+  assert.throws(broken(ops => { ops[3].pathParameters = []; }), /path parameters/);
+  assert.throws(broken(ops => { ops[0].responses = { '404': 'WorldSnapshot' }; }), /2xx/);
+  assert.throws(broken(ops => { ops[0].errors = { '401': ['WORLD_LEDGER_CORRUPT'] }; }), /error status 401/);
+  assert.throws(broken(ops => { ops[0].responses = { '200': 'import("x")' }; }), /type/);
+  assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
 });
 
 test('every route has a conformance case or a reason in uncovered.json', () => {

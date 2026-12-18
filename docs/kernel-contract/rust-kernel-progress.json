@@ -1,6 +1,6 @@
 {
   "description": "Conformance files and the Rust kernel (crates/kernel). pnpm test:kernel-rs runs every file against the release build: a file marked pass must pass in full, a file marked not-yet must not pass in full (move it to pass when it does).",
-  "features": ["exit-when-stdin-closes"],
+  "features": ["exit-when-stdin-closes", "world"],
   "files": {
     "access.test.ts": { "status": "pass" },
     "lifecycle.test.ts": { "status": "pass" },
@@ -17,6 +17,12 @@
     "flow-run.test.ts": { "status": "pass" },
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
-    "parity.test.ts": { "status": "pass" }
+    "parity.test.ts": { "status": "pass" },
+    "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-migration.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-persona.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-profile.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
   }
 }

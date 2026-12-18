@@ -1,8 +1,21 @@
 {
   "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by packages/kernel/test/kernel-contract-drift.test.ts.",
-  "routes": {},
+  "routes": {
+    "GET /api/world": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W6 in world-profile.test.ts (shell for now). Remove this entry when the case is written.",
+    "PATCH /api/world/profile": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W6 in world-profile.test.ts (shell for now). Remove this entry when the case is written.",
+    "GET /api/world/catalog": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-catalog.test.ts (shell for now). Remove this entry when the case is written.",
+    "PATCH /api/world/members/{agentId}": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W6 in world-profile.test.ts (shell for now). Remove this entry when the case is written.",
+    "PUT /api/world/members/{agentId}/equipment/{slot}": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
+    "DELETE /api/world/members/{agentId}/equipment/{slot}": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
+    "GET /api/world/ledger": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
+    "POST /api/world/purchases": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written."
+  },
   "successNotReached": {},
-  "serverEvents": {},
+  "serverEvents": {
+    "WORLD_PROFILE_UPDATED": "Rust-only world event not sent by any kernel yet; the case comes with block W6 in world-profile.test.ts (shell for now). Remove this entry when the case is written.",
+    "MEMBER_PROFILE_UPDATED": "Rust-only world event not sent by any kernel yet; the case comes with block W6 in world-profile.test.ts (shell for now). Remove this entry when the case is written.",
+    "LEDGER_APPENDED": "Rust-only world event not sent by any kernel yet; the case comes with block W10 in world-economy.test.ts and world-salary.test.ts (shell for now). Remove this entry when the case is written."
+  },
   "clientMessages": {},
   "behaviour": {
     "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. packages/kernel/test/fatal-exit.test.ts proves it with a test-only preload (process.md, Shutdown)."

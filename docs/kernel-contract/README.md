@@ -6,8 +6,9 @@ The kernel (`packages/kernel`) is the local server behind the desktop app. It is
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (85: 84 under `/api`, plus the static UI): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`) | **Generated** from `packages/kernel/src/server.ts`, the `register…Routes(app, …)` modules it calls, and the TypeScript types they return |
-| [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 16 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (93: 92 under `/api`, plus the static UI; 8 of them `x-kernel: rust-only`, see "Small world"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`) | **Generated** from `packages/kernel/src/server.ts`, the `register…Routes(app, …)` modules it calls, and the TypeScript types they return; the rust-only operations from `world-operations.json` |
+| [`world-operations.json`](./world-operations.json) | The 8 small-world operations only the Rust kernel serves: method, path, parameters, request and response type names (exports of `packages/shared/src/world.ts`), error codes, events | written, read by the generator |
+| [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 19 server events (3 of them small-world events only the Rust kernel sends) and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
 | [`process.md`](./process.md) | argv, environment variables, ready signal, shutdown, data directory and file modes, SQLite schema and versions, secrets at rest, static UI and CSP, `--mcp-stdio`, CLI scanning | written |
 | [`mcp-tools.json`](./mcp-tools.json) | `tools/list` of `--mcp-stdio`: names and input schemas | recorded from a run (see below) |
@@ -22,7 +23,7 @@ The generated files must not be edited by hand. After changing a route, a return
 pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write
 ```
 
-`packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while they are stale, when the running app registers a route the contract lacks (or the reverse), and when a route or event has neither a conformance case nor a reason in `uncovered.json`.
+`packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while they are stale, when the running app registers a route the contract lacks (or the reverse; operations marked `x-kernel: rust-only` are the only ones the TypeScript app need not register), and when a route or event has neither a conformance case nor a reason in `uncovered.json`. Rust-only operations need a case or a reason like every other route.
 
 `mcp-tools.json` comes from the MCP SDK's own JSON Schema output, so it is recorded from a real `--mcp-stdio` run instead: `AO_CONTRACT_WRITE=1 pnpm --filter @agent-office/kernel-conformance exec tsx --test test/mcp-stdio.test.ts`.
 
@@ -57,7 +58,7 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 ### Optional cases
 
-- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has. Today only `exit-when-stdin-closes` (see `process.md`); with it, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
+- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has: `exit-when-stdin-closes` (see `process.md`) and `world` (the small-world routes and events; without it `test/world-*.test.ts` are skipped; the TypeScript kernel does not have them). With `exit-when-stdin-closes`, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
 - `AO_KERNEL_CMD_B`: a second kernel, written like `AO_KERNEL_CMD`. With it, `test/cross-kernel-db.test.ts` lets each kernel write a session, a message, a memory, a consent and a sealed provider key, stops it, starts the other on the same home folder and checks it reads them all; it also compares `sqlite_master` (whitespace folded, planner statistics tables left out) from a fresh start of each. It needs Node's `node:sqlite`. Without it the file is skipped.
 
 ```sh
@@ -89,10 +90,10 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 85 | 85 | |
-| HTTP routes with a success case | 85 | 85 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`) |
-| `/api` routes refused without token / with a wrong token | 84 | 84 | one generic test walks every operation in `openapi.yaml` |
-| Server events observed (and schema-checked) | 16 | 16 | |
+| HTTP routes with at least one conformance case | 85 | 93 | the 8 rust-only world routes have a reason in `uncovered.json` until blocks W6 and W10 write their cases |
+| HTTP routes with a success case | 85 | 93 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`) |
+| `/api` routes refused without token / with a wrong token | 92 | 92 | one generic test walks every operation in `openapi.yaml` |
+| Server events observed (and schema-checked) | 16 | 19 | the 3 world events have a reason in `uncovered.json` until blocks W6 and W10 |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
@@ -101,6 +102,18 @@ Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client rese
 ### Members the contract cannot describe
 
 The generator reports properties whose TypeScript type is `any`/`unknown`. There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
+
+## Small world (Rust kernel only)
+
+Stages 2 and 3 add world and member profiles, a ledger with salaries and purchases, a catalog and equipment. Only the Rust kernel serves them; the TypeScript kernel never will.
+
+- Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (the generator checks).
+- Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` by the generator with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends).
+- Events: `WORLD_PROFILE_UPDATED`, `MEMBER_PROFILE_UPDATED`, `LEDGER_APPENDED` (see `ws.md`).
+- All of it is additive, so `PROTOCOL_VERSION` stays 1. That relies on clients ignoring event types they do not know.
+- Status: contract only. Until the Rust kernel implements a world route it answers `501 NOT_IMPLEMENTED` there (see "Rust kernel"). The six `test/world-*.test.ts` files are shells that are always skipped, listed `not-yet` in `rust-kernel-progress.json`.
+- Planned with the world, not implemented by either kernel yet: `PATCH /api/sessions/{id}` and `POST /api/sessions` refuse a `title` that, trimmed, is longer than 100 characters or contains control characters or line breaks, with `400 INVALID_SESSION` (the code the Rust kernel already uses for a malformed session body); an empty title still keeps the old one. `openapi.yaml` does not declare that 400 for these routes yet.
+- When the generator moves out of the TypeScript kernel, the reading of `world-operations.json` moves with it.
 
 ## Benchmark
 

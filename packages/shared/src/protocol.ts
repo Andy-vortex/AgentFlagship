@@ -24,6 +24,7 @@ import type {
   SessionSummary,
   SkillItem,
 } from './store-types.js';
+import type { WorldServerEvent } from './world.js';
 
 export type { PlanStatus };
 
@@ -490,7 +491,9 @@ export type WsServerEvent =
   | { type: 'SKILLS_UPDATED'; skills: SkillItem[] }
   | { type: 'PROVIDERS_UPDATED'; providers: ProviderConfig[]; customAgents: CustomAgentConfig[] }
   | { type: 'ROUTING_POLICY_UPDATED'; policy: ModelRoutingPolicy; pool: RoutingPoolSummary }
-  | { type: 'ERROR'; message: string; sessionId?: string };
+  | { type: 'ERROR'; message: string; sessionId?: string }
+  /** Small-world events (world.ts); only the Rust kernel sends them. Clients ignore event types they do not know. */
+  | WorldServerEvent;
 
 /**
  * 前端发送至服务端的 WebSocket 指令联合类型
