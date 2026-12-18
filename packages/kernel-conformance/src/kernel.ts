@@ -202,9 +202,18 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     ...(options.uiDist ? { AGENT_OFFICE_UI_DIST: options.uiDist } : {}),
     ...options.env,
   };
+  // Windows has no SIGTERM: kill() ends the kernel at once, and what it started keeps running and
+  // keeps the test folder in use. So on Windows a kernel under test (AO_KERNEL_CMD) that announces
+  // exit-when-stdin-closes runs with it, and stop() closes its stdin: the clean stop SIGTERM gives on
+  // POSIX. Elsewhere, or for another command, nothing changes.
+  const stdinStop = process.platform === 'win32' && !options.command && !!process.env.AO_KERNEL_CMD &&
+    (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim()).includes('exit-when-stdin-closes');
+  const args = [...(options.args ?? [])];
+  if (stdinStop && !args.includes('--exit-when-stdin-closes')) args.push('--exit-when-stdin-closes');
+  const stdinPipe = options.stdinPipe || stdinStop;
   const spawnedAt = performance.now();
-  const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...(options.args ?? [])], {
-    cwd: cwd ?? root, env, stdio: [options.stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
+  const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
+    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
@@ -239,9 +248,9 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const stop = async () => {
     for (const s of sockets) await s.close();
     if (alive) {
-      // Windows has no SIGTERM: kill() ends the process at once, so a kernel there is stopped
-      // cleanly only by closing its stdin, when it was started to exit on that.
-      if (process.platform === 'win32' && options.stdinPipe && options.args?.includes('--exit-when-stdin-closes')) child.stdin?.end();
+      // Windows has no SIGTERM (see above): a kernel there is stopped cleanly only by closing its
+      // stdin, when it was started to exit on that.
+      if (process.platform === 'win32' && stdinPipe && args.includes('--exit-when-stdin-closes')) child.stdin?.end();
       else child.kill('SIGTERM');
       const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
       const code = await exited;
