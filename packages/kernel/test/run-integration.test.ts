@@ -163,7 +163,10 @@ test('rejects a child whose history does not descend from the declared base', as
   await run.close();
 });
 
-test('enforces repository-relative write scope for untracked files before staging them', async (t) => {
+// Windows cannot create a file whose name contains a line break, so this case runs elsewhere only.
+test('enforces repository-relative write scope for untracked files before staging them', {
+  skip: process.platform === 'win32' ? 'Windows file names cannot contain a line break' : false,
+}, async (t) => {
   const { workspace, initial, child } = fixture(t);
   const run = await RunIntegration.open(workspace, 'scope-untracked');
   const ctx = child('untracked');
