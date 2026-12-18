@@ -27,6 +27,12 @@ export const GRID_ITEM_PREFIX = 'af-office:grid:';
 const STORE_BASE = 0.4;
 /** The kernel keeps at most 60 items in the 3D settings; the six built-in pieces may take six of them. */
 export const MAX_GRID_ITEMS = 50;
+/**
+ * The kernel keeps only the first 60 entries of the stored item list (TS kernel queries-office.ts
+ * `raw.slice(0, 60)`, Rust kernel repo/telemetry.rs `items.iter().take(60)`); entries of every kind count,
+ * also ones it then drops as malformed. A 61st item would be silently cut off.
+ */
+export const KERNEL_MAX_ITEMS = 60;
 
 /** Cells a piece takes: the catalog's footprint (1 × 1 when missing), swapped on a quarter turn. */
 export function cellsOf(footprint: Footprint | undefined | null, turns: number): Footprint {
@@ -148,22 +154,37 @@ export function readGridPlacements(config: Pick<Office3DDiyConfig, 'items'> | nu
   return out;
 }
 
+/** Why a new piece was not stored: the 50 grid pieces are out, or the kernel would cut the list at 60. */
+export type PlaceRefusal = 'grid' | 'kernel';
+
+export interface PlaceResult {
+  config: Office3DDiyConfig;
+  /** False: the config came back unchanged (nothing to put away, or no room in the stored list). */
+  written: boolean;
+  reason?: PlaceRefusal;
+}
+
+/** The text for a refused new piece (block B15 review fix 5). */
+export const PLACE_REFUSAL_TEXT: Record<PlaceRefusal, string> = {
+  grid: `公司家具最多摆 ${MAX_GRID_ITEMS} 件，摆不下了，先收起别的。`,
+  kernel: `办公室的布置最多存 ${KERNEL_MAX_ITEMS} 项（含自带小物件和旧版摆件），摆不下了，先收起别的。`,
+};
+
 /**
- * New config with the piece `ownedId` at `placement`, or put away (removed) when placement is null.
- * Every other item, and `avatarGlbUrl`, stay as they were. A new piece beyond MAX_GRID_ITEMS is refused
- * (the config comes back unchanged).
+ * withGridPlacement, saying whether it wrote: a new piece is refused (config unchanged) when the grid
+ * already holds MAX_GRID_ITEMS pieces or the stored list already holds KERNEL_MAX_ITEMS entries.
  */
-export function withGridPlacement(
+export function placeGridItem(
   config: Office3DDiyConfig,
   ownedId: string,
   placement: GridPlacement | null,
   meta: { name: string; model: string },
   cell = 0.4,
-): Office3DDiyConfig {
+): PlaceResult {
   const items = Array.isArray(config.items) ? config.items : [];
   const id = GRID_ITEM_PREFIX + ownedId;
   const at = items.findIndex(i => i?.id === id);
-  if (!placement) return at < 0 ? config : { ...config, items: items.filter((_, i) => i !== at) };
+  if (!placement) return at < 0 ? { config, written: false } : { config: { ...config, items: items.filter((_, i) => i !== at) }, written: true };
   const item: Office3DDiyItem = {
     id,
     name: [...meta.name].slice(0, 48).join('') || '家具',
@@ -181,7 +202,23 @@ export function withGridPlacement(
     animation: 'none',
     visible: true,
   };
-  if (at >= 0) return { ...config, items: items.map((it, i) => (i === at ? item : it)) };
-  if (items.filter(i => typeof i?.id === 'string' && i.id.startsWith(GRID_ITEM_PREFIX)).length >= MAX_GRID_ITEMS) return config;
-  return { ...config, items: [...items, item] };
+  if (at >= 0) return { config: { ...config, items: items.map((it, i) => (i === at ? item : it)) }, written: true };
+  if (items.filter(i => typeof i?.id === 'string' && i.id.startsWith(GRID_ITEM_PREFIX)).length >= MAX_GRID_ITEMS) return { config, written: false, reason: 'grid' };
+  if (items.length >= KERNEL_MAX_ITEMS) return { config, written: false, reason: 'kernel' };
+  return { config: { ...config, items: [...items, item] }, written: true };
+}
+
+/**
+ * New config with the piece `ownedId` at `placement`, or put away (removed) when placement is null.
+ * Every other item, and `avatarGlbUrl`, stay as they were. A piece that cannot be stored (see
+ * placeGridItem) leaves the config unchanged.
+ */
+export function withGridPlacement(
+  config: Office3DDiyConfig,
+  ownedId: string,
+  placement: GridPlacement | null,
+  meta: { name: string; model: string },
+  cell = 0.4,
+): Office3DDiyConfig {
+  return placeGridItem(config, ownedId, placement, meta, cell).config;
 }

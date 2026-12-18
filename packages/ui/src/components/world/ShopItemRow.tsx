@@ -11,8 +11,16 @@ import { canStartPurchase, payerKindText, slotLabel, statusText, type PurchaseFa
 export type PurchaseFlow =
   | { itemId: string; stage: 'confirm'; text: string }
   | { itemId: string; stage: 'busy'; text: string }
-  | { itemId: string; stage: 'done'; ownedId: string; duplicate: boolean; balanceText: string | null; equip: 'idle' | 'busy' | 'done' | { failed: string } }
-  | { itemId: string; stage: 'failed'; failure: PurchaseFailureText; retryable: boolean; text: string };
+  | {
+      itemId: string; stage: 'done'; ownedId: string; duplicate: boolean; balanceText: string | null; equip: 'idle' | 'busy' | 'done' | { failed: string };
+      /** Set when the answer was lost and the reread world shows the item owned. */
+      note?: string;
+    }
+  | {
+      itemId: string; stage: 'failed'; failure: PurchaseFailureText; retryable: boolean; text: string;
+      /** Nobody knows yet whether it was charged (no clear answer): 「再试一次」 sends the same request again. */
+      unknown?: boolean;
+    };
 
 /** Dark or light ink for an icon on a coloured tile, whichever stands out more. */
 function inkOn(color: string): string {
@@ -44,6 +52,8 @@ interface RowProps {
   flow: PurchaseFlow | null;
   /** Another purchase of this item and payer is on its way (e.g. from a second click elsewhere). */
   inFlight: boolean;
+  /** Another item is being bought: this 买 waits (disabled), described by the element with this id. */
+  waitNoteId?: string | null;
   onBuy: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -52,11 +62,11 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, currency, flow, inFlight, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, status, currency, flow, inFlight, waitNoteId, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = statusText(status, currency);
   const kind = item.category === 'apparel' ? slotLabel(item.slot) : null;
   const busy = inFlight || flow?.stage === 'busy';
-  const startable = canStartPurchase(status) && !busy && !flow;
+  const startable = canStartPurchase(status) && !busy && !flow && !waitNoteId;
   const placeholder = catalogArt(item).kind === 'placeholder';
   return (
     <li className="o3d-shop-item" data-testid="shop-item" data-item-id={item.id} data-status={status.kind}>
@@ -81,6 +91,7 @@ export function ShopItemRow({ item, status, currency, flow, inFlight, onBuy, onC
             className="o3d-btn"
             data-testid="shop-buy"
             disabled={!startable}
+            aria-describedby={waitNoteId && !busy ? waitNoteId : undefined}
             aria-label={`买${item.name}，${formatCoinAmount(item.price, currency)}`}
             onClick={onBuy}
           >
@@ -115,7 +126,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
   if (flow.stage === 'failed') {
     const f = flow.failure;
     return (
-      <div className="o3d-shop-flow o3d-shop-flow--failed" role="alert" data-testid="shop-error">
+      <div className={`o3d-shop-flow o3d-shop-flow--failed`} role="alert" data-testid={flow.unknown ? 'shop-unknown' : 'shop-error'}>
         <p className="o3d-shop-flow__head">{f.headline}</p>
         {f.detail && <p className="o3d-shop-flow__text">{f.detail}</p>}
         <p className="o3d-panel__note">{f.hint}</p>
@@ -130,21 +141,22 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
   return (
     <div className="o3d-shop-flow o3d-shop-flow--done" role="status" data-testid="shop-result">
       <p className="o3d-shop-flow__head">{flow.duplicate ? `『${item.name}』之前已经买到了，这次没有再扣钱。` : `已买到『${item.name}』。`}</p>
+      {flow.note && <p className="o3d-shop-flow__text">{flow.note}</p>}
       {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
-      {item.category === 'apparel' && onEquip && (
+      {item.category === 'apparel' && onEquip && flow.ownedId && (
         equip === 'done' ? <p className="o3d-shop-flow__text">已经穿上了。</p>
           : typeof equip === 'object' ? <p className="o3d-shop-flow__text">{equip.failed}</p>
           : <p className="o3d-shop-flow__text">现在换上？</p>
       )}
       <div className="o3d-row">
-        {item.category === 'apparel' && onEquip && equip !== 'done' && (
+        {item.category === 'apparel' && onEquip && flow.ownedId && equip !== 'done' && (
           <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-equip-now" data-flow-focus aria-disabled={equip === 'busy' || undefined} onClick={equip === 'busy' ? undefined : onEquip}>
             {equip === 'busy' ? '正在换…' : '现在换上'}
           </button>
         )}
         {item.category === 'apparel' && onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
         {item.category === 'furniture' && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
-        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={item.category === 'apparel' && onEquip && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
+        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={item.category === 'apparel' && onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
       </div>
     </div>
   );

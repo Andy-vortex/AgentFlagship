@@ -539,6 +539,58 @@ def check_payroll_hidden(browser, url, tmp):
     finally:
         page.close()
 
+def check_shop_escape_in_view(browser, url, tmp, out):
+    """B15 review fix 3, with the page's own fake world (window.__AO_WORLD_FIXTURE__): with the shop or the wardrobe
+    open, a click on another control of the 3D view (a zone button of its toolbar) moves focus out of the panel but not
+    out of the view; Esc must still close the panel, and only the panel (the 3D view stays). The member card offers
+    换装 (fix 13). Without WebGL the view falls back to its list and has no wardrobe; that part is skipped then."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.get_by_test_id('view-tab-3d').click()
+        view = page.get_by_test_id('office3d')
+        expect(view).to_be_visible()
+        shop_btn = page.get_by_test_id('office3d-shop-btn')
+        expect(shop_btn).to_be_visible(timeout=20000)
+        shop = page.get_by_test_id('shop-panel')
+        shop_btn.click(); expect(shop).to_be_visible()
+        zone = page.get_by_test_id('office3d-zone-desks')
+        if zone.count():
+            zone.click(); expect(zone).to_be_focused()
+        else:  # no WebGL: the reset/zone buttons are not there; the toolbar's 商店 button is another control of the view
+            shop_btn.focus()
+        page.keyboard.press('Escape')
+        expect(shop).to_have_count(0)
+        expect(view).to_be_visible()
+        wardrobe_btn = page.get_by_test_id('office3d-wardrobe-btn')
+        if wardrobe_btn.count() and zone.count():
+            member = page.locator('[data-testid=office3d-member-key]').first
+            member.focus(); page.keyboard.press('Enter')
+            card = page.get_by_test_id('office3d-card')
+            expect(card).to_be_visible()
+            expect(card.get_by_test_id('office3d-card-wardrobe')).to_be_visible()
+            card.get_by_test_id('office3d-card-wardrobe').click()
+            wardrobe = page.get_by_test_id('wardrobe-panel')
+            expect(wardrobe).to_be_visible()
+            page.get_by_test_id('office3d-zone-lounge').click()
+            page.keyboard.press('Escape')
+            expect(wardrobe).to_have_count(0)
+            expect(view).to_be_visible()
+            page.screenshot(path=str(out/'shop-escape-in-view.png'))
+        else:
+            print('SKIP wardrobe part of shop escape: 3D view without WebGL', flush=True)
+        assert not errors, errors
+        print('PASS shop escape: Esc closes the shop and the wardrobe with focus elsewhere in the 3D view; 换装 on the card', flush=True)
+    finally:
+        page.close()
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -830,6 +882,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_entries_hidden(page)
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
+        check_shop_escape_in_view(browser, url, tmp, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

@@ -162,8 +162,23 @@ export interface PurchaseFailureText extends UiError {
 /** Copy for a failed purchase: the shared world copy (describeWorldFailure) plus the design's extra line. */
 export function purchaseFailure(
   error: WorldApiError,
-  context: { item: WorldCatalogItem; data: Pick<WorldData, 'inventory' | 'catalog' | 'balances'>; payer: PurchasePayer; currency: string },
+  context: {
+    item: WorldCatalogItem; data: Pick<WorldData, 'inventory' | 'catalog' | 'balances'>; payer: PurchasePayer; currency: string;
+    /** The purchase may have gone through (PurchaseOutcome.unknown): never called a failure. */
+    unknown?: boolean;
+  },
 ): PurchaseFailureText {
+  if (context.unknown) {
+    const why = describeWorldFailure('purchaseItem', error);
+    return {
+      headline: `不确定『${context.item.name}』有没有买成`,
+      hint: '刚才没收到内核明确的回答，已经重新读取了办公室的数据；如果这件显示已拥有，就是买成了。',
+      raw: why.raw,
+      known: why.known,
+      detail: '点「再试一次」会沿用这一笔请求，不会重复扣钱。',
+      refreshCatalog: false,
+    };
+  }
   const base = describeWorldFailure('purchaseItem', error);
   const code = worldErrorCode(error);
   let detail: string | null = null;

@@ -349,6 +349,8 @@ test('store purchase: lost answer after the commit; the retry is a duplicate and
   fx.failNext('purchase', 'after');
   const first = await store().purchase('apparel.head.cap-blue', A);
   assert.ok(!first.ok && first.retryable);
+  // An unknown result reads the world again at once (B15 review fix); let that read land.
+  await store().load();
   // The commit's event came over the socket anyway.
   assert.equal(store().balances.members.a, 210);
   // Someone pays a salary meanwhile, so the duplicate answer's balances are now old.
