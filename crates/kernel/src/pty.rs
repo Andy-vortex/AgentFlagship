@@ -31,6 +31,51 @@ use crate::process::{self, Env, KILL_GRACE, env::EnvPatch};
 pub const SCROLLBACK_CHARS: usize = 32_000;
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 
+/// ConPTY's cursor position question (DSR) and the kernel's answer: row 1, column 1.
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+const CURSOR_ANSWER: &[u8] = b"\x1b[1;1R";
+
+/// portable-pty creates the Windows pseudoconsole with `PSEUDOCONSOLE_INHERIT_CURSOR`, so ConPTY
+/// first asks the terminal where the cursor is and renders none of the child's output until it is
+/// answered: a terminal nobody answers looks hung (no output, and a child blocked writing to it
+/// never exits). The kernel answers that first question itself and keeps it out of the output.
+/// It is ConPTY's own, because ConPTY renders nothing of the child's before it has the answer;
+/// later questions come from the program and pass to the viewer like any other output.
+struct FirstCursorQuery {
+    done: bool,
+    held: Vec<u8>,
+}
+
+impl FirstCursorQuery {
+    fn new(active: bool) -> FirstCursorQuery {
+        FirstCursorQuery { done: !active, held: Vec::new() }
+    }
+
+    /// The output to pass on, and whether this chunk completed the question.
+    fn filter<'a>(&mut self, chunk: &'a [u8]) -> (std::borrow::Cow<'a, [u8]>, bool) {
+        if self.done {
+            return (chunk.into(), false);
+        }
+        self.held.extend_from_slice(chunk);
+        if let Some(at) = self.held.windows(CURSOR_QUERY.len()).position(|w| w == CURSOR_QUERY) {
+            self.done = true;
+            let mut out = std::mem::take(&mut self.held);
+            out.drain(at..at + CURSOR_QUERY.len());
+            return (out.into(), true);
+        }
+        // Hold back only an end that could still become the question.
+        let keep = (1..CURSOR_QUERY.len()).rev().find(|&n| self.held.ends_with(&CURSOR_QUERY[..n])).unwrap_or(0);
+        let out: Vec<u8> = self.held.drain(..self.held.len() - keep).collect();
+        (out.into(), false)
+    }
+
+    /// Whatever is still held back when the output ends.
+    fn finish(&mut self) -> Vec<u8> {
+        self.done = true;
+        std::mem::take(&mut self.held)
+    }
+}
+
 pub struct PtySpec {
     /// Terminal id: the worker thread id that `PTY_INPUT`/`PTY_RESIZE`/`PTY_DATA` name.
     pub id: String,
@@ -101,7 +146,8 @@ impl std::fmt::Display for PtyError {
 struct Terminal {
     session_id: String,
     pid: Option<u32>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Closed (`None`) once the child has exited and its output was drained.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     input_closed_logged: AtomicBool,
     paused: AtomicBool,
@@ -182,7 +228,7 @@ impl PtyManager {
         let terminal = Arc::new(Terminal {
             session_id: spec.session_id.clone(),
             pid,
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(writer),
             input_closed_logged: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -199,19 +245,26 @@ impl PtyManager {
             let mut reader = reader;
             let started = std::thread::Builder::new().name("af-pty-read".into()).spawn(move || {
                 let mut decoder = Utf8Stream::default();
+                let mut cursor_query = FirstCursorQuery::new(cfg!(windows));
                 let mut buffer = [0u8; 8192];
-                // EOF or an error (EIO once the child side is closed) ends the output.
+                // EOF or an error (EIO once the child side is closed; on Windows once the
+                // pseudoconsole is closed) ends the output.
                 while let Ok(n) = reader.read(&mut buffer) {
                     if n == 0 {
                         break;
                     }
-                    let text = decoder.push(&buffer[..n]);
+                    let (bytes, asked) = cursor_query.filter(&buffer[..n]);
+                    if asked && let Some(pipe) = lock(&terminal.writer).as_mut() {
+                        let _ = pipe.write_all(CURSOR_ANSWER).and_then(|_| pipe.flush());
+                    }
+                    let text = decoder.push(&bytes);
                     if !text.is_empty() {
                         lock(&terminal.scrollback).push(&text);
                         events(PtyEvent::Data { id: id.clone(), session_id: session_id.clone(), data: text });
                     }
                 }
-                let rest = decoder.finish();
+                let mut rest = decoder.push(&cursor_query.finish());
+                rest.push_str(&decoder.finish());
                 if !rest.is_empty() {
                     lock(&terminal.scrollback).push(&rest);
                     events(PtyEvent::Data { id, session_id, data: rest });
@@ -255,6 +308,12 @@ impl PtyManager {
             }
             lock(&terminal.writer).take();
             let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, drained).await;
+            // ConPTY keeps its output open until the pseudoconsole is closed, so on Windows the
+            // reader thread (and conhost) end only here. Closing may wait for that output to be
+            // read, so it happens on a thread of its own.
+            if let Some(master) = lock(&terminal.master).take() {
+                let _ = std::thread::Builder::new().name("af-pty-close".into()).spawn(move || drop(master));
+            }
             let exit = match status {
                 Some(Ok(status)) => PtyExit {
                     code: if status.signal().is_some() { None } else { Some(status.exit_code()) },
@@ -311,7 +370,7 @@ impl PtyManager {
         if cols == 0 || rows == 0 || terminal.done.borrow().is_some() {
             return false;
         }
-        lock(&terminal.master).resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok()
+        lock(&terminal.master).as_ref().is_some_and(|m| m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok())
     }
 
     /// POSIX: `SIGSTOP` to the terminal's group. Windows has no equivalent (platforms.md 16).
@@ -438,6 +497,22 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         false
+    }
+
+    #[test]
+    fn only_the_first_cursor_query_is_answered_and_kept_out_of_the_output() {
+        let mut query = FirstCursorQuery::new(true);
+        let (out, asked) = query.filter(b"\x1b[?9001h\x1b");
+        assert_eq!((&*out, asked), (&b"\x1b[?9001h"[..], false), "a possible start is held back");
+        let (out, asked) = query.filter(b"[6nhello");
+        assert_eq!((&*out, asked), (&b"hello"[..], true));
+        let (out, asked) = query.filter(b"\x1b[6n");
+        assert_eq!((&*out, asked), (&b"\x1b[6n"[..], false), "the program's own question passes");
+        let mut query = FirstCursorQuery::new(true);
+        assert_eq!(&*query.filter(b"ab\x1b[").0, b"ab");
+        assert_eq!(query.finish(), b"\x1b[", "held bytes are not lost at the end");
+        let mut off = FirstCursorQuery::new(false);
+        assert_eq!(off.filter(b"\x1b[6n"), (std::borrow::Cow::Borrowed(&b"\x1b[6n"[..]), false));
     }
 
     #[tokio::test]
