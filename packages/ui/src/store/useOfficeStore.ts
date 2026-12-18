@@ -85,7 +85,8 @@ export type SettingsTab =
   | 'bench'
   | 'skills'
   | 'cli'
-  | 'update';
+  | 'update'
+  | 'worldOffice';
 export type InspectorTab = 'terminal' | 'spec' | 'receipt';
 export type WsConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 

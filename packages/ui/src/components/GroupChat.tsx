@@ -14,6 +14,8 @@ import { ConversationHeader } from './ConversationHeader';
 import { RunningWorkLine } from './RunningWorkLine';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import { useTeam } from './useTeam';
+import { useShownWorldName } from './world/useShownWorldName';
+import { WELCOME_FALLBACK, welcomeHeading } from './world/worldName';
 
 /** 把「活分下去」按时间插进消息之间，只插当前这一页时间范围里的。 */
 function interleave(messages: ChatMessage[], batches: ThreadRunBatch[], browsing: boolean, firstPage: boolean): TimelineItem[] {
@@ -36,7 +38,8 @@ const EmptyState: React.FC = () => {
   const openSettings = useOfficeStore((s) => s.openSettings);
   const session = useOfficeStore((s) => s.activeSession);
   const { members, leader } = useTeam();
-  const ready = members.filter((m) => m.presence.tone !== 'absent');
+  const world = useShownWorldName(WELCOME_FALLBACK);
+  const ready =members.filter((m) => m.presence.tone !== 'absent');
   if (ready.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12">
@@ -57,7 +60,13 @@ const EmptyState: React.FC = () => {
   }
   return (
     <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12">
-      <h2 className="text-ao-heading font-semibold text-ao-primary">想让团队做什么？</h2>
+      <h2
+        data-testid="welcome-heading"
+        aria-hidden={world.pending ? true : undefined}
+        className={`text-ao-heading font-semibold text-ao-primary ${world.pending ? 'invisible' : ''}`}
+      >
+        {welcomeHeading(world)}
+      </h2>
       <p className="mt-2 max-w-[440px] text-ao-body text-ao-secondary leading-relaxed">
         用平常说话的方式写下来就行。{sendHint(leader?.installed ? leader.displayName : undefined, session?.requirePlanApproval ?? true)}。
       </p>

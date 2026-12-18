@@ -11,6 +11,7 @@ import {
   Cpu,
   Download,
   FileUp,
+  Building2,
   Layers,
   MessageSquareText,
   Monitor,
@@ -54,6 +55,8 @@ import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
 import { MOTION_FAST, MOTION_BASE } from '../utils/motion';
+import { useWorldAvailable } from '../world/hooks';
+import { WorldSettingsTab } from './world/WorldSettingsTab';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1454,6 +1457,8 @@ const BenchmarkTab = React.lazy(() => import('./BenchmarkTab').then(module => ({
 interface NavGroup {
   groupLabel: string;
   items: { key: SettingsTab; label: string; icon: React.ReactNode }[];
+  /** Shown only when the kernel has world routes (world store status is not 'unavailable'). */
+  requiresWorld?: boolean;
 }
 
 const NAV_GROUPS: NavGroup[] = [
@@ -1479,6 +1484,13 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'bench', label: '评测工作台', icon: <FlaskConical className="w-3 h-3" /> },
       { key: 'dispatch', label: '派单与用量', icon: <MessageSquareText className="w-3 h-3" /> },
       { key: 'update', label: '关于与更新', icon: <RefreshCw className="w-3 h-3" /> },
+    ],
+  },
+  {
+    groupLabel: '小世界',
+    requiresWorld: true,
+    items: [
+      { key: 'worldOffice', label: '办公室', icon: <Building2 className="w-3 h-3" /> },
     ],
   },
 ];
@@ -1519,6 +1531,10 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   update: {
     title: '关于与更新',
     subtitle: '查看当前版本、检查 GitHub 正式版，并安全下载最新安装包',
+  },
+  worldOffice: {
+    title: '办公室',
+    subtitle: '给小世界起个名字，显示在顶栏和空对话的欢迎语里',
   },
 };
 
@@ -1686,6 +1702,8 @@ export const SettingsModal: React.FC = () => {
   const closeSettings = useOfficeStore((s) => s.closeSettings);
   const setSettingsTab = useOfficeStore((s) => s.setSettingsTab);
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
+  const worldAvailable = useWorldAvailable();
+  const navGroups = NAV_GROUPS.filter((group) => worldAvailable || !group.requiresWorld);
 
   useEffect(() => {
     if (!open) return;
@@ -1737,7 +1755,7 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-ao-caption font-mono-tabular text-ao-muted">⌘,</span>
                 </div>
 
-                {NAV_GROUPS.map((group) => (
+                {navGroups.map((group) => (
                   <div key={group.groupLabel} className="space-y-0.5 shrink-0">
                     <div className="hidden sm:block px-2 pb-1 text-ao-caption font-medium text-ao-muted tracking-wide">
                       {group.groupLabel}
@@ -1840,6 +1858,7 @@ export const SettingsModal: React.FC = () => {
                 )}
                 {activeTab === 'dispatch' && <DispatchLogsTab />}
                 {activeTab === 'skills' && <SkillsTab />}
+                {activeTab === 'worldOffice' && <WorldSettingsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}
                 {activeTab === 'update' && <UpdateTab />}
               </div>

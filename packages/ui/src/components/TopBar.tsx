@@ -3,6 +3,24 @@ import { FolderOpen } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
 import { openProject, ProjectWorkbench } from './ProjectWorkbench';
+import { useShownWorldName } from './world/useShownWorldName';
+import { WORLD_NAME_FALLBACK } from './world/worldName';
+
+/** The small world's name (settings → 小世界 → 办公室); "AgentFlagship" without one. */
+const WorldNameLabel: React.FC = () => {
+  const shown = useShownWorldName(WORLD_NAME_FALLBACK);
+  return (
+    <span
+      data-testid="topbar-world-name"
+      data-source={shown.pending ? 'pending' : shown.fromWorld ? 'world' : 'fallback'}
+      aria-hidden={shown.pending ? true : undefined}
+      title={shown.pending ? undefined : shown.text}
+      className={`min-w-0 max-w-[14rem] truncate text-ao-body font-medium text-ao-secondary shrink ${shown.pending ? 'invisible' : ''}`}
+    >
+      {shown.text}
+    </span>
+  );
+};
 
 /**
  * 标题栏：只放「在哪个项目里」。可以拖动窗口，左侧给 macOS 的红绿灯留位。
@@ -18,6 +36,7 @@ export const TopBar: React.FC = () => {
   return (
     <header className="h-10 shrink-0 bg-ao-rail border-b border-ao-hairline ao-drag-region ao-macos-traffic-inset pl-3 pr-2 flex items-center gap-2 select-none relative z-40">
       <img src="/agentflagship-icon.png" alt="AgentFlagship" className="w-5 h-5 rounded-md object-cover shrink-0" />
+      <WorldNameLabel />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
       {inElectron && (
         <button
