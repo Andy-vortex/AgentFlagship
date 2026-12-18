@@ -46,7 +46,7 @@ function fixture(t: TestContext, supervisorId = 'supervisor') {
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
     if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
-    rmSync(cwd,{force:true,recursive:true});
+    rmSync(cwd,{force:true,recursive:true,maxRetries:5,retryDelay:200});
   });
   return {root:repoPath, repo, session, orchestrator, report};
 }
@@ -415,6 +415,34 @@ for (const [scenario, reason] of [
   });
 }
 
+// On Windows a folder cannot be removed while a process works in it, so shutdown
+// must not return while a member's delivery is still being read back.
+test('shutdown returns only after a delivery read-back already under way has stopped',async t=>{
+  const f=fixture(t);
+  const events:string[]=[];
+  let reading!:()=>void;
+  const started=new Promise<void>(resolve=>{reading=resolve;});
+  const collect=(f.orchestrator as unknown as {collectExecutionReceipt:(...args:unknown[])=>Promise<unknown>}).collectExecutionReceipt.bind(f.orchestrator);
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async (rt:{assistantOutput:string},_:AgentInfo,th:{title:string},dir:string)=>{
+      writeFileSync(path.join(dir,th.title+'.txt'),'done');
+      rt.assistantOutput='已写入指定文件并完成核对。';
+      return 0;
+    },
+    collectExecutionReceipt:async (...args:unknown[])=>{
+      reading();
+      await new Promise(r=>setTimeout(r,300));
+      try { return await collect(...args); } finally { events.push('read-back stopped'); }
+    },
+  });
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'关闭时回读',proposedTasks:[task('api')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  await started;
+  await f.orchestrator.shutdown();
+  events.push('shutdown returned');
+  assert.deepEqual(events,['read-back stopped','shutdown returned']);
+});
+
 test('AF12: a named member without a writer adapter waits for a decision',async t=>{
   const {orchestrator:service,repo,session:{id}}=fixture(t);
   let calls=0;
@@ -447,7 +475,6 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   const calls:string[]=[];
   let peak=0, rss=process.memoryUsage.rss();
   const sample=setInterval(()=>{rss=Math.max(rss,process.memoryUsage.rss());},25);
-  t.after(()=>clearInterval(sample));
   // Real child process + Git; deterministic work replaces the model, not the scheduler.
   Object.assign(orchestrator,{
     getAgents:()=>[...members,'supervisor'].map(agent),
@@ -467,8 +494,10 @@ for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) t
   const plan=await orchestrator.proposeExecutionPlan({sessionId:id,planMarkdown:'并发调度试验',proposedTasks:tasks});
   const base=git(root,'rev-parse','HEAD');
   const cpu=process.cpuUsage(),start=performance.now();
-  await orchestrator.approvePlan(id,{planId:plan.planId});
-  await f.report();
+  try {
+    await orchestrator.approvePlan(id,{planId:plan.planId});
+    await f.report();
+  } finally { clearInterval(sample); }
   const elapsedMs=Math.round(performance.now()-start);
   const consumed=process.cpuUsage(cpu);
   const run=repo.getManagedRun('run_'+plan.planId)!;
