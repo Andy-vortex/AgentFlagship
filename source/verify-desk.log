@@ -82,7 +82,7 @@ Aria snapshot:
     - article:
       - img
       - heading "验收通过，待合入" [level=3]
-      - code: 4e75221a00cc
+      - code: fbe1e514ded3
       - text: 01 执行 已回传 1/1 02 验收 通过 03 合入 待合入
       - paragraph: 先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。
       - group: 本轮用量 · 2 次尝试 · 3,950 已记录 Token
