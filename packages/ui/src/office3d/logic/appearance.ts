@@ -40,19 +40,21 @@ export type AppearanceEntry =
 
 /**
  * Prefix of the character keys. Character models are free catalog items of category 'character'
- * whose assetKey is `kenney.character.<file name>`.
+ * whose assetKey is `character.<file name>.default` (ruling 22: `<category>.<item>.<variant>`).
  */
-export const CHARACTER_KEY_PREFIX = 'kenney.character.';
+export const CHARACTER_KEY_PREFIX = 'character.';
+/** Variant of every character key: the models come in one look each. */
+export const CHARACTER_KEY_VARIANT = 'default';
 
 const CHARACTER_LABELS: Record<string, string> = {
   'female-a': '女生 A', 'female-b': '女生 B', 'female-c': '女生 C', 'female-d': '女生 D',
   'male-a': '男生 A', 'male-b': '男生 B', 'male-c': '男生 C', 'male-d': '男生 D',
 };
 
-/** Character key of a model path, e.g. /models/characters/character-female-a.glb → kenney.character.female-a. */
+/** Character key of a model path, e.g. /models/characters/character-female-a.glb → character.female-a.default. */
 export function characterKeyOf(model: CharacterModel): string {
   const name = model.slice(model.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');
-  return CHARACTER_KEY_PREFIX + name;
+  return CHARACTER_KEY_PREFIX + name + '.' + CHARACTER_KEY_VARIANT;
 }
 
 /** Top colours (12), in the order defaults are picked from. */
@@ -74,7 +76,7 @@ function buildRegistry(): Record<string, AppearanceEntry> {
   const entries: AppearanceEntry[] = [
     ...CHARACTER_MODELS.map((model): AppearanceEntry => {
       const key = characterKeyOf(model);
-      return { key, place: 'character', label: CHARACTER_LABELS[key.slice(CHARACTER_KEY_PREFIX.length)] ?? key, kind: 'model', model };
+      return { key, place: 'character', label: CHARACTER_LABELS[key.split('.')[1]] ?? key, kind: 'model', model };
     }),
     ...TOP_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `top.shirt.${v}`, place: 'top', label, kind: 'palette', color })),
     ...BOTTOM_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `bottom.pants.${v}`, place: 'bottom', label, kind: 'palette', color })),
@@ -94,11 +96,11 @@ function buildRegistry(): Record<string, AppearanceEntry> {
 /** Every appearance key this build can draw. Catalog items carry these as assetKey. */
 export const APPEARANCE_REGISTRY: Readonly<Record<string, AppearanceEntry>> = Object.freeze(buildRegistry());
 
-/** The place a key belongs to by its form: `<slot>.…` for equipment, `kenney.character.…` for characters. */
+/** The place a key belongs to by its first segment: `character` or one of the equipment slots. */
 export function placeOfKey(key: string): LookPlace | null {
   if (!isAssetKey(key)) return null;
-  if (key.startsWith(CHARACTER_KEY_PREFIX)) return 'character';
   const head = key.slice(0, key.indexOf('.'));
+  if (head === 'character') return 'character';
   return (SLOTS as readonly string[]).includes(head) ? (head as ApparelSlot) : null;
 }
 

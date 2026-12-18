@@ -798,6 +798,93 @@
     "character.female-d.default": {
       "kind": "file",
       "file": "characters/character-female-d.glb"
+    },
+    "top.shirt.red": {
+      "kind": "procedural"
+    },
+    "top.shirt.orange": {
+      "kind": "procedural"
+    },
+    "top.shirt.yellow": {
+      "kind": "procedural"
+    },
+    "top.shirt.green": {
+      "kind": "procedural"
+    },
+    "top.shirt.teal": {
+      "kind": "procedural"
+    },
+    "top.shirt.sky": {
+      "kind": "procedural"
+    },
+    "top.shirt.blue": {
+      "kind": "procedural"
+    },
+    "top.shirt.indigo": {
+      "kind": "procedural"
+    },
+    "top.shirt.purple": {
+      "kind": "procedural"
+    },
+    "top.shirt.pink": {
+      "kind": "procedural"
+    },
+    "top.shirt.white": {
+      "kind": "procedural"
+    },
+    "top.shirt.charcoal": {
+      "kind": "procedural"
+    },
+    "bottom.pants.navy": {
+      "kind": "procedural"
+    },
+    "bottom.pants.denim": {
+      "kind": "procedural"
+    },
+    "bottom.pants.black": {
+      "kind": "procedural"
+    },
+    "bottom.pants.grey": {
+      "kind": "procedural"
+    },
+    "bottom.pants.khaki": {
+      "kind": "procedural"
+    },
+    "bottom.pants.brown": {
+      "kind": "procedural"
+    },
+    "bottom.pants.olive": {
+      "kind": "procedural"
+    },
+    "bottom.pants.burgundy": {
+      "kind": "procedural"
+    },
+    "head.cap.blue": {
+      "kind": "procedural"
+    },
+    "head.beanie.red": {
+      "kind": "procedural"
+    },
+    "head.headphones.black": {
+      "kind": "procedural"
+    },
+    "head.party-hat.yellow": {
+      "kind": "procedural"
+    },
+    "face.glasses.round": {
+      "kind": "procedural"
+    },
+    "face.glasses.square": {
+      "kind": "procedural"
+    },
+    "desk.cactus.green": {
+      "kind": "procedural"
+    },
+    "desk.trophy.gold": {
+      "kind": "procedural"
+    },
+    "desk.duck.yellow": {
+      "kind": "procedural"
     }
   }
 }

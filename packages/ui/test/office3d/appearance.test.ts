@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -26,13 +26,13 @@ function profile(over: Partial<LookProfile> = {}): LookProfile {
 test('the default look of an id is locked: the same on every machine and in every session', () => {
   // If this changes, every member's clothes change on screen; change it only on purpose.
   assert.deepEqual(defaultAppearance('claude'), {
-    character: 'kenney.character.female-d', top: 'top.shirt.orange', bottom: 'bottom.pants.khaki', head: null, face: null, desk: null,
+    character: 'character.female-d.default', top: 'top.shirt.orange', bottom: 'bottom.pants.khaki', head: null, face: null, desk: null,
   });
   assert.deepEqual(defaultAppearance('codex'), {
-    character: 'kenney.character.male-c', top: 'top.shirt.purple', bottom: 'bottom.pants.brown', head: null, face: null, desk: null,
+    character: 'character.male-c.default', top: 'top.shirt.purple', bottom: 'bottom.pants.brown', head: null, face: null, desk: null,
   });
   assert.deepEqual(defaultAppearance('opencode'), {
-    character: 'kenney.character.male-a', top: 'top.shirt.red', bottom: 'bottom.pants.denim', head: null, face: null, desk: null,
+    character: 'character.male-a.default', top: 'top.shirt.red', bottom: 'bottom.pants.denim', head: null, face: null, desk: null,
   });
   for (const id of TEAM) assert.deepEqual(defaultAppearance(id), defaultAppearance(id));
 });
@@ -70,25 +70,25 @@ test('a profile with only some slots changes those and keeps the default for the
   const look = resolveAppearance(profile({ equipment: { head: equip('head.cap.blue'), bottom: equip('bottom.pants.olive') } }), 'codex');
   assert.deepEqual(look, { ...defaultAppearance('codex'), head: 'head.cap.blue', bottom: 'bottom.pants.olive' });
   const full = resolveAppearance(profile({
-    characterKey: 'kenney.character.female-b',
+    characterKey: 'character.female-b.default',
     equipment: { top: equip('top.shirt.teal'), bottom: equip('bottom.pants.black'), head: equip('head.headphones.black'),
       face: equip('face.glasses.round'), desk: equip('desk.duck.yellow') },
   }), 'codex');
-  assert.deepEqual(full, { character: 'kenney.character.female-b', top: 'top.shirt.teal', bottom: 'bottom.pants.black',
+  assert.deepEqual(full, { character: 'character.female-b.default', top: 'top.shirt.teal', bottom: 'bottom.pants.black',
     head: 'head.headphones.black', face: 'face.glasses.round', desk: 'desk.duck.yellow' });
 });
 
 test('keys the registry does not know, or that belong to another place, fall back to the default without an error', () => {
   const unknown: Array<[string, LookPlace]> = [];
   const look = resolveAppearance(profile({
-    characterKey: 'kenney.character.robot-z',
+    characterKey: 'character.robot-z.default',
     equipment: {
       top: equip('top.hoodie.rainbow'), bottom: equip('head.cap.blue'), head: equip('face.glasses.round'), face: equip(''),
       desk: equip('desk.lamp.../x'),
     },
   }), 'gemini', { onUnknown: (key, place) => unknown.push([key, place]) });
   assert.deepEqual(look, defaultAppearance('gemini'));
-  assert.deepEqual(unknown, [['kenney.character.robot-z', 'character'], ['top.hoodie.rainbow', 'top'], ['head.cap.blue', 'bottom'],
+  assert.deepEqual(unknown, [['character.robot-z.default', 'character'], ['top.hoodie.rainbow', 'top'], ['head.cap.blue', 'bottom'],
     ['face.glasses.round', 'head'], ['', 'face'], ['desk.lamp.../x', 'desk']]);
   // Junk from a newer or broken kernel does not throw either.
   const junk = { characterKey: 42, equipment: { top: { assetKey: null }, head: null, toString: 'x' } } as unknown as LookProfile;
@@ -98,22 +98,22 @@ test('keys the registry does not know, or that belong to another place, fall bac
 });
 
 test('characterKey is a catalog item id: with the catalog its assetKey picks the model', () => {
-  const catalog = new Map([['character.kenney.female-c', { id: 'character.kenney.female-c', assetKey: 'kenney.character.female-c' }]]);
+  const catalog = new Map([['character.kenney.female-c', { id: 'character.kenney.female-c', assetKey: 'character.female-c.default' }]]);
   const look = resolveAppearance(profile({ characterKey: 'character.kenney.female-c' }), 'claude', { catalog });
-  assert.equal(look.character, 'kenney.character.female-c');
+  assert.equal(look.character, 'character.female-c.default');
   assert.equal(characterModelOf(look, 'claude'), '/models/characters/character-female-c.glb');
   // Without the catalog an id that is not itself a registry key is unknown: default.
   assert.equal(resolveAppearance(profile({ characterKey: 'character.kenney.female-c' }), 'claude').character, defaultAppearance('claude').character);
   // A characterKey that is already a registry key also works without a catalog.
-  assert.equal(resolveAppearance(profile({ characterKey: 'kenney.character.male-b' }), 'claude').character, 'kenney.character.male-b');
+  assert.equal(resolveAppearance(profile({ characterKey: 'character.male-b.default' }), 'claude').character, 'character.male-b.default');
 });
 
 test('a team: chosen characters win, everyone else keeps the default assignment', () => {
-  const profiles = new Map<string, LookProfile>([['codex', profile({ characterKey: 'kenney.character.male-d', equipment: { face: equip('face.glasses.square') } })]]);
+  const profiles = new Map<string, LookProfile>([['codex', profile({ characterKey: 'character.male-d.default', equipment: { face: equip('face.glasses.square') } })]]);
   const looks = resolveAppearances(TEAM, profiles);
   const defaults = defaultAppearances(TEAM);
   for (const id of TEAM) {
-    if (id === 'codex') assert.deepEqual(looks.get(id), { ...defaults.get(id)!, character: 'kenney.character.male-d', face: 'face.glasses.square' });
+    if (id === 'codex') assert.deepEqual(looks.get(id), { ...defaults.get(id)!, character: 'character.male-d.default', face: 'face.glasses.square' });
     else assert.deepEqual(looks.get(id), defaults.get(id));
   }
 });
@@ -149,15 +149,15 @@ test('test looks from the page global are read defensively and only as looks', (
   assert.equal(looksOverride({}), null);
   assert.equal(looksOverride({ __AO_OFFICE3D_LOOKS__: 'x' }), null);
   const parsed = looksOverride({ __AO_OFFICE3D_LOOKS__: [
-    { agentId: 'claude', characterKey: 'kenney.character.male-a', equipment: { head: 'head.cap.blue', face: { assetKey: 'face.glasses.round' }, top: 3 } },
+    { agentId: 'claude', characterKey: 'character.male-a.default', equipment: { head: 'head.cap.blue', face: { assetKey: 'face.glasses.round' }, top: 3 } },
     { agentId: '' }, null, 'x', { agentId: 'codex', equipment: 'nope' },
   ] })!;
   assert.equal(parsed.length, 2);
   const [claude, codex] = parsed as [WorldMemberProfile, WorldMemberProfile];
-  assert.equal(claude.characterKey, 'kenney.character.male-a');
+  assert.equal(claude.characterKey, 'character.male-a.default');
   assert.deepEqual(Object.keys(claude.equipment).sort(), ['face', 'head']);
   assert.equal(claude.equipment.face!.assetKey, 'face.glasses.round');
-  assert.deepEqual(resolveAppearance(claude, 'claude'), { ...defaultAppearance('claude'), character: 'kenney.character.male-a',
+  assert.deepEqual(resolveAppearance(claude, 'claude'), { ...defaultAppearance('claude'), character: 'character.male-a.default',
     head: 'head.cap.blue', face: 'face.glasses.round' });
   assert.deepEqual(codex.equipment, {});
 });
@@ -176,11 +176,16 @@ function readBody(file: string) {
     const a = json.accessors[i];
     const view = json.bufferViews[a.bufferView];
     const size = ({ SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 } as Record<string, number>)[a.type];
-    const Type = ({ 5126: Float32Array, 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array } as Record<number, Float32ArrayConstructor>)[a.componentType];
-    const start = bin.byteOffset + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
-    assert.equal(view.byteStride ?? size * Type.BYTES_PER_ELEMENT, size * Type.BYTES_PER_ELEMENT, 'tightly packed');
-    const copy = new Type(a.count * size);
-    copy.set(new Type(bin.buffer.slice(start, start + a.count * size * Type.BYTES_PER_ELEMENT)));
+    // Component types of glTF: float, unsigned byte, unsigned short, unsigned int; read as numbers.
+    const read: Record<number, [bytes: number, get: (v: DataView, o: number) => number]> = {
+      5126: [4, (v, o) => v.getFloat32(o, true)], 5121: [1, (v, o) => v.getUint8(o)],
+      5123: [2, (v, o) => v.getUint16(o, true)], 5125: [4, (v, o) => v.getUint32(o, true)],
+    };
+    const [bytes, get] = read[a.componentType];
+    const stride = view.byteStride ?? size * bytes;
+    const data = new DataView(bin.buffer, bin.byteOffset + (view.byteOffset ?? 0) + (a.byteOffset ?? 0));
+    const copy = new Float32Array(a.count * size);
+    for (let k = 0; k < a.count; k++) for (let j = 0; j < size; j++) copy[k * size + j] = get(data, k * stride + j * bytes);
     return new THREE.BufferAttribute(copy, size);
   };
   const node = json.nodes.find((n: { name?: string }) => n.name === 'body-mesh');
@@ -222,4 +227,20 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
   let shoes = 0;
   for (let i = 0; i < region.length; i++) if (region[i] === 0 && attrs.position.getY(i) < SHOE_TOP && bones[attrs.skinIndex.getX(i)].startsWith('leg')) shoes++;
   assert.ok(shoes >= 40, `shoe vertices left alone: ${shoes}`);
+});
+
+test('the registry and the asset manifest list exactly the same keys: characters are files on disk, the rest is drawn by code', () => {
+  const modelsDir = join(charactersDir, '..');
+  const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
+  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), Object.keys(APPEARANCE_REGISTRY).sort());
+  for (const [key, entry] of Object.entries(APPEARANCE_REGISTRY)) {
+    const listed = manifest.assetKeys[key];
+    if (entry.kind === 'model') {
+      assert.equal(listed.kind, 'file', key);
+      assert.equal('/models/' + listed.file, entry.model, key);
+      assert.ok(existsSync(join(modelsDir, listed.file ?? '')), key);
+    } else {
+      assert.deepEqual(listed, { kind: 'procedural' }, key);
+    }
+  }
 });
