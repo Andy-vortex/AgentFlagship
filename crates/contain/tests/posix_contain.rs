@@ -66,7 +66,7 @@ fn leader_with_member() -> (Child, u32) {
 #[test]
 fn a_pinned_leader_reports_its_exit_without_reaping_and_keeps_its_group_reachable() {
     let (child, member) = leader_with_member();
-    let pinned = Pinned::new(child.id()).expect("our unreaped child");
+    let pinned = Pinned::group_leader(child.id()).expect("our unreaped child, started with process_group(0)");
     assert!(pinned.leads_group());
     assert_eq!(pinned.wait_exit().unwrap(), ExitInfo::exited(4));
     assert_eq!(pinned.try_exit().unwrap(), Some(ExitInfo::exited(4)), "still not reaped");
@@ -108,8 +108,13 @@ fn one_thread_can_wait_while_another_signals_and_reaps() {
 
 #[test]
 fn only_our_own_children_can_be_pinned() {
-    let err = Pinned::new(1).unwrap_err();
-    assert_eq!(err.raw_os_error(), Some(libc::ECHILD), "{err}");
+    let plain = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    assert_eq!(Pinned::group_leader(plain.id()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "a child in our own group leads none");
+    assert!(!Pinned::new(plain.id()).unwrap().leads_group());
+    finish(plain);
+    let err = Pinned::new(std::os::unix::process::parent_id()).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ECHILD), "our parent is not our child: {err}");
+    assert!(Pinned::new(1).is_err(), "init is never pinned");
     assert!(Pinned::new(0).is_err());
 }
 
