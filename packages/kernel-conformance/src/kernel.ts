@@ -233,7 +233,11 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const deadline = Date.now() + 60_000;
   let ready: { type: string; port: number; token: string } | undefined;
   while (!ready) {
-    if (!alive) throw new Error('kernel exited before it was ready\n' + output);
+    if (!alive) {
+      // The exit code rides on the error (exitCode), for tests of a kernel that must refuse to start.
+      const code = await exited;
+      throw Object.assign(new Error(`kernel exited before it was ready (exit code ${code})\n` + output), { exitCode: code });
+    }
     if (Date.now() > deadline) { child.kill('SIGKILL'); throw new Error('kernel not ready within 60 s\n' + output); }
     if (existsSync(readyFile)) ready = JSON.parse(readFileSync(readyFile, 'utf8'));
     else await new Promise(r => setTimeout(r, options.readyPollMs ?? 50));
