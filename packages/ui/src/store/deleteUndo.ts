@@ -239,6 +239,8 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
 
     holdDeletes: (next) => {
       if (held === next) return;
+      // Nothing waiting (e.g. the pointer is on the leftover notice): do not pause a delete that comes later.
+      if (next && !get().pendingDeletes.some((p) => !p.committing)) return;
       held = next;
       const now = Date.now();
       for (const p of get().pendingDeletes) {

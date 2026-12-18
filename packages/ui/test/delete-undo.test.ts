@@ -298,3 +298,11 @@ test('errors: a failed action names itself in the error bar; write failures stil
   state().setError('重连后找不到原会话，请切换会话。');
   assert.equal(state().errorDetail, null);
 });
+
+test('delete: holding the clock with nothing waiting does not pause a later delete', async () => {
+  state().holdDeletes(true); // pointer on the 「上次没删完」 notice, no delete waiting
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(deletes(), ['DELETE /api/sessions/b']);
+});

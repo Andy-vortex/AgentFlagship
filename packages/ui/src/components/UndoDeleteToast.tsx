@@ -68,6 +68,8 @@ export const UndoDeleteToast: React.FC = () => {
       el.removeEventListener('pointerleave', pointerOut);
       el.removeEventListener('focusin', focusIn);
       el.removeEventListener('focusout', focusOut);
+      // The toast goes away under the pointer (e.g. after 「保留」): pointerleave never fires, so release here.
+      holdDeletes(false);
     };
   }, [visible, holdDeletes]);
 
