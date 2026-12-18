@@ -17,9 +17,9 @@ function git(cwd: string, ...args: string[]): string {
 function fixture(t: TestContext) {
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'agentoffice-integration-test-'));
   const workspace = path.join(scratch, 'repo');
-  const previous = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
-  process.env.HOME = scratch;
-  process.env.TMPDIR = scratch;
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+  process.env.HOME = process.env.USERPROFILE = scratch;
+  process.env.TMPDIR = process.env.TEMP = process.env.TMP = scratch;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];

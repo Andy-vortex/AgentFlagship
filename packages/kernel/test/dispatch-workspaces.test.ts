@@ -25,9 +25,9 @@ function createWorkspace(root: string, name: string): string {
 }
 
 test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全局 6 项、同一成员 1 项', { timeout: 90_000 }, async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'dispatch-workspaces-')));
-  const previous = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
-  process.env.HOME = process.env.TMPDIR = root;
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dispatch-workspaces-')));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+  process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -75,7 +75,7 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
     async executeCliWorker(runtime: { assistantOutput: string }, agent: AgentInfo, thread: ThreadNode, cwd: string) {
       const repository = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
       starts.push(thread.title);
-      worktrees.add(realpathSync(cwd));
+      worktrees.add(realpathSync.native(cwd));
       active.set(thread.id, { worker: agent.id, repository });
       samples.push([...active.values()]);
       if (starts.length === 6) release();

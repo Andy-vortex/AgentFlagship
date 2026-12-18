@@ -14,7 +14,7 @@ import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { lab, request, task, waitFor } from './support/delivery-lab.js';
 
 function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(),'af-tabs-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(),'af-tabs-')));
   const path = join(root,'history.db');
   const db = initDatabase(path);
   const repo = new KernelRepository(db);

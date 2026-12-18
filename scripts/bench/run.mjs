@@ -33,7 +33,7 @@ function check(c,folder){
   const args=c.test?['--import','./node_modules/tsx/dist/loader.mjs','--test','--test-name-pattern='+c.pattern,'test/'+c.test+'.test.ts']:
     [join(dir,'judge.mjs'),c.id,resolve(folder)];
   const r=spawnSync(process.execPath,args,{cwd:c.test?root:folder,encoding:'utf8',timeout:c.timeoutMs,
-    env:{PATH:process.env.PATH,HOME:process.env.HOME,CI:'true',TZ:'UTC',GIT_CONFIG_NOSYSTEM:'1'}});
+    env:{PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,CI:'true',TZ:'UTC',GIT_CONFIG_NOSYSTEM:'1'}});
   const ok=r.status===0 && (c.test?/pass [1-9]/.test(r.stdout):r.stdout.trim().endsWith('ACCEPTED '+c.id));
   return {ok,status:r.status,reason:r.error?.message||r.signal||r.stderr?.slice(0,300)||r.stdout?.slice(-350)};
 }

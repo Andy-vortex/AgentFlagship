@@ -11,7 +11,7 @@ import { CliScanner } from '../src/scanner/cli-scanner.js';
 import { SOCKET_PROTOCOL } from '../src/local-access.js';
 
 async function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
   const home = process.env.HOME;
   process.env.HOME = root;
   t.after(() => {

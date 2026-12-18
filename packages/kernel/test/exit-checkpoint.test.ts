@@ -20,9 +20,9 @@ function git(cwd: string, ...args: string[]) {
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
 function fixture(t: TestContext) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
-  const cwd = realpathSync(root);
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const cwd = realpathSync.native(root);
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
   git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'package.json'), JSON.stringify({name:'fixture',scripts:{test:'node check.cjs'}}));
@@ -45,6 +45,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd,{force:true,recursive:true});
   });
   return {root:repoPath, repo, session, orchestrator, report};

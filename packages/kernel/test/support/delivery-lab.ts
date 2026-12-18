@@ -32,7 +32,7 @@ export function request(p: RecoveryPreview, action: 'resume' | 'prepare' | 'publ
 
 // One real repository, database and worktree manager per run. The only model adapters are local fixtures.
 export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] = ['test']) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-delivery-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'af-delivery-')));
   const prev = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
   const dir = join(root, 'repo');
   const dbPath = join(root, 'state.sqlite');

@@ -31,10 +31,10 @@ function request(preview: RecoveryPreview, action: RecoveryRequest['action']): R
 
 /** 在独立目录中构造真实提交和线程，只模拟中断时刻、外部执行器及复核模型。 */
 async function interrupt(t: TestContext, point: Point) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'recovery-matrix-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'recovery-matrix-')));
   const workspace = join(root, 'workspace');
   const file = join(root, 'history.sqlite');
-  const originalEnv = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const originalEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   let db = initDatabase(file);
   let repo = new KernelRepository(db);
   let service: Orchestrator | undefined;
@@ -46,7 +46,7 @@ async function interrupt(t: TestContext, point: Point) {
     }
     rmSync(root, { recursive: true, force: true });
   });
-  process.env.HOME = process.env.TMPDIR = root;
+  process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   mkdirSync(workspace);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '-b', 'main');
