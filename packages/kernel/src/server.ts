@@ -48,6 +48,7 @@ import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
 import { PtyManager } from './pty/pty-manager.js';
 import { WorktreeManager } from './pty/worktree-manager.js';
+import { WorktreeQuarantine, appSettingsQuarantineStore } from './pty/worktree-quarantine.js';
 import { CliInstaller } from './scanner/cli-installer.js';
 import { CliScanner } from './scanner/cli-scanner.js';
 import { LocalRelayScanner } from './scanner/local-relay-scanner.js';
@@ -216,7 +217,7 @@ export async function startKernelServer(options?: {
   const quotaTracker = new ModelQuotaTracker();
   const scanner = new CliScanner(quotaTracker);
   const ptyManager = new PtyManager();
-  const worktreeManager = new WorktreeManager();
+  const worktreeManager = new WorktreeManager({ quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db)) });
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
   const plugins = new PluginRegistry(db,repo,skillManager);
@@ -230,9 +231,12 @@ export async function startKernelServer(options?: {
   repo.ensureDefaultSession(defaultWorkspacePath, firstInstalledCli);
   repo.recoverManagedRuns();
 
-  // 后台异步清理残留的孤儿 worktree 目录，避免占用磁盘空间
+  // 后台异步回收已无进程的隔离目录，再清理残留的孤儿 worktree 目录（隔离目录始终跳过）
   const activeSessionIds = new Set(repo.listSessions().map((s) => s.id));
-  void worktreeManager.pruneStaleWorktrees(activeSessionIds).catch(() => {});
+  void worktreeManager.reclaimQuarantined()
+    .catch((err) => appendKernelLog('WARN', 'WORKTREE', '隔离目录回收失败', err))
+    .then(() => worktreeManager.pruneStaleWorktrees(activeSessionIds))
+    .catch(() => {});
 
   // WebSocket 客户端注册表与广播函数
   const wsClients = new Set<WsClientContext>();

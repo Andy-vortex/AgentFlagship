@@ -334,6 +334,12 @@ export async function runThreadLifecycle(this: Port,
     }
 
     if (!runtime.awaitingExit) runtime.onClosed(runtime.exitCode);
+    if (runtime.exitAbandoned) {
+      // 超过确认时限仍有进程存活：判定失败、隔离工作树（不清理不复用），工位随 finally 释放。
+      const { pids } = runtime.exitAbandoned;
+      this.deps.worktreeManager.quarantineWorktree(worktreeCtx, '执行器退出后进程组仍有进程存活', pids);
+      throw new Error(`执行器退出后仍有进程存活（PID ${pids.join(', ')}），工作树已隔离，不会清理或复用：${worktreeCtx.executionPath}`);
+    }
     if (this.shuttingDown) return;
     if (runtime.awaitingExit && !attempt.exitedAt) throw new Error('执行器未确认退出，已保留现场');
     // 3. 进入验收审查
