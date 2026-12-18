@@ -8,17 +8,18 @@ import type { UiError } from '../../api/errors.ts';
 import { describeLedgerEntry, fullTime, relativeTime, type LedgerTextContext } from './ledgerText.ts';
 import {
   LEDGER_ROW_HEIGHT,
-  countNewer,
   keyTarget,
   newEntriesPlan,
   revealScrollTop,
   rowsPerPage,
   shouldLoadMore,
+  topChange,
   visibleRange,
 } from './ledgerWindow.ts';
 import { ledgerCountText } from './walletModel.ts';
 
 const FOOTER_HEIGHT = 48;
+export const RELOADED_TEXT = '账本已重新加载，现在从最新的一条开始显示。';
 
 export interface LedgerListProps {
   /** Changes when the filter changes: scroll, focus and the "new entries" count start over. */
@@ -28,6 +29,8 @@ export interface LedgerListProps {
   loadingMore: boolean;
   /** A failed page (older or a refresh) while entries are on screen. */
   failure: UiError | null;
+  /** Which page failed: a refresh of the first page shows at the top, an older page at the bottom. */
+  failureAt: 'first' | 'older';
   text: LedgerTextContext;
   label: string;
   onLoadMore: () => void;
@@ -41,10 +44,12 @@ interface Seen {
   topId: number | null;
   /** New entries that arrived while the reader was scrolled down. */
   pending: number;
+  /** The list was replaced by a fresh first page (after a reconnect) and the reader taken back to the top. */
+  reloaded: boolean;
 }
 
 export const LedgerList: React.FC<LedgerListProps> = ({
-  feedKey, entries, hasMore, loadingMore, failure, text, label, onLoadMore, onRetry, onAnnounce,
+  feedKey, entries, hasMore, loadingMore, failure, failureAt, text, label, onLoadMore, onRetry, onAnnounce,
 }) => {
   const countId = useId();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -56,20 +61,27 @@ export const LedgerList: React.FC<LedgerListProps> = ({
   const [focusRequest, setFocusRequest] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const topId = entries.length ? entries[0].id : null;
-  const [seen, setSeen] = useState<Seen>({ key: feedKey, topId, pending: 0 });
+  const [seen, setSeen] = useState<Seen>({ key: feedKey, topId, pending: 0, reloaded: false });
 
   // Adjust during render (React's pattern for state that follows props): a new filter starts over;
   // new entries on top either just appear (reader at the top) or keep the reader's rows in place.
+  // A whole list replaced by a fresh first page is not "new entries": back to the top, say so.
   if (seen.key !== feedKey) {
-    setSeen({ key: feedKey, topId, pending: 0 });
+    setSeen({ key: feedKey, topId, pending: 0, reloaded: false });
     setScroll((s) => ({ top: 0, forced: s.forced + 1 }));
     setActive(0);
   } else if (seen.topId !== topId) {
-    const added = countNewer(entries, seen.topId);
-    const plan = newEntriesPlan({ scrollTop: scroll.top, added });
-    setSeen({ key: feedKey, topId, pending: plan.notify ? seen.pending + added : seen.pending });
-    if (added > 0) setActive((a) => a + added);
-    if (plan.notify) setScroll((s) => ({ top: plan.scrollTop, forced: s.forced + 1 }));
+    const change = topChange(entries, seen.topId);
+    if (change.kind === 'replaced') {
+      setSeen({ key: feedKey, topId, pending: 0, reloaded: true });
+      setScroll((s) => ({ top: 0, forced: s.forced + 1 }));
+      setActive(0);
+    } else {
+      const plan = newEntriesPlan({ scrollTop: scroll.top, added: change.added });
+      setSeen({ key: feedKey, topId, pending: plan.notify ? seen.pending + change.added : seen.pending, reloaded: seen.reloaded });
+      if (change.added > 0) setActive((a) => a + change.added);
+      if (plan.notify) setScroll((s) => ({ top: plan.scrollTop, forced: s.forced + 1 }));
+    }
   }
 
   useLayoutEffect(() => {
@@ -97,6 +109,10 @@ export const LedgerList: React.FC<LedgerListProps> = ({
     if (seen.pending > 0) onAnnounce(`有 ${seen.pending} 条新流水`);
   }, [seen.pending, onAnnounce]);
 
+  useEffect(() => {
+    if (seen.reloaded) onAnnounce(RELOADED_TEXT);
+  }, [seen.reloaded, onAnnounce]);
+
   const count = entries.length;
   const range = visibleRange({ count, scrollTop: scroll.top, viewportHeight: viewport });
   const activeIndex = Math.min(active, Math.max(0, count - 1));
@@ -118,6 +134,7 @@ export const LedgerList: React.FC<LedgerListProps> = ({
     const top = e.currentTarget.scrollTop;
     setScroll((s) => (s.top === top ? s : { top, forced: s.forced }));
     if (seen.pending > 0 && top < LEDGER_ROW_HEIGHT / 2) setSeen((s) => ({ ...s, pending: 0 }));
+    if (seen.reloaded && top > LEDGER_ROW_HEIGHT) setSeen((s) => ({ ...s, reloaded: false }));
   };
 
   // Native listeners on the list (it is a list, not a widget, for screen readers): the keys move
@@ -145,6 +162,20 @@ export const LedgerList: React.FC<LedgerListProps> = ({
       list.removeEventListener('focusin', onFocusIn);
     };
   }, [activeIndex, count, viewport, scroll.top]);
+
+  // A footer or banner button that is about to turn into something else hands focus to a row.
+  const focusRow = (index: number) => {
+    setActive(index);
+    setFocusRequest((n) => n + 1);
+  };
+  const loadOlder = () => {
+    onLoadMore();
+    focusRow(count - 1);
+  };
+  const retryAndKeepFocus = () => {
+    onRetry();
+    focusRow(failureAt === 'older' ? count - 1 : tabbable);
+  };
 
   const backToTop = () => {
     setSeen((s) => ({ ...s, pending: 0 }));
@@ -208,6 +239,17 @@ export const LedgerList: React.FC<LedgerListProps> = ({
       <p id={countId} className="px-3 py-1 text-ao-caption text-ao-muted border-b border-ao-hairline" data-testid="ledger-count">
         {ledgerCountText(count, hasMore)}
       </p>
+      {failure && failureAt === 'first' && (
+        <div role="alert" className="px-3 py-1 flex items-center gap-2 border-b border-ao-hairline text-ao-caption text-ao-muted" data-testid="ledger-refresh-error">
+          <span className="min-w-0 flex-1 truncate" title={failure.hint}>{failure.headline}，下面是之前读到的流水</span>
+          <button type="button" onClick={retryAndKeepFocus} className="h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer shrink-0">
+            重试
+          </button>
+        </div>
+      )}
+      {seen.reloaded && (
+        <p className="px-3 py-1 border-b border-ao-hairline text-ao-caption text-ao-secondary" data-testid="ledger-reloaded">{RELOADED_TEXT}</p>
+      )}
       <div ref={scrollerRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto" data-testid="ledger-scroller">
         <div
           ref={listRef}
@@ -220,10 +262,10 @@ export const LedgerList: React.FC<LedgerListProps> = ({
           {rows}
         </div>
         <div style={{ height: FOOTER_HEIGHT }} className="px-3 flex items-center justify-center text-ao-caption text-ao-muted" data-testid="ledger-footer">
-          {failure ? (
+          {failure && failureAt === 'older' ? (
             <div role="alert" className="flex items-center gap-2 min-w-0">
               <span className="truncate" title={failure.hint}>{failure.headline}</span>
-              <button type="button" onClick={onRetry} className="h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer shrink-0">
+              <button type="button" onClick={retryAndKeepFocus} className="h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer shrink-0">
                 重试
               </button>
             </div>
@@ -233,7 +275,7 @@ export const LedgerList: React.FC<LedgerListProps> = ({
               正在加载更早的流水…
             </span>
           ) : hasMore ? (
-            <button type="button" onClick={onLoadMore} className="h-7 px-2 rounded-md ao-btn-quiet text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer">
+            <button type="button" onClick={loadOlder} className="h-7 px-2 rounded-md ao-btn-quiet text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer">
               加载更早的流水
             </button>
           ) : (

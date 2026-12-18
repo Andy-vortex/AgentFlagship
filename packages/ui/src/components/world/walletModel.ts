@@ -1,7 +1,7 @@
 // What the wallet chip and the ledger drawer read off the world store (block B14). Pure.
 import type { AgentInfo, WorldBalances, WorldMemberProfile } from '@agent-office/shared';
 import type { WorldApiError } from '../../world/api.ts';
-import type { LedgerFeedQuery, WorldStatus } from '../../world/model.ts';
+import type { LedgerFeed, LedgerFeedQuery, WorldStatus } from '../../world/model.ts';
 import { selectMemberDisplayName } from '../../world/model.ts';
 
 /**
@@ -77,4 +77,13 @@ export function emptyLedgerText(filter: LedgerFilter, memberName: string): strin
 /** "共 120 条" when every entry is loaded, else "已加载 50 条，还有更早的". */
 export function ledgerCountText(loaded: number, hasMore: boolean): string {
   return hasMore ? `已加载 ${loaded} 条，还有更早的` : `共 ${loaded} 条`;
+}
+
+/**
+ * What 重试 asks for after a failure: the first page when that is what failed (a refresh after a
+ * reconnect, or the first load), the next older page only when an older page failed.
+ */
+export function ledgerRetryTarget(feed: Pick<LedgerFeed, 'entries' | 'nextBefore' | 'errorAt'> | null | undefined): 'first' | 'older' {
+  if (!feed || !feed.entries.length) return 'first';
+  return feed.errorAt === 'older' && feed.nextBefore !== null ? 'older' : 'first';
 }

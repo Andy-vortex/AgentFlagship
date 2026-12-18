@@ -108,3 +108,19 @@ export function newEntriesPlan(input: { scrollTop: number; added: number; rowHei
   if (added === 0 || scrollTop < rowHeight / 2) return { notify: false, scrollTop };
   return { notify: true, scrollTop: scrollTop + added * rowHeight };
 }
+
+/**
+ * How the top of the list changed since `previousTopId` was on top:
+ * - added: newer entries were put in front of it (a live payroll or purchase);
+ * - replaced: it is gone. B11 replaced the whole list with a fresh first page that did not reach
+ *   the entries held before (after a reconnect). The rows are not "new": the reader goes back to
+ *   the top and is told the ledger was reloaded, instead of a scroll shift by a page of rows;
+ * - none: same top (an older page was appended, or nothing changed).
+ */
+export function topChange(entries: readonly { id: number }[], previousTopId: number | null): { kind: 'none' | 'added' | 'replaced'; added: number } {
+  if (previousTopId === null || !entries.length) return { kind: 'none', added: 0 };
+  if (entries[0].id === previousTopId) return { kind: 'none', added: 0 };
+  if (!entries.some((e) => e.id === previousTopId)) return { kind: 'replaced', added: 0 };
+  const added = countNewer(entries, previousTopId);
+  return added > 0 ? { kind: 'added', added } : { kind: 'none', added: 0 };
+}

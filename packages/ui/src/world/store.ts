@@ -29,6 +29,7 @@ import {
   receiveWorldEvent,
   cleanText,
   textProblem,
+  type LedgerFeed,
   type WorldData,
 } from './model.ts';
 
@@ -248,7 +249,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       const feed = s.ledgers[key];
       const next = result.ok
         ? mergeFirstPage(feed, feedQuery, result.value)
-        : { ...(feed ?? { query: feedQuery, entries: [], nextBefore: null }), status: feed?.status === 'ready' ? 'ready' as const : 'error' as const, error: result.error };
+        : { ...(feed ?? { query: feedQuery, entries: [], nextBefore: null }), status: feed?.status === 'ready' ? 'ready' as const : 'error' as const, error: result.error, errorAt: 'first' as const };
       return { ledgers: { ...s.ledgers, [key]: next } };
     });
   },
@@ -262,7 +263,10 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const result = await adapter().getLedger({ ...feed.query, before, ...(query.limit !== undefined ? { limit: query.limit } : {}) });
     set((s) => {
       const current = s.ledgers[key] ?? feed;
-      const next = result.ok ? mergeOlderPage(current, result.value) : { ...current, status: 'ready' as const, error: result.error };
+      const next = result.ok
+        // An older page does not mend a failed refresh of the first page: that error stays until the first page loads.
+        ? current.errorAt === 'first' ? { ...mergeOlderPage(current, result.value), error: current.error, errorAt: 'first' as const } : withoutErrorAt(mergeOlderPage(current, result.value))
+        : { ...current, status: 'ready' as const, error: result.error, errorAt: 'older' as const };
       return { ledgers: { ...s.ledgers, [key]: next } };
     });
   },
@@ -422,6 +426,13 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     set({ ...initialWorldData(), purchases: {} });
   },
 }));
+
+/** A feed whose error was just cleared by a successful page no longer says where it came from. */
+function withoutErrorAt(feed: LedgerFeed): LedgerFeed {
+  if (feed.errorAt === undefined) return feed;
+  const { errorAt: _errorAt, ...rest } = feed;
+  return rest;
+}
 
 function settleEquip(
   agentId: string,

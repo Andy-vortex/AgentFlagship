@@ -21,6 +21,8 @@ import {
   type LedgerFilter,
 } from './walletModel.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
+import { HANDLES_ESCAPE_ATTR } from './dialogKeys.ts';
+import { retryLedger } from './walletActions.ts';
 import { LedgerList } from './LedgerList';
 
 function filterValue(filter: LedgerFilter): string {
@@ -46,6 +48,7 @@ export const LedgerDrawer: React.FC<{
   const feed = useLedgerFeed(query);
   const panelRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const selectId = useId();
 
   const closeRef = useRef(onClose);
@@ -104,13 +107,15 @@ export const LedgerDrawer: React.FC<{
   const loadMore = useCallback(() => { void useWorldStore.getState().loadMoreLedger(query); },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key]);
-  const retry = useCallback(() => {
-    const s = useWorldStore.getState();
-    const current = s.ledgers[key];
-    if (current && current.entries.length && current.nextBefore !== null) void s.loadMoreLedger(query);
-    else void s.loadLedger(query);
+  // Whichever page failed is asked for again (the first page after a failed refresh).
+  const retry = useCallback(() => { void retryLedger(query); },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+    [key]);
+  // The first-load 重试 turns into a spinner: focus goes to the drawer title, not the page body.
+  const retryFirstLoad = () => {
+    retry();
+    titleRef.current?.focus({ preventScroll: true });
+  };
 
   const entries = feed?.entries ?? [];
   const failure = feed?.error ? describeWorldFailure('loadLedger', feed.error) : null;
@@ -124,7 +129,7 @@ export const LedgerDrawer: React.FC<{
       <div role="alert" className="px-3 py-4 text-ao-body" data-testid="ledger-error">
         <p className="text-ao-primary">{failure.headline}</p>
         <p className="mt-1 text-ao-caption text-ao-muted">{failure.hint}</p>
-        <button type="button" onClick={retry} className="mt-2 h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer">
+        <button type="button" onClick={retryFirstLoad} className="mt-2 h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer">
           重试
         </button>
       </div>
@@ -146,6 +151,7 @@ export const LedgerDrawer: React.FC<{
         hasMore={feed?.nextBefore !== null && feed?.nextBefore !== undefined}
         loadingMore={feed?.status === 'loading'}
         failure={failure}
+        failureAt={feed?.errorAt ?? 'older'}
         text={text}
         label={`账本流水（${filterName}），新的在上`}
         onLoadMore={loadMore}
@@ -166,13 +172,14 @@ export const LedgerDrawer: React.FC<{
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid="ledger-drawer"
+        {...{ [HANDLES_ESCAPE_ATTR]: '' }}
         initial={{ x: 24, opacity: 0 }}
         animate={{ x: 0, opacity: 1 }}
         transition={MOTION_BASE}
         className="fixed right-0 top-10 bottom-0 w-[400px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer z-50 flex flex-col outline-none"
       >
         <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
-          <h2 id={titleId} className="flex-1 text-ao-title font-medium text-ao-primary">账本</h2>
+          <h2 id={titleId} ref={titleRef} tabIndex={-1} className="outline-none flex-1 text-ao-title font-medium text-ao-primary">账本</h2>
           <button
             type="button"
             aria-label="关闭账本"
