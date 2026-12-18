@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { kernelCommand, startKernel, type Kernel } from '../src/kernel.js';
+import { pathToFileURL } from 'node:url';
+import { packageDir, repoRoot } from '../src/contract.js';
+import { kernelLogTail, killLeftoverStubs, requestPlan, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
+import { kernelCommand, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 
 // Both kernels must be able to open the other's database. AO_KERNEL_CMD_B names the second
 // kernel the same way as AO_KERNEL_CMD (a JSON array of argv); without it this file is skipped.
@@ -85,5 +90,646 @@ describe('switching kernels on one data directory', { skip }, () => {
     const other = await startKernel(t, { command: b! });
     await other.stop();
     assert.deepEqual(schema(other.home), schema(a.home));
+  });
+});
+
+/** Rows per table of the database (FTS shadow tables and the planner's statistics left out), read after the kernel stopped. */
+function rowCounts(home: string): Record<string, number> {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '*_fts_*' ORDER BY name").all() as { name: string }[]).map(r => r.name);
+    return Object.fromEntries(tables.map(name => [name, (db.prepare(`SELECT count(*) AS n FROM "${name}"`).get() as { n: number }).n]));
+  } finally { db.close(); }
+}
+
+/** The app_settings keys, each cut at its first ':' (so one entry per kind of setting). */
+function settingKinds(home: string): string[] {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    return [...new Set((db.prepare('SELECT key FROM app_settings').all() as { key: string }[]).map(r => r.key.split(':')[0]))].sort();
+  } finally { db.close(); }
+}
+
+const SOURCE = 'export function addNumbers(a: number, b: number): number {\n  return a + b;\n}\n\nexport const total = addNumbers(1, 2);\n';
+
+interface MoreData {
+  sessionId: string;
+  otherSessionId: string;
+  messageId: string;
+  attachment: { id: string; filename: string; originalName: string };
+  draftRevision: number;
+  skillId: string;
+  importedSkillId: string;
+  pluginId: string;
+  agentName: string;
+  contextPackId: string;
+  repo: { fileCount: number; symbolCount: number; edgeCount: number };
+  office: unknown;
+  tabs: string[];
+}
+
+/** Writes, through the HTTP API only, every kind of data the first test leaves out (no supervised run: see below). */
+async function fillMore(kernel: Kernel): Promise<MoreData> {
+  mkdirSync(path.join(kernel.workspace, 'src'), { recursive: true });
+  writeFileSync(path.join(kernel.workspace, 'src', 'math.ts'), SOURCE);
+  writeFileSync(path.join(kernel.workspace, 'src', 'use.ts'), "import { addNumbers } from './math';\n\nexport const four = addNumbers(2, 2);\n");
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '跨内核草稿会话', workspacePath: kernel.workspace } });
+  assert.equal(created.status, 201);
+  const sessionId = created.body.session.session.id;
+  const other = await kernel.api<any>('POST /api/sessions', { body: { title: '跨内核第二会话', workspacePath: kernel.workspace } });
+  const otherSessionId = other.body.session.session.id;
+  const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '跨内核检索词：琥珀色的灯塔' } });
+  assert.equal(sent.status, 201);
+
+  const form = new FormData();
+  form.append('file', new Blob(['跨内核上传的内容\n'], { type: 'text/plain' }), 'cross-kernel.txt');
+  const uploaded = await kernel.api<any>('POST /api/sessions/{id}/uploads', { params: { id: sessionId }, rawBody: form });
+  assert.equal(uploaded.status, 201);
+  const attachment = uploaded.body.attachment;
+  const draft = await kernel.api<any>('GET /api/sessions/{id}/draft', { params: { id: sessionId } });
+  const saved = await kernel.api<any>('PUT /api/sessions/{id}/draft', { params: { id: sessionId },
+    body: { revision: draft.body.revision, text: '跨内核草稿正文', attachmentIds: [attachment.id] } });
+  assert.equal(saved.status, 200);
+
+  const skill = await kernel.api<any>('POST /api/skills', { body: { name: 'cross-kernel-skill', description: '跨内核技能',
+    triggers: ['跨内核'], content: '# 跨内核技能\n先读后写。', enabled: true, isPrerequisite: true, prerequisiteScope: 'worker' } });
+  assert.equal(skill.status, 200);
+  const imported = await kernel.api<any>('POST /api/skills/import', { body: { filename: 'cross-imported.md', content: '# 导入的技能\n内容' } });
+  assert.equal(imported.status, 200);
+  const catalog = await kernel.api<any>('GET /api/sessions/{id}/plugins', { params: { id: sessionId } });
+  const item = catalog.body.items.find((i: { kind: string; label: string }) => i.kind === 'skill' && i.label === 'cross-kernel-skill');
+  assert.ok(item, 'the plugin catalog lists the new skill');
+  const granted = await kernel.api<any>('PATCH /api/sessions/{id}/plugins', { params: { id: sessionId }, body: { id: item.id, enabled: true, revision: item.revision, confirmed: true } });
+  assert.equal(granted.status, 200);
+
+  await kernel.api<any>('POST /api/providers', { body: { name: '跨内核成员服务商', type: 'openai-compatible', baseUrl: 'https://example.invalid/v1', apiKey: 'sk-cross-kernel-agent-0123', models: ['m'] } });
+  const providerId = (await kernel.api<any>('GET /api/providers')).body.providers.find((p: { name: string }) => p.name === '跨内核成员服务商').id;
+  const agent = await kernel.api<any>('POST /api/custom-agents', { body: { name: 'cross-kernel-agent', displayName: '跨内核成员', providerId, modelId: 'm', systemPrompt: '只做审阅', roleTag: '审阅' } });
+  assert.equal(agent.status, 200);
+
+  const policy = await kernel.api<any>('PUT /api/routing-policy', { body: { workerTimeoutSeconds: 777, supervisorSystemPrompt: '跨内核主控提示',
+    approvedVerificationChecksByWorkspace: { [kernel.workspace]: ['test', 'build'] }, cliReviewByWorkspace: { [kernel.workspace]: true } } });
+  assert.equal(policy.status, 200);
+  assert.equal((await kernel.api<any>('PUT /api/local-relays/cli-override', { body: { agentId: 'codex', modelId: 'cross-kernel-model' } })).status, 200);
+  const office = { lightingMode: 'off', items: [{ id: 'lamp-1', name: '跨内核台灯', shape: 'floor_lamp', x: 1, y: 0, z: -2, sx: 1, sy: 2, sz: 1, rotationY: 0.5,
+    color: '#336699', material: 'neon', animation: 'float', visible: true }] };
+  const officeSaved = await kernel.api<any>('PUT /api/office3d/diy-config', { body: office });
+  assert.equal(officeSaved.status, 200);
+  const focused = await kernel.api<any>('PATCH /api/workbench', { body: { type: 'focus', sessionId: otherSessionId } });
+  assert.equal(focused.status, 200);
+  assert.ok(focused.body.tabs.length > 0, 'the workbench has a tab');
+
+  await kernel.api<any>('POST /api/memories', { body: { workspacePath: kernel.workspace, ruleSummary: '跨内核记忆二' } });
+  const indexed = await kernel.api<any>('POST /api/repo/index', { body: { sessionId, force: true } });
+  assert.equal(indexed.status, 200);
+  const status = await kernel.api<any>('GET /api/repo/status', { query: { sessionId } });
+  const blueprint = await kernel.api<any>('GET /api/repo/blueprint', { query: { sessionId } });
+  assert.equal(blueprint.status, 200);
+  const pack = await kernel.api<any>('POST /api/repo/context-pack', { body: { sessionId, taskTitle: '跨内核加法', executionSpec: '改 addNumbers', targetFiles: ['src/math.ts'] } });
+  assert.equal(pack.status, 200);
+  const { fileCount, symbolCount, edgeCount } = status.body.stats;
+  assert.ok(symbolCount > 0, 'the code index holds symbols');
+  return {
+    sessionId, otherSessionId, messageId: sent.body.message.id,
+    attachment: { id: attachment.id, filename: attachment.filename, originalName: attachment.originalName },
+    draftRevision: saved.body.revision, skillId: skill.body.skill.id, importedSkillId: imported.body.skill.id, pluginId: item.id,
+    agentName: 'cross-kernel-agent', contextPackId: pack.body.record.id,
+    repo: { fileCount, symbolCount, edgeCount }, office: officeSaved.body.config.items, tabs: focused.body.tabs,
+  };
+}
+
+async function checkMore(kernel: Kernel, w: MoreData): Promise<void> {
+  const out = kernel.output();
+  const session = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: w.sessionId } });
+  assert.equal(session.status, 200, out);
+  assert.equal(session.body.session.session.title, '跨内核草稿会话');
+  const search = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: w.sessionId }, query: { q: '琥珀色的灯塔', limit: '5' } });
+  assert.equal(search.status, 200);
+  assert.ok(search.body.results.some((r: { messageId: string }) => r.messageId === w.messageId), 'the full-text index finds the message');
+
+  const download = await kernel.api<any>('GET /api/uploads/{sessionId}/{filename}', { params: { sessionId: w.sessionId, filename: w.attachment.filename } });
+  assert.equal(download.status, 200);
+  assert.equal(Buffer.from(download.body as ArrayBuffer).toString('utf8'), '跨内核上传的内容\n');
+  const draft = await kernel.api<any>('GET /api/sessions/{id}/draft', { params: { id: w.sessionId } });
+  assert.equal(draft.status, 200);
+  assert.equal(draft.body.revision, w.draftRevision);
+  assert.equal(draft.body.text, '跨内核草稿正文');
+  assert.deepEqual(draft.body.attachments.map((a: { id: string; originalName: string }) => [a.id, a.originalName]), [[w.attachment.id, w.attachment.originalName]]);
+  const next = await kernel.api<any>('PUT /api/sessions/{id}/draft', { params: { id: w.sessionId }, body: { revision: w.draftRevision, text: '续写', attachmentIds: [] } });
+  assert.equal(next.status, 200, 'the stored draft revision is the current one');
+
+  const skills = (await kernel.api<any>('GET /api/skills')).body.skills as Array<Record<string, unknown>>;
+  const skill = skills.find(s => s.id === w.skillId);
+  assert.ok(skill, 'the skill is listed: ' + JSON.stringify(skills.map(s => s.id)));
+  assert.deepEqual([skill.name, skill.description, skill.triggers, skill.enabled, skill.isPrerequisite, skill.prerequisiteScope],
+    ['cross-kernel-skill', '跨内核技能', ['跨内核'], true, true, 'worker']);
+  assert.match(String(skill.content), /先读后写/);
+  assert.ok(skills.some(s => s.id === w.importedSkillId), 'the imported skill is listed');
+  const plugins = await kernel.api<any>('GET /api/sessions/{id}/plugins', { params: { id: w.sessionId } });
+  assert.equal(plugins.body.items.find((i: { id: string }) => i.id === w.pluginId)?.enabled, true, 'the project still grants the skill');
+  const enabled = await kernel.api<any>('GET /api/sessions/{id}/enabled-skills', { params: { id: w.sessionId } });
+  assert.ok(enabled.body.skills.some((s: { id: string }) => s.id === w.skillId), 'the granted skill is enabled for the session');
+
+  const agents = (await kernel.api<any>('GET /api/agents')).body.agents as Array<Record<string, unknown>>;
+  const agent = agents.find(a => a.name === w.agentName);
+  assert.ok(agent, 'the custom agent is listed');
+  assert.deepEqual([agent.displayName, agent.kind, agent.modelId, agent.roleTag], ['跨内核成员', 'api', 'm', '审阅']);
+
+  const policy = (await kernel.api<any>('GET /api/routing-policy')).body.policy;
+  assert.equal(policy.workerTimeoutSeconds, 777);
+  assert.equal(policy.supervisorSystemPrompt, '跨内核主控提示');
+  assert.deepEqual(policy.approvedVerificationChecksByWorkspace[kernel.workspace], ['test', 'build']);
+  assert.equal(policy.cliReviewByWorkspace[kernel.workspace], true);
+  assert.equal((await kernel.api<any>('GET /api/local-relays')).body.cliModelOverrides?.codex, 'cross-kernel-model');
+  const office = await kernel.api<any>('GET /api/office3d/diy-config');
+  assert.equal(office.body.config.lightingMode, 'off');
+  assert.deepEqual(office.body.config.items, w.office);
+  const workbench = await kernel.api<any>('GET /api/workbench');
+  assert.equal(workbench.body.activeSessionId, w.otherSessionId);
+  assert.deepEqual(workbench.body.tabs, w.tabs);
+
+  const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: kernel.workspace } });
+  assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '跨内核记忆二'));
+  const status = await kernel.api<any>('GET /api/repo/status', { query: { sessionId: w.sessionId } });
+  const { fileCount, symbolCount, edgeCount } = status.body.stats;
+  assert.deepEqual({ fileCount, symbolCount, edgeCount }, w.repo, 'the code index is read as stored');
+  const found = await kernel.api<any>('GET /api/repo/symbols/search', { query: { sessionId: w.sessionId, q: 'addNumbers' } });
+  assert.equal(found.status, 200);
+  assert.match(JSON.stringify(found.body), /addNumbers/);
+  assert.equal((await kernel.api<any>('GET /api/repo/blueprint', { query: { sessionId: w.sessionId } })).status, 200);
+  const packs = await kernel.api<any>('GET /api/sessions/{id}/context-packs', { params: { id: w.sessionId } });
+  const pack = packs.body.packs.find((p: { id: string }) => p.id === w.contextPackId);
+  assert.ok(pack, 'the context pack is listed');
+  assert.equal(pack.taskTitle, '跨内核加法');
+  assert.deepEqual(pack.targetFiles, ['src/math.ts']);
+  for (const key of ['GET /api/sessions/{id}/project-insights', 'GET /api/sessions/{id}/timeline', 'GET /api/sessions/{id}/recoveries']) {
+    assert.equal((await kernel.api<any>(key, { params: { id: w.sessionId } })).status, 200, key);
+  }
+  assert.equal((await kernel.api<any>('GET /api/telemetry/token-efficiency')).status, 200);
+  assert.equal((await kernel.api<any>('GET /api/routing-policy/dispatch-logs')).status, 200);
+}
+
+/** Tables the fillMore() data lands in; each must hold rows once the first kernel stopped. */
+const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_agents', 'external_source_consents', 'messages', 'project_blueprints',
+  'project_memories', 'providers', 'repo_edges', 'repo_files', 'repo_symbols', 'repo_symbols_fts', 'messages_fts', 'schema_migrations', 'sessions'];
+
+describe('switching kernels: drafts, uploads, skills, settings, code index', { skip }, () => {
+  for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
+    it(`${label}: everything the first kernel stored is listed and readable by the second`, { timeout: 120_000 }, async t => {
+      const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
+      const one = await startKernel(t, { command: pick(first) });
+      const basic = await fill(one);
+      const more = await fillMore(one);
+      const code = await one.stop();
+      if (process.platform !== 'win32') assert.equal(code, 0, one.output());
+      const counts = rowCounts(one.home);
+      for (const table of FILLED_TABLES) assert.ok(counts[table] > 0, `${table} holds rows: ${JSON.stringify(counts)}`);
+      const kinds = settingKinds(one.home);
+      const two = await startKernel(t, { command: pick(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+      await check(two, basic);
+      await checkMore(two, more);
+      await two.stop();
+      for (const kind of kinds) assert.ok(settingKinds(one.home).includes(kind), `the setting kind ${kind} is kept`);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Supervised runs stopped in the middle, then opened by the other kernel.
+//
+// One kernel drives a run per session into a state (through HTTP and the scripted CLI stubs only),
+// stops, and the other kernel opens the same data folder: it must list every run, show the same
+// recovery choices for the runs that had come to rest, and offer a way on for the ones that were
+// interrupted (resume, or end where the work tree holds changes nobody accounted for).
+//
+// Each scripted CLI here reads its own script file (AF_SCRIPT), so the stubs of different members
+// can behave differently at the same time: a member is busy while its task runs, so the runs left
+// hanging use different members. `claude` can also leave the batch review hanging (reviewHang).
+// ---------------------------------------------------------------------------------------------
+
+const RUN_AGENTS = ['claude', 'codex', 'qwen'] as const;
+type RunAgent = typeof RUN_AGENTS[number];
+const scriptedStub = path.join(packageDir, 'stubs', 'scripted-cli.mjs');
+
+/** The claude stub: the scripted stub, except that a batch review hangs while its script says reviewHang. */
+function reviewHangWrapper(): string {
+  return [
+    "import { appendFileSync, readFileSync } from 'node:fs';",
+    "import { pathToFileURL } from 'node:url';",
+    'let script = {};',
+    "try { script = JSON.parse(readFileSync(process.env.AF_SCRIPT, 'utf8')); } catch { /* the scripted stub decides */ }",
+    'const args = process.argv.slice(2);',
+    "if (script.reviewHang && process.env.AGENT_OFFICE_ROLE === 'supervisor' && args.includes('--tools') && args.includes('--system-prompt')) {",
+    "  if (process.env.AF_STUB_LOG) appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({ name: 'claude', event: 'review-hang', pid: process.pid }) + '\\n');",
+    '  setInterval(() => {}, 60_000);',
+    '} else {',
+    `  await import(pathToFileURL(${JSON.stringify(scriptedStub)}).href);`,
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** Points the stub `name` (as kernel.ts installed it) at `target` with AF_SCRIPT set to its own script file. */
+function pointStub(bin: string, name: string, target: string, scriptFile: string): void {
+  const env = `process.env.AF_SCRIPT = ${JSON.stringify(scriptFile)};\n`;
+  if (process.platform === 'win32') {
+    writeFileSync(path.join(bin, 'node_modules', 'af-stubs', name + '.mjs'),
+      `import { pathToFileURL } from 'node:url';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
+  } else {
+    writeFileSync(path.join(bin, name), `#!${process.execPath}\n${env}import(${JSON.stringify(pathToFileURL(target).href)});\n`);
+  }
+}
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+/** A git repository with one commit and a package.json whose `test` script is a trivial Node command (as flow.ts makes it). */
+function makeRepo(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'cross-kernel-run', private: true, scripts: { test: TEST_SCRIPT } }, null, 2) + '\n');
+  gitIn(dir, 'init', '-q', '-b', 'main');
+  gitIn(dir, 'config', 'user.name', 'Fixture');
+  gitIn(dir, 'config', 'user.email', 'fixture@example.invalid');
+  gitIn(dir, 'config', 'commit.gpgsign', 'false');
+  gitIn(dir, 'add', '.');
+  gitIn(dir, 'commit', '-q', '-m', 'fixture');
+}
+
+interface RunKernel extends Kernel {
+  setScript(name: RunAgent, script: Script & { reviewHang?: boolean }): void;
+  calls(): StubCall[];
+}
+
+const WORKSPACES = ['main', 'gate', 'plan', 'second', 'dirty'] as const;
+type WorkspaceName = typeof WORKSPACES[number];
+const wsPath = (root: string, name: WorkspaceName) => path.join(root, 'ws-' + name);
+
+async function startRunKernel(t: { after(fn: () => unknown): void }, command: { argv: string[]; cwd?: string }, reuse?: Kernel): Promise<RunKernel> {
+  let root = '';
+  // On Windows only a kernel that exits when its stdin closes is stopped cleanly (see kernel.ts).
+  const stdinStop = process.platform === 'win32' && (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim()).includes('exit-when-stdin-closes');
+  const kernel = await startKernel(t, {
+    command, scripted: RUN_AGENTS, ...(stdinStop ? { args: ['--exit-when-stdin-closes'], stdinPipe: true } : {}),
+    ...(reuse ? { reuse: { root: reuse.root, home: reuse.home, workspace: reuse.workspace } } : {}),
+    prepare(folders) {
+      root = folders.root;
+      if (reuse) return;
+      writeFileSync(path.join(root, 'claude-review.mjs'), reviewHangWrapper());
+      for (const name of RUN_AGENTS) {
+        writeFileSync(path.join(root, `script-${name}.json`), '{}');
+        pointStub(folders.bin, name, name === 'claude' ? path.join(root, 'claude-review.mjs') : scriptedStub, path.join(root, `script-${name}.json`));
+      }
+      for (const name of WORKSPACES) makeRepo(wsPath(root, name));
+      // The kernel runs approved checks with npm, found on its PATH (as in flow.ts).
+      const npm = [path.dirname(process.execPath), ...(process.env.PATH ?? '').split(path.delimiter)]
+        .map(dir => path.join(dir, 'npm')).find(file => existsSync(file));
+      if (npm && process.platform !== 'win32' && !existsSync(path.join(folders.bin, 'npm'))) symlinkSync(npm, path.join(folders.bin, 'npm'));
+    },
+  });
+  const log = path.join(root, 'stub-calls.log');
+  return Object.assign(kernel, {
+    setScript(name: RunAgent, script: Script & { reviewHang?: boolean }) { writeFileSync(path.join(root, `script-${name}.json`), JSON.stringify(script)); },
+    calls() { return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StubCall) : []; },
+  });
+}
+
+/** Stops stub processes the stopped kernel left behind: hanging workers and a hanging review. */
+function killLeftovers(kernel: RunKernel): void {
+  killLeftoverStubs(path.join(kernel.root, 'stub-calls.log'), kernel.root);
+  for (const call of kernel.calls().filter(c => c.event === 'review-hang')) {
+    try { process.kill(call.pid!, 'SIGKILL'); } catch { /* already gone */ }
+  }
+}
+
+type Preview = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; reason?: string; tasks: Array<{ id: string; status: string }> };
+type Receipt = { runId: string; reason: string; integration: string; review: string; execution: string; revision: number; candidate?: string; verified: string[] };
+
+async function previews(kernel: Kernel, sessionId: string): Promise<Preview[]> {
+  const r = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } });
+  assert.equal(r.status, 200, kernel.output());
+  return r.body as Preview[];
+}
+async function receipt(kernel: Kernel, sessionId: string, runId: string): Promise<Receipt | undefined> {
+  const r = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+  assert.equal(r.status, 200, kernel.output());
+  return (r.body.deliveries as Receipt[]).find(d => d.runId === runId);
+}
+const settled = (kernel: Kernel, sessionId: string, runId: string, reason: string, timeoutMs = 90_000) =>
+  until(async () => { const d = await receipt(kernel, sessionId, runId); return d?.reason === reason ? d : undefined; },
+    `${runId} reaching ${reason}`, timeoutMs).catch(async error => {
+    throw new Error(`${(error as Error).message}; last receipt ${JSON.stringify(await receipt(kernel, sessionId, runId))}` + kernelLogTail(kernel));
+  });
+/** The part of a recovery preview that must not change when another kernel opens the run. */
+const shape = (p: Preview) => ({ runId: p.runId, phase: p.phase, actions: [...p.actions].sort(), tasks: p.tasks.map(t => [t.id, t.status]) });
+
+interface RunSession { sessionId: string; runId: string; planId: string; messageId: string }
+
+async function newSession(kernel: Kernel, workspace: WorkspaceName, title: string): Promise<string> {
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title, workspacePath: wsPath(kernel.root, workspace), supervisorAgentId: 'claude' } });
+  assert.equal(created.status, 201);
+  return created.body.session.session.id;
+}
+
+async function plan(kernel: RunKernel, events: EventSocket<any>, sessionId: string, tasks: PlanTask[], extra: { reviewHang?: boolean; verdict?: 'PASS' | 'NEEDS_REWORK' } = {}): Promise<RunSession> {
+  kernel.setScript('claude', { plan: { tasks }, review: { verdict: extra.verdict ?? 'PASS' }, reviewHang: extra.reviewHang });
+  const card = await requestPlan(kernel, events, sessionId);
+  const planId = card.message.planPayload.planId;
+  assert.deepEqual((card.message.planPayload.proposedTasks as Array<{ id: string }>).map(t => t.id), tasks.map(t => t.id), JSON.stringify(card.message.planPayload.planningDiagnostics));
+  return { sessionId, planId, runId: 'run_' + planId, messageId: card.message.id };
+}
+
+async function approve(kernel: Kernel, run: RunSession): Promise<void> {
+  const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: run.sessionId }, body: { planId: run.planId, messageId: run.messageId } });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+}
+
+async function threadsOf(kernel: Kernel, sessionId: string): Promise<Array<{ id: string; status: string; agentId: string; title: string }>> {
+  const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
+  assert.equal(detail.status, 200, kernel.output());
+  return detail.body.session.threads;
+}
+
+/** A worker task for `agent` writing `file` (and hanging afterwards when asked). */
+function workTask(id: string, agent: RunAgent, file: string, extra: Partial<PlanTask> = {}): PlanTask {
+  return task(id, file, { agentId: agent, ...extra });
+}
+
+interface Driven {
+  merged: RunSession & { gated: RunSession };
+  rework: RunSession;
+  gate: RunSession & { request: { id: string; contentHash: string } };
+  pending: RunSession;
+  reviewing: RunSession;
+  second: RunSession;
+  dirty: RunSession;
+  /** Recovery previews of the runs that had come to rest, as the first kernel showed them. */
+  rested: Record<string, ReturnType<typeof shape>[]>;
+  threads: Record<string, Array<[string, string]>>;
+}
+
+/** Drives one run per session into each state; the first kernel is left running with three members and the review hanging. */
+async function drive(kernel: RunKernel): Promise<Driven> {
+  const events = await kernel.ws<any>();
+  const root = kernel.root;
+  const policy = await kernel.api<any>('PUT /api/routing-policy', { body: {
+    enabled: false,
+    approvedVerificationChecksByWorkspace: Object.fromEntries(WORKSPACES.map(w => [wsPath(root, w), ['test']])),
+    cliReviewByWorkspace: Object.fromEntries(WORKSPACES.map(w => [wsPath(root, w), true])),
+  } });
+  assert.equal(policy.status, 200);
+
+  // Merged: the first run stops at the workspace-command consent gate; once approved, the next one is reviewed and merged.
+  const mergedSession = await newSession(kernel, 'main', '跨内核·已合入');
+  kernel.setScript('codex', { workers: [{ match: '[执行单] merged ', write: { 'src/merged.ts': 'export const merged = 1;\n' } },
+    { match: '[执行单] rework ', write: { 'src/rework.ts': 'export const rework = 1;\n' } },
+    { match: '[执行单] gated ', write: { 'src/gated.ts': 'export const gated = 1;\n' } },
+    { match: '[执行单] reviewed ', write: { 'src/reviewed.ts': 'export const reviewed = 1;\n' } },
+    { match: '[执行单] first ', write: { 'src/first.ts': 'export const first = 1;\n' } },
+    { match: '[执行单] later ', hang: true, lines: ['第二项运行到一半'] },
+    { match: '[执行单] pending ', write: { 'src/pending.ts': 'export const pending = 1;\n' } }] });
+  const gated = await plan(kernel, events, mergedSession, [workTask('merged', 'codex', 'src/merged.ts')]);
+  await approve(kernel, gated);
+  await settled(kernel, mergedSession, gated.runId, 'CHECK_PERMISSION');
+  const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(root, 'main') } });
+  const consent = commands.body.requests.find((r: { status: string }) => r.status === 'pending');
+  assert.ok(consent, 'the consent request of the main workspace');
+  assert.equal((await kernel.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id: consent.id }, body: { decision: 'approve', contentHash: consent.contentHash } })).status, 200);
+  const merged = await plan(kernel, events, mergedSession, [workTask('merged', 'codex', 'src/merged.ts')]);
+  await approve(kernel, merged);
+  await settled(kernel, mergedSession, merged.runId, 'MERGED', 150_000);
+
+  // Reviewed as needing rework.
+  const reworkSession = await newSession(kernel, 'main', '跨内核·需返工');
+  const rework = await plan(kernel, events, reworkSession, [workTask('rework', 'codex', 'src/rework.ts')], { verdict: 'NEEDS_REWORK' });
+  await approve(kernel, rework);
+  await until(async () => (await previews(kernel, reworkSession)).find(p => p.runId === rework.runId), 'the rework run offering recovery', 150_000);
+
+  // Stopped at the consent gate of another workspace, the request left pending.
+  const gateSession = await newSession(kernel, 'gate', '跨内核·待授权');
+  const gate = await plan(kernel, events, gateSession, [workTask('gated', 'codex', 'src/gated.ts')]);
+  await approve(kernel, gate);
+  await settled(kernel, gateSession, gate.runId, 'CHECK_PERMISSION');
+  const gateRequests = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(root, 'gate') } });
+  const request = gateRequests.body.requests.find((r: { status: string }) => r.status === 'pending');
+  assert.ok(request, 'the gate workspace has a pending consent request');
+
+  // A plan waiting for the user's approval.
+  const pendingSession = await newSession(kernel, 'plan', '跨内核·待审批');
+  const pending = await plan(kernel, events, pendingSession, [workTask('pending', 'codex', 'src/pending.ts')]);
+
+  // In the batch review (the review CLI hangs).
+  const reviewSession = await newSession(kernel, 'main', '跨内核·验收中');
+  const reviewing = await plan(kernel, events, reviewSession, [workTask('reviewed', 'codex', 'src/reviewed.ts')], { reviewHang: true });
+  await approve(kernel, reviewing);
+  await until(() => kernel.calls().some(c => c.event === 'review-hang'), 'the batch review hanging', 120_000);
+  kernel.setScript('claude', {});
+
+  // The first task merged into the run's candidate, the second one running.
+  const secondSession = await newSession(kernel, 'second', '跨内核·第二项执行中');
+  const second = await plan(kernel, events, secondSession, [workTask('first', 'codex', 'src/first.ts'),
+    workTask('later', 'codex', 'src/later.ts', { dependsOn: ['first'] })]);
+  await approve(kernel, second);
+  await until(() => kernel.calls().some(c => c.name === 'codex' && c.event === 'hang'), 'the second task running', 120_000);
+
+  // Running, with a change in the work tree nobody accounted for yet.
+  kernel.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' }, hang: true, lines: ['写了一半'] }] });
+  const dirtySession = await newSession(kernel, 'dirty', '跨内核·现场有改动');
+  const dirty = await plan(kernel, events, dirtySession, [workTask('dirty', 'qwen', 'src/dirty.ts')]);
+  await approve(kernel, dirty);
+  await until(() => kernel.calls().some(c => c.name === 'qwen' && c.event === 'hang'), 'the qwen worker running', 120_000).catch(async e => { throw new Error(e.message + JSON.stringify(await threadsOf(kernel, dirtySession)) + JSON.stringify(await receipt(kernel, dirtySession, dirty.runId))); });
+
+  const rested: Driven['rested'] = {};
+  const threads: Driven['threads'] = {};
+  for (const id of [mergedSession, reworkSession, gateSession, pendingSession, reviewSession, secondSession, dirtySession]) {
+    rested[id] = (await previews(kernel, id)).map(shape);
+    threads[id] = (await threadsOf(kernel, id)).map(t => [t.id, t.status]);
+  }
+  assert.deepEqual(events.invalid.map(e => e.message), []);
+  return { merged: { ...merged, gated }, rework, gate: { ...gate, request: { id: request.id, contentHash: request.contentHash } }, pending, reviewing, second, dirty, rested, threads };
+}
+
+/** One line of the state matrix for the report: how the second kernel showed an interrupted run, and what came of it. */
+type Outcome = { state: string; phase: string; actions: string[]; tasks: string; result: string };
+
+/**
+ * An interrupted run must be listed with its tasks and at least a safe end. When the second kernel
+ * offers resume, resuming must carry the run on (`carriedOn` waits for that); otherwise end must close it.
+ */
+async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskIds: string[], beforeResume: () => void,
+  carriedOn: () => Promise<unknown>): Promise<Outcome> {
+  const preview = await until(async () => (await previews(kernel, run.sessionId)).find(p => p.runId === run.runId),
+    `${state}: a recovery entry`, 30_000).catch(async error => { throw new Error((error as Error).message + kernelLogTail(kernel)); });
+  assert.equal(preview.phase, 'INTERRUPTED', `${state}: ${JSON.stringify(preview)}`);
+  assert.deepEqual(preview.tasks.map(t => t.id), taskIds, state);
+  assert.ok(preview.actions.includes('end'), `${state}: an interrupted run can always be ended; ${JSON.stringify(preview)}`);
+  assert.match(preview.expectedSha, /^[0-9a-f]{40}$/);
+  const outcome: Outcome = { state, phase: preview.phase, actions: [...preview.actions].sort(), tasks: preview.tasks.map(t => `${t.id}=${t.status}`).join(' '), result: '' };
+  const action = preview.actions.includes('resume') ? 'resume' : 'end';
+  if (action === 'resume') beforeResume();
+  const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: `cross-${action}-${run.runId}` };
+  const done = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: run.sessionId, runId: run.runId }, body });
+  assert.equal(done.status, 200, `${state}: ${action} ${JSON.stringify(done.body)}` + kernelLogTail(kernel));
+  assert.deepEqual(done.body, { ok: true, duplicate: false });
+  if (action === 'resume') {
+    await carriedOn();
+    outcome.result = 'resumed and carried on';
+  } else {
+    await until(async () => !(await previews(kernel, run.sessionId)).some(p => p.runId === run.runId && p.actions.includes('end')), `${state}: the ended run closed`);
+    outcome.result = 'ended';
+  }
+  return outcome;
+}
+
+const doneThread = (kernel: Kernel, sessionId: string, title: string) =>
+  until(async () => (await threadsOf(kernel, sessionId)).find(th => th.title === title && th.status === 'DONE'), `thread ${title} DONE`, 120_000)
+    .catch(async error => { throw new Error((error as Error).message + JSON.stringify(await threadsOf(kernel, sessionId)) + kernelLogTail(kernel)); });
+
+// The TypeScript kernel of this line cannot start an npm-installed CLI (an npm cmd-shim) on Windows:
+// its planner spawns the .cmd file without a shell, which Node refuses (fixed on main by 14e542e, not
+// merged into the rust line). So with the TypeScript kernel as A these cases are not registered on
+// Windows; they run on Linux and macOS, and on Windows when AO_KERNEL_CMD names another kernel.
+const runsHere = process.platform !== 'win32' || !!process.env.AO_KERNEL_CMD;
+
+if (runsHere) describe('switching kernels in the middle of supervised runs', { skip }, () => {
+  for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
+    it(`${label}: the second kernel lists every run and carries the interrupted ones on`, { timeout: 600_000 }, async t => {
+      const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
+      const one = await startRunKernel(t, pick(first));
+      const d = await drive(one);
+      await one.stop();
+      killLeftovers(one);
+      const two = await startRunKernel(t, pick(second), one);
+      t.after(() => killLeftovers(two));
+      const events = await two.ws<any>();
+
+      // Every session and thread is still there; threads that had finished keep their status.
+      for (const [sessionId, before] of Object.entries(d.threads)) {
+        const after = new Map((await threadsOf(two, sessionId)).map(th => [th.id, th.status]));
+        for (const [id, status] of before) {
+          assert.ok(after.has(id), `thread ${id} is listed`);
+          if (status === 'DONE') assert.equal(after.get(id), 'DONE', `thread ${id}`);
+        }
+      }
+      // Runs that had come to rest show the same recovery choices.
+      for (const [sessionId, before] of Object.entries(d.rested)) {
+        const rested = before.filter(p => p.phase !== 'RUNNING');
+        const after = (await previews(two, sessionId)).map(shape).filter(p => rested.some(r => r.runId === p.runId));
+        assert.deepEqual(after, rested, `recovery choices of session ${sessionId}`);
+      }
+      assert.ok(d.rested[d.rework.sessionId].some(p => p.runId === d.rework.runId), 'the reworked run offered a recovery choice before the switch');
+
+      // Merged: the receipt, the idempotent delivery check, the merged file.
+      const merged = await receipt(two, d.merged.sessionId, d.merged.runId);
+      assert.deepEqual([merged?.reason, merged?.integration, merged?.review, merged?.verified], ['MERGED', 'merged', 'passed', ['test']]);
+      const check = await two.api<any>('POST /api/sessions/{id}/deliveries/{runId}/check', {
+        params: { id: d.merged.sessionId, runId: d.merged.runId }, body: { revision: merged!.revision, candidate: merged!.candidate } });
+      assert.equal(check.status, 200, JSON.stringify(check.body));
+      assert.deepEqual(check.body, { ok: true, duplicate: true });
+      assert.equal(gitIn(wsPath(two.root, 'main'), 'show', 'HEAD:src/merged.ts'), 'export const merged = 1;');
+      assert.equal((await receipt(two, d.merged.sessionId, d.merged.gated.runId))?.reason, 'CHECK_PERMISSION');
+
+      // Stopped at the consent gate: the request is still pending and can be decided.
+      assert.equal((await receipt(two, d.gate.sessionId, d.gate.runId))?.reason, 'CHECK_PERMISSION');
+      const requests = await two.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(two.root, 'gate') } });
+      const request = requests.body.requests.find((r: { id: string }) => r.id === d.gate.request.id);
+      assert.deepEqual([request?.status, request?.contentHash], ['pending', d.gate.request.contentHash]);
+      const decided = await two.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id: request.id }, body: { decision: 'approve', contentHash: request.contentHash } });
+      assert.equal(decided.status, 200);
+      assert.equal(decided.body.request?.status, 'approved');
+
+      // Waiting for approval: the card is still pending, and approving it dispatches the task.
+      const pendingSession = (await two.api<any>('GET /api/sessions/{id}', { params: { id: d.pending.sessionId } })).body.session;
+      assert.equal(pendingSession.session.planStatus, 'AWAITING_PLAN_APPROVAL');
+      const card = pendingSession.messages.find((m: { id: string }) => m.id === d.pending.messageId);
+      assert.deepEqual([card?.type, card?.planPayload?.planId, card?.planPayload?.status], ['PLAN_APPROVAL_CARD', d.pending.planId, 'PENDING']);
+      await approve(two, d.pending);
+      await doneThread(two, d.pending.sessionId, '写入 src/pending.ts');
+
+      // Interrupted runs: in the batch review, with the second task running, with an unaccounted change.
+      const outcomes: Outcome[] = [];
+      const reviews = () => two.calls().filter(c => c.event === 'review').length;
+      const reviewsBefore = reviews();
+      outcomes.push(await carryOn(two, 'reviewing', d.reviewing, ['reviewed'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
+        await until(async () => (await receipt(two, d.reviewing.sessionId, d.reviewing.runId))?.review === 'passed', 'the resumed review passing', 120_000);
+        assert.ok(reviews() > reviewsBefore, 'the review ran again');
+      }));
+      outcomes.push(await carryOn(two, 'second task running', d.second, ['first', 'later'],
+        () => two.setScript('codex', { workers: [{ match: '[执行单] later ', write: { 'src/later.ts': 'export const later = 1;\n' } }] }),
+        () => doneThread(two, d.second.sessionId, '写入 src/later.ts')));
+      outcomes.push(await carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'],
+        () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
+        () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts')));
+      for (const o of outcomes) t.diagnostic(`${label} · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
+
+      await two.stop();
+      killLeftovers(two);
+      assert.deepEqual(events.invalid.map(e => e.message), []);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// A v1.2.0 database (schema v4) upgraded by each kernel on its own: the results must match table by table.
+// ---------------------------------------------------------------------------------------------
+
+const V120 = path.join(repoRoot, 'packages', 'desktop', 'test', 'history-v1.2.0.sql');
+
+/** Writes the v1.2.0 schema with a little history into `<home>/.agenthub/history.db`. */
+const V120_WORKSPACE = '/fixture/v1.2.0';
+
+function writeV120(home: string): void {
+  const workspace = V120_WORKSPACE;
+  mkdirSync(path.join(home, '.agenthub'), { recursive: true });
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'));
+  try {
+    db.exec(readFileSync(V120, 'utf8'));
+    db.prepare(`INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at, rolling_summary, summarized_count)
+      VALUES ('old', '旧版会话', ?, 'claude', 1, 2, '旧摘要', 1)`).run(workspace);
+    db.exec(`INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, timestamp) VALUES
+        ('m1', 'old', 'user', '我', 'USER_TEXT', '旧版历史消息：青铜色的风铃', 10),
+        ('m2', 'old', 'system', '系统', 'SYSTEM_EVENT', '旧版系统消息', 11);
+      INSERT INTO thread_nodes (id, session_id, agent_id, agent_name, title, status, progress, created_at, updated_at)
+        VALUES ('th1', 'old', 'codex', 'Codex', '旧版任务', 'DONE', 100, 12, 13);`);
+    db.prepare(`INSERT INTO project_memories (id, workspace_path, rule_summary, updated_at, category, pinned) VALUES ('mem1', ?, '旧版记忆', 14, 'experience', 1)`).run(workspace);
+    db.exec(`INSERT INTO app_settings (key, value_json, updated_at) VALUES ('office3d_diy_config', '{"lightingMode":"on","items":[]}', 15)`);
+  } finally { db.close(); }
+}
+
+/** Every row of every table (FTS shadow tables and the planner's statistics left out), ordered, with migration times dropped. */
+function contents(home: string): Record<string, unknown[]> {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '*_fts_*' ORDER BY name").all() as { name: string }[]).map(r => r.name);
+    return Object.fromEntries(tables.map(name => {
+      const rows = db.prepare(`SELECT * FROM "${name}"`).all() as Record<string, unknown>[];
+      const cleaned = rows.map(row => name === 'schema_migrations' ? { ...row, applied_at: undefined } : row).map(row => JSON.stringify(row));
+      return [name, cleaned.sort()];
+    }));
+  } finally { db.close(); }
+}
+
+describe('a v1.2.0 database upgraded by either kernel', { skip }, () => {
+  it('both kernels upgrade it to the same schema and the same rows, and keep its history readable', { timeout: 120_000 }, async t => {
+    const upgraded: Array<{ home: string; kernel: Kernel }> = [];
+    for (const command of [kernelCommand(), b!]) {
+      const kernel = await startKernel(t, { command, prepare: ({ home }) => writeV120(home) });
+      const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
+      assert.equal(old.status, 200, kernel.output());
+      assert.deepEqual(old.body.session.messages.filter((m: { id: string }) => ['m1', 'm2'].includes(m.id)).map((m: { content: string }) => m.content),
+        ['旧版历史消息：青铜色的风铃', '旧版系统消息']);
+      const found = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: 'old' }, query: { q: '青铜色的风铃' } });
+      assert.ok(found.body.results.some((r: { messageId: string }) => r.messageId === 'm1'), 'the upgraded full-text index finds the old message');
+      const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: V120_WORKSPACE } });
+      assert.ok(memories.body.memories.some((m: { id: string }) => m.id === 'mem1'), JSON.stringify(memories.body));
+      await kernel.stop();
+      upgraded.push({ home: kernel.home, kernel });
+    }
+    const [a, other] = upgraded;
+    assert.deepEqual(schema(other.home), schema(a.home));
+    const ca = contents(a.home);
+    const cb = contents(other.home);
+    assert.deepEqual(Object.keys(cb), Object.keys(ca));
+    for (const table of Object.keys(ca)) assert.deepEqual(cb[table], ca[table], `rows of ${table}`);
   });
 });
