@@ -92,6 +92,7 @@ fn resolve(conn: &Connection, secrets: &SecretBox, agent: &Value, route: &Value)
     let model = model.or(text(Some(&provider), "selectedModel").map(str::to_string)).unwrap_or_else(|| "gpt-4o".into());
     let target = ApiTarget {
         agent_id: id.to_string(),
+        provider_id: provider_id.clone(),
         kind: Kind::of(s(&provider, "type")),
         base_url: s(&provider, "baseUrl").to_string(),
         api_key,
@@ -387,6 +388,7 @@ mod tests {
     fn target(base: &str) -> ApiTarget {
         ApiTarget {
             agent_id: "api_t".into(),
+            provider_id: "prov_t".into(),
             kind: Kind::OpenAi,
             base_url: base.into(),
             api_key: "sk-worker-secret-key".into(),
