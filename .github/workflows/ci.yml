@@ -58,16 +58,13 @@ jobs:
       - name: PROBE verify-errors-browser x12 (temporary)
         run: |
           fails=0
+          mkdir -p "$RUNNER_TEMP/verify-desk"
           for i in $(seq 1 12); do
             echo "=== PROBE iteration $i"
-            "$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-$i" || fails=$((fails+1))
+            "$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-$i" 2>&1 | tee "$RUNNER_TEMP/verify-desk/errors-$i.log"
+            [ "${PIPESTATUS[0]}" = 0 ] || fails=$((fails+1))
           done
           echo "PROBE failures: $fails"
-      - name: PROBE keep netlogs (temporary)
+      - name: PROBE netlog summary (temporary)
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: probe-errors
-          path: ${{ runner.temp }}/verify-desk
-          if-no-files-found: ignore
-          retention-days: 3
+        run: node scripts/teardown-probe-netlog.mjs "$RUNNER_TEMP/verify-desk"
