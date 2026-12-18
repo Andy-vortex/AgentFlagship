@@ -395,6 +395,8 @@ export interface KernelLauncherOptions {
   /** Rust ready 目录的上级，默认系统临时目录 */
   tmpDir?: string;
   platform?: NodeJS.Platform;
+  /** 删除 ready 目录（测试用，模拟删除失败） */
+  removeDir?: (dir: string) => void;
 }
 
 export interface KernelStartRequest {
@@ -406,13 +408,8 @@ export interface KernelStartRequest {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function removeDir(dir: string | null | undefined): void {
-  if (!dir) return;
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // 删不掉就留在临时目录里，不影响下一次启动
-  }
+function removeDirTree(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 }
 
 /**
@@ -457,6 +454,20 @@ export class KernelLauncher {
 
   getRecentLogs(): string {
     return this.recentLogs.join('\n');
+  }
+
+  /**
+   * 删掉 Rust 的 ready 目录（里面的 ready 文件带访问令牌）。读到令牌后立即删，启动失败、超时、
+   * 内核退出、stop() 也删。删不掉不影响启动，只记一条 WARN（目录本身只有当前用户能进）。
+   */
+  private discardReadyDir(dir: string | null, when: string): void {
+    if (!dir) return;
+    if (this.readyDir === dir) this.readyDir = null;
+    try {
+      (this.options.removeDir ?? removeDirTree)(dir);
+    } catch (error) {
+      this.options.log('WARN', 'READY_FILE', `无法删除就绪文件目录（${when}）: ${dir}`, error);
+    }
   }
 
   private appendLog(source: 'STDOUT' | 'STDERR', chunk: string): void {
@@ -539,10 +550,7 @@ export class KernelLauncher {
       this.appendLog('STDERR', buf.toString('utf8'));
     });
     child.once('exit', (code, signal) => {
-      if (mode === 'rust' && this.readyDir === readyDir) {
-        removeDir(readyDir);
-        this.readyDir = null;
-      }
+      if (mode === 'rust') this.discardReadyDir(readyDir, '内核退出');
       if (this.child !== child) return;
       const wasReady = this.readyChild === child;
       this.readyChild = null;
@@ -581,8 +589,7 @@ export class KernelLauncher {
         if (mode === 'rust') {
           // 只有 spawn 失败（没有 exit）时子进程还挂在这里；清掉，免得 stop() 去等一个不存在的进程。
           if (this.child === child) this.child = null;
-          removeDir(readyDir);
-          if (this.readyDir === readyDir) this.readyDir = null;
+          this.discardReadyDir(readyDir, '启动失败');
         }
         throw fail(earlyExitError, { bindFailed: mode === 'rust' && tail.includes(RUST_BIND_FAILURE_MARK) });
       }
@@ -590,6 +597,8 @@ export class KernelLauncher {
         const ready = readReadyFile(readyFile, port);
         if (ready.state === 'ready') {
           this.sessionToken = ready.token;
+          // 令牌已在内存里：文件不再留在磁盘上。
+          this.discardReadyDir(readyDir, '已读取');
         } else if (ready.state === 'invalid') {
           const message = `内核写出的就绪文件内容无效（${ready.reason}）`;
           await this.stop();
@@ -625,19 +634,13 @@ export class KernelLauncher {
     this.readyChild = null;
     this.child = null;
     if (!proc || proc.killed || proc.exitCode !== null) {
-      if (mode === 'rust' && this.readyDir === readyDir) {
-        removeDir(readyDir);
-        this.readyDir = null;
-      }
+      if (mode === 'rust') this.discardReadyDir(readyDir, '停止');
       return { how: 'not-running' };
     }
     if (mode === 'ts') return stopBySignal(proc, this.timings('ts'));
 
     const outcome = await stopByClosingStdin(proc, this.timings('rust'));
-    if (this.readyDir === readyDir) {
-      removeDir(readyDir);
-      this.readyDir = null;
-    }
+    this.discardReadyDir(readyDir, '停止');
     this.options.log(
       outcome.how === 'killed' ? 'WARN' : 'INFO',
       'STOP',

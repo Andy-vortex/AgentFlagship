@@ -10,6 +10,7 @@
 //   FAKE_MODE             ok (default) | no-ready | exit-early | bad-ready
 //   FAKE_EXIT_CODE        exit code for exit-early (default 1); FAKE_STDERR is printed before exiting
 //   FAKE_BIND_FAIL_PORT   when PORT equals it, fail the way the Rust kernel does on a taken port
+//   FAKE_HEALTH_FAIL=1    write the ready message but never pass /api/health
 //   FAKE_IGNORE_STDIN=1   keep running after stdin closes
 //   FAKE_IGNORE_SIGTERM=1 keep running after SIGTERM (POSIX only; on Windows SIGTERM is a hard kill)
 //   FAKE_CRASH_AFTER_MS   exit 3 this long after being ready ...
@@ -17,6 +18,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 
 const env = process.env;
 const port = Number(env.PORT);
@@ -31,7 +33,7 @@ function event(name, extra = {}) {
   fs.appendFileSync(env.FAKE_EVENTS_FILE, JSON.stringify({ event: name, pid: process.pid, at: Date.now(), ...extra }) + '\n');
 }
 
-event('start', { argv, port, hasIpc: typeof process.send === 'function', workspace: env.AGENT_OFFICE_WORKSPACE ?? null, uiDist: env.AGENT_OFFICE_UI_DIST ?? null, host: env.HOST ?? null, switchVars: ['AF_DESKTOP_KERNEL', 'AF_KERNEL_BIN', 'ELECTRON_RUN_AS_NODE'].filter(k => k in env) });
+event('start', { argv, port, hasIpc: typeof process.send === 'function', workspace: env.AGENT_OFFICE_WORKSPACE ?? null, uiDist: env.AGENT_OFFICE_UI_DIST ?? null, host: env.HOST ?? null, readyDirMode: readyFile ? fs.statSync(path.dirname(readyFile)).mode & 0o777 : null, switchVars: ['AF_DESKTOP_KERNEL', 'AF_KERNEL_BIN', 'ELECTRON_RUN_AS_NODE'].filter(k => k in env) });
 
 if (env.FAKE_BIND_FAIL_PORT && Number(env.FAKE_BIND_FAIL_PORT) === port) {
   process.stderr.write(`[AgentFlagship Kernel] 启动失败: 无法监听 127.0.0.1:${port}: address in use\n`);
@@ -49,7 +51,7 @@ process.on('SIGTERM', () => {
 
 const token = randomBytes(32).toString('base64url');
 const server = http.createServer((req, res) => {
-  if (req.url === '/api/health' && req.headers.authorization === 'Bearer ' + token) {
+  if (req.url === '/api/health' && req.headers.authorization === 'Bearer ' + token && env.FAKE_HEALTH_FAIL !== '1') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
     return;

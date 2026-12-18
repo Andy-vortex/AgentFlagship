@@ -318,8 +318,10 @@ test('Rust 路径：传 --ready-file 和 --exit-when-stdin-closes，读 ready �
   const readyFile = started.argv[1];
   assert.equal(path.dirname(path.dirname(readyFile)), h.root, 'ready file sits in a private af-ready-* directory');
   assert.match(path.basename(path.dirname(readyFile)), /^af-ready-/);
-  if (!isWindows) assert.equal(fs.statSync(path.dirname(readyFile)).mode & 0o777, 0o700);
-  assert.equal(JSON.parse(fs.readFileSync(readyFile, 'utf8')).token, token);
+  if (!isWindows) assert.equal(started.readyDirMode, 0o700, 'only the current user can enter it');
+  assert.equal(h.events().find(e => e.event === 'ready').token, token, 'the token came from the ready file');
+  assert.equal(fs.existsSync(readyFile), false, 'ready file deleted as soon as it was read');
+  assert.equal(fs.existsSync(path.dirname(readyFile)), false, 'its directory too');
   assert.deepEqual(h.scopes().filter(s => s !== 'STDOUT'), ['SPAWN', 'READY']);
   assert.equal(h.logs[0].detail.mode, 'rust');
 
@@ -344,6 +346,7 @@ test('Rust 路径：ready 文件迟迟不出现时按时限报超时，关 stdin
   const [started] = h.events();
   assert.ok(await waitFor(() => !isAlive(started.pid)));
   assert.ok(h.events().some(e => e.event === 'stdin-closed'), 'stopped by closing stdin');
+  assert.equal(fs.existsSync(started.argv[1]), false, 'no ready file left behind after a timeout');
   assert.equal(fs.existsSync(path.dirname(started.argv[1])), false);
   assert.ok(h.scopes().includes('TIMEOUT'));
 });
@@ -503,4 +506,55 @@ test('Rust 路径：父进程（桌面端）死掉时内核跟着退出', async 
   parent.kill('SIGKILL');
   assert.ok(await waitFor(() => !isAlive(kernelPid), 10000), 'the kernel exits when its parent dies');
   if (!isWindows) assert.ok(readEvents(eventsFile).some(e => e.event === 'stdin-closed'), 'POSIX: by noticing stdin close');
+});
+
+// ---------------------------------------------------------------------------
+// The ready file carries the access token: it must not stay on disk.
+
+test('就绪文件：正常启动后文件已不在（读到令牌立即删除），内核照常可用', async t => {
+  const h = harness(t, { mode: 'rust' });
+  const result = await h.start();
+  const readyFile = h.events()[0].argv[1];
+  assert.equal(fs.existsSync(readyFile), false);
+  assert.deepEqual(fs.readdirSync(h.root).filter(f => f.startsWith('af-ready-')), []);
+  assert.equal(await getStatus(result.port, '/api/health', h.launcher.getSessionToken()), 200);
+  assert.equal(h.logs.some(l => l.scope === 'READY_FILE'), false, 'no deletion warning');
+});
+
+test('就绪文件：启动超时后文件不在', async t => {
+  // The kernel writes the ready file but /api/health never passes, so the start times out after the
+  // file was read; neither the file nor its directory may remain.
+  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_HEALTH_FAIL: '1' }, timings: { readyTimeoutMs: 1000 } });
+  await assert.rejects(h.start(), /启动 AgentFlagship 调度内核超时/);
+  const events = h.events();
+  assert.ok(events.some(e => e.event === 'ready'), 'the ready file had been written');
+  const readyFile = events[0].argv[1];
+  assert.equal(fs.existsSync(readyFile), false);
+  assert.deepEqual(fs.readdirSync(h.root).filter(f => f.startsWith('af-ready-')), []);
+});
+
+test('就绪文件：删除失败不影响启动，但记一条 WARN', async t => {
+  const root = tempRoot(t, false);
+  const logs = [];
+  const attempts = [];
+  const launcher = new KernelLauncher({
+    log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
+    tmpDir: root,
+    removeDir: dir => { attempts.push(dir); throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' }); },
+  });
+  t.after(async () => {
+    await launcher.stop();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const result = await launcher.start({
+    mode: 'rust', preferredPort: 3001,
+    plan: port => ({ ...buildRustKernelPlan({ bin: process.execPath, port, shellEnv: { ...process.env }, workspaceDir: root }), args: [fakeKernel], cwd: root }),
+  });
+  assert.ok(result.port > 0, 'start succeeded');
+  assert.equal(await getStatus(result.port, '/api/health', launcher.getSessionToken()), 200);
+  assert.equal(attempts.length, 1, 'deletion was attempted right after reading');
+  const warning = logs.find(l => l.scope === 'READY_FILE');
+  assert.equal(warning.level, 'WARN');
+  assert.match(warning.message, /无法删除就绪文件目录（已读取）/);
+  assert.equal(warning.detail.code, 'EPERM');
 });

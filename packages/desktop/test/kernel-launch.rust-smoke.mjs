@@ -62,6 +62,7 @@ test('真实 Rust 内核：无头启动、就绪、/api/health 200、关 stdin �
   assert.equal(JSON.parse(health.body).ok, true);
   assert.equal((await request(result.port, '/api/sessions')).status, 401, 'no token, no access');
   assert.ok(fs.existsSync(path.join(home, '.agenthub', 'history.db')), 'data directory is the temporary home');
+  assert.equal(fs.readdirSync(root).filter(f => f.startsWith('af-ready-')).length, 0, 'the ready file (it holds the token) is gone once read');
 
   const pid = launcher.getPid();
   const outcome = await launcher.stop();
