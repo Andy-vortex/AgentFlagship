@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_AZIMUTH, DEFAULT_POLAR, DEFAULT_TARGET, ORBIT_LIMITS, PAN_MARGIN,
-  anglesOf, clampDistance, clampTarget, orbitStep, panBounds, panStep, zoneView, zoomRange, zoomStep,
-  type Vec3,
+  anglesOf, clampDistance, isNewCommand, clampTarget, orbitStep, panBounds, panStep, zoneView, zoomRange, zoomStep,
+  type CameraCommand, type Vec3,
 } from '../../src/office3d/logic/cameraControl.ts';
 import { ZONE_IDS, planOfficeRoom, zoneBounds, type ZoneId } from '../../src/office3d/logic/officePlan.ts';
 
@@ -135,4 +135,19 @@ test('camera: turning keeps the distance and stays inside the limits', () => {
     close(Math.hypot(fixed.x, fixed.y, fixed.z), 9, 1e-9);
     close(anglesOf(fixed).azimuth, DEFAULT_AZIMUTH, 1e-9);
   }
+});
+
+test('camera: a command runs once; a rig mounted again does not replay the last one', () => {
+  const cmd = (seq: number): CameraCommand => ({ seq, move: { kind: 'zoom', dir: 1 } });
+  assert.equal(isNewCommand(null, 0), false);
+  assert.equal(isNewCommand(undefined, 0), false);
+  assert.equal(isNewCommand(cmd(1), 0), true, 'first command');
+  assert.equal(isNewCommand(cmd(1), 1), false, 'already run');
+  assert.equal(isNewCommand(cmd(2), 1), true, 'next command');
+  // A rebuilt scene starts with lastSeq = the seq it found when mounted.
+  const atMount = cmd(7);
+  assert.equal(isNewCommand(atMount, atMount.seq), false, 'the old command is not replayed');
+  assert.equal(isNewCommand(cmd(8), atMount.seq), true, 'the next press works');
+  assert.equal(isNewCommand(cmd(NaN), 0), false);
+  assert.equal(isNewCommand(cmd(3), NaN), true);
 });
