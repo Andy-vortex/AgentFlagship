@@ -9,6 +9,10 @@ import {
   memberOwner,
   mergeFirstPage,
   mergeOlderPage,
+  newestHeldLedgerId,
+  cleanText,
+  textProblem,
+  TEXT_LIMITS,
   receiveWorldEvent,
   selectEquipped,
   selectEquippedOwned,
@@ -21,8 +25,8 @@ import {
   selectTreasuryBalance,
   selectWorldDisplayName,
   shortfall,
-  type WorldData,
 } from '../src/world/model.ts';
+import type { WorldData } from '../src/world/model.ts';
 import { FIXTURE_CATALOG } from '../src/world/fixture.ts';
 
 const world = (revision: number, displayName = 'w' + revision): WorldProfile => ({ displayName, revision, updatedAt: revision, economyStartedAt: 0 });
@@ -47,7 +51,7 @@ const appended = (entries: LedgerEntry[], balances: WorldBalances, acquired?: Ow
   ({ type: 'LEDGER_APPENDED', entries, balances, ...(acquired ? { acquired } : {}) });
 
 const snapshot = (extra: Partial<WorldSnapshot> = {}): WorldSnapshot => ({
-  world: world(1), members: [member('a', 0), member('b', 0)], balances: bal(10, { a: 90 }), inventory: [], catalogVersion: 'v1', ...extra,
+  world: world(1), members: [member('a', 0), member('b', 0)], balances: bal(10, { a: 90 }), inventory: [], catalogVersion: 'v1', ledgerHead: 0, ...extra,
 });
 
 function ready(extra: Partial<WorldSnapshot> = {}): WorldData {
@@ -59,13 +63,14 @@ function loading(): WorldData {
 }
 
 test('model: a snapshot fills the store and becomes ready', () => {
-  const d = ready({ inventory: [owned(5, 'treasury'), owned(2, memberOwner('a'))] });
+  const d = ready({ inventory: [owned(5, 'treasury'), owned(2, memberOwner('a'))], ledgerHead: 6 });
   assert.equal(d.status, 'ready');
   assert.equal(d.world?.displayName, 'w1');
   assert.deepEqual(Object.keys(d.members), ['a', 'b']);
   assert.deepEqual(d.inventory.map((o) => o.ledgerId), [2, 5]);
   assert.equal(d.catalogVersion, 'v1');
-  assert.equal(d.ledgerHead, null);
+  assert.equal(d.ledgerHead, 6, 'the balances belong to the snapshot\'s ledger position');
+  assert.equal(initialWorldData().ledgerHead, null);
 });
 
 test('model: world profile events apply by revision; older ones are dropped, duplicates change nothing', () => {
@@ -74,18 +79,22 @@ test('model: world profile events apply by revision; older ones are dropped, dup
   assert.equal(d.world?.displayName, '三');
   const same = applyWorldEvent(d, { type: 'WORLD_PROFILE_UPDATED', world: world(2, '二') });
   assert.equal(same, d, 'an older revision is dropped');
-  assert.deepEqual(applyWorldEvent(d, { type: 'WORLD_PROFILE_UPDATED', world: world(3, '三') }).world, d.world);
+  assert.equal(applyWorldEvent(d, { type: 'WORLD_PROFILE_UPDATED', world: world(3, '三') }), d, 'the same revision again is a duplicate');
 });
 
-test('model: member events apply by revision, at an equal revision too (equipment), and add new members', () => {
+test('model: member events apply only with a higher revision (equipping bumps it too), and add new members', () => {
   let d = ready();
   d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 2, { displayName: '小林' }) });
   assert.equal(d.members.a.displayName, '小林');
   const older = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 1, { displayName: '旧' }) });
   assert.equal(older, d);
   const cap = { ownedId: 'own_0000000000000001', itemId: 'apparel.head.cap-blue', assetKey: 'head.cap.blue' };
-  d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 2, { displayName: '小林', equipment: { head: cap } }) });
-  assert.deepEqual(d.members.a.equipment.head, cap, 'equipping at an unchanged revision applies');
+  const same = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 2, { displayName: '别的' }) });
+  assert.equal(same, d, 'an equal revision is a duplicate or a late copy');
+  d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 3, { displayName: '小林', equipment: { head: cap } }) });
+  assert.deepEqual(d.members.a.equipment.head, cap, 'equipping comes with the next revision');
+  const late = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 2, { displayName: '小林' }) });
+  assert.deepEqual(late.members.a.equipment.head, cap, 'the copy from before equipping, arriving late, is dropped');
   d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('new', 0) });
   assert.ok(d.members.new);
 });
@@ -150,28 +159,32 @@ test('model: a queued event older than the snapshot does not overwrite the snaps
   assert.equal(d.members.a.displayName, '新名');
 });
 
-test('model: a ledger event the snapshot already holds converges once the next event arrives', () => {
-  // Snapshot taken after entries 9 and 10; the event for 9 arrived while the request was in flight.
+test('model: a queued ledger event the snapshot already holds (id <= ledgerHead) leaves its balances alone', () => {
+  // The snapshot was read after entries 9 and 10; the event for 9 arrived while the request was in flight.
   let d = loading();
-  d = receiveWorldEvent(d, appended([salary(9, 'a')], bal(10, { a: 90 })));
-  d = applySnapshot(d, snapshot({ balances: bal(20, { a: 180 }) }));
-  // Transiently the replayed event shows its own (older) balances...
-  assert.deepEqual(d.balances, bal(10, { a: 90 }));
-  // ...and the event for 10, which necessarily comes after it, restores the latest.
+  d = receiveWorldEvent(d, appended([salary(9, 'a')], bal(10, { a: 90 }), [owned(9, 'treasury')]));
+  d = applySnapshot(d, snapshot({ balances: bal(20, { a: 180 }), ledgerHead: 10 }));
+  assert.deepEqual(d.balances, bal(20, { a: 180 }), 'never shows the older balances, not even briefly');
+  assert.equal(d.ledgerHead, 10);
+  assert.deepEqual(d.inventory.map((o) => o.ledgerId), [9], 'entries and items still merge by id');
   d = receiveWorldEvent(d, appended([salary(10, 'a')], bal(20, { a: 180 })));
   assert.deepEqual(d.balances, bal(20, { a: 180 }));
-  // The duplicate of 9 arriving again afterwards changes nothing.
-  assert.deepEqual(receiveWorldEvent(d, appended([salary(9, 'a')], bal(10, { a: 90 }))).balances, bal(20, { a: 180 }));
+  d = receiveWorldEvent(d, appended([salary(11, 'b')], bal(30, { a: 180, b: 90 })));
+  assert.deepEqual(d.balances, bal(30, { a: 180, b: 90 }), 'the first entry past the snapshot moves them');
 });
 
-test('model: a snapshot keeps ledger feeds and resets the balance position', () => {
+test('model: a snapshot keeps ledger feeds and takes its own ledger position; newestHeldLedgerId sees both', () => {
   let d = ready();
   d = { ...d, ledgers: { all: mergeFirstPage(undefined, {}, { entries: [salary(1, 'a')], nextBefore: null }) } };
   d = applyWorldEvent(d, appended([salary(2, 'a')], bal(20)));
-  d = applySnapshot(d, snapshot({ balances: bal(30) }));
+  assert.equal(newestHeldLedgerId(d), 2);
+  d = applySnapshot(d, snapshot({ balances: bal(30), ledgerHead: 5 }));
   assert.deepEqual(d.ledgers.all.entries.map((e) => e.id), [2, 1]);
-  assert.equal(d.ledgerHead, null);
+  assert.equal(d.ledgerHead, 5);
   assert.deepEqual(d.balances, bal(30));
+  assert.equal(newestHeldLedgerId(d), 5);
+  assert.equal(newestHeldLedgerId({ ...d, ledgerHead: null }), 2);
+  assert.equal(newestHeldLedgerId(initialWorldData()), 0);
 });
 
 test('model: an unknown event type changes nothing', () => {
@@ -219,7 +232,7 @@ test('selectors: ownership, equipment, purchase hints', () => {
   const sofa = owned(4, 'treasury', 'furniture.sofa');
   let d = ready({ inventory: [cap, sofa], balances: bal(700, { a: 50, b: 500 }) });
   d = { ...d, catalog: FIXTURE_CATALOG };
-  d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 0, { equipment: { head: { ownedId: cap.id, itemId: cap.itemId, assetKey: 'head.cap.blue' } } }) });
+  d = applyWorldEvent(d, { type: 'MEMBER_PROFILE_UPDATED', member: member('a', 1, { equipment: { head: { ownedId: cap.id, itemId: cap.itemId, assetKey: 'head.cap.blue' } } }) });
   assert.equal(selectIsOwned(d, 'apparel.head.cap-blue'), true);
   assert.equal(selectIsOwned(d, 'apparel.head.cap-blue', memberOwner('b')), false);
   assert.deepEqual(selectOwnersOf(d, 'apparel.head.cap-blue'), ['member:a']);
@@ -237,4 +250,21 @@ test('selectors: ownership, equipment, purchase hints', () => {
   assert.equal(selectPurchaseHint(d, 'room.expansion-2', { kind: 'treasury' }), 'locked');
   assert.equal(selectPurchaseHint(d, 'furniture.sofa', { kind: 'treasury' }), 'ok', 'stackable up to maxOwned');
   assert.equal(selectPurchaseHint(d, 'nope.nope', b), 'unknown');
+});
+
+test('text rule: trimmed first, limits on the trimmed text, characters not UTF-16 units, no control characters', () => {
+  assert.equal(cleanText('  小屋  ', 'worldDisplayName'), '小屋');
+  assert.equal(cleanText(' ' + 'x'.repeat(24) + ' ', 'worldDisplayName'), 'x'.repeat(24), 'surrounding spaces do not count');
+  assert.equal(cleanText('x'.repeat(25), 'worldDisplayName'), null);
+  assert.equal(cleanText('   ', 'worldDisplayName'), null, 'blank is empty after trimming');
+  assert.equal(cleanText('   ', 'catchphrase'), '', 'optional fields may be empty');
+  assert.equal(cleanText('😀'.repeat(16), 'memberDisplayName'), '😀'.repeat(16));
+  assert.equal(cleanText('😀'.repeat(17), 'memberDisplayName'), null);
+  for (const bad of ['a\nb', 'a\tb', 'a\u202Eb', 'a\u200Bb', 'a\uFEFFb', 'a\u2066b']) assert.equal(cleanText(bad, 'toneText'), null, JSON.stringify(bad));
+  assert.equal(cleanText(42, 'toneText'), null);
+  assert.deepEqual(TEXT_LIMITS, { worldDisplayName: { min: 1, max: 24 }, memberDisplayName: { min: 1, max: 16 }, toneText: { min: 0, max: 60 }, catchphrase: { min: 0, max: 20 } });
+  assert.equal(textProblem(' 好 ', 'memberDisplayName'), null);
+  assert.equal(textProblem('  ', 'memberDisplayName'), '不能为空');
+  assert.equal(textProblem('x'.repeat(21), 'catchphrase'), '最多 20 个字');
+  assert.equal(textProblem('a\nb', 'catchphrase'), '不能包含换行或不可见的控制字符');
 });

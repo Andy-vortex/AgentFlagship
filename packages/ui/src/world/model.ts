@@ -2,19 +2,20 @@
 // No React, no zustand, no network: store.ts wires these to the kernel, tests call them directly.
 //
 // Ordering and idempotency rules (see also the report of block B11):
-// - World profile and member profiles carry `revision`. A newer copy replaces the stored one when
-//   its revision is >= the stored revision. ">=" and not ">" because equipping and unequipping are
-//   not specified to bump the revision; an equal-revision copy that arrives later is taken as newer
-//   (one WebSocket delivers in commit order). Re-applying an identical copy changes nothing.
+// - World profile and member profiles carry `revision`, which goes up by one on every change
+//   (profile edits, and equipping or emptying a slot when the equipment really changes). A copy
+//   replaces the stored one only when its revision is higher; equal or lower is a duplicate or late.
 // - Ledger entries are append-only and keyed by `id`: merging is a union by id, newest first.
 //   Owned items are keyed by `id` the same way (they are never sold or given away).
-// - Balances are absolute. They come with a ledger position: an event's or a purchase's highest
-//   entry id. `ledgerHead` remembers the position of the balances on screen; balances from a
-//   position <= ledgerHead are older (or the same) and are dropped. A snapshot has no position,
-//   so after a snapshot ledgerHead is null and the next event's balances are taken.
+// - Balances are absolute and belong to a ledger position: a snapshot's `ledgerHead`, or an
+//   event's or a purchase's highest entry id. `ledgerHead` here remembers the position of the
+//   balances on screen; balances from a position <= ledgerHead are older (or the same) and dropped.
 // - Events that arrive while a snapshot request is in flight are queued and replayed, in arrival
-//   order and through the same rules, after the snapshot lands. Whatever the snapshot already
-//   contained converges: any later change has its own event, which comes after.
+//   order and through the same rules, after the snapshot lands; whatever the snapshot already
+//   holds (revision not higher, entry id <= its ledgerHead) changes nothing.
+// - A duplicate purchase answer carries the balances of the first purchase: never applied.
+// - Text fields are stored trimmed and their limits apply to the trimmed text (cleanText below
+//   is the same rule as the kernel's, data draft 6.3).
 import type {
   AgentInfo,
   ApparelSlot,
@@ -31,6 +32,44 @@ import type {
   WorldSnapshot,
 } from '@agent-office/shared';
 import type { WorldApiError } from './api.ts';
+
+// ---- text rules (data draft 6.3; shared with the fake kernel) ---------------------------------
+
+const FORBIDDEN_TEXT = /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/u;
+
+/** Length limits of the text fields, counted in Unicode characters after trimming. */
+export const TEXT_LIMITS = {
+  worldDisplayName: { min: 1, max: 24 },
+  memberDisplayName: { min: 1, max: 16 },
+  toneText: { min: 0, max: 60 },
+  catchphrase: { min: 0, max: 20 },
+} as const;
+
+export type TextField = keyof typeof TEXT_LIMITS;
+
+/**
+ * The kernel's rule for a text field: trim, then 1..N (or 0..N) Unicode characters with no control,
+ * direction-control or zero-width characters (so no line breaks). Returns the trimmed text to send
+ * and store, or null when the kernel would refuse it.
+ */
+export function cleanText(value: unknown, field: TextField): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  const length = [...text].length;
+  const { min, max } = TEXT_LIMITS[field];
+  if (length < min || length > max || FORBIDDEN_TEXT.test(text)) return null;
+  return text;
+}
+
+/** Chinese reason for a refused text, for live validation in a form; null when it is fine. */
+export function textProblem(value: string, field: TextField): string | null {
+  if (cleanText(value, field) !== null) return null;
+  const text = value.trim();
+  const { min, max } = TEXT_LIMITS[field];
+  if (FORBIDDEN_TEXT.test(text)) return '不能包含换行或不可见的控制字符';
+  if ([...text].length < min) return '不能为空';
+  return `最多 ${max} 个字`;
+}
 
 /**
  * idle: never asked. loading: first snapshot on its way. ready: data on screen (a refresh may be
@@ -71,7 +110,7 @@ export interface WorldData {
   catalog: WorldCatalog | null;
   catalogStatus: LoadState;
   catalogError: WorldApiError | null;
-  /** Ledger position of `balances`; null right after a snapshot. */
+  /** Ledger position of `balances` (the snapshot's ledgerHead, then the newest applied entry); null before any snapshot. */
   ledgerHead: number | null;
   /** By ledgerFeedKey(). */
   ledgers: Record<string, LedgerFeed>;
@@ -90,13 +129,13 @@ export function initialWorldData(): WorldData {
 // ---- merging ---------------------------------------------------------------
 
 export function applyWorldProfile(data: WorldData, world: WorldProfile): WorldData {
-  if (data.world && world.revision < data.world.revision) return data;
+  if (data.world && world.revision <= data.world.revision) return data;
   return { ...data, world };
 }
 
 export function applyMember(data: WorldData, member: WorldMemberProfile): WorldData {
   const stored = data.members[member.agentId];
-  if (stored && member.revision < stored.revision) return data;
+  if (stored && member.revision <= stored.revision) return data;
   return { ...data, members: { ...data.members, [member.agentId]: member } };
 }
 
@@ -194,11 +233,18 @@ export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldDa
     balances: snapshot.balances,
     inventory: [...snapshot.inventory].sort((a, b) => a.ledgerId - b.ledgerId),
     catalogVersion: snapshot.catalogVersion,
-    ledgerHead: null,
+    ledgerHead: snapshot.ledgerHead,
     pending: [],
   };
   for (const event of data.pending) next = applyWorldEvent(next, event);
   return next;
+}
+
+/** The newest ledger id this client knows of: the balances' position or any entry held in a view. */
+export function newestHeldLedgerId(data: WorldData): number {
+  let newest = data.ledgerHead ?? 0;
+  for (const feed of Object.values(data.ledgers)) if (feed.entries.length) newest = Math.max(newest, feed.entries[0].id);
+  return newest;
 }
 
 // ---- ledger paging -----------------------------------------------------------

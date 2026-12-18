@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WorldSnapshot } from '@agent-office/shared';
-import { createHttpWorldAdapter, setWorldAdapter, type WorldAdapter, type WorldResult } from '../src/world/api.ts';
-import { createFixtureWorld, type FixtureWorldOptions } from '../src/world/fixture.ts';
-import { purchaseIntentKey, subscribeLedgerAppended, useWorldStore, type LedgerAnnouncement } from '../src/world/store.ts';
+import type { WorldAdapter, WorldResult } from '../src/world/api.ts';
+import type { FixtureWorldOptions } from '../src/world/fixture.ts';
+import type { LedgerAnnouncement } from '../src/world/store.ts';
+import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
+import { createFixtureWorld } from '../src/world/fixture.ts';
+import { purchaseIntentKey, subscribeLedgerAppended, subscribeWorldLooks, useWorldStore } from '../src/world/store.ts';
 import { routeWorldEvent } from '../src/world/events.ts';
 
 const store = () => useWorldStore.getState();
@@ -408,4 +411,100 @@ test('store announcements: one salary event with several entries is one announce
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].entries.map((e) => [e.agentId, e.memberDelta, e.treasuryDelta]), [['a', 270, 30], ['b', 90, 10]]);
   assert.equal(seen[0].source, 'event');
+});
+
+// ---- contract rulings of world/types 55e62c3 ------------------------------------------------
+
+test('store text rule: refused locally like the kernel (no request), trimmed text goes out', async () => {
+  const { fx } = install();
+  await store().load();
+  const before = fx.requests.length;
+  const blank = await store().renameWorld('   ');
+  assert.equal(!blank.ok && blank.error.kind === 'world' && blank.error.code, 'INVALID_WORLD_PROFILE');
+  assert.equal(!blank.ok && blank.error.message, '不能为空');
+  assert.equal(!blank.ok && blank.draft, '   ');
+  const long = await store().updateMemberProfile('a', { catchphrase: 'x'.repeat(21) });
+  assert.equal(!long.ok && long.error.kind === 'world' && long.error.code, 'INVALID_MEMBER_PROFILE');
+  const lines = await store().updateMemberProfile('a', { displayName: '小\n林' });
+  assert.equal(!lines.ok && lines.error.message, '不能包含换行或不可见的控制字符');
+  assert.equal(fx.requests.length, before, 'nothing sent');
+  assert.equal(store().members.a.catchphrase, '', 'nothing shown either');
+  assert.ok((await store().renameWorld('  ' + 'x'.repeat(24) + '  ')).ok, '24 characters after trimming is fine');
+  assert.ok((await store().updateMemberProfile('a', { displayName: ' 小林 ', toneText: ' 温和 ', catchphrase: '  ' })).ok);
+  const sent = fx.requests.filter((q) => q.method === 'PATCH').map((q) => q.body);
+  assert.deepEqual(sent, [
+    { displayName: 'x'.repeat(24), revision: 1 },
+    { displayName: '小林', toneText: '温和', catchphrase: '', revision: 0 },
+  ]);
+  assert.deepEqual([store().world?.displayName, store().members.a.displayName, store().members.a.toneText], ['x'.repeat(24), '小林', '温和']);
+});
+
+test('store equip: the kernel bumps the revision; an older copy arriving afterwards is ignored', async () => {
+  const { fx } = install({ eventDelivery: 'manual' });
+  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]);
+  await store().load();
+  await store().loadCatalog();
+  const cap = await store().purchase('apparel.head.cap-blue', A);
+  const ownedId = cap.ok ? cap.response.owned.id : '';
+  assert.ok((await store().equip('a', 'head', ownedId)).ok);
+  assert.equal(store().members.a.revision, 1);
+  assert.ok((await store().unequip('a', 'head')).ok);
+  assert.equal(store().members.a.revision, 2);
+  fx.flushEvents(); // the equip event (revision 1) and the unequip event (revision 2), late
+  assert.equal(store().members.a.equipment.head, undefined, 'the late equip event does not put the cap back');
+  assert.equal(store().members.a.revision, 2);
+});
+
+test('store reconnect: ledger views refetch only when the snapshot ledgerHead is past what is held', async () => {
+  const { fx } = install({ eventDelivery: 'manual' });
+  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 1 }]);
+  store().connectionChanged('connected');
+  await store().load();
+  await store().loadLedger();
+  const ledgerCalls = () => fx.requests.filter((q) => q.path.startsWith('/api/world/ledger')).length;
+  assert.equal(ledgerCalls(), 1);
+  // Reconnect with nothing new: the snapshot's ledgerHead (1) is what the view already holds.
+  store().connectionChanged('disconnected');
+  store().connectionChanged('connected');
+  await store().load();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(ledgerCalls(), 1, 'not behind: no ledger request');
+  assert.equal(store().ledgerHead, 1);
+  // Reconnect after a missed payroll: ledgerHead 2 > 1, the view is behind.
+  store().connectionChanged('disconnected');
+  fx.paySalaries('run-2', [{ taskId: 't', agentId: 'b', baseTier: 1 }]);
+  store().connectionChanged('connected');
+  await store().load();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(ledgerCalls(), 2);
+  assert.deepEqual(store().ledgers.all.entries.map((e) => e.id), [2, 1]);
+  assert.equal(store().ledgerHead, 2);
+  // The missed events, delivered late after all, change nothing.
+  const balances = store().balances;
+  fx.flushEvents();
+  assert.equal(store().balances, balances);
+});
+
+test('store looks: profiles and catalog go to the 3D look registry now and on every change', async () => {
+  const { fx } = install();
+  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]);
+  const calls: Array<{ ids: string[]; catalog: number | undefined }> = [];
+  const look = (profiles: Array<{ agentId: string }>, catalog?: unknown[]) => { calls.push({ ids: profiles.map((p) => p.agentId).sort(), catalog: catalog?.length }); };
+  const early = subscribeWorldLooks(look);
+  assert.equal(calls.length, 0, 'nothing before the world loads');
+  await store().load();
+  assert.deepEqual(calls.at(-1), { ids: ['a', 'b'], catalog: undefined });
+  await store().loadCatalog();
+  assert.ok((calls.at(-1)?.catalog ?? 0) > 0);
+  const n = calls.length;
+  await store().updateMemberProfile('a', { characterKey: 'character.male-b' });
+  assert.ok(calls.length > n, 'a profile change is passed on');
+  const m = calls.length;
+  await store().loadLedger();
+  assert.equal(calls.length, m, 'ledger changes are not');
+  early();
+  const late: unknown[] = [];
+  const stop = subscribeWorldLooks((p) => late.push(p));
+  assert.equal(late.length, 1, 'a late subscriber gets the current profiles at once');
+  stop();
 });

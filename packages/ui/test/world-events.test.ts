@@ -9,7 +9,7 @@ function readyStore() {
   useWorldStore.getState().reset();
   useWorldStore.setState(applySnapshot(initialWorldData(), {
     world: { displayName: '原名', revision: 1, updatedAt: 0, economyStartedAt: 0 },
-    members: [], balances: { treasury: 0, members: {} }, inventory: [], catalogVersion: 'v',
+    members: [], balances: { treasury: 0, members: {} }, inventory: [], catalogVersion: 'v', ledgerHead: 0,
   }));
 }
 

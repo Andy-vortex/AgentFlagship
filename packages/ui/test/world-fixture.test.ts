@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WorldServerEvent } from '@agent-office/shared';
-import { createHttpWorldAdapter, type WorldResult } from '../src/world/api.ts';
-import { FIXTURE_CATALOG, createFixtureWorld, type FixtureWorldOptions } from '../src/world/fixture.ts';
+import type { WorldResult } from '../src/world/api.ts';
+import type { FixtureWorldOptions } from '../src/world/fixture.ts';
+import { createHttpWorldAdapter } from '../src/world/api.ts';
+import { FIXTURE_CATALOG, createFixtureWorld } from '../src/world/fixture.ts';
 
 function setup(options: FixtureWorldOptions = {}) {
   const fx = createFixtureWorld({ seed: false, agents: ['a', 'b'], now: () => 1000, ...options });
@@ -34,6 +36,7 @@ test('fixture: a fresh world has the default profile, current members, no money'
   assert.deepEqual(snap.balances, { treasury: 0, members: {} });
   assert.deepEqual(snap.inventory, []);
   assert.equal(snap.catalogVersion, FIXTURE_CATALOG.version);
+  assert.equal(snap.ledgerHead, 0, 'an empty ledger');
   assert.deepEqual(value(await api.getCatalog()), FIXTURE_CATALOG);
 });
 
@@ -76,7 +79,9 @@ test('fixture payroll: tiers, rework floor, the 10% treasury share, one event pe
   assert.deepEqual(events[0].type === 'LEDGER_APPENDED' && events[0].balances, { treasury: 60, members: { a: 450, b: 90 } });
   assert.deepEqual(fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }]), [], 'same task twice: nothing');
   assert.equal(events.length, 1);
-  assert.deepEqual(value(await api.getWorld()).balances, { treasury: 60, members: { a: 450, b: 90 } });
+  const snap = value(await api.getWorld());
+  assert.deepEqual(snap.balances, { treasury: 60, members: { a: 450, b: 90 } });
+  assert.equal(snap.ledgerHead, 3, 'the highest ledger id in the snapshot');
 });
 
 test('fixture world profile: trims, validates, bumps revision, 409 on a stale revision', async () => {
@@ -91,20 +96,24 @@ test('fixture world profile: trims, validates, bumps revision, 409 on a stale re
   value(await api.updateWorldProfile({ displayName: '无版本号覆盖' }));
   assert.deepEqual(events.map((e) => e.type), ['WORLD_PROFILE_UPDATED', 'WORLD_PROFILE_UPDATED']);
   assert.equal(code(await api.updateWorldProfile({ displayName: '😀'.repeat(24) })), 'ok', 'counts characters, not UTF-16 units');
+  const padded = value(await api.updateWorldProfile({ displayName: '  ' + 'x'.repeat(24) + '  ' })).world;
+  assert.equal(padded.displayName, 'x'.repeat(24), 'stored trimmed; the limit applies to the trimmed name');
 });
 
 test('fixture member profile: fields, null restores default, validation, 404, revision', async () => {
   const { fx, api, events } = setup();
-  const m1 = value(await api.updateMemberProfile('a', { displayName: '小林', characterKey: 'character.male-b', tonePreset: 'warm', toneText: '温和', catchphrase: '好的', revision: 0 })).member;
+  const m1 = value(await api.updateMemberProfile('a', { displayName: '  小林  ', characterKey: 'character.male-b', tonePreset: 'warm', toneText: '温和', catchphrase: '好的', revision: 0 })).member;
   assert.deepEqual([m1.displayName, m1.characterKey, m1.tonePreset, m1.revision, m1.updatedAt], ['小林', 'character.male-b', 'warm', 1, 1000]);
+  assert.equal(code(await api.updateMemberProfile('a', { catchphrase: ' ' + 'x'.repeat(20) + ' ' })), 'ok', 'limits apply after trimming');
+  assert.equal(code(await api.updateMemberProfile('a', { displayName: '   ' })), '400 INVALID_MEMBER_PROFILE', 'blank after trimming');
   const m2 = value(await api.updateMemberProfile('a', { displayName: null, characterKey: null })).member;
-  assert.deepEqual([m2.displayName, m2.characterKey, m2.toneText, m2.revision], [null, null, '温和', 2]);
-  assert.equal(code(await api.updateMemberProfile('a', { catchphrase: 'x', revision: 1 })), '409 REVISION_CONFLICT');
+  assert.deepEqual([m2.displayName, m2.characterKey, m2.toneText, m2.revision], [null, null, '温和', 3]);
+  assert.equal(code(await api.updateMemberProfile('a', { catchphrase: 'x', revision: 2 })), '409 REVISION_CONFLICT');
   for (const bad of [{ displayName: 'x'.repeat(17) }, { characterKey: 'apparel.head.cap-blue' }, { tonePreset: 'loud' }, { toneText: 'x'.repeat(61) }, { catchphrase: 'a\tb' }]) {
     assert.equal(code(await api.updateMemberProfile('a', bad as never)), '400 INVALID_MEMBER_PROFILE', JSON.stringify(bad));
   }
   assert.equal(code(await api.updateMemberProfile('ghost', {})), '404 MEMBER_NOT_FOUND');
-  assert.deepEqual(events.map((e) => e.type), ['MEMBER_PROFILE_UPDATED', 'MEMBER_PROFILE_UPDATED']);
+  assert.deepEqual(events.map((e) => e.type), ['MEMBER_PROFILE_UPDATED', 'MEMBER_PROFILE_UPDATED', 'MEMBER_PROFILE_UPDATED']);
   // An uninstalled member keeps its profile, with known = false, and can still be edited.
   fx.setAgents(['b']);
   const snap = value(await api.getWorld());
@@ -174,11 +183,14 @@ test('fixture equipment: ownership, slot, idempotent unequip, events only on cha
   assert.equal(code(await api.equip('a', 'top', cap.id)), '409 SLOT_MISMATCH');
   const m = value(await api.equip('a', 'head', cap.id)).member;
   assert.deepEqual(m.equipment.head, { ownedId: cap.id, itemId: 'apparel.head.cap-blue', assetKey: 'head.cap.blue' });
-  value(await api.equip('a', 'head', cap.id));
+  assert.deepEqual([m.revision, m.updatedAt], [1, 1000], 'a real equipment change bumps the revision');
+  assert.equal(value(await api.equip('a', 'head', cap.id)).member.revision, 1, 'the same item again: no change, same revision');
   assert.equal(events.length, 1, 'equipping the same item again is no change');
-  assert.equal(value(await api.unequip('a', 'head')).member.equipment.head, undefined);
-  value(await api.unequip('a', 'head'));
+  const off = value(await api.unequip('a', 'head')).member;
+  assert.deepEqual([off.equipment.head, off.revision], [undefined, 2]);
+  assert.equal(value(await api.unequip('a', 'head')).member.revision, 2, 'emptying an empty slot keeps the revision');
   assert.equal(events.length, 2, 'unequipping an empty slot is 200 without an event');
+  assert.equal(code(await api.updateMemberProfile('a', { catchphrase: '旧版本', revision: 0 })), '409 REVISION_CONFLICT', 'equipping moved the revision under a stale edit');
   assert.equal(code(await api.unequip('ghost', 'head')), '404 MEMBER_NOT_FOUND');
   assert.equal(code(await api.unequip('a', 'hat' as never)), '400 INVALID_EQUIPMENT');
 });

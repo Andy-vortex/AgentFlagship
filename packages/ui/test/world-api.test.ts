@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import * as shared from '../../shared/src/world.ts';
 import {
   WORLD_ERROR_CODES,
   WORLD_ROUTES,
   createHttpWorldAdapter,
+  describeWorldFailure,
+  worldKernelError,
   isWorldErrorCode,
   ledgerSearch,
   newRequestId,
@@ -24,14 +27,14 @@ function recorder(respond: (path: string, init?: RequestInit) => Response | Prom
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-test('world api: the mirrored routes and codes match packages/shared/src/world.ts word for word', () => {
-  // typecheck already pins them through `typeof`; this catches a drift even when only the tests run.
-  const source = readFileSync(new URL('../../shared/src/world.ts', import.meta.url), 'utf8');
-  for (const [name, route] of Object.entries(WORLD_ROUTES)) {
-    assert.ok(source.includes(`${name}: { method: '${route.method}', path: '${route.path}' }`), name);
+test('world api: routes and codes are the shared constants themselves, not a copy', () => {
+  assert.equal(WORLD_ROUTES, shared.WORLD_ROUTES);
+  assert.equal(WORLD_ERROR_CODES, shared.WORLD_ERROR_CODES);
+  for (const file of ['api.ts', 'fixture.ts', 'store.ts', 'model.ts', 'events.ts']) {
+    const source = readFileSync(new URL('../src/world/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /'\/api\/world[^']*'/, file + ' spells a world route by hand');
+    assert.doesNotMatch(source, /export const WORLD_(ROUTES|ERROR_CODES)\b/, file + ' defines its own copy');
   }
-  const block = source.slice(source.indexOf('export const WORLD_ERROR_CODES'), source.indexOf('] as const;'));
-  assert.deepEqual([...block.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]), [...WORLD_ERROR_CODES]);
 });
 
 test('world api: each operation hits its route with its method, path parameters encoded', async () => {
@@ -112,4 +115,21 @@ test('world api: request ids fit the contract and differ', () => {
   assert.equal(isWorldErrorCode('ALREADY_OWNED'), true);
   assert.equal(isWorldErrorCode('NOPE'), false);
   assert.equal(isWorldErrorCode(undefined), false);
+});
+
+test('world api: failures read with the office copy table (api/errors.ts)', () => {
+  const funds = describeWorldFailure('purchaseItem', { kind: 'world', status: 409, code: 'INSUFFICIENT_FUNDS', message: '余额 70，价格 120' });
+  assert.equal(funds.headline, '购买失败：余额不够：余额 70，价格 120');
+  assert.ok(funds.known && funds.hint.length > 0);
+  const conflict = describeWorldFailure('updateMemberProfile', { kind: 'world', status: 409, code: 'REVISION_CONFLICT', message: 'x' });
+  assert.equal(conflict.headline, '保存成员资料失败：资料刚被改过，已载入最新版本');
+  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: 'Failed to fetch' }).headline, '加载小世界失败：连不上本机内核');
+  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: '仅可访问已连接的本机内核' }).headline, '加载小世界失败：还没有连上本机内核');
+  assert.equal(describeWorldFailure('loadLedger', { kind: 'unavailable', status: 404, message: 'x' }).headline, '加载账本失败：当前内核没有小世界功能');
+  assert.equal(worldKernelError({ kind: 'http', status: 500, message: 'boom' }).status, 500);
+  for (const code of WORLD_ERROR_CODES) {
+    const ui = describeWorldFailure('equipItem', { kind: 'world', status: 409, code, message: 'x' });
+    assert.ok(ui.known, code + ' has copy in api/errors.ts');
+    assert.match(ui.headline, /^换装失败：[\u4e00-\u9fff]/, code);
+  }
 });

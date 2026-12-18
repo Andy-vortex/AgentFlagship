@@ -10,6 +10,7 @@ import type {
   PurchaseRequest,
   PurchaseResponse,
   UpdateMemberProfileRequest,
+  WorldCatalogItem,
   WorldMemberProfile,
   WorldServerEvent,
 } from '@agent-office/shared';
@@ -22,9 +23,12 @@ import {
   initialWorldData,
   ledgerFeedKey,
   ledgerFeedQuery,
+  newestHeldLedgerId,
   mergeFirstPage,
   mergeOlderPage,
   receiveWorldEvent,
+  cleanText,
+  textProblem,
   type WorldData,
 } from './model.ts';
 
@@ -113,6 +117,23 @@ function announce(entries: readonly LedgerEntry[], acquired: readonly OwnedItem[
   for (const listener of [...announceListeners]) listener({ entries: fresh, acquired: freshOwned, source });
 }
 
+// ---- looks for the 3D office ---------------------------------------------------------------
+
+/**
+ * Every member profile and the catalog items, now (when the world is loaded) and whenever either
+ * changes. The 3D office's look registry hooks in with one line:
+ * `subscribeWorldLooks(setWorldLooks)` (office3d/hooks/useMemberProfile.ts, block B7).
+ */
+export function subscribeWorldLooks(
+  listener: (profiles: WorldMemberProfile[], catalog: WorldCatalogItem[] | undefined) => void,
+): () => void {
+  const emit = (s: WorldStoreState) => listener(Object.values(s.members), s.catalog?.items);
+  if (useWorldStore.getState().status === 'ready') emit(useWorldStore.getState());
+  return useWorldStore.subscribe((s, previous) => {
+    if (s.members !== previous.members || s.catalog !== previous.catalog) emit(s);
+  });
+}
+
 // ---- store ------------------------------------------------------------------------------
 
 let snapshotInFlight: Promise<void> | null = null;
@@ -132,6 +153,11 @@ function adapter(): WorldAdapter {
     subscribedAdapter = a;
   }
   return a;
+}
+
+/** A text the kernel would refuse: answered here with the kernel's code, no request sent. */
+function refusedLocally(code: 'INVALID_WORLD_PROFILE' | 'INVALID_MEMBER_PROFILE', problem: string | null): WorldApiError {
+  return { kind: 'world', status: 400, code, message: problem ?? '内容不符合要求' };
 }
 
 const UNAVAILABLE: WorldApiError = { kind: 'unavailable', status: 404, message: '小世界功能在当前内核上不可用' };
@@ -173,11 +199,15 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const reconnect = everConnected && previous !== 'connected';
     everConnected = true;
     if (!reconnect) return;
-    // A reconnect: events may have been missed. Fetch the snapshot again, and the first page of
-    // every ledger view on screen (balances and lists only; nothing is announced again).
+    // A reconnect: events may have been missed. Fetch the snapshot again; when its ledgerHead is
+    // past every entry held here, the ledger views on screen are behind and their first pages are
+    // fetched again (balances and lists only; nothing is announced again).
     if (get().status === 'idle') return;
+    const heldBefore = newestHeldLedgerId(get());
     void get().load().then(() => {
-      for (const feed of Object.values(get().ledgers)) {
+      const s = get();
+      if (s.status !== 'ready' || s.ledgerHead === null || s.ledgerHead <= heldBefore) return;
+      for (const feed of Object.values(s.ledgers)) {
         if (feed.status === 'ready') void get().loadLedger(feed.query);
       }
     });
@@ -240,10 +270,15 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
   async renameWorld(displayName) {
     const s = get();
     if (s.status === 'unavailable') return { ok: false, error: UNAVAILABLE, conflict: false, draft: displayName };
+    // Same rule as the kernel (trimmed, 1..24): refuse here without a request, as the kernel would.
+    const name = cleanText(displayName, 'worldDisplayName');
+    if (name === null) {
+      return { ok: false, error: refusedLocally('INVALID_WORLD_PROFILE', textProblem(displayName, 'worldDisplayName')), conflict: false, draft: displayName };
+    }
     const before = s.world;
-    const optimistic = before ? { ...before, displayName: displayName.trim() } : null;
+    const optimistic = before ? { ...before, displayName: name } : null;
     if (optimistic) set({ world: optimistic });
-    const result = await adapter().updateWorldProfile({ displayName, ...(before ? { revision: before.revision } : {}) });
+    const result = await adapter().updateWorldProfile({ displayName: name, ...(before ? { revision: before.revision } : {}) });
     if (result.ok) {
       set((st) => applyWorldProfile(st.world === optimistic ? { ...st, world: before } : st, result.value.world));
       return { ok: true };
@@ -258,18 +293,30 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
   async updateMemberProfile(agentId, patch) {
     const s = get();
     if (s.status === 'unavailable') return { ok: false, error: UNAVAILABLE, conflict: false, draft: patch };
+    // Text fields go out trimmed and are checked with the kernel's rule first (no request if refused).
+    const clean: Omit<UpdateMemberProfileRequest, 'revision'> = { ...patch };
+    const fields = [['displayName', 'memberDisplayName'], ['toneText', 'toneText'], ['catchphrase', 'catchphrase']] as const;
+    for (const [key, rule] of fields) {
+      const value = patch[key];
+      if (value === undefined || value === null) continue;
+      const text = cleanText(value, rule);
+      if (text === null) {
+        return { ok: false, error: refusedLocally('INVALID_MEMBER_PROFILE', textProblem(value, rule)), conflict: false, draft: patch };
+      }
+      clean[key] = text;
+    }
     const before = s.members[agentId] ?? null;
     let optimistic: WorldMemberProfile | null = null;
     if (before) {
       optimistic = { ...before };
-      if (patch.displayName !== undefined) optimistic.displayName = patch.displayName === null ? null : patch.displayName.trim();
-      if (patch.characterKey !== undefined) optimistic.characterKey = patch.characterKey;
-      if (patch.tonePreset !== undefined) optimistic.tonePreset = patch.tonePreset;
-      if (patch.toneText !== undefined) optimistic.toneText = patch.toneText.trim();
-      if (patch.catchphrase !== undefined) optimistic.catchphrase = patch.catchphrase.trim();
+      if (clean.displayName !== undefined) optimistic.displayName = clean.displayName;
+      if (clean.characterKey !== undefined) optimistic.characterKey = clean.characterKey;
+      if (clean.tonePreset !== undefined) optimistic.tonePreset = clean.tonePreset;
+      if (clean.toneText !== undefined) optimistic.toneText = clean.toneText;
+      if (clean.catchphrase !== undefined) optimistic.catchphrase = clean.catchphrase;
       set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
     }
-    const body: UpdateMemberProfileRequest = { ...patch, ...(before ? { revision: before.revision } : {}) };
+    const body: UpdateMemberProfileRequest = { ...clean, ...(before ? { revision: before.revision } : {}) };
     const result = await adapter().updateMemberProfile(agentId, body);
     const restore = () => {
       if (optimistic && get().members[agentId] === optimistic) {

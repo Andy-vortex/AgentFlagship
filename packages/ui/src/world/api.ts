@@ -1,10 +1,10 @@
 // Client for the eight world routes (stage 2 and 3 data contract, packages/shared/src/world.ts).
 // This is the only place that decides between the real kernel and the fake one in fixture.ts.
 //
-// Only type imports from @agent-office/shared: the unit tests run this file under
-// `node --experimental-strip-types`, which cannot load the shared package's runtime index.
-// WORLD_ROUTES and WORLD_ERROR_CODES are mirrored below with their exact `typeof` as the type,
-// so any drift from the shared constants fails `pnpm typecheck`.
+// WORLD_ROUTES and WORLD_ERROR_CODES are the shared constants themselves, imported from world.ts by
+// path: the unit tests run this file under `node --experimental-strip-types`, which cannot load the
+// package index of @agent-office/shared (its re-exports name .js files), but world.ts imports
+// nothing and loads as it is. Types still come from the package.
 import type {
   ApiErrorResponse,
   ApparelSlot,
@@ -15,49 +15,18 @@ import type {
   PurchaseResponse,
   UpdateMemberProfileRequest,
   UpdateWorldProfileRequest,
-  WORLD_ERROR_CODES as SharedWorldErrorCodes,
-  WORLD_ROUTES as SharedWorldRoutes,
   WorldCatalog,
   WorldErrorCode,
   WorldProfileResponse,
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
+import { WORLD_ERROR_CODES, WORLD_ROUTES } from '../../../shared/src/world.ts';
+import { describeFailure, kernelHttpError, kernelTransportError, type ActionId, type KernelError, type UiError } from '../api/errors.ts';
 import { kernelFetch } from '../api/session.ts';
 import { createFixtureWorld } from './fixture.ts';
 
-export const WORLD_ROUTES: typeof SharedWorldRoutes = {
-  getWorld: { method: 'GET', path: '/api/world' },
-  updateWorldProfile: { method: 'PATCH', path: '/api/world/profile' },
-  getCatalog: { method: 'GET', path: '/api/world/catalog' },
-  updateMemberProfile: { method: 'PATCH', path: '/api/world/members/{agentId}' },
-  equip: { method: 'PUT', path: '/api/world/members/{agentId}/equipment/{slot}' },
-  unequip: { method: 'DELETE', path: '/api/world/members/{agentId}/equipment/{slot}' },
-  getLedger: { method: 'GET', path: '/api/world/ledger' },
-  purchase: { method: 'POST', path: '/api/world/purchases' },
-};
-
-export const WORLD_ERROR_CODES: typeof SharedWorldErrorCodes = [
-  'WORLD_LEDGER_CORRUPT',
-  'INVALID_WORLD_PROFILE',
-  'INVALID_MEMBER_PROFILE',
-  'INVALID_EQUIPMENT',
-  'INVALID_LEDGER_QUERY',
-  'INVALID_PURCHASE',
-  'MEMBER_NOT_FOUND',
-  'OWNED_ITEM_NOT_FOUND',
-  'ITEM_NOT_FOUND',
-  'REVISION_CONFLICT',
-  'NOT_OWNER',
-  'SLOT_MISMATCH',
-  'ITEM_RETIRED',
-  'PAYER_MISMATCH',
-  'ITEM_LOCKED',
-  'ALREADY_OWNED',
-  'OWNED_LIMIT',
-  'INSUFFICIENT_FUNDS',
-  'IDEMPOTENCY_KEY_REUSED',
-];
+export { WORLD_ERROR_CODES, WORLD_ROUTES };
 
 export function isWorldErrorCode(code: unknown): code is WorldErrorCode {
   return typeof code === 'string' && (WORLD_ERROR_CODES as readonly string[]).includes(code);
@@ -77,6 +46,28 @@ export type WorldApiError =
   | { kind: 'http'; status: number; code?: string; message: string };
 
 export type WorldResult<T> = { ok: true; value: T } | { ok: false; error: WorldApiError };
+
+/**
+ * The same failure as the office's KernelError, so the world UI shows it with the shared copy
+ * (api/errors.ts): `describeFailure('purchaseItem', worldKernelError(error))`.
+ */
+export function worldKernelError(error: WorldApiError): KernelError {
+  switch (error.kind) {
+    case 'world':
+      return kernelHttpError(error.status, { error: error.message, code: error.code }, '');
+    case 'http':
+      return kernelHttpError(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) }, '');
+    case 'unavailable':
+      return kernelHttpError(error.status, { error: '当前内核没有小世界功能' }, '');
+    default:
+      return kernelTransportError(new Error(error.message));
+  }
+}
+
+/** One-line headline, next step and raw detail for a failed world action. */
+export function describeWorldFailure(action: ActionId, error: WorldApiError): UiError {
+  return describeFailure(action, worldKernelError(error));
+}
 
 export function worldErrorCode(error: WorldApiError | null | undefined): WorldErrorCode | null {
   return error && error.kind === 'world' ? error.code : null;

@@ -10,7 +10,6 @@ import type {
   OwnedItem,
   PurchaseRequest,
   PurchaseResponse,
-  TonePreset,
   UpdateMemberProfileRequest,
   WorldBalances,
   WorldCatalog,
@@ -21,11 +20,9 @@ import type {
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
-
-// Mirrors of the shared runtime lists (the shared package cannot be loaded under node's type
-// stripping; see api.ts). Typed against the shared element types.
-const TONES: readonly TonePreset[] = ['default', 'warm', 'concise', 'humorous', 'formal', 'calm', 'energetic'];
-const SLOTS: readonly ApparelSlot[] = ['top', 'bottom', 'head', 'face', 'desk'];
+// world.ts has no imports of its own, so node can load it directly (see api.ts).
+import { APPAREL_SLOTS as SLOTS, TONE_PRESETS as TONES, WORLD_ROUTES } from '../../../shared/src/world.ts';
+import { cleanText } from './model.ts';
 
 export const FIXTURE_CATALOG: WorldCatalog = {
   version: 'fixture.1',
@@ -63,9 +60,7 @@ export interface FixtureSalary {
   sessionId?: string;
 }
 
-export type FixtureRoute =
-  | 'getWorld' | 'updateWorldProfile' | 'getCatalog' | 'updateMemberProfile'
-  | 'equip' | 'unequip' | 'getLedger' | 'purchase';
+export type FixtureRoute = keyof typeof WORLD_ROUTES;
 
 export interface FixtureWorldOptions {
   /** Current member ids (the AgentInfo list). null: any well-formed id counts as a current member. */
@@ -103,19 +98,22 @@ export interface FixtureWorld {
   readonly requests: Array<{ method: string; path: string; body: unknown }>;
 }
 
-const FORBIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/u;
 const AGENT_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
 const OWNED_ID = /^own_[0-9a-f]{16}$/;
 const ITEM_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-/** Section 6.3 text rule. Returns the trimmed text, or null when invalid. */
-function cleanText(value: unknown, min: number, max: number): string | null {
-  if (typeof value !== 'string') return null;
-  const text = value.trim();
-  const length = [...text].length;
-  if (length < min || length > max || FORBIDDEN.test(text)) return null;
-  return text;
+/** Path parameters when `path` fits an OpenAPI-style template such as /api/world/members/{agentId}. */
+function matchTemplate(template: string, path: string): Record<string, string> | null {
+  const names: string[] = [];
+  // Templates hold only [a-z/] and {name}: no other regex metacharacters to escape.
+  const pattern = template.replace(/\{(\w+)\}/g, (_, name: string) => {
+    names.push(name);
+    return '([^/]+)';
+  });
+  const m = path.match(new RegExp('^' + pattern + '$'));
+  if (!m) return null;
+  return Object.fromEntries(names.map((name, i) => [name, decodeURIComponent(m[i + 1])]));
 }
 
 function clone<T>(value: T): T {
@@ -199,6 +197,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       balances: wallet(),
       inventory: clone(owned),
       catalogVersion: FIXTURE_CATALOG.version,
+      ledgerHead: ledger.length ? ledger[ledger.length - 1].id : 0,
     };
   }
 
@@ -250,7 +249,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   // ---- routes -------------------------------------------------------------
 
   function updateWorld(body: Record<string, unknown>): Answer {
-    const name = cleanText(body.displayName, 1, 24);
+    const name = cleanText(body.displayName, 'worldDisplayName');
     if (name === null) return fail(400, 'INVALID_WORLD_PROFILE', '世界显示名要 1 到 24 个字，不能有控制字符');
     if (body.revision !== undefined && body.revision !== world.revision) {
       return fail(409, 'REVISION_CONFLICT', '世界资料已被修改');
@@ -268,7 +267,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     if ('displayName' in body && body.displayName !== undefined) {
       if (body.displayName === null) next.displayName = null;
       else {
-        const name = cleanText(body.displayName, 1, 16);
+        const name = cleanText(body.displayName, 'memberDisplayName');
         if (name === null) return fail(400, 'INVALID_MEMBER_PROFILE', '显示名要 1 到 16 个字');
         next.displayName = name;
       }
@@ -285,12 +284,12 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       next.tonePreset = body.tonePreset;
     }
     if (body.toneText !== undefined) {
-      const text = cleanText(body.toneText, 0, 60);
+      const text = cleanText(body.toneText, 'toneText');
       if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '语气补充最多 60 字，单行');
       next.toneText = text;
     }
     if (body.catchphrase !== undefined) {
-      const text = cleanText(body.catchphrase, 0, 20);
+      const text = cleanText(body.catchphrase, 'catchphrase');
       if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '口头禅最多 20 字，单行');
       next.catchphrase = text;
     }
@@ -307,8 +306,9 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     return { status: 200, body: { member } };
   }
 
-  // Simplification: equipping does not bump the profile revision (the data draft does not say
-  // whether it does). The store has to cope with equipment events at an unchanged revision.
+  // Equipping or emptying a slot bumps the revision when the equipment really changes (world.ts);
+  // equipping the item already there, or emptying an empty slot, changes nothing and sends no event.
+  // updatedAt moves with the revision (an assumption: world.ts only says null while never edited).
   function equip(agentId: string, slot: string, body: Record<string, unknown>): Answer {
     if (!SLOTS.includes(slot as ApparelSlot)) return fail(400, 'INVALID_EQUIPMENT', '槽位不合法');
     const ownedId = body.ownedId;
@@ -324,6 +324,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     // An item sits in one slot of one member at a time (owned_id is UNIQUE in member_equipment).
     if (current?.ownedId !== ownedId) {
       stored.equipment[slot as ApparelSlot] = { ownedId, itemId: item.itemId, assetKey: entry.assetKey };
+      stored.revision += 1;
+      stored.updatedAt = now();
       profiles.set(agentId, stored);
       emit({ type: 'MEMBER_PROFILE_UPDATED', member: profileOf(agentId) });
     }
@@ -336,6 +338,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const stored = profiles.get(agentId);
     if (stored && stored.equipment[slot as ApparelSlot]) {
       delete stored.equipment[slot as ApparelSlot];
+      stored.revision += 1;
+      stored.updatedAt = now();
       emit({ type: 'MEMBER_PROFILE_UPDATED', member: profileOf(agentId) });
     }
     return { status: 200, body: { member: profileOf(agentId) } };
@@ -412,26 +416,25 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     return { status: 200, body: response };
   }
 
+  /** Which world route a request is, read off WORLD_ROUTES (method and path template). */
   function route(method: string, url: URL, body: Record<string, unknown>): { name: FixtureRoute; run: () => Answer } | null {
-    const p = url.pathname;
-    let m: RegExpMatchArray | null;
-    if (p === '/api/world' && method === 'GET') {
-      return { name: 'getWorld', run: () => (corrupt ? fail(503, 'WORLD_LEDGER_CORRUPT', '账本和余额对不上') : { status: 200, body: snapshot() }) };
-    }
-    if (p === '/api/world/profile' && method === 'PATCH') return { name: 'updateWorldProfile', run: () => updateWorld(body) };
-    if (p === '/api/world/catalog' && method === 'GET') return { name: 'getCatalog', run: () => ({ status: 200, body: clone(FIXTURE_CATALOG) }) };
-    if (p === '/api/world/ledger' && method === 'GET') return { name: 'getLedger', run: () => getLedger(url.searchParams) };
-    if (p === '/api/world/purchases' && method === 'POST') return { name: 'purchase', run: () => purchase(body) };
-    if ((m = p.match(/^\/api\/world\/members\/([^/]+)\/equipment\/([^/]+)$/))) {
-      const agentId = decodeURIComponent(m[1]);
-      const slot = decodeURIComponent(m[2]);
-      if (method === 'PUT') return { name: 'equip', run: () => equip(agentId, slot, body) };
-      if (method === 'DELETE') return { name: 'unequip', run: () => unequip(agentId, slot) };
-      return null;
-    }
-    if ((m = p.match(/^\/api\/world\/members\/([^/]+)$/)) && method === 'PATCH') {
-      const agentId = decodeURIComponent(m[1]);
-      return { name: 'updateMemberProfile', run: () => updateMember(agentId, body) };
+    for (const [name, spec] of Object.entries(WORLD_ROUTES) as Array<[FixtureRoute, { method: string; path: string }]>) {
+      if (spec.method !== method) continue;
+      const params = matchTemplate(spec.path, url.pathname);
+      if (!params) continue;
+      const run = (): Answer => {
+        switch (name) {
+          case 'getWorld': return corrupt ? fail(503, 'WORLD_LEDGER_CORRUPT', '账本和余额对不上') : { status: 200, body: snapshot() };
+          case 'updateWorldProfile': return updateWorld(body);
+          case 'getCatalog': return { status: 200, body: clone(FIXTURE_CATALOG) };
+          case 'getLedger': return getLedger(url.searchParams);
+          case 'purchase': return purchase(body);
+          case 'equip': return equip(params.agentId, params.slot, body);
+          case 'unequip': return unequip(params.agentId, params.slot);
+          case 'updateMemberProfile': return updateMember(params.agentId, body);
+        }
+      };
+      return { name, run };
     }
     return null;
   }
