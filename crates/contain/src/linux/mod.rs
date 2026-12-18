@@ -75,11 +75,15 @@ pub(crate) fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
 /// Reads every `/proc/<pid>` entry. Processes that exit during the scan are skipped silently.
 pub(crate) fn process_table() -> io::Result<ProcTable> {
     let mut table = ProcTable::default();
+    let me = nix::unistd::geteuid().as_raw();
     for dirent in fs::read_dir("/proc")? {
         let Ok(dirent) = dirent else { continue };
         let Some(pid) = dirent.file_name().to_str().and_then(|n| n.parse::<Pid>().ok()) else { continue };
         let dir = dirent.path();
         let uid = match fs::metadata(&dir) {
+            // A process that made itself non-dumpable has `/proc/<pid>` owned by root; its real
+            // owner is in `status` (H3).
+            Ok(m) if m.uid() == 0 && me != 0 => status_uid(pid).unwrap_or(0),
             Ok(m) => m.uid(),
             Err(e) if gone(&e) => continue,
             Err(_) => {
@@ -102,6 +106,17 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
         }
     }
     Ok(table)
+}
+
+/// The effective uid from the `Uid:` line of `/proc/<pid>/status` (readable for every process).
+pub fn status_uid(pid: Pid) -> Option<u32> {
+    let text = fs::read_to_string(proc_path(pid).join("status")).ok()?;
+    parse_status_uid(&text)
+}
+
+/// The effective uid (second number) of a `status` text.
+fn parse_status_uid(text: &str) -> Option<u32> {
+    text.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// `/proc/<pid>/environ`, one entry per NUL-separated item.
@@ -238,6 +253,14 @@ mod tests {
         assert_eq!(s, Stat { pid: 1234, state: 'S', ppid: 1, pgid: 1234, sid: 1200, start: StartTime(987_654) });
         assert_eq!(parse_stat("garbage"), None);
         assert_eq!(parse_stat("12 (x) Z 1 2"), None, "too short");
+    }
+
+    #[test]
+    fn the_effective_uid_is_read_from_status() {
+        let text = "Name:\tx\nUmask:\t0022\nUid:\t1000\t1001\t1001\t1001\nGid:\t5\t5\t5\t5\n";
+        assert_eq!(parse_status_uid(text), Some(1001));
+        assert_eq!(parse_status_uid("Name: x\n"), None);
+        assert_eq!(status_uid(std::process::id()), Some(nix::unistd::geteuid().as_raw()));
     }
 
     #[test]

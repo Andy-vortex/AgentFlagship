@@ -27,7 +27,7 @@ pub mod tree;
 
 pub use identity::{Identity, Pid, StartTime, same_process};
 pub use member::{Containment, DirUse, HowFound, IdentityStrength, Member, Stop};
-pub use shim_args::{SHIM_FLAG, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED, ShimArgs, ShimMode};
+pub use shim_args::{SHIM_FLAG, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED, ShimArgs, ShimLine, ShimMode, ShimStdio};
 pub use token::{CONTROL_ENV_KEYS, SHIM_ADDR_ENV, SHIM_KEY_ENV, ShimKey, TOKEN_ENV, Token};
 pub use tree::{ProcessRecord, descendants};
 

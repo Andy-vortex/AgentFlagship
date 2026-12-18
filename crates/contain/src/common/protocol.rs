@@ -15,6 +15,19 @@ use serde::{Deserialize, Serialize};
 
 use super::identity::{Identity, Pid};
 
+/// The protocol version a shim announces in `hello`. The kernel refuses any other version: shim
+/// and kernel are the same binary, so a mismatch means a stale binary is running. Version 1 had
+/// no `version` field (it reads as 1) and a `bye` without `drained`/`remaining`.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+fn version_one() -> u32 {
+    1
+}
+
+fn drained_unknown() -> bool {
+    false
+}
+
 /// Upper bound of one line, newline included (2.2.1: "消息不超过 64 KiB").
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -33,8 +46,14 @@ pub enum TreeSignal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ShimMessage {
-    /// First message: the key from [`super::SHIM_KEY_ENV`] (hex) and the shim's own pid.
-    Hello { key: String, pid: Pid },
+    /// First message: the key from [`super::SHIM_KEY_ENV`] (hex), the shim's own pid and
+    /// [`PROTOCOL_VERSION`].
+    Hello {
+        key: String,
+        pid: Pid,
+        #[serde(default = "version_one")]
+        version: u32,
+    },
     /// The CLI exited (sent once). `code` when it exited, `signal` when a signal ended it.
     Exited { code: Option<i32>, signal: Option<i32> },
     /// Answer to `list`: the live members of the shim's subtree, shim excluded. `complete` is
@@ -44,8 +63,17 @@ pub enum ShimMessage {
     /// Answer to `signal` and `kill-tree`: how many members were signalled after their identity
     /// was checked, and how many could not be (permission, or an identity that changed).
     Signalled { signalled: u32, failed: u32 },
-    /// Answer to `exit`, sent right before the shim exits with `code`.
-    Bye { code: i32 },
+    /// Answer to `exit`, sent right before the shim exits with `code`. `drained` is true only when
+    /// the shim saw its subtree empty (and the process table whole) before leaving; otherwise
+    /// `remaining` members were still alive after [`super::SHIM_DRAIN_LIMIT`] and the kernel must
+    /// treat the tree as **not** confirmed dead.
+    Bye {
+        code: i32,
+        #[serde(default = "drained_unknown")]
+        drained: bool,
+        #[serde(default)]
+        remaining: u32,
+    },
 }
 
 /// Kernel → shim.
@@ -121,22 +149,30 @@ mod tests {
     fn messages_round_trip_one_per_line() {
         let mut buf = Vec::new();
         let sent = [
-            ShimMessage::Hello { key: "ab".into(), pid: 7 },
+            ShimMessage::Hello { key: "ab".into(), pid: 7, version: PROTOCOL_VERSION },
             ShimMessage::Exited { code: Some(3), signal: None },
             ShimMessage::Members { members: vec![Identity::new(9, StartTime(11))], complete: true },
             ShimMessage::Signalled { signalled: 2, failed: 0 },
-            ShimMessage::Bye { code: 3 },
+            ShimMessage::Bye { code: 3, drained: false, remaining: 2 },
         ];
         for m in &sent {
             write_message(&mut buf, m).unwrap();
         }
         assert_eq!(buf.iter().filter(|&&b| b == b'\n').count(), sent.len());
-        assert!(String::from_utf8_lossy(&buf).starts_with(r#"{"type":"hello","key":"ab","pid":7}"#));
+        assert!(String::from_utf8_lossy(&buf).starts_with(r#"{"type":"hello","key":"ab","pid":7,"version":2}"#));
         let mut input = Cursor::new(buf);
         for m in &sent {
             assert_eq!(read_message::<ShimMessage>(&mut input).unwrap().as_ref(), Some(m));
         }
         assert_eq!(read_message::<ShimMessage>(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn version_one_messages_read_as_version_one_and_not_drained() {
+        let hello: ShimMessage = decode_line(b"{\"type\":\"hello\",\"key\":\"ab\",\"pid\":7}\n").unwrap();
+        assert_eq!(hello, ShimMessage::Hello { key: "ab".into(), pid: 7, version: 1 });
+        let bye: ShimMessage = decode_line(b"{\"type\":\"bye\",\"code\":0}\n").unwrap();
+        assert_eq!(bye, ShimMessage::Bye { code: 0, drained: false, remaining: 0 }, "an old bye never claims a drained tree");
     }
 
     #[test]

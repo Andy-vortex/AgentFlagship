@@ -20,7 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
-use crate::common::protocol::{KernelMessage, MAX_MESSAGE, ShimMessage, decode_line, write_message};
-use crate::common::{Pid, SHIM_AUTH_LIMIT, ShimKey};
+use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, decode_line, write_message};
+use crate::common::{Pid, SHIM_ADDR_ENV, SHIM_AUTH_LIMIT, SHIM_KEY_ENV, ShimKey, ShimLine, ShimStdio, TOKEN_ENV, Token};
 
 /// Longest socket path accepted for a file socket (2.2.1: `sun_path` holds 108 bytes with the NUL;
 /// the design keeps a margin).
@@ -477,10 +477,47 @@ impl ShimLink {
         Ok(self.cli_exit)
     }
 
+    /// Ends the shim: sends `exit` and waits for `bye` (the shim first kills its subtree and waits
+    /// up to [`crate::common::SHIM_DRAIN_LIMIT`] for it to empty, so give `limit` more than that).
+    /// The result says whether the subtree was seen empty; when it was not, the tree is **not**
+    /// confirmed dead (M1). End of file without `bye` is `UnexpectedEof`: the shim vanished, see
+    /// [`crate::posix::sweep`].
+    pub fn finish(mut self, limit: Duration) -> io::Result<ShimFinish> {
+        match self.request(&KernelMessage::Exit, limit)? {
+            ShimMessage::Bye { code, drained, remaining } => Ok(ShimFinish { code, drained, remaining, cli_exit: self.cli_exit }),
+            other => Err(io::Error::new(io::ErrorKind::InvalidData, format!("expected bye, got {other:?}"))),
+        }
+    }
+
     /// Closes the connection (the shim treats this as the kernel's death: it kills its subtree).
     pub fn close(self) {
         let _ = self.lines.stream.shutdown(std::net::Shutdown::Both);
     }
+}
+
+/// What a shim reported when it left after `exit` ([`ShimLink::finish`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShimFinish {
+    /// The shim's exit code: the CLI's (128 + signal when a signal ended it).
+    pub code: i32,
+    /// The subtree was seen empty before the shim left. `false` means: not confirmed dead.
+    pub drained: bool,
+    /// Live members when the shim gave up waiting (0 when drained).
+    pub remaining: u32,
+    /// The CLI's `(code, signal)` as reported earlier, if it was.
+    pub cli_exit: Option<(Option<i32>, Option<i32>)>,
+}
+
+/// Everything needed to start one shim ([`ControlServer::prepare_shim`]).
+#[derive(Debug, Clone)]
+pub struct ShimLaunch {
+    /// The arguments for the kernel binary (`--contain-shim <pty|pipe> <token> -- <program> …`).
+    pub args: Vec<std::ffi::OsString>,
+    /// Variables to set on the shim's command: the address and the one-time key (the shim
+    /// removes both before it starts the CLI) and the token.
+    pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// The key, for [`Gate::bind_pid`] right after the spawn and [`Gate::revoke`] at the end.
+    pub key: ShimKey,
 }
 
 #[derive(Default)]
@@ -495,6 +532,7 @@ struct Shared {
     arrived: Condvar,
     stop: AtomicBool,
     log: Mutex<Vec<String>>,
+    in_flight: AtomicUsize,
 }
 
 impl Shared {
@@ -526,6 +564,7 @@ impl ControlServer {
             arrived: Condvar::new(),
             stop: AtomicBool::new(false),
             log: Mutex::new(Vec::new()),
+            in_flight: AtomicUsize::new(0),
         });
         let accept = {
             let (socket, shared) = (socket.clone(), shared.clone());
@@ -541,6 +580,38 @@ impl ControlServer {
     /// The gate (issue a key before starting a shim, bind its pid right after).
     pub fn gate(&self) -> &Gate {
         &self.shared.gate
+    }
+
+    /// Issues a key and builds the command line and environment for a shim in front of
+    /// `program args` ([`ShimStdio::Pipes`] for the process layer, [`ShimStdio::Terminal`] for a
+    /// terminal). Order of use:
+    ///
+    /// 1. `let launch = server.prepare_shim(stdio, token, program, args)?;`
+    /// 2. spawn `current_exe()` with `launch.args` and `launch.env` (pipes: also
+    ///    `process_group(0)`); never `wait` on that child value until step 6;
+    /// 3. `let shim = Pinned::group_leader(pid)?; server.gate().bind_pid(&launch.key, pid);`
+    /// 4. `let mut link = server.wait_for(pid, SHIM_AUTH_LIMIT)?` — on error the start failed:
+    ///    `shim.signal_group(Signal::Kill)`, revoke the key, reap;
+    /// 5. use the pipes as usual; `link.wait_cli_exit(..)` gives the CLI's exit; `list` and
+    ///    `kill-tree` through `link.request` confirm the tree;
+    /// 6. `let end = link.finish(limit)?` (`end.drained == false` → not confirmed); `shim.reap()`;
+    ///    revoke the key; now the child value may be waited on or dropped. If the link ends
+    ///    without `bye` (the shim vanished), run [`crate::posix::sweep`].
+    pub fn prepare_shim(
+        &self,
+        stdio: ShimStdio,
+        token: Token,
+        program: std::ffi::OsString,
+        args: Vec<std::ffi::OsString>,
+    ) -> io::Result<ShimLaunch> {
+        let key = self.gate().issue()?;
+        let line = ShimLine { stdio, token, program, args };
+        let env = vec![
+            (SHIM_ADDR_ENV.into(), self.address().to_env().into()),
+            (SHIM_KEY_ENV.into(), key.to_hex().into()),
+            (TOKEN_ENV.into(), token.to_hex().into()),
+        ];
+        Ok(ShimLaunch { args: line.to_args(), env, key })
     }
 
     /// Waits until the shim with `pid` has authenticated and returns its link. `TimedOut` after
@@ -562,6 +633,11 @@ impl ControlServer {
             }
             slots = self.shared.arrived.wait_timeout(slots, left).unwrap_or_else(|p| p.into_inner()).0;
         }
+    }
+
+    /// Handshakes running right now (for diagnostics and tests).
+    pub fn handshakes_in_flight(&self) -> usize {
+        self.shared.in_flight.load(Ordering::SeqCst)
     }
 
     /// Log lines about refused or broken connections since the last call (for the kernel log).
@@ -603,10 +679,29 @@ fn accept_loop(socket: &ControlSocket, shared: &Arc<Shared>) {
         }
         match socket.listener.accept() {
             Ok((stream, _)) => {
-                let shared = shared.clone();
-                // If no thread can be started the stream is dropped with the closure: the shim sees end
-                // of file and gives up.
-                let _ = thread::Builder::new().name("contain-hello".into()).spawn(move || handshake(stream, &shared));
+                // Check the other end before spending a thread on it (L1): another user's
+                // connection is closed at once, and at most MAX_HANDSHAKES run at a time.
+                let peer = match peer_credentials(&stream) {
+                    Ok(peer) => peer,
+                    Err(e) => {
+                        shared.note(format!("control connection without credentials: {e}"));
+                        continue;
+                    }
+                };
+                if let Err(reason) = admit(peer, shared.gate.uid, shared.in_flight.load(Ordering::SeqCst)) {
+                    shared.note(format!("control connection from pid {} uid {} closed: {reason}", peer.pid, peer.uid));
+                    continue;
+                }
+                shared.in_flight.fetch_add(1, Ordering::SeqCst);
+                let worker = shared.clone();
+                let spawned = thread::Builder::new().name("contain-hello".into()).spawn(move || {
+                    handshake(stream, peer, &worker);
+                    worker.in_flight.fetch_sub(1, Ordering::SeqCst);
+                });
+                if spawned.is_err() {
+                    // The stream went down with the closure: the shim sees end of file.
+                    shared.in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => shared.note(format!("control socket accept failed: {e}")),
@@ -619,23 +714,36 @@ fn refuse(mut stream: &UnixStream, reason: &str) {
     let _ = stream.flush();
 }
 
-fn handshake(stream: UnixStream, shared: &Shared) {
+/// Handshakes running at the same time; more connections are closed at once (L1).
+pub const MAX_HANDSHAKES: usize = 32;
+
+/// Whether an accepted connection may start a handshake: the peer must be this user (checked with
+/// `SO_PEERCRED` before anything is read) and fewer than [`MAX_HANDSHAKES`] may be in flight.
+pub fn admit(peer: Peer, own_uid: u32, in_flight: usize) -> Result<(), String> {
+    if peer.uid != own_uid {
+        return Err(format!("peer uid {} is not ours", peer.uid));
+    }
+    if in_flight >= MAX_HANDSHAKES {
+        return Err(format!("{in_flight} handshakes already in flight"));
+    }
+    Ok(())
+}
+
+fn handshake(stream: UnixStream, peer: Peer, shared: &Shared) {
     let deadline = Instant::now() + SHIM_AUTH_LIMIT;
     let _ = stream.set_nonblocking(false);
-    let peer = match peer_credentials(&stream) {
-        Ok(peer) => peer,
-        Err(e) => {
-            shared.note(format!("control connection without credentials: {e}"));
-            return;
-        }
-    };
     let mut lines = Lines::new(stream);
     let hello = lines.next(Some(deadline)).and_then(|line| match line {
         Some(line) => decode_line::<ShimMessage>(&line),
         None => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before hello")),
     });
     let (key, pid) = match hello {
-        Ok(ShimMessage::Hello { key, pid }) => (key, pid),
+        Ok(ShimMessage::Hello { key, pid, version }) if version == PROTOCOL_VERSION => (key, pid),
+        Ok(ShimMessage::Hello { version, .. }) => {
+            shared.note(format!("control connection from pid {}: protocol version {version}, expected {PROTOCOL_VERSION}", peer.pid));
+            refuse(&lines.stream, &format!("protocol version {version} is not {PROTOCOL_VERSION}"));
+            return;
+        }
         Ok(other) => {
             shared.note(format!("control connection from pid {}: expected hello, got {other:?}", peer.pid));
             refuse(&lines.stream, "expected hello");
@@ -698,6 +806,16 @@ mod tests {
         assert!(matches!(gate.check(&hex, 50, shim), Verdict::Refuse(r) if r.contains("already used")));
         gate.revoke(&key);
         assert!(matches!(gate.check(&hex, 50, shim), Verdict::Refuse(r) if r.contains("unknown")));
+    }
+
+    #[test]
+    fn another_user_or_too_many_handshakes_are_not_admitted() {
+        let ours = Peer { pid: 9, uid: 1000 };
+        assert_eq!(admit(ours, 1000, 0), Ok(()));
+        assert!(admit(Peer { pid: 9, uid: 0 }, 1000, 0).is_err(), "root is another user here");
+        assert!(admit(Peer { pid: 9, uid: 1001 }, 1000, 0).is_err());
+        assert!(admit(ours, 1000, MAX_HANDSHAKES).is_err());
+        assert_eq!(admit(ours, 1000, MAX_HANDSHAKES - 1), Ok(()));
     }
 
     #[test]
