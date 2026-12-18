@@ -240,6 +240,20 @@ describe('plan approval guards', { skip }, () => {
     await settled(runId, auto);
   });
 
+  it('the planner runs Claude with the user\'s own settings only, without tools, MCP servers or hooks', () => {
+    // Planning calls are tool-free; the batch review is too, but it also passes a system prompt.
+    const plans = kernel.calls().filter(c => c.name === 'claude' && c.event === 'call' && Array.isArray(c.args) &&
+      (c.args as string[]).includes('--tools') && !(c.args as string[]).includes('--system-prompt'));
+    assert.ok(plans.length > 0);
+    for (const call of plans) {
+      const args = call.args as string[];
+      assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
+      assert.equal(args[args.indexOf('--tools') + 1], '');
+      assert.ok(args.includes('--strict-mcp-config'), args.join(' '));
+      assert.ok(args.includes('{"disableAllHooks":true}'), args.join(' '));
+    }
+  });
+
   it('no event seen on the socket broke the schema', () => {
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });
