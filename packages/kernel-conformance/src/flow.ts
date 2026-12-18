@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { startKernel, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
@@ -30,12 +31,17 @@ export interface WorkerRule {
   exit?: number;
   hang?: boolean;
   lineDelayMs?: number;
+  /** The n-th call this rule answers runs with attempts[n] laid over the rule (see scripted-cli.mjs). */
+  attempts?: Array<Omit<WorkerRule, 'match' | 'attempts'>>;
 }
+
+export type ReviewVerdict = 'PASS' | 'NEEDS_REWORK' | 'BLOCKED';
 
 export interface Script {
   plan?: { markdown?: string; tasks?: PlanTask[]; fail?: boolean; hang?: boolean; delayMs?: number };
   reply?: { text: string };
-  review?: { verdict: 'PASS' | 'NEEDS_REWORK' | 'BLOCKED' };
+  /** `verdicts`: the n-th batch review answers verdicts[n], the last one repeating (see scripted-cli.mjs). */
+  review?: { verdict?: ReviewVerdict; verdicts?: ReviewVerdict[] };
   workers?: WorkerRule[];
   /** Opt-in answer of a codex, opencode or grok supervisor, in that CLI's own format (see scripted-cli.mjs). */
   supervisorCli?: SupervisorCliReply;
@@ -212,4 +218,99 @@ export async function startFlowKernel(t: TestContext | { after(fn: () => unknown
     },
     git: (...args: string[]) => runGit(kernel.workspace, args),
   });
+}
+
+/** A delivery receipt (GET /api/sessions/{id}/recoveries with X-Delivery-View) as far as the helpers read it. */
+export interface DeliveryReceipt {
+  runId: string;
+  reason: string;
+  review: string;
+  integration: string;
+  revision: number;
+  [key: string]: unknown;
+}
+
+/** The run's delivery receipt, or undefined while the run has none. */
+export async function deliveryOf(kernel: Kernel, sessionId: string, runId: string): Promise<DeliveryReceipt | undefined> {
+  const view = await kernel.api<{ deliveries?: DeliveryReceipt[] }>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+  return view.body.deliveries?.find(d => d.runId === runId);
+}
+
+/** Reasons of a receipt while its run still works. */
+export const WORKING_REASONS: readonly string[] = ['ACTIVE', 'RETURNED'];
+
+/**
+ * Polls the run's receipt until its reason is one of `accept` (or `accept` returns true for it);
+ * fails after the deadline with the last receipt and the kernel's log.
+ */
+export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: string, accept: readonly string[] | ((d: DeliveryReceipt) => boolean),
+  timeoutMs = 180_000): Promise<DeliveryReceipt> {
+  const ok = typeof accept === 'function' ? accept : (d: DeliveryReceipt) => accept.includes(d.reason);
+  let last: DeliveryReceipt | undefined;
+  try {
+    return await until(async () => {
+      last = await deliveryOf(kernel, sessionId, runId);
+      return last && ok(last) ? last : undefined;
+    }, `the receipt of ${runId}${typeof accept === 'function' ? '' : ' to say ' + accept.join(' or ')}`, timeoutMs);
+  } catch (error) {
+    throw new Error((error as Error).message + '; last receipt: ' + JSON.stringify(last ?? null) + kernelLogTail(kernel), { cause: error });
+  }
+}
+
+/** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */
+export async function approveNextPlan(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
+  const card = await requestPlan(kernel, events, sessionId, content);
+  const planId = card.message.planPayload.planId;
+  const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
+  return 'run_' + planId;
+}
+
+/**
+ * The first run on a fresh workspace stops before the fixture's `test` script runs and asks for
+ * consent (flow-run.test.ts). This runs the current script's plan to that point, approves the
+ * command, and returns the run id of that unmerged run (its receipt reason is CHECK_PERMISSION).
+ */
+export async function grantTestCommand(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string): Promise<string> {
+  const runId = await approveNextPlan(kernel, events, sessionId);
+  await waitForDelivery(kernel, sessionId, runId, ['CHECK_PERMISSION']);
+  const commands = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
+  const pending = (commands.body.requests ?? []).find(r => r.status === 'pending');
+  if (!pending) throw new Error('no workspace command waits for consent: ' + JSON.stringify(commands.body));
+  const decided = await kernel.api('POST /api/workspace-commands/{id}/decision', { params: { id: pending.id }, body: { decision: 'approve', contentHash: pending.contentHash } });
+  if (decided.status !== 200) throw new Error('consent refused: ' + JSON.stringify(decided.body));
+  return runId;
+}
+
+/** A flow kernel on a copied data folder (startFlowKernelOnCopy). */
+export interface CopiedFlowKernel extends FlowKernel {
+  /** Starts another kernel on the same copy (after this one stopped): a restart. */
+  restart(): Promise<FlowKernel>;
+}
+
+/**
+ * Starts a flow kernel on a copy of a stopped kernel's folders, so a test gets data of its own that
+ * an earlier fixture produced. After the test every kernel started on the copy is stopped and the
+ * copy removed. Paths the copied database stores (the workspace of its sessions) still point into
+ * the original folders.
+ */
+export async function startFlowKernelOnCopy(t: TestContext | { after(fn: () => unknown): void }, from: { root: string; home: string; workspace: string },
+  options: StartOptions & FlowOptions = {}): Promise<CopiedFlowKernel> {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
+  const started: FlowKernel[] = [];
+  // Registered before any kernel starts, so the copy is removed even when the start fails; the
+  // kernels of the copy are stopped first (stop() of an ended kernel only returns its exit code).
+  t.after(async () => {
+    for (const kernel of started) await kernel.stop();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+  cpSync(from.root, root, { recursive: true, verbatimSymlinks: true });
+  const inCopy = (p: string) => path.join(root, path.relative(from.root, p));
+  const reuse = { root, home: inCopy(from.home), workspace: inCopy(from.workspace) };
+  const start = async () => {
+    const kernel = await startFlowKernel(t, { ...options, reuse });
+    started.push(kernel);
+    return kernel;
+  };
+  return Object.assign(await start(), { restart: start });
 }
