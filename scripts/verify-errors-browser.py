@@ -6,7 +6,7 @@ Checks, in this order (P3 of the small-world UI line):
   2. Without undo, exactly one DELETE goes out after the window and the kernel no longer has it.
   3. Reloading the page inside the undo window deletes nothing; the next start says so and offers 删除 / 保留.
   4. The members list shows an empty state instead of a blank area when a filter matches nobody.
-  5. Kernel gone (断网) when the window ends: the row comes back and the error bar says, in Chinese, which action
+  5. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
      failed and why; the original text is behind 「详情」; the bar can be closed.
 """
 import json, shutil, socket, subprocess, sys, tempfile
@@ -123,7 +123,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         row('断网时删的对话').click()
         expect(toast).to_contain_text('已删除「断网时删的对话」')
         page.mouse.move(5, 5)
-        proc.terminate(); proc.wait(timeout=10)
+        # Gone means killed, not shut down. SIGTERM runs kernel.close(), whose http server waits for every open
+        # connection; Node's server.close() drops idle keep-alive ones but not one that never carried a request,
+        # and Chrome keeps such spare connections in its pool after a page load. With this page still open the
+        # fixture then never exits (seen in about 1 run in 5 on CI; a kernel issue, reported separately). This
+        # step is about what the page does when the kernel disappears, so take it away outright.
+        proc.kill(); proc.wait(timeout=10)
         banner = page.get_by_test_id('error-banner')
         expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
         expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本机内核')
