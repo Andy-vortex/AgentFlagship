@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
 import { kernelCommand, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { dbPath, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
 
 // Both kernels must be able to open the other's database. AO_KERNEL_CMD_B names the second
 // kernel the same way as AO_KERNEL_CMD (a JSON array of argv); without it this file is skipped.
@@ -24,66 +25,6 @@ function commandB(): { argv: string[] } | undefined {
 
 const b = commandB();
 const skip = b ? false : 'AO_KERNEL_CMD_B is not set';
-
-/**
- * The schema as sqlite_master lists it, with whitespace runs in the SQL folded. The planner's
- * statistics tables (sqlite_stat1/2/3/4, written by PRAGMA optimize) are left out: which of them
- * exist depends on how SQLite was compiled, and builds without one ignore it.
- */
-function schema(home: string): string[] {
-  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
-  try {
-    return (db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_stat*' ORDER BY type, name").all() as { type: string; name: string; tbl_name: string; sql: string | null }[])
-      .map(r => [r.type, r.name, r.tbl_name, (r.sql ?? '').replace(/\s+/g, ' ').trim()].join(' | '));
-  } finally { db.close(); }
-}
-
-/**
- * Schema version 7 (the small world) exists only in the Rust kernel; the TypeScript kernel stays at
- * 6 until it is removed. These are exactly the objects version 7 adds, as `type | name` in the order
- * schema() lists them. In this repository A is the TypeScript kernel and B the Rust kernel
- * (scripts/kernel-rs.mjs, pair "typescript").
- */
-const V7_OBJECTS = [
-  'index | sqlite_autoindex_member_equipment_1',
-  'index | sqlite_autoindex_member_equipment_2',
-  'index | sqlite_autoindex_member_profiles_1',
-  'index | sqlite_autoindex_world_balances_1',
-  'index | sqlite_autoindex_world_ledger_1',
-  'index | sqlite_autoindex_world_owned_items_1',
-  'index | sqlite_autoindex_world_owned_items_2',
-  'index | world_ledger_agent',
-  'index | world_ledger_run',
-  'index | world_owned_owner',
-  'table | member_equipment',
-  'table | member_profiles',
-  'table | sqlite_sequence',
-  'table | world_balances',
-  'table | world_ledger',
-  'table | world_owned_items',
-  'table | world_profile',
-  'trigger | world_ledger_no_delete',
-  'trigger | world_ledger_no_overwrite',
-  'trigger | world_ledger_no_update',
-  'trigger | world_ledger_post',
-];
-const V7_TABLES = V7_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
-
-/** schema() split into the version 7 objects and everything else; `added` lists the v7 names found. */
-function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[] } {
-  const key = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
-  const v7 = rows.filter(row => V7_OBJECTS.includes(key(row)));
-  return { base: rows.filter(row => !V7_OBJECTS.includes(key(row))), v7, added: v7.map(key) };
-}
-
-function dbPath(home: string): string {
-  return path.join(home, '.agenthub', 'history.db');
-}
-
-function userVersion(home: string): number {
-  const db = new DatabaseSync(dbPath(home), { readOnly: true });
-  try { return Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version); } finally { db.close(); }
-}
 
 /**
  * Every row of the given tables (all tables but SQLite's own when none are given), sorted by their

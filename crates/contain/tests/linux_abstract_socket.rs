@@ -14,10 +14,22 @@ use std::mem::{offset_of, zeroed};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+
+/// Serialises, within this file only, the tests that `fork()` and the test that asserts a closed
+/// listener frees its name. A bare `fork()` (no exec) copies every descriptor the process has at
+/// that moment, close-on-exec or not, including a listener another test thread just bound; while
+/// that forked child lives, closing the listener in the parent does not free the name. The forking
+/// tests hold this until every process they forked has been reaped.
+static FORK_OR_RELEASE: Mutex<()> = Mutex::new(());
+
+fn fork_or_release() -> MutexGuard<'static, ()> {
+    FORK_OR_RELEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// `agentflagship/<pid>/<16 random bytes in hex>` (2.2.1).
 fn fresh_name() -> String {
@@ -101,6 +113,7 @@ fn peer(stream: &UnixStream) -> (libc::pid_t, libc::uid_t) {
 
 #[test]
 fn so_peercred_reports_the_connecting_child_and_our_uid() {
+    let _serial = fork_or_release();
     let name = fresh_name();
     // The leading NUL plus the name stay within the 60 bytes of 2.2.1.
     assert!(name.len() < 60, "abstract name of {} bytes", name.len() + 1);
@@ -125,6 +138,7 @@ fn so_peercred_reports_the_connecting_child_and_our_uid() {
 
 #[test]
 fn a_grandchild_or_the_listener_itself_shows_a_different_pid() {
+    let _serial = fork_or_release();
     let name = fresh_name();
     let listener = listen(&name).unwrap();
     let (addr, len) = raw_addr(&name);
@@ -160,6 +174,8 @@ fn a_grandchild_or_the_listener_itself_shows_a_different_pid() {
 
 #[test]
 fn a_taken_abstract_name_is_refused_and_freed_when_the_listener_closes() {
+    // No forked child of another test may hold a copy of `first` while it is closed.
+    let _serial = fork_or_release();
     let name = fresh_name();
     let first = listen(&name).unwrap();
     let second = listen(&name).unwrap_err();
