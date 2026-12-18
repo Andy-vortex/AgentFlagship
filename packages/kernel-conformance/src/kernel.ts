@@ -79,6 +79,9 @@ export function makeBin(bin: string, scripted: readonly string[] = []): string[]
   if (process.platform === 'win32') {
     extra.push(path.dirname(process.execPath));
     if (git) extra.push(path.dirname(git));
+    // Basic tools (where, cmd) the kernel may run, as /usr/bin and /bin below. Every Windows PATH
+    // has this folder, and no AI CLI lives in it.
+    extra.push(path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32'));
   } else {
     if (fresh) symlinkSync(process.execPath, path.join(bin, 'node'));
     if (fresh && git) symlinkSync(git, path.join(bin, 'git'));
