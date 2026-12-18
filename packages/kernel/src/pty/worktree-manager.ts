@@ -1,4 +1,4 @@
-import { withWorktreeMetadata } from './worktree-queue.js';
+import { deleteBranch, withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -202,7 +202,7 @@ export class WorktreeManager {
         await fs.promises.rm(worktreeDir, { recursive: true, force: true });
       }
     }
-    await runGit(workspacePath, ['branch', '-D', branchName]);
+    await deleteBranch(workspacePath, branchName).catch(() => {});
 
     fs.mkdirSync(path.dirname(worktreeDir), { recursive: true });
     const added = await runGit(workspacePath, [
@@ -505,7 +505,7 @@ export class WorktreeManager {
       await fs.promises.rm(ctx.executionPath, { recursive: true, force: true }).catch(() => {});
     }
     if (ctx.branchName) {
-      await runGit(ctx.workspacePath, ['branch', '-D', ctx.branchName]);
+      await deleteBranch(ctx.workspacePath, ctx.branchName).catch(() => {});
     }
   }
 

@@ -1,11 +1,11 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { withWorktreeMetadata } from '../src/pty/worktree-queue.js';
+import { deleteBranch, withWorktreeMetadata } from '../src/pty/worktree-queue.js';
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'af nested repo '));
@@ -43,4 +43,30 @@ test('元数据队列不阻塞不同仓库和普通命令', {timeout: 5000}, asy
     assert.equal(await withWorktreeMetadata(other, ['worktree','add'], async () => 1), 1);
     assert.equal(await withWorktreeMetadata(linked, ['status'], async () => 2), 2);
   });
+});
+
+test('删除分支不改写 .git/config，并保留 branch -D 的检查', async t => {
+  const {repo} = fixture(t);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }).toString().trim();
+  const config = join(repo, '.git', 'config');
+  const before = statSync(config, { bigint: true });
+  const sha = git('rev-parse', 'HEAD');
+  git('branch', 'agentoffice/gone');
+  git('branch', 'agentoffice/moved');
+  git('worktree', 'add', '-b', 'agentoffice/used', join(repo, '..', 'used'), sha);
+
+  await deleteBranch(repo, 'agentoffice/gone');
+  assert.equal(git('branch', '--list', 'agentoffice/gone'), '');
+  await deleteBranch(repo, 'agentoffice/never-existed');
+  await assert.rejects(deleteBranch(repo, 'agentoffice/never-existed', { expectedSha: sha }));
+  await assert.rejects(deleteBranch(repo, 'agentoffice/used'), /used by a worktree/);
+  assert.equal(git('rev-parse', 'refs/heads/agentoffice/used'), sha);
+  await assert.rejects(deleteBranch(repo, 'agentoffice/moved', { expectedSha: '0'.repeat(39) + '1' }));
+  assert.equal(git('rev-parse', 'refs/heads/agentoffice/moved'), sha);
+  await deleteBranch(repo, 'agentoffice/moved', { expectedSha: sha });
+  assert.equal(git('branch', '--list', 'agentoffice/moved'), '');
+
+  const after = statSync(config, { bigint: true });
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
 });

@@ -1,5 +1,5 @@
 import { isRegisteredWorktree } from './git-paths.js';
-import { withWorktreeMetadata } from './worktree-queue.js';
+import { deleteBranch, withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import { lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
 import os from 'node:os';
@@ -472,7 +472,7 @@ export class RunIntegration {
       if (!keepCandidate) {
         const sha = (await git(this.workspace, 'rev-parse', '--verify', `refs/heads/${this.candidateBranch}`)).trim();
         if (sha !== this.integratedSha) throw new Error(`Git candidate branch changed; not deleting ${this.candidateBranch}`);
-        await git(this.workspace, 'branch', '-D', '--', this.candidateBranch);
+        await deleteBranch(this.workspace, this.candidateBranch, { expectedSha: sha, timeoutMs: 30_000 });
       }
       this.closed = true;
     });
