@@ -24,3 +24,13 @@ test('the command panel says that allowing a command runs the candidate code, no
   assert.match(html, /每次验收都会用它运行执行成员这一轮改过的候选代码/);
   assert.match(html, /撤销后，下次遇到会重新询问/);
 });
+
+test('invisible and direction-changing characters in a command are shown as escapes', async () => {
+  const { commandText } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
+  const request = { id: 'r', workspaceKey: '/work', source: 'package.json', origin: 'package.json 里的 scripts',
+    contentHash: 'h', status: 'pending', createdAt: 1,
+    commands: [{ name: 'test', command: 'node check.cjs \u2066&& rm -rf ~\u2069\u202E #sj.kcehc' }, { name: 'b\u200Build', command: 'tsc\uFEFF' }] };
+  const shown = commandText(request);
+  assert.equal(shown, 'test: node check.cjs \\u2066&& rm -rf ~\\u2069\\u202E #sj.kcehc\nb\\u200Build: tsc\\uFEFF');
+  assert.doesNotMatch(shown, /[\u200B\u2066\u2069\u202E\uFEFF]/u);
+});

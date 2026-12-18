@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { FileDiffEntry, WorkspaceCommand, WorkspaceCommandStatus } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
+import { unsafeWorkspaceCommands } from '../db/consent-store.js';
 import { appendKernelLog } from '../utils/logger.js';
 import { processesInside } from './process-probe.js';
 import { isRunCandidatePath } from './run-integration.js';
@@ -368,6 +369,11 @@ export class WorktreeManager {
           origin: '.agentoffice.json 里的 worktree.setupCommands',
           commands: setupCommands,
         };
+        const unsafe = unsafeWorkspaceCommands(check);
+        if (unsafe) {
+          await this.cleanupWorktree({ isGitWorktree: true, workspacePath, executionPath: worktreeDir, branchName });
+          throw unsafe;
+        }
         const status = this.confirmCommands?.(check) ?? 'pending';
         if (status !== 'approved') {
           await this.cleanupWorktree({ isGitWorktree: true, workspacePath, executionPath: worktreeDir, branchName });

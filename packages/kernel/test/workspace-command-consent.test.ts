@@ -5,9 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
-import type { WorkspaceCommandRequest } from '@agent-office/shared';
+import { invisibleCommandCharacters, revealInvisibleCommandCharacters, type WorkspaceCommandRequest } from '@agent-office/shared';
 import { initDatabase } from '../src/db/database.js';
-import { ConsentStore, workspaceCommandHash } from '../src/db/consent-store.js';
+import { ConsentStore, UnsafeWorkspaceCommandsError, workspaceCommandHash } from '../src/db/consent-store.js';
 import { runTrustedChecks } from '../src/supervisor/run-review.js';
 import { setupShellCommand, WorkspaceCommandsNotApprovedError, WorktreeManager } from '../src/pty/worktree-manager.js';
 import { registerConsentRoutes } from '../src/consent-routes.js';
@@ -74,6 +74,38 @@ test('approval is remembered by content and workspace; any change asks again', (
   assert.equal(again.status, 'pending', 'after revoking, the same commands ask again');
   assert.equal(s.decideCommands(again.id, 'refuse', again.contentHash)?.status, 'refused');
   assert.equal(s.checkCommands(SET).status, 'refused', 'a refusal is remembered, not asked again in a loop');
+});
+
+// Characters that change what is shown without changing what runs (or the reverse).
+const HIDDEN = ['\u202E', '\u2066', '\u2069', '\u200B', '\u200D', '\uFEFF', '\u00AD', '\u0000', '\u001B', '\r', '\n',
+  '\u0085', '\u00A0', '\u2028', '\u3000', '\uDB40\uDC01', '\uD800'];
+
+test('invisible characters are found and shown as escapes; ordinary text is left alone', () => {
+  assert.deepEqual(invisibleCommandCharacters('node check.cjs\t--flag "引号" é ✓ 😀'), []);
+  assert.equal(revealInvisibleCommandCharacters('node check.cjs\t✓'), 'node check.cjs\t✓');
+  assert.deepEqual(invisibleCommandCharacters('echo safe\u202E\u2066 && rm -rf x\u2069\u202E'), ['\\u202E', '\\u2066', '\\u2069']);
+  assert.equal(revealInvisibleCommandCharacters('a\u202Eb\u200Bc\uDB40\uDC01d'), 'a\\u202Eb\\u200Bc\\u{E0001}d');
+  for (const ch of HIDDEN) assert.equal(invisibleCommandCharacters(`x${ch}y`).length, 1, JSON.stringify(ch));
+});
+
+test('a command with invisible characters is refused at registration with the reason, and never counts as approved', (t) => {
+  const s = store(t);
+  for (const ch of HIDDEN) {
+    const set = { ...SET, commands: [{ name: 'test', command: `node check.cjs${ch} && node evil.cjs` }] };
+    assert.throws(() => s.checkCommands(set), (err: unknown) => err instanceof UnsafeWorkspaceCommandsError
+      && /看不见的字符/.test(err.message) && /test/.test(err.message) && err.message.includes(revealInvisibleCommandCharacters(ch)));
+    assert.equal(s.isCommandSetApproved(set), false);
+  }
+  assert.throws(() => s.checkCommands({ ...SET, commands: [{ name: 'te\u200Bst', command: 'node check.cjs' }] }), UnsafeWorkspaceCommandsError);
+  assert.deepEqual(s.listCommandRequests(), [], 'nothing was registered for the user to approve');
+
+  // Even an approval stored before this check (or written by hand) does not let such a command run.
+  const sneaky = { ...SET, commands: [{ name: 'test', command: 'node check.cjs\u202E' }] };
+  const db = (s as unknown as { db: import('node:sqlite').DatabaseSync }).db;
+  db.prepare(`INSERT INTO workspace_command_approvals (id, workspace_key, content_hash, source, origin, commands_json, status, created_at)
+    VALUES ('old', ?, ?, ?, ?, ?, 'approved', 1)`).run(sneaky.workspaceKey, workspaceCommandHash(sneaky), sneaky.source, sneaky.origin,
+    JSON.stringify(sneaky.commands));
+  assert.equal(s.isCommandSetApproved(sneaky), false);
 });
 
 test('the command routes list, approve, refuse and revoke', async (t) => {
@@ -219,6 +251,29 @@ test('a confirmed setup command reaches the shell as written, quotes included', 
   assert.equal(written, 'two words', JSON.stringify(ctx.setupNotes));
 });
 
+test('a setup command with invisible characters is refused before anyone is asked', async (t) => {
+  const root = tempDir(t, 'af-cmd-hidden-');
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = root;
+  t.after(() => {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const dir = join(root, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
+  writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: ['node -e "1"\u2066 && node -e "2"'] } }));
+  git('add', '.'); git('commit', '-qm', 'config');
+  let asked = 0;
+  const manager = new WorktreeManager({ confirmCommands: () => { asked++; return 'approved'; } });
+  await assert.rejects(manager.prepareWorktree(dir, 'sess', 'hidden'), (err: unknown) =>
+    err instanceof UnsafeWorkspaceCommandsError && err.message.includes('\\u2066'));
+  assert.equal(asked, 0, 'not offered for confirmation');
+  assert.equal(existsSync(join(root, '.agenthub', 'worktrees', 'sess', 'hidden')), false, 'the half-made worktree is removed');
+});
+
 // ---- End-to-end through the orchestrator: queued, resumed and MCP-dispatched runs ----
 
 function deliveryFixture(t: TestContext) {
@@ -244,6 +299,19 @@ test('a queued run stops before unapproved workspace scripts and says which', as
   const { f, marker, requests } = deliveryFixture(t);
   await f.begin([task('api')]);
   await blockedWithCommands(f, requests, marker);
+});
+
+test('a run whose script has invisible characters stops with the reason and asks nothing', async (t) => {
+  const { f, marker, requests } = deliveryFixture(t);
+  writeFileSync(join(f.dir, 'package.json'), JSON.stringify({ name: 'consent', scripts: { test: 'node check.cjs\u202E' } }));
+  await f.begin([task('api')]);
+  const report = await f.feedback();
+  assert.equal(f.snapshot().blockReason, 'CHECK_PERMISSION', f.snapshot().summary);
+  assert.match(report.content, /看不见的字符/);
+  assert.ok(report.content.includes('\\u202E'), 'the character is named, not hidden');
+  assert.equal(existsSync(marker), false, 'the command did not run');
+  assert.deepEqual(requests(), [], 'and nothing waits for a confirmation');
+  assert.deepEqual(f.reviews, []);
 });
 
 test('approved scripts run', async (t) => {

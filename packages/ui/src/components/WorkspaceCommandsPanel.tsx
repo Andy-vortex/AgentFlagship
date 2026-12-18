@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { WorkspaceCommandRequest } from '@agent-office/shared';
+import {
+  invisibleCommandCharacters,
+  revealInvisibleCommandCharacters,
+  type WorkspaceCommandRequest,
+} from '@agent-office/shared';
 import { apiClient } from '../api/client';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
@@ -7,6 +11,18 @@ const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cl
   approved: { text: '已允许执行', cls: 'text-emerald-600 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
   refused: { text: '已选择不执行', cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
 };
+
+/** 记录里出现的不可见字符（已写成 \uXXXX）。 */
+function hiddenCharacters(request: WorkspaceCommandRequest): string[] {
+  return [...new Set(request.commands.flatMap((c) => invisibleCommandCharacters(c.name + c.command)))];
+}
+
+/** 命令原文，不可见字符显示为转义写法，显示的就是会执行的。 */
+export function commandText(request: WorkspaceCommandRequest): string {
+  return request.commands
+    .map((c) => `${revealInvisibleCommandCharacters(c.name)}: ${revealInvisibleCommandCharacters(c.command)}`)
+    .join('\n');
+}
 
 /**
  * 当前工作区里写好的命令：第一次出现或内容变化时在这里等你确认。
@@ -69,20 +85,26 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string }> = ({ wo
       ) : (
         requests.map((request) => {
           const status = STATUS_LABEL[request.status];
+          const hidden = hiddenCharacters(request);
           return (
             <div key={request.id} className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5">
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
                 <span className={`px-1.5 py-0.5 rounded text-[10px] border ${status.cls}`}>{status.text}</span>
                 <span className="text-ao-secondary">来自 {request.origin}</span>
               </div>
+              {hidden.length > 0 && (
+                <div className="text-[11px] text-red-600 dark:text-red-400">
+                  含看不见的字符（{hidden.join('、')}），下面已显示为转义写法。显示的和实际执行的可能不一样，不会执行。
+                </div>
+              )}
               <pre className="text-[11px] font-mono text-ao-primary whitespace-pre-wrap break-all bg-ao-canvas border border-ao-hairline rounded p-2">
-                {request.commands.map((c) => `${c.name}: ${c.command}`).join('\n')}
+                {commandText(request)}
               </pre>
               <div className="flex flex-wrap gap-2">
                 {request.status !== 'approved' && (
                   <button
                     type="button"
-                    disabled={busy === request.id}
+                    disabled={busy === request.id || hidden.length > 0}
                     onClick={() => void act(request, 'approve')}
                     className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
                   >

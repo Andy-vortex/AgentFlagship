@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type {
-  ExternalSourceId,
-  WorkspaceCommand,
-  WorkspaceCommandRequest,
-  WorkspaceCommandStatus,
+import {
+  invisibleCommandCharacters,
+  type ExternalSourceId,
+  type WorkspaceCommand,
+  type WorkspaceCommandRequest,
+  type WorkspaceCommandStatus,
 } from '@agent-office/shared';
 import { isExternalSourceId } from '../scanner/external-sources.js';
 
@@ -26,6 +27,27 @@ interface ApprovalRow {
   status: WorkspaceCommandStatus;
   created_at: number;
   decided_at: number | null;
+}
+
+/**
+ * 命令原文里有看不见的字符时，界面显示的和实际执行的可能不一样。这样的命令不登记、不请用户确认、
+ * 也不执行，并说明原因。
+ */
+export class UnsafeWorkspaceCommandsError extends Error {
+  constructor(readonly set: Pick<WorkspaceCommandSet, 'source' | 'commands'>, readonly command: WorkspaceCommand, readonly characters: string[]) {
+    super(`${set.source} 里的命令“${command.name}”含有看不见的字符（${characters.join('、')}），`
+      + '显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。');
+    this.name = 'UnsafeWorkspaceCommandsError';
+  }
+}
+
+/** 第一条含不可见字符的命令（名字或原文）；都没有时返回 null。 */
+export function unsafeWorkspaceCommands(set: Pick<WorkspaceCommandSet, 'source' | 'commands'>): UnsafeWorkspaceCommandsError | null {
+  for (const command of set.commands) {
+    const characters = invisibleCommandCharacters(command.name + command.command);
+    if (characters.length) return new UnsafeWorkspaceCommandsError(set, command, characters);
+  }
+  return null;
 }
 
 /** 内容哈希覆盖工作区、来源文件和每条命令的名字与原文；任何一项变化都会得到新的哈希。 */
@@ -102,8 +124,11 @@ export class ConsentStore {
 
   /**
    * 查询一组命令的状态；第一次遇到时登记为待确认。只有 approved 才允许执行。
+   * 含不可见字符的命令不登记，抛出 UnsafeWorkspaceCommandsError。
    */
   checkCommands(set: WorkspaceCommandSet): WorkspaceCommandRequest {
+    const unsafe = unsafeWorkspaceCommands(set);
+    if (unsafe) throw unsafe;
     const contentHash = workspaceCommandHash(set);
     const existing = this.db
       .prepare('SELECT * FROM workspace_command_approvals WHERE workspace_key = ? AND content_hash = ?')
@@ -136,6 +161,7 @@ export class ConsentStore {
 
   /** 只读判断，不登记。 */
   isCommandSetApproved(set: Pick<WorkspaceCommandSet, 'workspaceKey' | 'source' | 'commands'>): boolean {
+    if (unsafeWorkspaceCommands(set)) return false;
     const row = this.db
       .prepare("SELECT 1 FROM workspace_command_approvals WHERE workspace_key = ? AND content_hash = ? AND status = 'approved'")
       .get(set.workspaceKey, workspaceCommandHash(set));
