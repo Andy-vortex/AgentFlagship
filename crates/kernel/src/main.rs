@@ -248,6 +248,7 @@ fn main() {
     if let Some(code) = containment::divert_shim_args(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    containment::init_process();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
     if args.dev_ui && !args.mcp_stdio {
@@ -376,18 +377,10 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    containment::start(&state).await;
     // In the background, quarantined work trees are reclaimed first; then leftover work trees of
     // sessions that no longer exist are removed.
-    {
-        let state = state.clone();
-        let worktrees = worktree::Worktrees::new(&data_dir);
-        tokio::spawn(async move {
-            worktree_quarantine::reclaim_on_start(&state, &worktrees).await;
-            if let Some(active) = active_sessions {
-                worktrees.prune_stale(Some(&active)).await;
-            }
-        });
-    }
+    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir), active_sessions);
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
@@ -445,6 +438,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     orchestrator::exit_confirm::abandon_all(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
+    // Adopted orphans that carry one of our tokens are killed last.
+    containment::finish(&state).await;
     if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }
 }
 
