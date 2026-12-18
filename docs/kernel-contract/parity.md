@@ -21,6 +21,10 @@ test (`crates/kernel/…`), or `none`.
 |---|---|---|---|---|
 | start of round R5b (daa44a4) | 131 | 42 | 28 | 201 |
 | end of round R5b | 146 | 45 | 10 | 201 |
+| process containment batch, contract first (D45–D49 added, not implemented yet) | 146 | 45 | 15 | 206 |
+
+Rows of a batch that is under way are counted `missing` until the Rust kernel does them; their
+Rust column names the target status the batch aims for.
 
 
 ## 1. HTTP routes (85 operations)
@@ -215,6 +219,11 @@ section 7.
 | D42 | routes marked exhausted after a usage limit (`markRouteExhausted`) | ops-context.ts:83 | same (nothing calls `markRouteExhausted` in the TS kernel, so its exhausted set is always empty; the Rust kernel passes an empty set) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |
 | D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: no caller in the TypeScript kernel, so neither kernel does it | none (code reading) |
+| D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
+| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
+| D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
+| D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | missing (process containment batch; target: differs: the Rust kernel contains the tree, the TypeScript kernel does not) | none yet (flow-containment-windows, planned) |
+| D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | missing (process containment batch; target: differs: the Rust kernel contains them on Linux and Windows and as far as it can find them on macOS, the TypeScript kernel does not) | none yet (flow-containment-posix, planned) |
 
 ## 5. MCP tools (`--mcp-stdio`)
 

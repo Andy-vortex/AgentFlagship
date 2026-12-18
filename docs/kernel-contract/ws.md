@@ -45,7 +45,7 @@ Events are sent in the order the kernel produces them; there is no sequence numb
 | `MESSAGE_ADDED` | a message was stored (the user's message on `POST /api/sessions/{id}/messages`; supervisor and system messages later) |
 | `MESSAGE_UPDATED` | a stored message changed (plan cards, feedback cards) |
 | `MESSAGE_STREAM_DELTA` | streamed text of a supervisor answer in progress |
-| `THREAD_UPDATED` | a worker thread changed state |
+| `THREAD_UPDATED` | a worker thread changed state; while a worker's exit is unconfirmed (platforms.md item 26), once per change of its `exitConfirmation` (entering, each change of `pids`/`outsiders`/`reason`, `abandoned`), and once more without the field when the exit is confirmed. The field is never stored in the database; `GET /api/sessions/{id}` and `SESSION_RESUMED` carry it while it lasts. Target of the process containment batch: no kernel sends the field yet |
 | `THREAD_HANDOFF` | a managed run moved work from one thread to another |
 | `BATCH_REVIEW_UPDATED` | review status of a dispatched batch |
 | `PTY_DATA` | terminal output of a worker thread; `reset: true` means replace the screen buffer |

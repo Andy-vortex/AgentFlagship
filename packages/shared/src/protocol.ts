@@ -287,8 +287,34 @@ export interface ExecutionReceipt {
   files: FileDiffEntry[];
   /** 通用交付落地核验结果（向后兼容旧版回执，可选） */
   deliveryCheck?: DeliveryVerificationResult;
+  /** 退出未确认到期后被隔离的工作区（仅在隔离时出现） */
+  quarantine?: { path: string; reason: string; pids: number[] };
   /** 验收完成时间戳（毫秒） */
   verifiedAt: number;
+}
+
+/**
+ * 执行器退出确认状态（内存叠加层，确认完成后不再出现）
+ */
+export interface ExitConfirmation {
+  /** 确认状态：未确认（仍在重试）或已放弃（到期隔离） */
+  state: 'unconfirmed' | 'abandoned';
+  /** 未确认原因（与 latestLine 同文案） */
+  reason: string;
+  /** 当前仍存活的我方成员进程 PID（报告用） */
+  pids: number[];
+  /** 工作目录在工作区内的外部进程 PID（只报告，不终止） */
+  outsiders?: number[];
+  /** 进入未确认的时间戳（毫秒） */
+  since: number;
+  /** 重试间隔（毫秒） */
+  retryMs: number;
+  /** 未确认到期时限（毫秒） */
+  timeoutMs: number;
+  /** 进程树收容方式 */
+  containment?: 'job' | 'subreaper' | 'group' | 'degraded';
+  /** 已放弃时被隔离的工作区路径 */
+  quarantinedPath?: string;
 }
 
 /**
@@ -356,6 +382,8 @@ export interface ThreadNode {
   reworkReason?: string;
   /** 分配给该线程的独立 Git Worktree 路径 */
   worktreePath?: string;
+  /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
+  exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */
   createdAt: number;
   /** 最后更新时间戳（毫秒） */
