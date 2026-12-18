@@ -29,14 +29,23 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dispatch-workspaces-')));
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    rmSync(root, { recursive: true, force: true });
-  });
+  let stopService: (() => Promise<void>) | undefined;
   const db = initDatabase(path.join(root, 'runs.sqlite'));
+  // One hook, in order: stop the service and close the database before their files are removed
+  // (Windows refuses to delete files that are still open).
+  t.after(async () => {
+    try {
+      await stopService?.();
+    } finally {
+      if (db.isOpen) db.close();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      // Retries only cover a virus scanner or indexer briefly holding a file on Windows.
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
   const repo = new KernelRepository(db);
   const shared = createWorkspace(root, 'shared');
   const other = createWorkspace(root, 'other');
@@ -64,7 +73,7 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
     repo, worktreeManager: new WorktreeManager(), scanner: { setAgentRuntimeOverlay() {} },
     broadcast, getSupervisorMcpConfigPath: () => undefined,
   } as unknown as OrchestratorDeps);
-  t.after(async () => { await service.shutdown(); db.close(); });
+  stopService = () => service.shutdown();
 
   // 首批六个执行器全部就绪后再释放，避免机器快慢影响并发峰值。一直计数到真实集成完成。
   let release!: () => void;
