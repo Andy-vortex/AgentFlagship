@@ -123,7 +123,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         row('断网时删的对话').click()
         expect(toast).to_contain_text('已删除「断网时删的对话」')
         page.mouse.move(5, 5)
-        proc.terminate(); proc.wait(timeout=10)
+        import time  # PROBE
+        t_term = time.monotonic(); proc.terminate()
+        try:
+            proc.wait(timeout=40)
+            print('PROBE fixture exited %.2fs after SIGTERM' % (time.monotonic() - t_term), flush=True)
+        except subprocess.TimeoutExpired:
+            print('PROBE fixture still alive 40s after SIGTERM', flush=True); proc.kill(); proc.wait()
         banner = page.get_by_test_id('error-banner')
         expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
         expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本机内核')
