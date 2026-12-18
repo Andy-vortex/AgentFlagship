@@ -24,7 +24,7 @@ leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside
 also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
 subtitle never cut mid-segment.
 """
-import json, shutil, socket, subprocess, sys, tempfile, time, traceback
+import json, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import connect
@@ -131,6 +131,11 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def drain(stream):
+    """Keeps reading a child's stdout after its ready line, so a chatty child never blocks on a full pipe."""
+    threading.Thread(target=lambda: [None for _ in stream], daemon=True).start()
+
+
 def node_env(home):
     return dict(HOME=home, TMPDIR=home, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
 
@@ -147,6 +152,7 @@ class Kernel:
                                       'scripts/delivery-fixture.mts', str(self.port), scenario], cwd=root,
                                      stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
         assert any(line.startswith('AF_READY') for line in self.proc.stdout), 'fixture kernel ' + scenario + ' did not start'
+        drain(self.proc.stdout)
         note(f'kernel {scenario} on {self.url}')
 
     def stop(self):
@@ -170,6 +176,7 @@ class World:
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
         self.base = 'http://127.0.0.1:' + line.split()[1].strip()
+        drain(self.proc.stdout)
         self.delivered = 0
         note('world fixture on ' + self.base)
 
@@ -400,11 +407,15 @@ def scene_matrix(s):
         s.size(1440, 900)
         open_view(s, '3d')
         wait_3d(s)
-        s.page.get_by_test_id('topbar-inspector-toggle').click()
+        # The process pane (Ctrl+J, the button's shortcut): beside a docked stage it opens as a drawer over the page,
+        # whose backdrop covers the button, so it is closed with the same key.
+        s.page.keyboard.press('Control+J')
+        expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'true')
         s.page.wait_for_timeout(600)
         s.shot(scene, 'main-light-1440-dock-inspector')
         s.header(scene, 'dock-inspector-light-1440')
-        s.page.get_by_test_id('topbar-inspector-toggle').click()
+        s.page.keyboard.press('Control+J')
+        expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'false')
         close_stage(s)
     run_scene(s, 'main-and-office3d-20', body)
 
