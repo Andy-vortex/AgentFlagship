@@ -108,7 +108,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         box = header_editor()
         hint = page.get_by_test_id('session-title-hint-header')
         for value, reason in [('', '不能是空的'), ('   ', '不能是空的'), ('字' * 101, '最多 100 个字，现在是 101 个'),
-                              ('上一行\t下一行', '控制字符'), ('上一行\n下一行', '控制字符')]:
+                              ('上一行\t下一行', '控制字符'), ('响铃\x07字符', '控制字符')]:
+            # (A text input drops line breaks by itself, so newlines are only covered by the unit tests.)
             box.evaluate('(el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;'
                          ' set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); }', value)
             box.press('Enter')
