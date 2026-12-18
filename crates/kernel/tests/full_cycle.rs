@@ -373,11 +373,14 @@ async fn message_to_merged_result_with_a_restart_in_between() {
                 .flatten()
                 .map(|m| format!("{} {}", m["type"], m["content"].as_str().unwrap_or_default().chars().take(300).collect::<String>()))
                 .collect();
+            let log = std::fs::read_to_string(folders.home.join(".agenthub").join("logs").join("kernel.log")).unwrap_or_default();
+            let log: Vec<&str> = log.lines().rev().take(40).collect();
             panic!(
-                "the session did not complete: {}\nthreads: {}\nmessages:\n{}",
+                "the session did not complete: {}\nthreads: {}\nmessages:\n{}\nkernel log (newest first):\n{}",
                 detail["session"]["session"],
                 detail["session"]["threads"],
-                messages.join("\n")
+                messages.join("\n"),
+                log.join("\n")
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
