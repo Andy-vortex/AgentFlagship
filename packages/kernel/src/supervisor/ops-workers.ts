@@ -17,7 +17,7 @@ import {
   stripAnsiAndControl,
 } from './cli-output-cleaner.js';
 import { measure, snapshotRate } from './accounting.js';
-import { KILL_GRACE_MS } from '../pty/pty-manager.js';
+import { KILL_GRACE_MS, type ExitUnconfirmedInfo } from '../pty/pty-manager.js';
 import { type ThreadRuntimeState, STREAM_JSON_CLI_IDS, buildPurifiedCliArgs } from './orchestration-support.js';
 
 import type { OrchestrationPorts } from './orchestrator.js';
@@ -541,7 +541,8 @@ export async function executeCliWorker(this: Port,
     let lastQuotaBroadcastAt = 0;
     let lastProgressPersistAt = 0;
     // 已请求停止：收尾当前输出，等系统回报真实退出后再结算，工位随之释放。
-    // 有限等待仍未回报时按未确认退出结算，由上层保留现场。
+    // 有限等待仍未回报时，执行成员转入退出未确认状态，由进程池继续重试并结算；
+    // 进程池不受理时按未确认退出结算，由上层保留现场。
     const requestStop = () => {
       stopping = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
@@ -549,6 +550,7 @@ export async function executeCliWorker(this: Port,
       finalizeCliOutputs();
       stopGuard = setTimeout(() => {
         if (settled) return;
+        if (this.deps.ptyManager.markExitUnconfirmed(runtime.threadId)) return;
         settled = true;
         runtime.abortController.signal.removeEventListener('abort', onAbort);
         resolve(1);
@@ -572,6 +574,25 @@ export async function executeCliWorker(this: Port,
       requestStop();
     };
     runtime.abortController.signal.addEventListener('abort', onAbort, { once: true });
+
+    // 退出未确认：通过线程状态事件把原因带给界面，并写入内核日志。
+    const onExitUnconfirmed = (info: ExitUnconfirmedInfo) => {
+      const line = `退出未确认：${info.reason}（PID ${info.pids.join(', ')}），` +
+        `每 ${info.retryMs / 1000} 秒重试结束进程组，最长等待 ${info.timeoutMs / 1000} 秒`;
+      appendKernelLog('WARN', 'DISPATCH', `线程 ${runtime.threadId} ${line}`);
+      this.appendThreadLog(runtime.threadId, `\r\n\x1b[33m[退出未确认]\x1b[0m ${line}\r\n`);
+      try {
+        const updated = this.deps.repo.updateThread(runtime.threadId, { latestLine: line });
+        if (updated) this.emit({ type: 'THREAD_UPDATED', thread: updated });
+      } catch {
+        // 内核关闭后数据库不可用时忽略
+      }
+    };
+    const onExitAbandoned = (info: ExitUnconfirmedInfo) => {
+      runtime.exitAbandoned = { reason: info.reason, pids: info.pids };
+      appendKernelLog('ERROR', 'DISPATCH',
+        `线程 ${runtime.threadId} 等待 ${info.timeoutMs / 1000} 秒仍无法确认进程结束，存活 PID：${info.pids.join(', ')}`);
+    };
 
     void this.deps.ptyManager
       .spawnProcess({
@@ -699,6 +720,7 @@ export async function executeCliWorker(this: Port,
           }
         },
         signal: runtime.abortController.signal,
+        confirmGroupExit: { onUnconfirmed: onExitUnconfirmed, onAbandoned: onExitAbandoned },
         onClosed: code => {
           try { runtime.onClosed?.(code); } catch (error) { appendKernelLog('WARN', 'DISPATCH', '退出回执未保存', error); }
         },

@@ -12,7 +12,6 @@ const toolsFile = path.join(contractDir, 'mcp-tools.json');
 /** Newline-delimited JSON-RPC over the kernel's stdio, as the MCP stdio transport defines it. */
 it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 90_000 }, async t => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-mcp-')));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'project');
   const bin = path.join(root, 'bin');
@@ -25,7 +24,12 @@ it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 
     env: { PATH, HOME: home, USERPROFILE: home, AGENT_OFFICE_WORKSPACE: workspace, SYSTEMROOT: process.env.SYSTEMROOT, TEMP: process.env.TEMP, TMP: process.env.TMP },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  // Stop the kernel before its folder is removed: Windows will not remove files it still holds open.
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) { child.kill(); await exited; }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
   let stderr = '';
   child.stderr.on('data', b => { stderr += b; });
   let buffer = '';

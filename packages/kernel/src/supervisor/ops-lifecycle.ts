@@ -29,6 +29,7 @@ type Port = Pick<OrchestrationPorts,
   'executeCliWorker' |
   'findAgentByIdOrName' |
   'flushThreadLog' |
+  'inFlight' |
   'lastThreadLogPersistAt' |
   'persistManagedRun' |
   'planThinkingMap' |
@@ -118,12 +119,24 @@ export async function shutdown(this: Port): Promise<void> {
     }
   }
   // 对正常关闭给出有限的回执窗口。未收到退出事件的实例继续视为未知。
-  if (exits.length) {
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.all(exits), new Promise<void>(resolve => { deadline = setTimeout(resolve, 2000); })]);
-    clearTimeout(deadline);
+  await settleWithin(exits, 2000);
+  // 已在运行的收尾（回读、集成、检查）在下一个检查点停止；等它们结束，调用方才可关闭数据库或删除目录。
+  // 这些收尾可能仍在等执行成员的退出确认，所以先等它们，再取消退出确认。
+  await settleWithin([...this.inFlight], 10_000);
+  // 数据库随后关闭：仍处于退出确认中的执行成员不再重试或回调，迟到的退出一律忽略。
+  try {
+    this.deps.ptyManager.cancelExitConfirmations();
+  } catch {
+    // 未接入进程池（仅 API 执行成员的测试装配）时无需处理
   }
   this.activeThreads.clear();
+}
+
+async function settleWithin(work: readonly Promise<unknown>[], ms: number): Promise<void> {
+  if (!work.length) return;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(work), new Promise<void>(resolve => { deadline = setTimeout(resolve, ms); })]);
+  clearTimeout(deadline);
 }
 
 export async function interveneThread(this: Port,
@@ -334,6 +347,12 @@ export async function runThreadLifecycle(this: Port,
     }
 
     if (!runtime.awaitingExit) runtime.onClosed(runtime.exitCode);
+    if (runtime.exitAbandoned) {
+      // 超过确认时限仍有进程存活：判定失败、隔离工作树（不清理不复用），工位随 finally 释放。
+      const { pids } = runtime.exitAbandoned;
+      this.deps.worktreeManager.quarantineWorktree(worktreeCtx, '执行器退出后进程组仍有进程存活', pids);
+      throw new Error(`执行器退出后仍有进程存活（PID ${pids.join(', ')}），工作树已隔离，不会清理或复用：${worktreeCtx.executionPath}`);
+    }
     if (this.shuttingDown) return;
     if (runtime.awaitingExit && !attempt.exitedAt) throw new Error('执行器未确认退出，已保留现场');
     // 3. 进入验收审查
@@ -497,7 +516,7 @@ export function cleanupSessionState(this: Port, sessionId: string): void {
       batch.managed.cancelled = true;
       batch.managed.controller.abort();
       const integration = batch.managed.integration;
-      if (integration) void integration.close(integration.sourceRef !== integration.originalHead).catch(() => {});
+      if (integration) void integration.close(integration.sourceRef !== integration.originalHead, t => this.deps.worktreeManager.guardCandidateRemoval(t)).catch(() => {});
     }
     for (const tid of batch.threadIds) {
       this.threadRunIdMap.delete(tid);

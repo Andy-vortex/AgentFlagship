@@ -21,7 +21,7 @@ for(const c of cases) test('离线自测 '+c.id+' '+c.name,()=>{
   const args=[c.id,...(c.test?[]:[dir])];
   const run=(cmd,exit)=>{
     const r=spawnSync(process.execPath,[runner,cmd,...args],{cwd:root,encoding:'utf8',timeout:c.timeoutMs+15000,
-      env:{HOME:root,PATH:process.env.PATH,TMPDIR:root,CI:'true',GIT_CONFIG_NOSYSTEM:'1',TZ:'UTC'}});
+      env:{HOME:root,USERPROFILE:root,PATH:process.env.PATH,TMPDIR:root,TEMP:root,TMP:root,CI:'true',GIT_CONFIG_NOSYSTEM:'1',TZ:'UTC'}});
     assert.ifError(r.error);assert.equal(r.signal,null);assert.equal(r.status,exit,r.stdout+r.stderr);
     if(cmd==='init')return;
     const result=JSON.parse(r.stdout);

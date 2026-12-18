@@ -1,0 +1,26 @@
+# Check out every text file with LF line endings on every machine,
+# whatever core.autocrlf says, so tests and tools see the same bytes
+# on Windows, macOS and Linux.
+* text=auto eol=lf
+
+# Binary files: never convert or diff as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.glb binary
+*.bin binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.mp3 binary
+*.mp4 binary
+*.wav binary
+*.webm binary
+*.zip binary
+*.gz binary
+*.pdf binary
