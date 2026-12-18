@@ -14,6 +14,7 @@ mod code_index;
 // The approved-command runner is called by managed runs, a later kernel stage.
 #[allow(dead_code)]
 mod consent;
+mod containment;
 mod db;
 mod error;
 mod external_read;
@@ -51,6 +52,7 @@ mod workspace_files;
 // Work trees are prepared by worker runs, a later kernel stage.
 #[allow(dead_code)]
 mod worktree;
+mod worktree_quarantine;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,6 +244,10 @@ fn watch_stdin() {
 }
 
 fn main() {
+    // A containment shim (`--contain-shim …`) runs before anything else is set up.
+    if let Some(code) = containment::divert_shim_args(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
     if args.dev_ui && !args.mcp_stdio {
@@ -342,12 +348,11 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             }
         });
     }
-    // Leftover work trees of sessions that no longer exist are removed in the background.
-    if let Ok(sessions) = database.call(|conn| repo::list_sessions(conn)).await {
-        let active: Vec<String> = sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect();
-        let worktrees = worktree::Worktrees::new(&data_dir);
-        tokio::spawn(async move { worktrees.prune_stale(Some(&active)).await });
-    }
+    let active_sessions: Option<Vec<String>> = database
+        .call(|conn| repo::list_sessions(conn))
+        .await
+        .ok()
+        .map(|sessions| sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect());
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
@@ -371,6 +376,18 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    // In the background, quarantined work trees are reclaimed first; then leftover work trees of
+    // sessions that no longer exist are removed.
+    {
+        let state = state.clone();
+        let worktrees = worktree::Worktrees::new(&data_dir);
+        tokio::spawn(async move {
+            worktree_quarantine::reclaim_on_start(&state, &worktrees).await;
+            if let Some(active) = active_sessions {
+                worktrees.prune_stale(Some(&active)).await;
+            }
+        });
+    }
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
@@ -424,6 +441,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         }
     };
     tokio::join!(children, http);
+    // Workers whose exit is still unconfirmed get a last kill; survivors are quarantined.
+    orchestrator::exit_confirm::abandon_all(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }

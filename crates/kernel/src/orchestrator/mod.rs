@@ -17,6 +17,7 @@ pub mod delivery;
 pub mod delivery_check;
 pub mod direct;
 pub mod dispatch;
+pub mod exit_confirm;
 pub mod finish;
 pub mod git_run;
 pub mod graph;
