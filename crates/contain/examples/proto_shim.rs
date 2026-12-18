@@ -129,6 +129,7 @@ mod platform {
     }
 
     pub fn run(args: Args) -> u8 {
+        let _ = &args.ctrl; // Windows only
         #[cfg(target_os = "linux")]
         {
             // SAFETY: PR_SET_CHILD_SUBREAPER takes an integer flag and no pointers.

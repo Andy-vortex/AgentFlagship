@@ -13,7 +13,9 @@ let sigIgn = null;
 try {
   const m = fs.readFileSync('/proc/self/status', 'utf8').match(/SigIgn:\s*([0-9a-f]+)/);
   if (m) sigIgn = m[1];
-} catch {}
+} catch {
+  // Not Linux: no /proc, nothing to report.
+}
 
 say({ ev: "start", pid: process.pid, ppid: process.ppid, raw });
 say({ ev: "tty", stdin: !!process.stdin.isTTY, stdout: !!process.stdout.isTTY, stderr: !!process.stderr.isTTY });
