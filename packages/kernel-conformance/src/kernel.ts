@@ -136,16 +136,28 @@ export interface StartOptions {
 }
 
 let readyCounter = 0;
+/** The stop of every kernel started in a test folder, so the folder is removed only after all of them ended. */
+const kernelsIn = new Map<string, Set<() => Promise<unknown>>>();
 
 export async function startKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions = {}): Promise<Kernel> {
   const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
   const home = options.reuse?.home ?? path.join(root, 'home');
   const workspace = options.reuse?.workspace ?? path.join(root, 'project');
+  if (!kernelsIn.has(root)) kernelsIn.set(root, new Set());
+  const kernels = kernelsIn.get(root)!;
   if (!options.reuse) {
     mkdirSync(home);
     mkdirSync(workspace);
     writeFileSync(path.join(workspace, 'README.md'), '# fixture\n');
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+    // After hooks run in the order they were added, and one that fails skips the rest. So this
+    // one stops every kernel of the folder first (a restart may have added one): on Windows a
+    // running kernel's open database and working folder cannot be removed, and a kernel left
+    // running would keep the test process from ever exiting.
+    t.after(async () => {
+      for (const stopKernel of kernels) await stopKernel();
+      kernelsIn.delete(root);
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    });
   }
   const bin = path.join(root, 'bin');
   const pathDirs = makeBin(bin, options.scripted);
@@ -175,6 +187,14 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
   let alive = true;
   void exited.then(() => { alive = false; });
+  // Until it is ready, stopping means killing, so a kernel that never got ready is not left
+  // behind. A command that could not be started has no pid and never exits.
+  let stopThis: () => Promise<unknown> = async () => {
+    if (!alive || child.pid === undefined) return;
+    child.kill('SIGKILL');
+    await exited;
+  };
+  kernels.add(() => stopThis());
 
   const deadline = Date.now() + 60_000;
   let ready: { type: string; port: number; token: string } | undefined;
@@ -202,6 +222,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     }
     return exited;
   };
+  stopThis = stop;
   t.after(() => stop());
 
   const kernel: Kernel = {
