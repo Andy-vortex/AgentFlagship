@@ -4,6 +4,10 @@ Usage: python3 scripts/ui-screenshots.py <out-dir> [scenario]
 Theme is set through the app's own setting (localStorage 'ao.theme.mode', the key the Settings
 theme buttons write); color_scheme emulation is set to match so system-following code agrees.
 Writes main-<theme>.png, office3d-<theme>.png, console-<theme>.log and report.json. Only generated projects.
+With the workbench docked beside the chat (split view) it also checks the conversation header at several window
+widths and with the process pane open: every part inside the header, no two parts overlapping, no button clipping its
+own content. Writes header-<case>-<theme>.png per check and split-<case>-<theme>.png for the narrow ones; any problem
+fails the run.
 """
 import json, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -16,6 +20,49 @@ scenario = sys.argv[2] if len(sys.argv) > 2 else 'ADVICE'
 out.mkdir(parents=True, exist_ok=True)
 report = {'scenario': scenario, 'viewport': [1440, 900], 'themes': {}}
 failed = False
+
+# Header parts, left to right: avatar group, title block, each view tab, divider, the process button.
+HEADER_GEOMETRY = """(() => {
+  const h = document.querySelector('[data-testid=conversation-header]');
+  if (!h) return {missing: true};
+  const box = el => { const r = el.getBoundingClientRect(); return {left: r.left, right: r.right, width: r.width}; };
+  const left = h.firstElementChild;
+  const parts = [];
+  for (const el of left.children) parts.push([el.tagName === 'SPAN' ? 'avatars' : 'title', el]);
+  for (const el of h.querySelectorAll('[role=tab]')) parts.push(['tab:' + (el.getAttribute('aria-label') || '?'), el]);
+  const toggle = h.querySelector('[data-testid=topbar-inspector-toggle]');
+  if (toggle) parts.push(['process', toggle]);
+  const H = box(h), problems = [], rects = parts.map(([name, el]) => [name, box(el), el]);
+  for (const [name, r, el] of rects) {
+    if (r.left < H.left - 0.5 || r.right > H.right + 0.5) problems.push(name + ' outside the header');
+    if (el.tagName === 'BUTTON' && el.scrollWidth > el.clientWidth + 1) problems.push(name + ' clips its content');
+    for (const span of el.tagName === 'BUTTON' ? el.querySelectorAll('span') : []) {
+      const t = box(span);
+      if (span.textContent && (t.left < r.left - 0.5 || t.right > r.right + 0.5)) problems.push(name + ' label clipped');
+    }
+  }
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const [a, ra] = rects[i], [b, rb] = rects[j];
+    if (ra.width > 0 && rb.width > 0 && ra.right > rb.left + 0.5 && rb.right > ra.left + 0.5) problems.push(a + ' overlaps ' + b);
+  }
+  return {layout: h.dataset.layout, width: Math.round(H.width),
+          labels: [...h.querySelectorAll('[role=tab] span, [data-testid=topbar-inspector-toggle] span')].map(s => s.textContent).filter(Boolean),
+          avatars: left.querySelectorAll(':scope > span').length > 0, problems};
+})()"""
+
+
+def check_header(page, name, theme, info, full_page=False):
+    """Measures the header, saves its picture (and the whole window when asked); returns True when it is clean."""
+    page.wait_for_timeout(600)  # resize observer + layout transitions
+    result = page.evaluate(HEADER_GEOMETRY)
+    result['viewport'] = page.viewport_size
+    info.setdefault('header', {})[name] = result
+    header = page.get_by_test_id('conversation-header')
+    if header.count():
+        header.first.screenshot(path=str(out / f'header-{name}-{theme}.png'))
+    if full_page:
+        page.screenshot(path=str(out / f'split-{name}-{theme}.png'))
+    return not result.get('missing') and not result['problems']
 
 with sync_playwright() as api:
     browser = api.chromium.launch(channel='chrome', headless=True,
@@ -48,6 +95,7 @@ with sync_playwright() as api:
                 page.wait_for_timeout(1500)
                 info['data_theme'] = page.evaluate('document.documentElement.dataset.theme')
                 page.screenshot(path=str(out / f'main-{theme}.png'))
+                clean = check_header(page, 'main-1440', theme, info)
                 page.get_by_test_id('view-tab-3d').click()
                 page.get_by_test_id('office3d').first.wait_for()
                 try:
@@ -62,6 +110,16 @@ with sync_playwright() as api:
                 info['office3d_canvas_count'] = page.locator('[data-testid=office3d] canvas').count()
                 info['office3d_fallback_visible'] = page.get_by_test_id('office3d-fallback').count() > 0
                 page.screenshot(path=str(out / f'office3d-{theme}.png'))
+                clean = check_header(page, 'split-1440', theme, info) and clean
+                # The same split view at other window widths; the dock keeps its share of the width.
+                for width, height in ((1920, 1080), (1500, 900), (1280, 800), (1024, 768)):
+                    page.set_viewport_size({'width': width, 'height': height})
+                    clean = check_header(page, f'split-{width}', theme, info, full_page=width <= 1280) and clean
+                page.set_viewport_size({'width': 1440, 'height': 900})
+                page.get_by_test_id('topbar-inspector-toggle').click()
+                clean = check_header(page, 'split-inspector-1440', theme, info, full_page=True) and clean
+                if not clean:
+                    raise AssertionError('conversation header: ' + json.dumps(info['header'], ensure_ascii=False))
                 info['ok'] = True
             except Exception as e:
                 failed = True
