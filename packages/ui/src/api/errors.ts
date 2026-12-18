@@ -72,6 +72,26 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '内核处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
+  // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
+  WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
+  INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
+  INVALID_MEMBER_PROFILE: { reason: '成员资料不符合要求', withServer: true, hint: '检查名字、语气和口头禅的长度，不能换行。' },
+  INVALID_EQUIPMENT: { reason: '这件物品装不到这个位置', hint: '刷新后重新选择。' },
+  INVALID_LEDGER_QUERY: { reason: '账本筛选条件无效', hint: '清除筛选后再试。' },
+  INVALID_PURCHASE: { reason: '这次购买的内容无效', hint: '刷新商店后再试。' },
+  MEMBER_NOT_FOUND: { reason: '这个成员已经不存在', hint: REFRESH },
+  OWNED_ITEM_NOT_FOUND: { reason: '这件物品已经不在了', hint: REFRESH },
+  ITEM_NOT_FOUND: { reason: '商店里没有这件商品', hint: '刷新商店后再试。' },
+  REVISION_CONFLICT: { reason: '资料刚被改过，已载入最新版本', hint: '你填的内容还在，确认后再保存一次。' },
+  NOT_OWNER: { reason: '这件物品不属于这个成员', hint: '先给这个成员买一件。' },
+  SLOT_MISMATCH: { reason: '这件物品不是这个位置的', hint: '换一个位置，或选别的物品。' },
+  ITEM_RETIRED: { reason: '这件商品已经下架', hint: '已经买到的照样能用；换一件别的买。' },
+  PAYER_MISMATCH: { reason: '这件商品不能由这个账户付款', hint: '服装由成员自己的钱包付，家具、装修和扩建由金库付。' },
+  ITEM_LOCKED: { reason: '这件商品还没解锁', hint: '先买齐它要求的前一项。' },
+  ALREADY_OWNED: { reason: '已经有这件了', hint: '在换装里直接穿上。' },
+  OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
+  INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
+  IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
@@ -171,6 +191,7 @@ export const ACTION_LABELS = {
   switchSession: '打开对话',
   turnPage: '加载历史消息',
   updateSession: '修改对话设置',
+  renameSession: '修改对话标题',
   deleteSession: '删除对话',
   sendMessage: '发送消息',
   upload: '上传附件',
@@ -182,6 +203,14 @@ export const ACTION_LABELS = {
   scanAgents: '扫描本机 CLI',
   installCli: '安装 CLI',
   scanRelays: '扫描本地中转程序',
+  loadWorld: '加载小世界',
+  renameWorld: '修改办公室名字',
+  updateMemberProfile: '保存成员资料',
+  equipItem: '换装',
+  unequipItem: '换回默认装扮',
+  purchaseItem: '购买',
+  loadLedger: '加载账本',
+  loadCatalog: '加载商店',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 
