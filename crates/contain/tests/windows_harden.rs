@@ -512,7 +512,8 @@ fn escaped(lines: &[String]) -> Vec<u32> {
 #[test]
 fn a_member_cannot_reach_a_hardened_kernel_and_dies_with_it() {
     let mut cleanup = Cleanup::default();
-    eprintln!("driver (this test process): SeDebugPrivilege {}", debug_privilege());
+    let driver_debug = debug_privilege();
+    eprintln!("driver (this test process): SeDebugPrivilege {driver_debug}");
     let (mut kernel, lines) = start_kernel(true);
     let kernel_pid = kernel.id();
     let escapes = escaped(&lines);
@@ -576,7 +577,13 @@ fn a_member_cannot_reach_a_hardened_kernel_and_dies_with_it() {
     assert!(escapes.is_empty(), "nothing escaped: {escapes:?}");
     assert!(taskkill, "taskkill /F /PID ends the hardened kernel");
     assert!(old_handle_works, "a handle opened before hardening keeps its rights");
-    assert_eq!(fresh_dup, Some(5), "a fresh PROCESS_DUP_HANDLE open is refused to every other process");
+    if driver_debug == "enabled" {
+        // The documented limit: a process that is elevated on its own with SeDebugPrivilege enabled
+        // (the GitHub runner runs tests that way) is not checked against the DACL.
+        assert_eq!(fresh_dup, None, "SeDebugPrivilege bypasses the DACL");
+    } else {
+        assert_eq!(fresh_dup, Some(5), "a fresh PROCESS_DUP_HANDLE open is refused to other processes of the user");
+    }
     assert_eq!(members.len(), 1);
     assert_eq!(inside.len(), 1);
     assert_eq!(pinned_tree, 2, "the member and its child were running when pinned");
