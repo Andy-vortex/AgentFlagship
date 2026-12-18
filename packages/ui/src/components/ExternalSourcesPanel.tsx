@@ -1,36 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
-import type { ExternalSourceId, ExternalSourceInfo } from '@agent-office/shared';
+import type { ExternalSourceId } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { ExternalSourceList, initialSourceListState, type SourceListApi, type SourceListState } from './consentPanelState';
 
-/**
- * 读取其他工具配置前的逐项同意。默认全部不读取；勾选前先说明读哪个文件、取什么。
- */
-export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void }> = ({ onChanged }) => {
-  const [sources, setSources] = useState<ExternalSourceInfo[] | null>(null);
-  const [busy, setBusy] = useState<ExternalSourceId | null>(null);
-  const [error, setError] = useState<string | null>(null);
+const defaultApi: SourceListApi = {
+  list: () => apiClient.getExternalSources(),
+  set: (id, granted) => apiClient.setExternalSourceConsent(id, granted),
+};
 
-  useEffect(() => {
-    apiClient.getExternalSources()
-      .then((res) => setSources(res.sources))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-  }, []);
+export interface ExternalSourcesViewProps {
+  state: SourceListState;
+  onToggle: (id: ExternalSourceId, granted: boolean) => void;
+  onRetry: () => void;
+}
 
-  const toggle = async (source: ExternalSourceInfo, granted: boolean) => {
-    setBusy(source.id);
-    setError(null);
-    try {
-      const res = await apiClient.setExternalSourceConsent(source.id, granted);
-      setSources(res.sources);
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
+export const ExternalSourcesView: React.FC<ExternalSourcesViewProps> = ({ state, onToggle, onRetry }) => {
+  const { sources, loading, error, busy } = state;
   return (
     <div className="p-3.5 rounded-lg bg-ao-canvas border border-ao-hairline space-y-2.5" data-testid="external-sources-panel">
       <div className="text-[12px] font-medium text-ao-primary flex items-center gap-1.5">
@@ -41,9 +27,19 @@ export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void }> = ({ onC
         默认一个都不读。勾选后，本应用才会打开下面列出的文件，只取写明的内容。取消勾选后不再读取；
         已经导入到服务商列表的条目会保留，因为它们已经是你在本应用里的设置，不需要可以在服务商列表里删除。
       </p>
-      {error && <div className="text-[11px] text-red-600 dark:text-red-400">{error}</div>}
+      {error && <div role="alert" className="text-[11px] text-red-600 dark:text-red-400">{error}</div>}
       {!sources ? (
-        <div className="text-[11px] text-ao-muted">正在读取列表…</div>
+        loading ? (
+          <div className="text-[11px] text-ao-muted">正在读取列表…</div>
+        ) : (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="h-6 px-2.5 rounded-md border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary cursor-pointer"
+          >
+            重新读取
+          </button>
+        )
       ) : (
         <div className="grid grid-cols-1 gap-2">
           {sources.map((source) => (
@@ -54,8 +50,8 @@ export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void }> = ({ onC
               <input
                 type="checkbox"
                 checked={source.granted}
-                disabled={busy === source.id}
-                onChange={(event) => void toggle(source, event.target.checked)}
+                disabled={busy.includes(source.id)}
+                onChange={(event) => onToggle(source.id, event.target.checked)}
                 className="mt-0.5 w-3.5 h-3.5 rounded accent-emerald-500"
                 data-testid={`external-source-${source.id}`}
               />
@@ -80,4 +76,30 @@ export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void }> = ({ onC
       )}
     </div>
   );
+};
+
+/**
+ * 读取其他工具配置前的逐项同意。默认全部不读取；勾选前先说明读哪个文件、取什么。
+ */
+export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void; api?: SourceListApi }> = ({ onChanged, api = defaultApi }) => {
+  const [state, setState] = useState<SourceListState>(initialSourceListState);
+  const list = useRef<ExternalSourceList | null>(null);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+
+  useEffect(() => {
+    const current = new ExternalSourceList(api, setState);
+    list.current = current;
+    void current.load();
+    return () => current.dispose();
+  }, [api]);
+
+  const toggle = async (id: ExternalSourceId, granted: boolean) => {
+    const current = list.current;
+    if (!current) return;
+    await current.toggle(id, granted);
+    if (!current.state.error) changed.current?.();
+  };
+
+  return <ExternalSourcesView state={state} onToggle={(id, granted) => void toggle(id, granted)} onRetry={() => void list.current?.load()} />;
 };
