@@ -1,6 +1,6 @@
 name: CI
 
-# PROBE ONLY (never merged): measures the --mcp-stdio parent-death exit on Ubuntu, before and after the fix.
+# PROBE ONLY (never merged): the new conformance file against the TypeScript kernel on Ubuntu (SIGTERM), before and after the fix.
 on:
   push:
     branches: ['rust/stage6-xf-probe-mcp-parent']
@@ -9,57 +9,32 @@ permissions:
   contents: read
 
 jobs:
-  probe:
+  probe-ts:
     strategy:
       fail-fast: false
       matrix:
         code: [base, fixed]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: never
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Base code with the new test file
+      - name: Base TypeScript kernel
         if: matrix.code == 'base'
+        run: git checkout 8b7a1f86ffd339d95b0d4cab94d787dea7da358e -- packages/kernel/src && git status --short
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: shutdown-idle-connection 5 times
+        working-directory: packages/kernel-conformance
         run: |
-          cp crates/kernel/tests/mcp_stdio.rs /tmp/mcp_stdio.rs
-          git checkout 8b7a1f86ffd339d95b0d4cab94d787dea7da358e -- crates
-          cp /tmp/mcp_stdio.rs crates/kernel/tests/mcp_stdio.rs
-          git diff --stat HEAD
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install && cargo --version && node --version
-      - run: cargo test --locked -p agentflagship-kernel --test mcp_stdio --no-run
-      - name: CLIs the scan can find in /usr/local/bin
-        run: ls /usr/local/bin | grep -E -x 'claude|codex|opencode|aider|agy|grok|cursor-agent|agent|codebuddy|cbc|gemini|qwen|kimi|copilot|goose|amp|droid|kiro-cli|kiro|q|cline|kilo|kilocode|vibe|auggie|cn|continue|crush|openhands|acli|rovodev' || echo none
-      - name: Start-up time of --mcp-stdio (debug), alone and next to the 11 MiB test
-        run: |
-          bin=$(ls target/debug/agentflagship-kernel)
-          for load in alone loaded; do
-            for i in $(seq 1 10); do
-              root=$(mktemp -d); mkdir -p $root/home $root/project
-              if [ $load = loaded ]; then (cargo test -q --locked -p agentflagship-kernel --test mcp_stdio bad_input >/dev/null 2>&1 &); sleep 0.3; fi
-              t0=$(date +%s%N)
-              (sleep 30 | env -i PATH=$root/no-bin HOME=$root/home AGENT_OFFICE_WORKSPACE=$root/project $bin --mcp-stdio >/dev/null 2>&1 &)
-              while ! grep -rqs 'MCP stdio 服务已启动' $root/home/.agenthub/logs 2>/dev/null; do
-                if [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 20000 ]; then echo "no start line in 20 s"; break; fi
-                sleep 0.01
-              done
-              echo "$load run $i: start-up took $(( ($(date +%s%N) - t0) / 1000000 )) ms"
-              pkill -f "$root/no-bin" || true
-              sleep 1
-            done
+          for i in 1 2 3 4 5; do
+            out=$(node node_modules/tsx/dist/cli.mjs --test test/shutdown-idle-connection.test.ts 2>&1) || true
+            echo "run $i: $(echo "$out" | grep -E 'stop path' | tr '\n' ' ') $(echo "$out" | grep -E '^ℹ (pass|fail) ' | tr '\n' ' ')"
           done
-      - name: mcp_stdio 20 times
-        run: |
-          fails_old=0; fails_new=0
-          for i in $(seq 1 20); do
-            out=$(cargo test -q --locked -p agentflagship-kernel --test mcp_stdio 2>&1) || true
-            echo "$out" | grep -qE 'ends_when_its_parent_dies \.\.\. FAILED|^    ends_when_its_parent_dies$' && fails_old=$((fails_old+1))
-            echo "$out" | grep -q 'ends_when_its_parent_dies_during_start_up' && echo "$out" | grep -qE 'during_start_up.*FAILED|^    ends_when_its_parent_dies_during_start_up$' && fails_new=$((fails_new+1))
-            echo "run $i: $(echo "$out" | grep -E 'test result')"
-          done
-          echo "RESULT ${{ matrix.code }}: ends_when_its_parent_dies failed $fails_old/20; ends_when_its_parent_dies_during_start_up failed $fails_new/20"
