@@ -239,7 +239,10 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const stop = async () => {
     for (const s of sockets) await s.close();
     if (alive) {
-      child.kill('SIGTERM');
+      // Windows has no SIGTERM: kill() ends the process at once, so a kernel there is stopped
+      // cleanly only by closing its stdin, when it was started to exit on that.
+      if (process.platform === 'win32' && options.stdinPipe && options.args?.includes('--exit-when-stdin-closes')) child.stdin?.end();
+      else child.kill('SIGTERM');
       const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
       const code = await exited;
       clearTimeout(timer);
