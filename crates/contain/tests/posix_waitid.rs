@@ -112,6 +112,9 @@ fn a_pinned_leader_keeps_killpg_reaching_its_group_until_it_is_reaped() {
     let status = reap(leader).unwrap();
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 5);
     assert!(until(Duration::from_secs(10), || group_alive(leader).is_err()), "the group is gone after reaping");
+    // We reaped the leader ourselves, so std has nothing left to wait for.
+    let late = child.wait().unwrap_err();
+    assert_eq!(late.raw_os_error(), Some(libc::ECHILD), "std wait after our own reap: {late}");
 }
 
 /// Linux: `/proc/<pid>/stat` state `Z`; macOS: `ps -o stat=`. Either counts as dead.
