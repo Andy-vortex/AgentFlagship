@@ -11,6 +11,7 @@ import { CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, st
 import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
 import { clockOverride, lampLevel, lightAt, phaseAt } from '../../src/office3d/logic/lighting.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
+import type { AssetFacts } from '../../../../scripts/assets-notices.mjs';
 
 const ORIGIN = 'http://127.0.0.1:3001';
 
@@ -244,31 +245,33 @@ test('THIRD-PARTY-NOTICES.md section 2 is exactly what the script generates from
 
 test('the asset check turns red for an extra file, a missing file, a changed file or a non-CC0 licence', () => {
   const desk = 'furniture/desk.glb';
-  const red = (m: unknown, actual: Map<string, unknown>, reg = registry): string[] => assets.checkAssets(m, actual, reg);
+  const red = (m: unknown, actual: ReadonlyMap<string, AssetFacts>, reg = registry): string[] => assets.checkAssets(m, actual, reg);
 
-  const extra = new Map(actualAssets);
-  extra.set('furniture/pingPongTable.glb', { ...actualAssets.get(desk) });
+  const extra = new Map<string, AssetFacts>(actualAssets);
+  extra.set('furniture/pingPongTable.glb', { ...actualAssets.get(desk)! });
   assert.match(red(manifest, extra).join('\n'), /pingPongTable\.glb: in the folder but not in the manifest/);
 
-  const missing = new Map(actualAssets);
+  const missing = new Map<string, AssetFacts>(actualAssets);
   missing.delete(desk);
   assert.match(red(manifest, missing).join('\n'), /desk\.glb: in the manifest but not in the folder/);
 
-  const changed = new Map(actualAssets);
-  changed.set(desk, { ...actualAssets.get(desk), sha256: '0'.repeat(64) });
+  const changed = new Map<string, AssetFacts>(actualAssets);
+  changed.set(desk, { ...actualAssets.get(desk)!, sha256: '0'.repeat(64) });
   assert.match(red(manifest, changed).join('\n'), /desk\.glb: sha256 differs/);
 
   for (const license of ['CC-BY-4.0', 'cc0', '', undefined]) {
     const m = clone(manifest);
-    m.files.find((e: { file: string }) => e.file === desk).license = license;
+    // Seen as an entry that may lack a licence, so the undefined case type-checks too.
+    const entry: { license?: string } = m.files.find((e: { file: string }) => e.file === desk)!;
+    entry.license = license;
     assert.match(red(m, actualAssets).join('\n'), /desk\.glb: licence .* is not CC0-1\.0/, String(license));
   }
   const unverified = clone(manifest);
-  unverified.files.find((e: { file: string }) => e.file === desk).licenseStatus = 'unverified';
+  unverified.files.find((e: { file: string }) => e.file === desk)!.licenseStatus = 'unverified';
   assert.match(red(unverified, actualAssets).join('\n'), /desk\.glb: licence is not verified/);
 
   const noEvidence = clone(manifest);
-  noEvidence.files.find((e: { file: string }) => e.file === desk).evidence = ['nowhere'];
+  noEvidence.files.find((e: { file: string }) => e.file === desk)!.evidence = ['nowhere'];
   assert.match(red(noEvidence, actualAssets).join('\n'), /evidence nowhere is not recorded/);
 
   // Registry side: a model the code loads but the manifest does not list, and a listed model the code never loads.
@@ -377,7 +380,7 @@ test('every asset key of a catalog must be in the manifest or the UI registry, a
   assert.deepEqual(assets.checkCatalogAssetKeys(sample, withProcedural, []), []);
 
   const notCc0 = clone(manifest);
-  notCc0.files.find((e: { file: string }) => e.file === 'characters/character-male-a.glb').license = 'CC-BY-4.0';
+  notCc0.files.find((e: { file: string }) => e.file === 'characters/character-male-a.glb')!.license = 'CC-BY-4.0';
   assert.match(assets.checkCatalogAssetKeys(sample, notCc0, ['head.cap.red']).join('\n'), /character\.male-a\.default points at .* not verified CC0/);
 
   for (const bad of ['../etc/passwd', 'kenney/character', 'character.male-a', 'Character.Male.A', 'a.b.c.d', 'c:x.y.z', '', 42, null]) {
@@ -394,7 +397,7 @@ test('the facts read from a GLB: triangle count and the textures it references',
   const { join } = await import('node:path');
   const facts = assets.fileFacts(readFileSync(join(assets.MODELS_DIR, 'characters', 'character-male-a.glb')));
   assert.deepEqual(facts.images, ['Textures/colormap.png']);
-  assert.ok(facts.triangles >= 690 && facts.triangles <= 876, String(facts.triangles));
+  assert.ok(facts.triangles! >= 690 && facts.triangles! <= 876, String(facts.triangles));
   assert.equal(assets.fileFacts(Buffer.from('not a model')).triangles, null);
   // A git blob id is sha1("blob <size>\0" + bytes): the empty blob is a well-known value.
   assert.equal(assets.fileFacts(Buffer.alloc(0)).gitBlobSha1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
