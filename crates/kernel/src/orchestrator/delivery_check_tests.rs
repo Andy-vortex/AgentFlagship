@@ -201,3 +201,16 @@ async fn the_worker_check_takes_its_inputs_as_ops_receipts_does() {
         assert!(receipt_field(&read_only).is_some());
     }
 }
+
+/// What a worker writes to a reserved device name (`nul`, `con`, `com1.txt` …) is not on disk:
+/// it is never counted as a delivered file.
+#[test]
+fn reserved_device_names_are_not_delivered_files() {
+    let ws = crate::util::test_dir("delivery-check-device");
+    let roots = vec![ws.to_path_buf()];
+    for name in ["nul", "NUL", "con", "prn", "aux", "com1", "lpt1", "nul.txt", "docs/con.md", "COM9.png", "lpt9.txt"] {
+        assert_eq!(existing_asset(name, &roots), None, "{name}");
+    }
+    let outcome = check_answer("帮我生成一张图片", "已保存到 nul.png", &ws.to_string_lossy());
+    assert!(!outcome.passed, "{}", outcome.summary);
+}

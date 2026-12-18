@@ -666,6 +666,11 @@ mod tests {
             folder == "folder 不是可回读的常规交付或超出回读上限" || folder == "folder 无法回读，请确认文件在本次工作树内且可读取",
             "{folder}"
         );
+        // A target written to a Windows device name never reaches the work tree.
+        assert_eq!(
+            read(&task("implement", Some(&["docs"]), &["docs/nul.txt"]), &[], &[]).unwrap_err(),
+            "docs/nul.txt 未落盘或与本次基线相同，请补齐指定文件"
+        );
         std::fs::write(dir.join("empty.png"), "").unwrap();
         assert_eq!(read(&anywhere, &[("empty.png", false)], &[]).unwrap_err(), "empty.png 文件为空");
         // Read-only roles read nothing.
