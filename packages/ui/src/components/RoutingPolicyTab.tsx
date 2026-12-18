@@ -116,6 +116,34 @@ function describeSaveFailure(err: unknown): string {
   return `未保存，仍按上次的设置运行：${reason}`;
 }
 
+/**
+ * 「清空」备用模型：表单先清空（让用户立刻看到效果）再保存；保存失败时把原值放回去，
+ * 让表单和“仍按上次的设置运行”的实际设置一致，避免再点保存时把清空存进去。
+ */
+export async function clearFallbackDraft(ctx: {
+  draft: { modelId: string; label: string };
+  setDraft: (draft: { modelId: string; label: string }) => void;
+  save: () => Promise<unknown>;
+  setSaving: (saving: boolean) => void;
+  setSavedNotice: (notice: string | null) => void;
+  setSaveError: (error: string | null) => void;
+}): Promise<void> {
+  const previous = ctx.draft;
+  ctx.setDraft({ modelId: '', label: '' });
+  ctx.setSaving(true);
+  ctx.setSavedNotice(null);
+  ctx.setSaveError(null);
+  try {
+    await ctx.save();
+    ctx.setSavedNotice('已清除备用模型');
+  } catch (err) {
+    ctx.setDraft(previous);
+    ctx.setSaveError(describeSaveFailure(err));
+  } finally {
+    ctx.setSaving(false);
+  }
+}
+
 export const RoutingPolicyTab: React.FC = () => {
   const agents = useOfficeStore((s) => s.agents);
   const providers = useOfficeStore((s) => s.providers);
@@ -331,21 +359,18 @@ export const RoutingPolicyTab: React.FC = () => {
     }
   };
 
-  const handleClearFallback = async () => {
-    setFbModelId('');
-    setFbLabel('');
-    setSaving(true);
-    setSavedNotice(null);
-    setSaveError(null);
-    try {
-      await updateRoutingPolicy(buildDraftPatch(true));
-      setSavedNotice('已清除备用模型');
-    } catch (err) {
-      setSaveError(describeSaveFailure(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleClearFallback = () =>
+    clearFallbackDraft({
+      draft: { modelId: fbModelId, label: fbLabel },
+      setDraft: ({ modelId, label }) => {
+        setFbModelId(modelId);
+        setFbLabel(label);
+      },
+      save: () => updateRoutingPolicy(buildDraftPatch(true)),
+      setSaving,
+      setSavedNotice,
+      setSaveError,
+    });
 
   const handleRunSimulation = async () => {
     setSimulating(true);
