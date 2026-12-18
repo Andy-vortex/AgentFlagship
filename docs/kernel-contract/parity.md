@@ -53,8 +53,8 @@ section 7.
 | R17 | `GET /api/sessions/{id}` | server.ts:515 | same | sessions |
 | R18 | `PATCH /api/sessions/{id}` | server.ts:524 | same | sessions |
 | R19 | `DELETE /api/sessions/{id}` | server.ts:547 | same | sessions |
-| R20 | `POST /api/sessions/{id}/messages` | server.ts:570 | differs: a message naming a skill is 409 even when granted; the planning behind it is section 4 | sessions, flow-plan |
-| R21 | `POST /api/sessions/{id}/compact` | server.ts:587 | differs: 501 when a checkpoint would be written (no summarizer) | sessions |
+| R20 | `POST /api/sessions/{id}/messages` | server.ts:570 | same | sessions, flow-plan, parity |
+| R21 | `POST /api/sessions/{id}/compact` | server.ts:587 | same | sessions, parity |
 | R22 | `GET /api/sessions/{id}/history/search` | server.ts:596 | same | sessions, `history.rs` tests |
 | R23 | `GET /api/messages/{id}/detail` | server.ts:616 | same | sessions |
 | R24 | `GET /api/sessions/{id}/context-packs` | server.ts:627 | differs: fractional `limit` rounded down (TS: SQLite error) | sessions |
@@ -132,10 +132,10 @@ section 7.
 | W6 | `AGENTS_UPDATED` | scanner, orchestrator | same | settings, flow-plan |
 | W7 | `BATCH_REVIEW_UPDATED` | ops-scheduling.ts | same | flow-run |
 | W8 | `CLI_INSTALL_PROGRESS` | cli-installer.ts | same | settings |
-| W9 | `ERROR` | orchestrator | differs: also sent for the directives that are missing in section 4 | flow-plan |
+| W9 | `ERROR` | orchestrator | same | flow-plan |
 | W10 | `MEMORY_ADDED` | server.ts | same (the orchestrator's `distillProjectMemory` that also sends it has no caller in TS) | settings |
 | W11 | `MESSAGE_ADDED` | orchestrator, server.ts | same | sessions, flow-run |
-| W12 | `MESSAGE_STREAM_DELTA` | ops-directives.ts (plan preview and direct answer) | differs: no direct answer stream (D3) | flow-run |
+| W12 | `MESSAGE_STREAM_DELTA` | ops-directives.ts (plan preview and direct answer) | differs: an API supervisor's direct answer is one delta (D3) | flow-run, parity |
 | W13 | `MESSAGE_UPDATED` | orchestrator | same | flow-plan, flow-run |
 | W14 | `PROVIDERS_UPDATED` | server.ts | same | settings |
 | W15 | `ROUTING_POLICY_UPDATED` | server.ts | same | settings |
@@ -165,7 +165,7 @@ section 7.
 | P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle |
 | P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`) | `db.rs` tests |
-| P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | missing | none |
+| P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `main.rs` |
 
 ## 4. Chat directives and orchestration
@@ -174,19 +174,19 @@ section 7.
 |---|---|---|---|---|
 | D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same | flow-run |
 | D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
-| D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | missing (planned like any message) | none |
-| D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:326, session-memory.ts | missing | none |
-| D5 | direct answer checked by the delivery verifier; falls back to planning when it should have produced a file | ops-directives.ts:420 | missing | none |
-| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | missing (`ERROR` event) | none |
-| D7 | `/compact` and `/压缩记忆` | ops-directives.ts:188 | missing (`ERROR` event) | none |
-| D8 | `/skill:<name>` and `skillName` | ops-directives.ts:111, server.ts:579 | missing (409 even when granted) | sessions (refusal only) |
+| D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it); a CLI other than Claude shows its raw output in the terminal and is read at the end (TS parses some live, D26) | parity |
+| D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:326, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |
+| D5 | direct answer checked by the delivery verifier; falls back to planning when it should have produced a file | ops-directives.ts:420 | differs: answer-only check ported line by line; files named in the answer are resolved by their real path, so a link out of the workspace does not count (hardening) | `delivery_check_tests.rs` (TS fixture) |
+| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | differs: the member's thinking level is not recorded in its usage figures (B12) | parity |
+| D7 | `/compact` and `/压缩记忆` | ops-directives.ts:188 | same | parity |
+| D8 | `/skill:<name>` and `skillName` | ops-directives.ts:111, server.ts:579 | same | parity, sessions |
 | D9 | `thinkingMode` | ops-directives.ts | same | `complexity.rs` tests |
-| D10 | `disablePrerequisites` (no prerequisite skills) | ops-directives.ts | differs: stored on the plan; no prerequisite skills exist in Rust planning (D12) | flow-plan |
+| D10 | `disablePrerequisites` (no prerequisite skills) | ops-directives.ts | same (line-by-line: chat.rs against ops-directives.ts:477) | flow-plan |
 | D11 | attachments named in a message | ops-directives.ts | differs: order of `attachmentIds` (TS: database order) | sessions |
-| D12 | planning prompt: skill section and prerequisite skills | ops-planning.ts | missing | none |
-| D13 | planning prompt: session memory block (long-term memories, checkpoint, recall, cross-session recall, task ledger, recent turns) | ops-context.ts:266, session-memory.ts | missing (memories only) | none |
+| D12 | planning prompt: skill section and prerequisite skills | ops-planning.ts | same (line-by-line: planner.rs `planning_prompt`/`template_draft` against ops-planning.ts `buildPlanDraft`) | parity (skill name on the card) |
+| D13 | planning prompt: session memory block (long-term memories, checkpoint, recall, cross-session recall, task ledger, recent turns) | ops-context.ts:266, session-memory.ts | same | `memory::tests` (TS fixture), parity |
 | D14 | planning prompt: project blueprint and repo map | ops-planning.ts | same | `planner_tests.rs`, workspace |
-| D15 | background rolling summary refresh after each message | ops-directives.ts:80, ops-memory.ts | missing | none |
+| D15 | background rolling summary refresh after each message | ops-directives.ts:80, ops-memory.ts | same (line-by-line: routes.rs `send_message` against ops-directives.ts:78) | `memory::tests::compaction_matches` |
 | D16 | local template plan for a light message | ops-planning.ts | same | flow-plan |
 | D17 | supervisor CLI planner (Claude, tool-free) with its budget, repair and preview | ops-planning.ts | same | flow-plan, `budget.rs`, `claude_stream.rs` tests |
 | D18 | API planner (provider call) | ops-planning.ts | differs: whole answer, retries, length check | `api_model_tests.rs` |
@@ -240,7 +240,7 @@ section 7.
 | # | item | TypeScript | Rust | test |
 |---|---|---|---|---|
 | B1 | quota usage file `quota-usage.json`, debounced write | model-quota-tracker.ts:249 | same (format) | `quota.rs` tests |
-| B2 | rolling summary (checkpoint) refresh | ops-memory.ts | missing (D15) | none |
+| B2 | rolling summary (checkpoint) refresh | ops-memory.ts | same | parity, `memory::tests` |
 | B3 | stale work tree prune at start | worktree-manager.ts | same | `worktree.rs` tests |
 | B4 | run reconcile at start | orchestrator.ts | same | flow-recovery |
 | B5 | `history.db` (schema v6) | database.ts | same | cross-kernel-db |
@@ -251,7 +251,7 @@ section 7.
 | B10 | skills folder and seeded defaults | skill-manager.ts | same | settings, `skills/tests.rs` |
 | B11 | work trees under `worktrees/` | worktree-manager.ts | same | flow-run |
 | B12 | usage tallies and call records: prompt/stream tokens of planner, reviewer, direct answers and workers (`recordPromptTokens`, `reconcileApiTelemetry`, `ingestPtyChunk`, `recordTelemetryMetric`), exhausted keys | model-quota-tracker.ts, ops-context.ts | missing | none |
-| B13 | `mcp/supervisor-mcp.json` | mcp-server.ts | missing (P18) | none |
+| B13 | `mcp/supervisor-mcp.json` | mcp-server.ts | differs: as P18 | none |
 | B14 | ready file | ready-file.ts | same | every kernel test |
 | B15 | candidate work trees `agentoffice-run-*` in the temp folder | run-integration.ts | same | flow-run |
 

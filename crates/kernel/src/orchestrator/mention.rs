@@ -66,9 +66,12 @@ pub async fn dispatch(
         Some(name) => Some(skill_use::match_skill(&skills, &directive.clean_content, Some(name)).ok_or("技能不可用，已停止本次点名。")?),
         None => None,
     };
+    skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
     let prerequisites = if !directive.disable_prerequisites && (assessment.level != Level::Low || skill.is_some()) {
         let id = skill.as_ref().map(|k| k.id.clone());
-        skill_use::prerequisites(&skills, Role::Worker).into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
+        let all = skill_use::prerequisites(&skills, Role::Worker);
+        skill_use::record_use(state, &session_id, &workspace, &all).await;
+        all.into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
     } else {
         Vec::new()
     };

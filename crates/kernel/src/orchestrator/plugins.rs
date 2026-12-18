@@ -71,7 +71,7 @@ fn workspace_of(conn: &Connection, session_id: &str) -> ApiResult<String> {
     Ok(session["workspacePath"].as_str().unwrap_or_default().to_string())
 }
 
-fn skill_key(skill: &Skill) -> String {
+pub(crate) fn skill_key(skill: &Skill) -> String {
     format!("skill:{}:{}", skill.source, skill.id)
 }
 

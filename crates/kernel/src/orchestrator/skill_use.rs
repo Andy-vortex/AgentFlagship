@@ -25,6 +25,24 @@ pub async fn project_skills(state: &Shared, workspace: &str) -> Vec<Skill> {
     state.db.call(move |conn| super::plugins::granted_skills(conn, &ws, skills)).await.unwrap_or_default()
 }
 
+/// `recordSkill`: counts the use of skills a session loaded into a prompt.
+pub async fn record_use(state: &Shared, session_id: &str, workspace: &str, skills: &[Skill]) {
+    if skills.is_empty() {
+        return;
+    }
+    let rows: Vec<(String, usize)> = skills.iter().map(|s| (super::plugins::skill_key(s), s.content.len())).collect();
+    let (sid, ws) = (session_id.to_string(), workspace.to_string());
+    let _ = state
+        .db
+        .call(move |conn| {
+            for (key, bytes) in &rows {
+                super::plugins::record(conn, &ws, &sid, key, "ok", 0.0, *bytes)?;
+            }
+            Ok(())
+        })
+        .await;
+}
+
 /// `matchAndLoadSkill`: the enabled skill named explicitly (by name, file name with or without
 /// `.md`, or id), or else the best matching enabled domain skill.
 pub fn match_skill(skills: &[Skill], task: &str, explicit: Option<&str>) -> Option<Skill> {

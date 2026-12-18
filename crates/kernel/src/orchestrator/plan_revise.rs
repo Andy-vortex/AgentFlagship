@@ -80,6 +80,7 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     let text = format!("{goal}\n{raw_feedback}");
     let skills = super::skill_use::project_skills(state, &workspace).await;
     let matched = super::skill_use::match_skill(&skills, &text, old_plan["skillName"].as_str());
+    super::skill_use::record_use(state, session_id, &workspace, matched.as_slice()).await;
     let assessment = complexity::assess(&complexity::Input {
         text: &text,
         attachment_count: attachments.len(),
@@ -92,7 +93,9 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         && (assessment.level != Level::Low || matched.is_some() || old_plan["skillName"].as_str().is_some())
     {
         let id = matched.as_ref().map(|k| k.id.clone());
-        super::skill_use::prerequisites(&skills, Role::Supervisor).into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
+        let all = super::skill_use::prerequisites(&skills, Role::Supervisor);
+        super::skill_use::record_use(state, session_id, &workspace, &all).await;
+        all.into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
     } else {
         Vec::new()
     };

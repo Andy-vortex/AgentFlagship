@@ -105,6 +105,7 @@ async fn plan_directive(
     if explicit.is_some() && matched.is_none() {
         return Err("技能不可用，已停止本次点名。".into());
     }
+    skill_use::record_use(state, &session_id, &workspace, matched.as_slice()).await;
     let assessment = assess(&directive, &attachments, files.len(), matched.as_ref().map(|k| k.name.as_str()).or(explicit));
     let session_memory = memory::session_block(
         state,
@@ -143,7 +144,9 @@ async fn plan_directive(
     let prerequisites: Vec<crate::skills::Skill> =
         if !directive.disable_prerequisites && (assessment.level != Level::Low || matched.is_some() || explicit.is_some()) {
             let id = matched.as_ref().map(|k| k.id.clone());
-            skill_use::prerequisites(&skills, Role::Supervisor).into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
+            let all = skill_use::prerequisites(&skills, Role::Supervisor);
+            skill_use::record_use(state, &session_id, &workspace, &all).await;
+            all.into_iter().filter(|p| Some(&p.id) != id.as_ref()).collect()
         } else {
             Vec::new()
         };
