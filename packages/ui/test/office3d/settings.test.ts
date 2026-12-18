@@ -10,6 +10,7 @@ import { LEGACY_SCENE_KEYS, cleanLegacySceneKeys } from '../../src/office3d/logi
 import { CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash } from '../../src/office3d/logic/profile.ts';
 import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
 import { clockOverride, lampLevel, lightAt, phaseAt } from '../../src/office3d/logic/lighting.ts';
+import * as assets from '../../../../scripts/assets-notices.mjs';
 
 const ORIGIN = 'http://127.0.0.1:3001';
 
@@ -172,23 +173,122 @@ test('quality is picked from the device once and only steps down when frames are
   assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 0 });
 });
 
-test('the model folder holds exactly the allow-listed files and nothing else', async () => {
-  const { readdirSync } = await import('node:fs');
-  const { join, relative, sep } = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const publicDir = fileURLToPath(new URL('../../public', import.meta.url));
-  const found: string[] = [];
-  const walk = (dir: string): void => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else found.push('/' + relative(publicDir, full).split(sep).join('/'));
-    }
-  };
-  walk(join(publicDir, 'models'));
-  const expected = [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS,
-    '/models/characters/Textures/colormap.png', '/models/LICENSE-CC0.txt'].sort();
-  assert.deepEqual(found.sort(), expected);
+// The asset manifest (public/models/ASSETS.json): the folder, the manifest and the code's allow-list must
+// agree file by file, every file must be verified CC0, and THIRD-PARTY-NOTICES.md section 2 is generated from it.
+const manifest = assets.readManifest();
+const actualAssets = assets.readAssetFacts();
+const registry = {
+  models: new Set<string>([...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]),
+  isAllowedTexture: (p: string) => isAllowedResourceUrl(ORIGIN + p, ORIGIN),
+};
+const clone = <T>(v: T): T => structuredClone(v);
+
+test('the model folder, ASSETS.json and the allow-list agree; every asset is verified CC0 with recorded evidence', () => {
+  assert.deepEqual(assets.checkAssets(manifest, actualAssets, registry), []);
+  assert.equal(manifest.files.length, actualAssets.size);
+  for (const e of manifest.files) {
+    assert.equal(e.license, 'CC0-1.0', e.file);
+    assert.equal(e.licenseStatus, 'verified', e.file);
+  }
+  // Only the manifest itself and the human-readable licence note are not assets.
+  const all = assets.listFiles(assets.MODELS_DIR);
+  assert.deepEqual(all.filter((f: string) => !actualAssets.has(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
+});
+
+test('THIRD-PARTY-NOTICES.md section 2 is exactly what the script generates from ASSETS.json', async () => {
+  const { readFileSync } = await import('node:fs');
+  const doc = readFileSync(assets.NOTICES_PATH, 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(assets.spliceNotices(doc, assets.renderNotices(manifest)), doc,
+    'out of date: run node scripts/assets-notices.mjs --write');
+  for (const e of manifest.files) assert.ok(doc.includes('`' + e.file + '`'), e.file);
+});
+
+test('the asset check turns red for an extra file, a missing file, a changed file or a non-CC0 licence', () => {
+  const desk = 'furniture/desk.glb';
+  const red = (m: unknown, actual: Map<string, unknown>, reg = registry): string[] => assets.checkAssets(m, actual, reg);
+
+  const extra = new Map(actualAssets);
+  extra.set('furniture/pingPongTable.glb', { ...actualAssets.get(desk) });
+  assert.match(red(manifest, extra).join('\n'), /pingPongTable\.glb: in the folder but not in the manifest/);
+
+  const missing = new Map(actualAssets);
+  missing.delete(desk);
+  assert.match(red(manifest, missing).join('\n'), /desk\.glb: in the manifest but not in the folder/);
+
+  const changed = new Map(actualAssets);
+  changed.set(desk, { ...actualAssets.get(desk), sha256: '0'.repeat(64) });
+  assert.match(red(manifest, changed).join('\n'), /desk\.glb: sha256 differs/);
+
+  for (const license of ['CC-BY-4.0', 'cc0', '', undefined]) {
+    const m = clone(manifest);
+    m.files.find((e: { file: string }) => e.file === desk).license = license;
+    assert.match(red(m, actualAssets).join('\n'), /desk\.glb: licence .* is not CC0-1\.0/, String(license));
+  }
+  const unverified = clone(manifest);
+  unverified.files.find((e: { file: string }) => e.file === desk).licenseStatus = 'unverified';
+  assert.match(red(unverified, actualAssets).join('\n'), /desk\.glb: licence is not verified/);
+
+  const noEvidence = clone(manifest);
+  noEvidence.files.find((e: { file: string }) => e.file === desk).evidence = ['nowhere'];
+  assert.match(red(noEvidence, actualAssets).join('\n'), /evidence nowhere is not recorded/);
+
+  // Registry side: a model the code loads but the manifest does not list, and a listed model the code never loads.
+  const moreCode = { ...registry, models: new Set([...registry.models, '/models/furniture/sofa.glb']) };
+  assert.match(red(manifest, actualAssets, moreCode).join('\n'), /sofa\.glb: the code loads it but the manifest does not list it/);
+  const lessCode = { ...registry, models: new Set([...registry.models].filter(m => !m.endsWith(desk))) };
+  assert.match(red(manifest, actualAssets, lessCode).join('\n'), /desk\.glb: a model the code never loads/);
+
+  // A texture a model references must be listed too.
+  const noTexture = clone(manifest);
+  noTexture.files = noTexture.files.filter((e: { file: string }) => !e.file.endsWith('colormap.png'));
+  assert.match(red(noTexture, actualAssets).join('\n'), /references characters\/Textures\/colormap\.png, which is not in the manifest/);
+
+  const badKey = clone(manifest);
+  badKey.assetKeys['furniture/desk'] = { kind: 'file', file: desk };
+  badKey.assetKeys['character.ghost.default'] = { kind: 'file', file: 'characters/ghost.glb' };
+  const keyProblems = red(badKey, actualAssets).join('\n');
+  assert.match(keyProblems, /asset key furniture\/desk: not <category>\.<item>\.<variant>/);
+  assert.match(keyProblems, /asset key character\.ghost\.default: file characters\/ghost\.glb is not in the manifest/);
+});
+
+test('every asset key of a catalog must be in the manifest or the UI registry, and file-backed keys must be CC0', () => {
+  // World ruling 23. The kernel's catalog (GET /api/world/catalog) does not exist on this line yet; this
+  // sample stands in for it. TODO(catalog): run checkCatalogAssetKeys on the real built-in catalog.
+  const sample = { items: [
+    { id: 'character.male-a', category: 'character', assetKey: 'character.male-a.default' },
+    { id: 'apparel.cap-red', category: 'apparel', slot: 'head', assetKey: 'head.cap.red' },
+  ] };
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample, manifest, ['head.cap.red']), []);
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample.items, manifest, ['head.cap.red']), [], 'a bare item list works too');
+  assert.match(assets.checkCatalogAssetKeys(sample, manifest, []).join('\n'), /apparel\.cap-red: asset key head\.cap\.red is neither in the manifest nor in the UI registry/);
+
+  const withProcedural = clone(manifest);
+  withProcedural.assetKeys['head.cap.red'] = { kind: 'procedural' };
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample, withProcedural), [], 'a procedural key in the manifest counts');
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample, withProcedural, []), []);
+
+  const notCc0 = clone(manifest);
+  notCc0.files.find((e: { file: string }) => e.file === 'characters/character-male-a.glb').license = 'CC-BY-4.0';
+  assert.match(assets.checkCatalogAssetKeys(sample, notCc0, ['head.cap.red']).join('\n'), /character\.male-a\.default points at .* not verified CC0/);
+
+  for (const bad of ['../etc/passwd', 'kenney/character', 'character.male-a', 'Character.Male.A', 'a.b.c.d', 'c:x.y.z', '', 42, null]) {
+    const problems = assets.checkCatalogAssetKeys([{ id: 'x', assetKey: bad }], manifest, [String(bad)]);
+    assert.match(problems.join('\n'), /is malformed/, String(bad));
+  }
+  assert.deepEqual(assets.checkCatalogAssetKeys({}, manifest), ['catalog: no item list']);
+  assert.match(assets.checkCatalogAssetKeys([{ id: 'x', assetKey: 'constructor.x.y' }], manifest).join('\n'), /neither/,
+    'object prototype names are not keys');
+});
+
+test('the facts read from a GLB: triangle count and the textures it references', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const facts = assets.fileFacts(readFileSync(join(assets.MODELS_DIR, 'characters', 'character-male-a.glb')));
+  assert.deepEqual(facts.images, ['Textures/colormap.png']);
+  assert.ok(facts.triangles >= 690 && facts.triangles <= 876, String(facts.triangles));
+  assert.equal(assets.fileFacts(Buffer.from('not a model')).triangles, null);
+  // A git blob id is sha1("blob <size>\0" + bytes): the empty blob is a well-known value.
+  assert.equal(assets.fileFacts(Buffer.alloc(0)).gitBlobSha1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
 });
 
 test('pieces stored by the first version of the view land on a sensible place in the resized room', () => {
