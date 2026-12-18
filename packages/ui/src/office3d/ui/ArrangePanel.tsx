@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Office3DLightingMode } from '@agent-office/shared';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Loader2, RotateCw, X } from 'lucide-react';
-import { OPTIONAL_PIECES } from '../logic/furniture.ts';
+import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import { cellText, type FurnitureRow } from '../logic/companyFurniture.ts';
 import {
@@ -35,6 +35,12 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
   // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
   const locked = phase !== 'ready';
+  const [pieceNote, setPieceNote] = useState('');
+  const changePiece = (id: string, next: PieceState) => {
+    const result = setPiece(id, next);
+    // A new piece the stored list cannot hold is not claimed as placed (review round 3, N5).
+    setPieceNote(result.written ? '' : result.reason ? PLACE_REFUSAL_TEXT[result.reason] : '布置还没读到，先不能改。');
+  };
   useEscape(onClose);
   // 摆上 and 收起 replace each other: after either, focus goes to the same piece's row (else the panel),
   // never to the page body, where the next Esc would close the whole workspace instead of this panel.
@@ -99,7 +105,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
               className="o3d-check"
               checked={state.on}
               disabled={locked}
-              onChange={e => setPiece(piece.id, { ...state, on: e.target.checked })}
+              onChange={e => changePiece(piece.id, { ...state, on: e.target.checked })}
             />
             <label htmlFor={inputId} className="o3d-row__label">{piece.label}</label>
             <button
@@ -107,13 +113,14 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
               className="o3d-btn"
               disabled={locked || !state.on || piece.spots.length < 2}
               aria-label={`给${piece.label}换位置`}
-              onClick={() => setPiece(piece.id, { on: true, spot: (state.spot + 1) % piece.spots.length })}
+              onClick={() => changePiece(piece.id, { on: true, spot: (state.spot + 1) % piece.spots.length })}
             >
               换位置
             </button>
           </div>
         );
       })}
+      {pieceNote && <p className="o3d-panel__note" role="status" data-testid="office3d-arrange-piece-note" style={{ margin: 0 }}>{pieceNote}</p>}
       <div className="o3d-panel__title">灯</div>
       <div className="o3d-row" role="radiogroup" aria-label="灯什么时候亮">
         {LIGHTING.map(l => (

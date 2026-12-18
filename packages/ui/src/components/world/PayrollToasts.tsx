@@ -21,6 +21,7 @@ import {
   nextPayrollTick,
   payItems,
   visibleBatches,
+  liveText,
   type PayrollBatch,
 } from './payrollFeedback.ts';
 
@@ -101,7 +102,9 @@ export const PayrollToasts: React.FC = () => {
       const due = batchesToSpeak(batches, spoken.current, t);
       if (due.length) {
         for (const b of due) spoken.current.add(b.id);
-        setSpokenText(due.map((b) => batchSentence(b.items, nameRef.current, currencyRef.current)).join('；'));
+        // liveText: the same sentence as last time still changes the region, so it is read again (N8).
+        const sentence = due.map((b) => batchSentence(b.items, nameRef.current, currencyRef.current)).join('；');
+        setSpokenText((previous) => liveText(previous, sentence));
       }
       setBatches((b) => {
         const left = visibleBatches(b, t);
@@ -119,13 +122,16 @@ export const PayrollToasts: React.FC = () => {
       {/* Read out once per toast, when its 3-second window closes (not on every merge). */}
       <div className="sr-only" role="status" aria-live="polite" data-testid="payroll-live">{spokenText}</div>
       {batches.length > 0 && (
-        <div data-testid="payroll-toasts" className="fixed right-4 top-14 z-[60] w-[min(400px,calc(100vw-32px))] flex flex-col gap-2">
+        // Bottom right, above the message box and below every header strip (top bar, dock and window headers,
+        // the inspector's tabs and close buttons are at the top); the layer lets clicks through, only a toast
+        // takes them (review round 3, N7).
+        <div data-testid="payroll-toasts" className="fixed right-4 bottom-36 z-[60] w-[min(400px,calc(100vw-32px))] flex flex-col-reverse gap-2 pointer-events-none">
           {batches.map((b) => (
             <div
               key={b.id}
               data-testid="payroll-toast"
               data-count={b.items.length}
-              className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-drawer px-3 py-2 flex items-center gap-2 text-ao-body text-ao-primary"
+              className="pointer-events-auto rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-drawer px-3 py-2 flex items-center gap-2 text-ao-body text-ao-primary"
             >
               <Coins className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{batchSentence(b.items, nameOf, currency)}</span>

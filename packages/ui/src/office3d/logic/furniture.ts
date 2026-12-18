@@ -3,6 +3,7 @@
 import type { Office3DDiyConfig, Office3DDiyItem, Office3DLightingMode } from '@agent-office/shared';
 import type { AnchorName, Placement, RoomPlan } from './layout.ts';
 import { CHARACTER_MODELS } from './profile.ts';
+import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 
 export type { Placement } from './layout.ts';
 
@@ -145,14 +146,23 @@ export function pieceItem(piece: FurniturePiece, state: PieceState): Office3DDiy
 }
 
 /** New config with one piece changed. Every other stored item and `avatarGlbUrl` are kept as they were. */
-export function withPiece(config: Office3DDiyConfig, pieceId: string, state: PieceState): Office3DDiyConfig {
+/**
+ * withPiece, saying whether it wrote. A piece not stored yet is a new item: refused (config unchanged,
+ * reason 'kernel') when the list already holds the KERNEL_MAX_ITEMS the kernel keeps (review round 3, N5).
+ */
+export function pieceResult(config: Office3DDiyConfig, pieceId: string, state: PieceState): PlaceResult {
   const piece = OPTIONAL_PIECES.find(p => p.id === pieceId);
-  if (!piece) return config;
+  if (!piece) return { config, written: false };
   const items = Array.isArray(config.items) ? config.items : [];
   const next = pieceItem(piece, state);
   const at = items.findIndex(i => i?.id === next.id);
-  const nextItems = at >= 0 ? items.map((it, i) => (i === at ? next : it)) : [...items, next];
-  return { ...config, items: nextItems };
+  if (at >= 0) return { config: { ...config, items: items.map((it, i) => (i === at ? next : it)) }, written: true };
+  if (items.length >= KERNEL_MAX_ITEMS) return { config, written: false, reason: 'kernel' };
+  return { config: { ...config, items: [...items, next] }, written: true };
+}
+
+export function withPiece(config: Office3DDiyConfig, pieceId: string, state: PieceState): Office3DDiyConfig {
+  return pieceResult(config, pieceId, state).config;
 }
 
 export function withLighting(config: Office3DDiyConfig, lightingMode: Office3DLightingMode): Office3DDiyConfig {

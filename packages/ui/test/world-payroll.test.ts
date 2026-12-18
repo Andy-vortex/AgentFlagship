@@ -16,6 +16,7 @@ import {
   expansionSentence,
   firstExpansion,
   inventoryBefore,
+  liveText,
   nextPayrollTick,
   payItems,
   visibleBatches,
@@ -245,4 +246,14 @@ test('payroll data: events while the world is unavailable announce nothing', asy
   stop();
   assert.equal(store().status, 'unavailable');
   assert.equal(seen.length, 0);
+});
+
+test('N8: the same sentence twice is still read out (the live region\'s text changes)', () => {
+  const first = liveText('', '小林领了薪水');
+  assert.equal(first, '小林领了薪水');
+  const again = liveText(first, '小林领了薪水');
+  assert.notEqual(again, first, 'text changes, so a screen reader reads it again');
+  assert.equal(again.trim(), '小林领了薪水', 'only an invisible space differs');
+  assert.equal(liveText(again, '小林领了薪水'), '小林领了薪水', 'and back');
+  assert.equal(liveText(again, '另一句'), '另一句');
 });

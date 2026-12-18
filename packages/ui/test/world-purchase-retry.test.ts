@@ -17,18 +17,24 @@ type Fixture = ReturnType<typeof createFixtureWorld>;
 type Tamper = (path: string, res: Response) => Response | null;
 
 /** The fake kernel behind the real client; `tamper` may replace one answer after the kernel ran (committed). */
-async function install(): Promise<{ fx: Fixture; tamper: (t: Tamper | null) => void }> {
+/**
+ * blind: the page sees nothing that would tell it a lost purchase went through (no events, the ledger does
+ * not answer), so its result stays unknown until it is retried (review round 3, N3 settles it otherwise).
+ */
+async function install(options: { blind?: boolean } = {}): Promise<{ fx: Fixture; tamper: (t: Tamper | null) => void }> {
   store().reset();
   const fx = createFixtureWorld({ now: () => 1000 });
   fx.paySalaries('run-rich', Array.from({ length: 60 }, (_, i) => ({ taskId: 'r' + i, agentId: 'claude', baseTier: 3 as const })));
   let current: Tamper | null = null;
   const fetch: WorldFetch = async (path, init) => {
+    if (options.blind && path.startsWith('/api/world/ledger')) return new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 });
     const res = await fx.fetch(path, init);
     const replaced = current?.(path, res) ?? null;
     if (replaced) current = null;
     return replaced ?? res;
   };
-  setWorldAdapter({ ...createHttpWorldAdapter(fetch), subscribe: fx.subscribe });
+  const http = createHttpWorldAdapter(fetch);
+  setWorldAdapter(options.blind ? http : { ...http, subscribe: fx.subscribe });
   await store().load();
   await store().loadCatalog();
   return { fx, tamper: (t) => { current = t; } };
@@ -55,7 +61,7 @@ afterEach(() => {
 });
 
 test('P1: a 5xx after the kernel committed is an unknown result: same request id on retry, charged once', async () => {
-  const { fx, tamper } = await install();
+  const { fx, tamper } = await install({ blind: true });
   const treasury = fx.snapshot().balances.treasury;
   tamper((path) => (path === '/api/world/purchases' ? new Response(JSON.stringify({ error: 'boom' }), { status: 502 }) : null));
   const sent = fx.requests.length;
@@ -81,7 +87,7 @@ test('P1: a 5xx after the kernel committed is an unknown result: same request id
 });
 
 test('P1: 200 with a body that cannot be read: same request id on retry, charged once', async () => {
-  const { fx, tamper } = await install();
+  const { fx, tamper } = await install({ blind: true });
   const treasury = fx.snapshot().balances.treasury;
   tamper((path) => (path === '/api/world/purchases' ? new Response('<html>proxy</html>', { status: 200 }) : null));
   const first = await store().purchase('furniture.plant', TREASURY);
@@ -93,8 +99,20 @@ test('P1: 200 with a body that cannot be read: same request id on retry, charged
   assert.equal(fx.snapshot().balances.treasury, treasury - 100);
 });
 
-test('unknown results: network, 408, 429 and a 4xx without a world code keep the id; a clear refusal drops it', async () => {
+test('P1 seen: the live event shows the lost purchase, so it counts as bought at once, charged once (round 3, N3)', async () => {
   const { fx, tamper } = await install();
+  const treasury = fx.snapshot().balances.treasury;
+  tamper((path) => (path === '/api/world/purchases' ? new Response(JSON.stringify({ error: 'boom' }), { status: 502 }) : null));
+  const first = await store().purchase('furniture.plant', TREASURY);
+  assert.ok(first.ok && first.confirmedLater);
+  assert.equal(store().purchases[purchaseIntentKey('furniture.plant', TREASURY)], undefined);
+  assert.equal(purchaseIds(fx).length, 1);
+  assert.equal(plants(fx), 1);
+  assert.equal(fx.snapshot().balances.treasury, treasury - 100);
+});
+
+test('unknown results: network, 408, 429 and a 4xx without a world code keep the id; a clear refusal drops it', async () => {
+  const { fx, tamper } = await install({ blind: true });
   for (const status of [408, 429, 400]) {
     tamper((path) => (path === '/api/world/purchases' ? new Response(JSON.stringify({ error: 'x' }), { status }) : null));
     const r = await store().purchase('apparel.head.cap-blue', ME);
@@ -119,7 +137,7 @@ test('unknown results: network, 408, 429 and a 4xx without a world code keep the
 
 test('a reloaded page (store rebuilt) still retries an unknown purchase with its first id; only safe fields are stored', async () => {
   const storage = fakeSessionStorage();
-  const { fx, tamper } = await install();
+  const { fx, tamper } = await install({ blind: true });
   tamper((path) => (path === '/api/world/purchases' ? new Response('garbled', { status: 200 }) : null));
   assert.ok(!(await store().purchase('furniture.plant', TREASURY)).ok);
   const stored = JSON.parse(storage.get(PURCHASE_INTENTS_KEY) ?? '[]') as Array<Record<string, unknown>>;
@@ -128,7 +146,8 @@ test('a reloaded page (store rebuilt) still retries an unknown purchase with its
   // Reload: a fresh store reads the intents back.
   const keep = fx;
   store().reset();
-  setWorldAdapter({ ...createHttpWorldAdapter(keep.fetch), subscribe: keep.subscribe });
+  // Still blind after the reload (no events, no ledger): the intent is all it knows.
+  setWorldAdapter(createHttpWorldAdapter(async (p, i) => (p.startsWith('/api/world/ledger') ? new Response('{}', { status: 503 }) : keep.fetch(p, i))));
   await store().load();
   assert.ok(store().purchases[purchaseIntentKey('furniture.plant', TREASURY)], 'intent read back');
   const again = await store().purchase('furniture.plant', TREASURY);
@@ -160,7 +179,7 @@ test('stored intents are untrusted: malformed entries are dropped; no sessionSto
     configurable: true, writable: true,
     value: { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => { throw new Error('denied'); } },
   });
-  const { tamper } = await install();
+  const { tamper } = await install({ blind: true });
   tamper((path) => (path === '/api/world/purchases' ? new Response('garbled', { status: 200 }) : null));
   assert.ok(!(await store().purchase('furniture.plant', TREASURY)).ok);
   assert.ok(store().purchases[purchaseIntentKey('furniture.plant', TREASURY)]);

@@ -154,3 +154,13 @@ export function createMilestoneTracker(): MilestoneTracker {
     get shown() { return shown; },
   };
 }
+
+/**
+ * The text to put in a live region so that it is read out even when it says the same as last time: a
+ * screen reader only reads a change, so a repeated sentence alternates with one trailing no-break space
+ * (invisible, not read). Review round 3, N8.
+ */
+export function liveText(previous: string, next: string): string {
+  if (previous !== next) return next;
+  return next.endsWith('\u00a0') ? next.slice(0, -1) : next + '\u00a0';
+}

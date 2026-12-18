@@ -248,18 +248,40 @@ export function receiveWorldEvent(data: WorldData, event: WorldServerEvent): Wor
 }
 
 /** Replace the world with a snapshot, then replay what arrived meanwhile. Ledger feeds are kept. */
+/**
+ * Whether a snapshot is of the world already held. economyStartedAt is set once when a world is created; a
+ * kernel whose world was reset (or another kernel) has another one, and its revisions and ledger ids start
+ * over, so nothing held is compared with it.
+ */
+function sameWorld(data: WorldData, snapshot: WorldSnapshot): boolean {
+  return !!data.world && data.world.economyStartedAt === snapshot.world.economyStartedAt;
+}
+
 export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldData {
+  // A snapshot can be older than what an answer or an event already brought (it was taken before an equip
+  // landed and arrived after it; review round 3, N2). Of the same world, per member the higher revision wins,
+  // and balances and items stay when the snapshot's ledger position is behind the one held.
+  const same = sameWorld(data, snapshot);
   const members: Record<string, WorldMemberProfile> = {};
-  for (const m of snapshot.members) members[m.agentId] = m;
+  for (const m of snapshot.members) {
+    const held = data.members[m.agentId];
+    members[m.agentId] = same && held && held.revision > m.revision ? held : m;
+  }
+  const behind = same && data.ledgerHead !== null && snapshot.ledgerHead < data.ledgerHead;
+  const inventory = [...snapshot.inventory];
+  if (same) {
+    // Items acquired after the snapshot's position (a purchase answer or event already applied here).
+    for (const o of data.inventory) if (o.ledgerId > snapshot.ledgerHead && !inventory.some((i) => i.id === o.id)) inventory.push(o);
+  }
   let next: WorldData = {
     ...data,
     status: 'ready', error: null, syncing: false,
-    world: snapshot.world,
+    world: same && data.world && data.world.revision > snapshot.world.revision ? data.world : snapshot.world,
     members,
-    balances: snapshot.balances,
-    inventory: [...snapshot.inventory].sort((a, b) => a.ledgerId - b.ledgerId),
+    balances: behind ? data.balances : snapshot.balances,
+    inventory: inventory.sort((a, b) => a.ledgerId - b.ledgerId),
     catalogVersion: snapshot.catalogVersion,
-    ledgerHead: snapshot.ledgerHead,
+    ledgerHead: behind ? data.ledgerHead : snapshot.ledgerHead,
     pending: [],
   };
   for (const event of data.pending) next = applyWorldEvent(next, event);

@@ -51,3 +51,17 @@ export function addCoinFloats(active: readonly CoinFloatItem[], entries: readonl
   }
   return next;
 }
+
+/**
+ * The members a live announcement pays, each once, in order. The view lets these nod (playEmote) once, before
+ * updating its state, and then passes the result to addCoinFloats as `play`: a state updater may run twice
+ * (React's strict mode), a nod must not (review round 3, N8).
+ */
+export function paidMembers(entries: readonly LedgerEntry[]): string[] {
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.kind !== 'salary' || e.agentId === null || !Number.isFinite(e.memberDelta)) continue;
+    if (!out.includes(e.agentId)) out.push(e.agentId);
+  }
+  return out;
+}
