@@ -1,0 +1,73 @@
+name: UI screenshots
+
+# Manual only: real-Chrome screenshots of the main screen and the 3D office against the
+# isolated fixture kernel, plus the 3D desk browser check. Never runs on push or PR.
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner image
+        type: choice
+        default: ubuntu-24.04
+        options:
+          - ubuntu-24.04
+          - macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the UI
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install --quiet playwright
+          "$RUNNER_TEMP/pw/bin/python" -c "import playwright, importlib.metadata as m; print('playwright', m.version('playwright'))"
+          (google-chrome --version || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version) || true
+      - name: Screenshots
+        id: shots
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/pw/bin/python" scripts/ui-screenshots.py "$RUNNER_TEMP/out" 2>&1 | tee "$RUNNER_TEMP/out/ui-screenshots.log"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: verify-desk-browser
+        id: desk
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/verify-desk"
+          "$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/out/verify-desk" 2>&1 | tee "$RUNNER_TEMP/out/verify-desk.log"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Record results
+        if: always()
+        shell: bash
+        run: |
+          printf 'runner=%s\nscreenshots=%s\nverify_desk=%s\n' "${{ inputs.os }}" "${{ steps.shots.outcome }}" "${{ steps.desk.outcome }}" | tee "$RUNNER_TEMP/out/results.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: ui-screenshots-${{ inputs.os }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Fail the job if a step failed
+        if: steps.shots.outcome == 'failure' || steps.desk.outcome == 'failure'
+        run: exit 1
