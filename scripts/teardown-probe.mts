@@ -9,11 +9,11 @@ const require = createRequire(resolve('packages/kernel/package.json'));
 const { WebSocketServer } = require('ws');
 let term = 0;
 const out = (s: string) => process.stderr.write(`[probe ${term ? '+' + (Date.now() - term) + 'ms' : new Date().toISOString()}] ${s}\n`);
-type Info = { id: number; opened: number; active?: string; requests: number; upgraded: boolean; lastReq?: string };
+type Info = { id: number; port?: number; opened: number; active?: string; requests: number; upgraded: boolean; lastReq?: string };
 const sockets = new Map<net.Socket, Info>();
 let wss: any;
 const dump = (why: string) => {
-  const list = [...sockets.values()].map(i => `#${i.id}${i.upgraded ? '(ws)' : ''} reqs=${i.requests} active=${i.active ?? '-'} last=${i.lastReq ?? '-'}`);
+  const list = [...sockets.values()].map(i => `#${i.id}:${i.port} age=${Date.now() - i.opened}ms${i.upgraded ? '(ws)' : ''} reqs=${i.requests} active=${i.active ?? '-'} last=${i.lastReq ?? '-'}`);
   const ws = wss ? [...wss.clients].map((c: any) => `ws readyState=${c.readyState}`) : [];
   out(`${why}: open sockets=${sockets.size} [${list.join('; ')}] wss.clients=${wss?.clients?.size} [${ws.join('; ')}]`);
 };
@@ -35,7 +35,8 @@ const origListen = http.Server.prototype.listen;
 http.Server.prototype.listen = function (...args: unknown[]) {
   let n = 0;
   this.on('connection', (s: net.Socket) => {
-    const info: Info = { id: ++n, opened: Date.now(), requests: 0, upgraded: false };
+    const info: Info = { id: ++n, port: s.remotePort, opened: Date.now(), requests: 0, upgraded: false };
+    out(`connection #${info.id} from client port ${s.remotePort} at ${new Date().toISOString()}`);
     sockets.set(s, info);
     if (term) out(`new connection #${info.id}`);
     s.on('close', () => { sockets.delete(s); if (term) out(`connection #${info.id} closed (reqs=${info.requests})`); });
@@ -44,7 +45,7 @@ http.Server.prototype.listen = function (...args: unknown[]) {
     const info = sockets.get(req.socket);
     const name = `${req.method} ${req.url?.split('?')[0]}`;
     if (info) { info.requests++; info.active = name; info.lastReq = name; }
-    if (term) out(`request on #${info?.id}: ${name}`);
+    out(`request on #${info?.id}: ${name}`);
     res.on('finish', () => { if (info) info.active = undefined; if (term) out(`response done on #${info?.id}: ${name} ${res.statusCode} connection=${String(res.getHeader('connection') ?? '')}`); });
   });
   this.on('upgrade', (req: http.IncomingMessage) => {

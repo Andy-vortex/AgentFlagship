@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
                             stdout=subprocess.PIPE, text=True)
-    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
+    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking', '--log-net-log=' + str(out / 'netlog.json')])  # PROBE netlog
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
     errors, deletes = [], []
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             return [s['title'] for s in (body if isinstance(body, list) else body['sessions'])]
 
         def start():
-            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            print('PROBE mark goto', flush=True); page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
             page.locator('[data-kernel-status=connected]').wait_for()
 
         def row(title):
