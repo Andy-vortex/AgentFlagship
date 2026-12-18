@@ -10,6 +10,8 @@ import { KernelRepository } from '../src/db/repository.js';
 import { sameGitPath } from '../src/pty/git-paths.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
+import type { RunAttempt } from '../src/supervisor/run-evidence.js';
+import { describeGitCall, gitCallsFor, recordGitCalls, type GitCall } from './support/git-calls.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -27,18 +29,46 @@ function createWorkspace(root: string, name: string): string {
   return cwd;
 }
 
+/** Failure detail only: what each attempt that missed the delivery condition reported, and its Git stderr. */
+function describeFailedAttempts(repo: KernelRepository, runId: string, failed: RunAttempt[], calls: GitCall[]): string {
+  const lines = [`${runId}: ${failed.length} attempt(s) not PASSED with a new commit`];
+  for (const attempt of failed) {
+    const thread = repo.getThreadById(attempt.threadId);
+    lines.push(`  ${attempt.taskId} (attempt ${attempt.id}, thread ${attempt.threadId}, ${attempt.agentId}): ` +
+      `receipt=${attempt.receipt ?? 'none'} exitCode=${attempt.exitCode ?? 'none'} before=${attempt.before ?? 'none'} ` +
+      `after=${attempt.after ?? 'none'} fileCount=${attempt.fileCount ?? 'none'} files=${JSON.stringify(attempt.files ?? [])}` +
+      `${attempt.invalidated ? ' invalidated' : ''}${attempt.rework ? ` rework=${attempt.rework}` : ''}`);
+    lines.push(`    path=${attempt.path} branch=${attempt.branch}`);
+    lines.push(`    thread: status=${thread?.status ?? 'missing'} attempt=${thread?.attempt ?? '?'}/${thread?.maxAttempts ?? '?'} ` +
+      `latestLine=${JSON.stringify(thread?.latestLine ?? '')} reworkReason=${JSON.stringify(thread?.reworkReason ?? '')}`);
+    if (thread?.receipt) {
+      lines.push(`    thread receipt: status=${thread.receipt.status} summary=${JSON.stringify(thread.receipt.summary)}`);
+    }
+    const related = gitCallsFor(calls, { path: attempt.path, branch: attempt.branch })
+      .filter((call) => call.stderr.trim() || call.code !== 0 || call.endedAt === undefined);
+    lines.push(related.length ? '    git calls with stderr or a non-zero exit for this attempt:' : '    no git call for this attempt wrote stderr or failed');
+    lines.push(...related.slice(-10).map(describeGitCall));
+  }
+  const failedCalls = calls.filter((call) => call.code !== 0 || call.signal || call.endedAt === undefined);
+  lines.push(`  all git calls in this test that failed or had not exited (${failedCalls.length} of ${calls.length}):`);
+  lines.push(...failedCalls.slice(0, 40).map(describeGitCall));
+  return lines.join('\n');
+}
+
 test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全局 6 项、同一成员 1 项', { timeout: 90_000 }, async (t) => {
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dispatch-workspaces-')));
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   let stopService: (() => Promise<void>) | undefined;
   const db = initDatabase(path.join(root, 'runs.sqlite'));
+  const gitCalls = recordGitCalls();
   // One hook, in order: stop the service and close the database before their files are removed
   // (Windows refuses to delete files that are still open).
   t.after(async () => {
     try {
       await stopService?.();
     } finally {
+      gitCalls.restore();
       if (db.isOpen) db.close();
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
@@ -123,7 +153,10 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
   for (const { runId, tasks } of runs) {
     const snapshot = repo.getManagedRun(runId)!;
     assert.equal(snapshot.attempts?.length, 12);
-    assert.ok(snapshot.attempts?.every((entry) => entry.receipt === 'PASSED' && entry.before !== entry.after));
+    const delivered = (entry: RunAttempt) => entry.receipt === 'PASSED' && entry.before !== entry.after;
+    const failed = snapshot.attempts?.filter((entry) => !delivered(entry)) ?? [];
+    assert.ok(snapshot.attempts?.every((entry) => entry.receipt === 'PASSED' && entry.before !== entry.after),
+      describeFailedAttempts(repo, runId, failed, gitCalls.calls));
     assert.ok(snapshot.candidateSha);
     const files = git(snapshot.workspace, 'ls-tree', '-r', '--name-only', snapshot.candidateSha).split('\n');
     assert.deepEqual(files.sort(), tasks.map((task) => `${task.id}.txt`).sort());
