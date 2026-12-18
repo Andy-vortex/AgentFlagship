@@ -1,22 +1,839 @@
 //! Salaries: when a managed run is merged, every task of it pays its last executing member once
 //! (`salary:<runId>:<taskId>`), by difficulty tier less reworks, with 10% to the treasury.
+//!
+//! - Base tier: the complexity assessment the dispatcher uses (`auto`, never the thinking level
+//!   the user picked), low 1, medium 2, high 3.
+//! - Reworks: the task's attempts with `receipt == "NEEDS_REWORK"` (the member's own check asked
+//!   for it) or `rework == "direct"` (the review sent this task back). A rework caused by a
+//!   prerequisite (`downstream`) and a failed attempt (crash, timeout, stop) do not count.
+//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; treasury `gross × 10 / 100`
+//!   rounded down; the member gets the rest.
+//!
+//! Exactly once: the ledger's `entry_key` is UNIQUE and an insert of an existing key is skipped
+//! (sql/007_world.sql), so saving a merged run again, recovery merging it, and the start-up back
+//! pay all end in the same single row. Nothing here is remembered in memory.
 
-use rusqlite::Connection;
-use serde_json::Value;
+use std::collections::HashSet;
 
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value, json};
+
+use super::events::{self, Appended};
+use super::ledger::{self, Detail, NewEntry};
 use crate::error::ApiResult;
+use crate::orchestrator::complexity::{self, Level};
+use crate::orchestrator::delivery;
+use crate::{logging, util};
+
+/// Pay of tier 1; tier 2 and 3 pay twice and three times as much.
+pub const BASE_SALARY: i64 = 100;
+/// The treasury's share of every salary, in percent (rounded down).
+pub const TREASURY_PERCENT: i64 = 10;
+/// Characters of the task title kept on the entry.
+const TITLE_CHARS: usize = 120;
+/// Key prefix of the run snapshots in `app_settings` (`runs::run_key`).
+const RUN_KEY_PREFIX: &str = "orchestration_run:";
+
+/// What one salary pays: `gross = member + treasury`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Amounts {
+    pub gross: i64,
+    pub member: i64,
+    pub treasury: i64,
+}
+
+/// The amounts of a salary of `final_tier` (1..=3).
+pub fn amounts(final_tier: i64) -> Amounts {
+    let gross = BASE_SALARY * final_tier;
+    let treasury = gross * TREASURY_PERCENT / 100;
+    Amounts { gross, member: gross - treasury, treasury }
+}
+
+/// `max(1, base − reworks)`: a task that passed review always pays something.
+pub fn final_tier(base_tier: i64, rework_count: i64) -> i64 {
+    (base_tier - rework_count).max(1)
+}
+
+/// The base tier of a planned task, from its fixed text, the way the dispatcher rates it.
+pub fn base_tier(task: &Value) -> i64 {
+    let text = format!("{}\n{}", task["title"].as_str().unwrap_or_default(), task["executionSpec"].as_str().unwrap_or_default());
+    let files = task["targetFiles"].as_array().map_or(0, Vec::len);
+    let input = complexity::Input { text: &text, target_files_count: files, mode: Some("auto"), ..Default::default() };
+    match complexity::assess(&input).level {
+        Level::Low => 1,
+        Level::Medium => 2,
+        Level::High => 3,
+    }
+}
+
+/// Reworks of `task_id` in the run's attempts.
+pub fn rework_count(run: &Value, task_id: &str) -> i64 {
+    delivery::attempts_of(run, task_id).iter().filter(|a| a["receipt"] == "NEEDS_REWORK" || a["rework"] == "direct").count() as i64
+}
 
 /// Called by `runs::save_run` after it stored the snapshot and its delivery event, whenever the
 /// saved run's receipt (`delivery::project`) says `MERGED` — on every such save, so it must be
 /// idempotent. Runs inside the caller's transaction (`conn` may be a `Transaction`). Never fails
 /// the save: errors are rolled back to its own savepoint and logged, and `startup` pays later.
+/// While the ledger is marked corrupt nothing is paid; the next healthy start pays it.
 pub fn on_merged(conn: &Connection, run_id: &str, snapshot: &Value, receipt: &Value) {
-    let _ = (conn, run_id, snapshot, receipt);
+    if receipt["reason"] != "MERGED" {
+        return;
+    }
+    pay_merged(conn, run_id, snapshot, super::ledger_corrupt());
+}
+
+/// `on_merged` with the corrupt flag passed in. Returns the entries written (already noted for
+/// `LEDGER_APPENDED`).
+pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corrupt: bool) -> Vec<Appended> {
+    if corrupt {
+        logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
+        return Vec::new();
+    }
+    match pay_in_savepoint(conn, run_id, snapshot) {
+        Ok(written) => {
+            for entry in &written {
+                events::note_appended(entry.id, &entry.entry_key);
+            }
+            written
+        }
+        Err(error) => {
+            logging::warn("WORLD", "发薪写账失败，已撤回本次发薪，下次启动时补发", json!({ "runId": run_id, "error": error.message }));
+            Vec::new()
+        }
+    }
+}
+
+/// `pay_run` inside `SAVEPOINT world_pay`: on any error everything it wrote is rolled back and the
+/// caller's transaction goes on untouched. Outside a transaction the savepoint is one itself.
+fn pay_in_savepoint(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<Appended>> {
+    conn.execute_batch("SAVEPOINT world_pay")?;
+    let result = pay_run(conn, run_id, snapshot).and_then(|written| {
+        conn.execute_batch("RELEASE world_pay")?;
+        Ok(written)
+    });
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK TO world_pay; RELEASE world_pay");
+    }
+    result
+}
+
+/// When the run was merged: its first delivery event with phase `PUBLISHED`. `None` when no such
+/// event exists (never published, or its session and with it the events were deleted).
+pub fn merged_at(conn: &Connection, run_id: &str) -> ApiResult<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT min(recorded_at) FROM delivery_events WHERE run_id = ? AND phase = 'PUBLISHED'", [run_id], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .optional()?
+        .flatten())
+}
+
+/// Writes the salary entries of a merged run that are not in the ledger yet, unless the run was
+/// merged before payroll started (or when is unknown). The caller has checked that the run is
+/// merged. Returns the entries written.
+fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<Appended>> {
+    let Some(started) = super::economy_started_at(conn)? else {
+        return Ok(Vec::new());
+    };
+    match merged_at(conn, run_id)? {
+        Some(at) if at >= started => {}
+        _ => return Ok(Vec::new()),
+    }
+    let paid: HashSet<String> = {
+        let mut stmt = conn.prepare("SELECT entry_key FROM world_ledger WHERE run_id = ?")?;
+        stmt.query_map([run_id], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    let session_id = snapshot["sessionId"].as_str().unwrap_or_default();
+    let now = util::now_ms();
+    let mut written = Vec::new();
+    for task in snapshot["tasks"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(task_id) = task["id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let entry_key = format!("salary:{run_id}:{task_id}");
+        if paid.contains(&entry_key) {
+            continue;
+        }
+        let attempts = delivery::attempts_of(snapshot, task_id);
+        let Some(agent_id) = attempts.last().and_then(|a| a["agentId"].as_str()).filter(|a| !a.is_empty()) else {
+            logging::warn("WORLD", "任务没有执行成员，不发薪", json!({ "runId": run_id, "taskId": task_id }));
+            continue;
+        };
+        let base = base_tier(task);
+        let reworks = rework_count(snapshot, task_id);
+        let tier = final_tier(base, reworks);
+        let pay = amounts(tier);
+        let title: String = task["title"].as_str().unwrap_or_default().chars().take(TITLE_CHARS).collect();
+        let entry = NewEntry {
+            entry_key,
+            agent_id: Some(agent_id),
+            gross: pay.gross,
+            member_delta: pay.member,
+            treasury_delta: pay.treasury,
+            detail: Detail::Salary {
+                run_id,
+                task_id,
+                session_id,
+                task_title: &title,
+                base_tier: base,
+                rework_count: reworks,
+                final_tier: tier,
+            },
+            created_at: now,
+        };
+        if let Some(appended) = ledger::append(conn, &entry)? {
+            written.push(appended);
+        }
+    }
+    Ok(written)
 }
 
 /// Start-up: pays the merged runs whose salary entries are missing, for runs merged at or after
-/// `economy_started_at`. Runs in the start-up transaction; returns the number of entries written.
+/// `economy_started_at` — the same function as `on_merged`, each run in its own savepoint so one
+/// bad snapshot does not hold up the others. Runs in the start-up transaction; returns the number
+/// of entries written.
 pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> {
-    let _ = (conn, economy_started_at);
-    Ok(0)
+    let runs: Vec<(String, String)> = {
+        // Only runs with a PUBLISHED event at or after the start can be owed anything.
+        let mut stmt = conn.prepare(
+            "SELECT key, value_json FROM app_settings
+             WHERE substr(key, 1, length(?1)) = ?1
+               AND substr(key, length(?1) + 1) IN (SELECT run_id FROM delivery_events WHERE phase = 'PUBLISHED' AND recorded_at >= ?2)
+             ORDER BY key",
+        )?;
+        stmt.query_map(rusqlite::params![RUN_KEY_PREFIX, economy_started_at], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+    };
+    let mut count = 0;
+    for (key, raw) in runs {
+        let run_id = &key[RUN_KEY_PREFIX.len()..];
+        let Ok(snapshot) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if !snapshot.is_object() || delivery::project(&snapshot)["reason"] != "MERGED" {
+            continue;
+        }
+        count += pay_merged(conn, run_id, &snapshot, false).len();
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::TransactionBehavior;
+
+    use super::*;
+    use crate::orchestrator::runs;
+    use crate::{repo, util};
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// Task texts rated low, medium and high by the complexity assessment.
+    const LOW: (&str, &str, usize) = ("改个错字", "把说明里的一个错字改掉", 0);
+    const MEDIUM: (&str, &str, usize) = (
+        "实现功能模块",
+        "请在 src/feature.ts 与 docs/notes.md 中实现完整的功能模块并补充文档，拆分任务后交给成员实现，验证通过后合入。",
+        2,
+    );
+    const HIGH: (&str, &str, usize) =
+        ("重构缓存层", "重构 the architecture of the cache layer and fix the deadlock in src/a.ts, src/b.ts and src/c.ts", 3);
+
+    fn task(id: &str, (title, spec, files): (&str, &str, usize)) -> Value {
+        let targets: Vec<String> = (0..files).map(|i| format!("src/f{i}.ts")).collect();
+        json!({ "id": id, "title": title, "executionSpec": spec, "targetFiles": targets, "acceptanceCriteria": ["c1"] })
+    }
+
+    /// One attempt of `task`; `kind` is how it ended.
+    fn attempt(task: &str, n: usize, agent: &str, kind: &str) -> Value {
+        let mut a = json!({ "id": format!("{task}-{n}"), "taskId": task, "threadId": format!("thr_{task}"), "agentId": agent,
+                            "exitedAt": 5, "exitCode": 0, "input": A, "dependencies": {} });
+        match kind {
+            "passed" => {
+                a["receipt"] = json!("PASSED");
+                a["after"] = json!(B);
+            }
+            "self" => a["receipt"] = json!("NEEDS_REWORK"),
+            "failed" => {
+                a["receipt"] = json!("FAILED");
+                a["exitCode"] = json!(1);
+            }
+            "direct" | "downstream" => {
+                a["receipt"] = json!("PASSED");
+                a["after"] = json!(A);
+                a["rework"] = json!(kind);
+                a["invalidated"] = json!(true);
+            }
+            other => panic!("unknown attempt kind {other}"),
+        }
+        a
+    }
+
+    /// A snapshot `delivery::project` calls MERGED: every task's last attempt passed on its
+    /// current thread, review passed on the candidate, published at the candidate.
+    fn merged(session: &str, tasks: Vec<Value>, attempts: Vec<Value>) -> Value {
+        let threads: serde_json::Map<String, Value> =
+            tasks.iter().map(|t| (t["id"].as_str().unwrap().to_string(), json!(format!("thr_{}", t["id"].as_str().unwrap())))).collect();
+        json!({
+            "sessionId": session, "schemaVersion": 1, "phase": "PUBLISHED", "threadIds": [], "workspaceKey": "/w", "supervisorId": "claude",
+            "originalSha": A, "candidateSha": B, "publishIntent": B,
+            "policy": {"approvedVerificationChecksByWorkspace": {"/w": ["test"]}},
+            "review": {"sha": B, "checks": ["test"], "passed": true, "reasons": ["ok"]},
+            "tasks": tasks, "taskThreads": threads, "attempts": attempts,
+        })
+    }
+
+    fn one_task(text: (&str, &str, usize), kinds: &[&str], agent: &str) -> Value {
+        let attempts = kinds.iter().enumerate().map(|(n, k)| attempt("core", n, agent, k)).collect();
+        merged("", vec![task("core", text)], attempts)
+    }
+
+    fn session(conn: &Connection) -> String {
+        repo::ensure_default_session(conn, "/w", "claude").unwrap()["id"].as_str().unwrap().to_string()
+    }
+
+    fn with_session(mut run: Value, session: &str) -> Value {
+        run["sessionId"] = json!(session);
+        run
+    }
+
+    /// Ledger rows as (key, agent, gross, member, treasury, base, reworks, final).
+    #[allow(clippy::type_complexity)]
+    fn rows(conn: &Connection) -> Vec<(String, String, i64, i64, i64, i64, i64, i64)> {
+        let mut stmt = conn
+            .prepare("SELECT entry_key, agent_id, gross, member_delta, treasury_delta, base_tier, rework_count, final_tier FROM world_ledger ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Saves through `runs::save_run`, the way every merging path does. Holds the corrupt-flag
+    /// lock so the start-up test cannot flip the flag in between.
+    fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
+        let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        runs::save_run(conn, run_id, run).unwrap()
+    }
+
+    fn back_pay_now(conn: &mut Connection) -> usize {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let started = super::super::economy_started_at(&tx).unwrap().unwrap();
+        let paid = back_pay(&tx, started).unwrap();
+        tx.commit().unwrap();
+        paid
+    }
+
+    #[test]
+    fn the_amounts_of_every_tier_add_up_to_gross() {
+        // (final tier, gross, member, treasury), the table of the design.
+        for (tier, gross, member, treasury) in [(1, 100, 90, 10), (2, 200, 180, 20), (3, 300, 270, 30)] {
+            assert_eq!(amounts(tier), Amounts { gross, member, treasury }, "tier {tier}");
+            assert_eq!(amounts(tier).member + amounts(tier).treasury, amounts(tier).gross);
+        }
+        // Every base tier against 0..=4 reworks: one tier less per rework, never below 1.
+        let expected = [[1, 1, 1, 1, 1], [2, 1, 1, 1, 1], [3, 2, 1, 1, 1]];
+        for base in 1..=3 {
+            for reworks in 0..=4 {
+                assert_eq!(final_tier(base, reworks), expected[base as usize - 1][reworks as usize], "base {base}, reworks {reworks}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_base_tier_is_the_dispatchers_rating_of_the_task_text() {
+        assert_eq!(base_tier(&task("a", LOW)), 1);
+        assert_eq!(base_tier(&task("a", MEDIUM)), 2);
+        assert_eq!(base_tier(&task("a", HIGH)), 3);
+        // The thinking level the user picked on the plan card plays no part.
+        let mut locked = task("a", LOW);
+        locked["thinkingLevel"] = json!("high");
+        locked["mode"] = json!("high");
+        assert_eq!(base_tier(&locked), 1);
+    }
+
+    #[test]
+    fn reworks_count_own_checks_and_direct_review_returns_only() {
+        let run = one_task(LOW, &["self", "direct", "downstream", "failed", "self", "passed"], "codex");
+        assert_eq!(rework_count(&run, "core"), 3);
+        assert_eq!(rework_count(&run, "other"), 0);
+    }
+
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn each_case_of_the_design_table_pays_what_it_says() {
+        let mut conn = util::test_conn("world-payroll-table");
+        let session = session(&conn);
+        // (text, attempts, base, reworks, final, gross, treasury, member)
+        let cases: [((&str, &str, usize), &[&str], i64, i64, i64, i64, i64, i64); 6] = [
+            (HIGH, &["passed"], 3, 0, 3, 300, 30, 270),
+            (HIGH, &["self", "passed"], 3, 1, 2, 200, 20, 180),
+            (MEDIUM, &["direct", "self", "passed"], 2, 2, 1, 100, 10, 90),
+            (LOW, &["self", "self", "direct", "passed"], 1, 3, 1, 100, 10, 90),
+            (HIGH, &["downstream", "passed"], 3, 0, 3, 300, 30, 270),
+            (MEDIUM, &["failed", "passed"], 2, 0, 2, 200, 20, 180),
+        ];
+        for (i, (text, kinds, base, reworks, tier, gross, treasury, member)) in cases.into_iter().enumerate() {
+            let run_id = format!("run_{i}");
+            let run = with_session(one_task(text, kinds, "codex"), &session);
+            assert_eq!(delivery::project(&run)["reason"], "MERGED", "case {i}");
+            save(&conn, &run_id, &run);
+            let last = rows(&conn).pop().unwrap();
+            assert_eq!(
+                last,
+                (format!("salary:{run_id}:core"), "codex".to_string(), gross, member, treasury, base, reworks, tier),
+                "case {i}"
+            );
+        }
+        assert_eq!(count(&conn), 6);
+        assert_eq!(back_pay_now(&mut conn), 0, "nothing left to pay");
+    }
+
+    #[test]
+    fn a_three_task_run_pays_each_task_once_with_ten_percent_to_the_treasury() {
+        let conn = util::test_conn("world-payroll-run");
+        let session = session(&conn);
+        let tasks = vec![task("high", HIGH), task("medium", MEDIUM), task("low", LOW)];
+        let attempts = vec![
+            attempt("high", 0, "codex", "passed"),
+            attempt("medium", 0, "gemini", "passed"),
+            // Reassigned after a rework: the member who delivered last is paid.
+            attempt("low", 0, "codex", "self"),
+            attempt("low", 1, "claude", "passed"),
+        ];
+        let run = merged(&session, tasks, attempts);
+        save(&conn, "run_three", &run);
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 60, "members": { "codex": 270, "gemini": 180, "claude": 90 } }));
+        let entries = ledger::page(&conn, &ledger::LedgerQuery::default()).unwrap();
+        let salary = &entries["entries"][0]["salary"];
+        assert_eq!(salary["sessionId"], session.as_str());
+        assert_eq!((salary["taskId"].as_str(), salary["taskTitle"].as_str()), (Some("low"), Some(LOW.0)));
+        let sum: i64 = rows(&conn).iter().map(|r| r.2).sum();
+        assert_eq!(sum, 600);
+        assert!(rows(&conn).iter().all(|r| r.3 + r.4 == r.2 && r.4 == r.2 / 10));
+    }
+
+    #[test]
+    fn saving_a_merged_run_again_pays_nothing_more() {
+        let mut conn = util::test_conn("world-payroll-again");
+        let session = session(&conn);
+        let run = with_session(one_task(HIGH, &["passed"], "codex"), &session);
+        let first = save(&conn, "run_x", &run);
+        let after_first = ledger::balances(&conn).unwrap();
+        // Every later save has a new revision; recovery saves the same run again too.
+        for _ in 0..3 {
+            save(&conn, "run_x", &run);
+        }
+        let mut settled = run.clone();
+        settled["settled"] = json!(true);
+        let last = save(&conn, "run_x", &settled);
+        assert!(last["revision"].as_i64() > first["revision"].as_i64());
+        assert_eq!(count(&conn), 1);
+        assert_eq!(ledger::balances(&conn).unwrap(), after_first);
+        // Calling the payroll directly, as often as anyone likes, changes nothing either.
+        assert!(pay_merged(&conn, "run_x", &last, false).is_empty());
+        on_merged(&conn, "run_x", &last, &json!({ "reason": "MERGED" }));
+        assert_eq!(back_pay_now(&mut conn), 0);
+        assert_eq!(count(&conn), 1);
+        assert_eq!(ledger::balances(&conn).unwrap(), after_first);
+    }
+
+    #[test]
+    fn runs_that_are_not_merged_pay_nothing() {
+        let mut conn = util::test_conn("world-payroll-unmerged");
+        let session = session(&conn);
+        let base = with_session(one_task(HIGH, &["passed"], "codex"), &session);
+        let mut blocked = base.clone();
+        blocked["phase"] = json!("BLOCKED");
+        let mut reviewed = base.clone();
+        reviewed["phase"] = json!("REVIEWED");
+        let mut interrupted = base.clone();
+        interrupted["phase"] = json!("INTERRUPTED");
+        interrupted["interruptedPhase"] = json!("PUBLISHING");
+        let mut cancelled = base.clone();
+        cancelled["cancelled"] = json!(true);
+        let mut ended = base.clone();
+        ended["phase"] = json!("ENDED");
+        let mut no_changes = base.clone();
+        no_changes["phase"] = json!("NO_CHANGES");
+        no_changes["candidateSha"] = json!(A);
+        no_changes["attempts"][0]["after"] = json!(A);
+        let mut unpublished = base.clone();
+        unpublished["publishIntent"] = Value::Null;
+        for (name, run) in [
+            ("blocked", blocked),
+            ("reviewed", reviewed),
+            ("interrupted", interrupted),
+            ("cancelled", cancelled),
+            ("ended", ended),
+            ("no_changes", no_changes),
+            ("unpublished", unpublished),
+        ] {
+            assert_ne!(delivery::project(&run)["reason"], "MERGED", "{name}");
+            save(&conn, &format!("run_{name}"), &run);
+            assert_eq!(count(&conn), 0, "{name}");
+        }
+        assert_eq!(back_pay_now(&mut conn), 0);
+        assert_eq!(count(&conn), 0);
+    }
+
+    #[test]
+    fn runs_merged_before_the_economy_started_are_never_paid() {
+        let mut conn = util::test_conn("world-payroll-old");
+        let session = session(&conn);
+        let started = super::super::economy_started_at(&conn).unwrap().unwrap();
+        let run = with_session(one_task(HIGH, &["passed"], "codex"), &session);
+        // A run published before the upgrade: its PUBLISHED event is older than the economy.
+        repo::write_setting(
+            &conn,
+            "orchestration_run:run_old",
+            &json!({ "runId": "run_old", "sessionId": session, "revision": 4, "schemaVersion": 1 }),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO delivery_events (run_id, revision, session_id, phase, candidate, reason, checked_json, recorded_at)
+             VALUES ('run_old', 4, ?, 'PUBLISHED', ?, 'MERGED', '[]', ?)",
+            rusqlite::params![session, B, started - 1],
+        )
+        .unwrap();
+        // Saved again after the upgrade (for example when recovery settles it): still not paid.
+        save(&conn, "run_old", &run);
+        assert_eq!(count(&conn), 0);
+        assert_eq!(back_pay_now(&mut conn), 0);
+        // The same run published exactly at the start is paid.
+        save(&conn, "run_new", &run);
+        assert_eq!(count(&conn), 1);
+        // A merged snapshot without any PUBLISHED event (its session is gone) is not paid either.
+        repo::write_setting(&conn, "orchestration_run:run_orphan", &with_session(run.clone(), "gone")).unwrap();
+        assert!(pay_merged(&conn, "run_orphan", &run, false).is_empty());
+        assert_eq!(back_pay_now(&mut conn), 0);
+        assert_eq!(count(&conn), 1);
+        assert_eq!(merged_at(&conn, "run_old").unwrap(), Some(started - 1));
+        assert_eq!(merged_at(&conn, "run_orphan").unwrap(), None);
+    }
+
+    #[test]
+    fn a_corrupt_ledger_pays_nothing_now_and_the_next_healthy_start_pays_it() {
+        let mut conn = util::test_conn("world-payroll-corrupt");
+        let session = session(&conn);
+        let run = with_session(one_task(MEDIUM, &["passed"], "codex"), &session);
+        {
+            let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            runs::save_run(&conn, "run_c", &run).unwrap();
+        }
+        // Undo the payment the healthy save made, so that the run is merged and unpaid again
+        // (only a test may do this: the ledger refuses DELETE).
+        conn.execute_batch("DROP TRIGGER world_ledger_no_delete; DELETE FROM world_ledger; DELETE FROM world_balances;").unwrap();
+        let saved = runs::get_run(&conn, "run_c").unwrap().unwrap();
+        assert!(pay_merged(&conn, "run_c", &saved, true).is_empty(), "nothing is written while the ledger is corrupt");
+        assert_eq!(count(&conn), 0);
+        assert_eq!(back_pay_now(&mut conn), 1, "a healthy start pays what was held back");
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+    }
+
+    #[test]
+    fn a_failed_payroll_rolls_back_to_its_savepoint_and_the_save_still_commits() {
+        let mut conn = util::test_conn("world-payroll-savepoint");
+        let session = session(&conn);
+        let run = merged(
+            &session,
+            vec![task("a", HIGH), task("b", LOW)],
+            vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "codex", "passed")],
+        );
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_b BEFORE INSERT ON world_ledger WHEN NEW.task_id = 'b' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let saved = save(&tx, "run_sp", &run);
+        assert_eq!(saved["phase"], "PUBLISHED");
+        let thread_tx: i64 = tx.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap();
+        assert_eq!(thread_tx, 0, "task a's entry was rolled back with task b's");
+        tx.commit().unwrap();
+        assert!(runs::get_run(&conn, "run_sp").unwrap().is_some(), "the run itself was saved");
+        assert_eq!(count(&conn), 0);
+        assert_eq!(ledger::stored_balances(&conn).unwrap().len(), 0);
+
+        conn.execute_batch("DROP TRIGGER temp.fail_b;").unwrap();
+        assert_eq!(back_pay_now(&mut conn), 2, "the next start pays both");
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 40, "members": { "codex": 360 } }));
+        assert_eq!(back_pay_now(&mut conn), 0);
+    }
+
+    #[test]
+    fn a_task_without_a_member_is_skipped_and_the_others_are_paid() {
+        let conn = util::test_conn("world-payroll-nomember");
+        let session = session(&conn);
+        let run = merged(
+            &session,
+            vec![task("a", HIGH), task("b", LOW)],
+            vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "", "passed")],
+        );
+        assert_eq!(delivery::project(&run)["reason"], "MERGED");
+        let written = pay_merged(&conn, "run_nm", &run, false);
+        // Without a delivery event the run is not paid at all; record one like save_run does.
+        assert!(written.is_empty());
+        save(&conn, "run_nm", &run);
+        assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_nm:a".to_string()]);
+    }
+
+    #[test]
+    fn payroll_notes_its_entries_for_the_event_only_when_they_are_written() {
+        let mut conn = util::test_conn("world-payroll-notes");
+        let session = session(&conn);
+        let _ = events::take_pending();
+        let run = merged(
+            &session,
+            vec![task("a", HIGH), task("b", LOW)],
+            vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "claude", "passed")],
+        );
+
+        // Rolled back: the notes lead to no event.
+        let tx = conn.transaction().unwrap();
+        save(&tx, "run_ev", &run);
+        let notes = events::take_pending();
+        assert_eq!(notes.len(), 2);
+        tx.rollback().unwrap();
+        assert_eq!(ledger::appended_event(&conn, &notes).unwrap(), None);
+
+        // Committed: one event with both salaries and the balances after them.
+        let tx = conn.transaction().unwrap();
+        save(&tx, "run_ev", &run);
+        let notes = events::take_pending();
+        tx.commit().unwrap();
+        let event = ledger::appended_event(&conn, &notes).unwrap().unwrap();
+        assert_eq!(event["type"], "LEDGER_APPENDED");
+        let keys: Vec<&str> = event["entries"].as_array().unwrap().iter().map(|e| e["salary"]["taskId"].as_str().unwrap()).collect();
+        assert_eq!(keys, vec!["a", "b"]);
+        assert_eq!(event["entries"][0]["salary"]["finalTier"], 3);
+        assert_eq!(event["balances"], json!({ "treasury": 40, "members": { "codex": 270, "claude": 90 } }));
+        assert!(event.get("acquired").is_none());
+
+        // Saved again: nothing written, nothing noted.
+        save(&conn, "run_ev", &run);
+        assert!(events::take_pending().is_empty());
+    }
+
+    /// A merged run stored the way `save_run` leaves it, without the payroll having run: the
+    /// kernel was killed (or the payroll's savepoint failed) after the snapshot was written.
+    fn store_merged_unpaid(conn: &mut Connection, run_id: &str, run: &Value) {
+        let tx = conn.transaction().unwrap();
+        let mut snapshot = run.clone();
+        snapshot["runId"] = json!(run_id);
+        snapshot["revision"] = json!(7);
+        snapshot["schemaVersion"] = json!(1);
+        repo::write_setting(&tx, &format!("orchestration_run:{run_id}"), &snapshot).unwrap();
+        tx.execute(
+            "INSERT INTO delivery_events (run_id, revision, session_id, phase, candidate, reason, checked_json, recorded_at)
+             VALUES (?, 7, ?, 'PUBLISHED', ?, 'MERGED', '[\"test\"]', ?)",
+            rusqlite::params![run_id, snapshot["sessionId"].as_str().unwrap(), B, util::now_ms()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn a_kernel_killed_between_merge_and_salary_pays_exactly_once_after_restart() {
+        let dir = util::test_dir("world-payroll-crash");
+        let run = |session: &str| {
+            merged(
+                session,
+                vec![task("a", HIGH), task("b", MEDIUM)],
+                vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "codex", "passed")],
+            )
+        };
+        {
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            let session = session(&conn);
+            store_merged_unpaid(&mut conn, "run_k", &run(&session));
+            assert_eq!(count(&conn), 0);
+        } // the process is gone
+        {
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            assert_eq!(back_pay_now(&mut conn), 2, "the restart pays the merged run");
+            assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 50, "members": { "codex": 450 } }));
+        }
+        {
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            assert_eq!(back_pay_now(&mut conn), 0, "a second restart pays nothing more");
+            assert_eq!(count(&conn), 2);
+            assert_eq!(ledger::reconcile(&conn).unwrap(), ledger::Reconciled::Consistent);
+        }
+    }
+
+    #[test]
+    fn a_kernel_killed_after_the_salary_was_written_does_not_pay_again() {
+        let dir = util::test_dir("world-payroll-crash-paid");
+        {
+            let conn = crate::db::open_database(&dir).unwrap().conn;
+            let session = session(&conn);
+            save(&conn, "run_p", &with_session(one_task(HIGH, &["passed"], "codex"), &session));
+            assert_eq!(count(&conn), 1);
+        }
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        assert_eq!(back_pay_now(&mut conn), 0);
+        assert_eq!(count(&conn), 1);
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30, "members": { "codex": 270 } }));
+    }
+
+    #[test]
+    fn a_kernel_killed_inside_the_merging_transaction_leaves_neither_run_nor_salary() {
+        let dir = util::test_dir("world-payroll-crash-mid");
+        let session;
+        {
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            session = self::session(&conn);
+            let tx = conn.transaction().unwrap();
+            save(&tx, "run_m", &with_session(one_task(LOW, &["passed"], "codex"), &session));
+            assert_eq!(tx.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            // Dropped without commit: what a kill before COMMIT leaves.
+            std::mem::forget(tx);
+        }
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        assert!(runs::get_run(&conn, "run_m").unwrap().is_none());
+        assert_eq!(count(&conn), 0);
+        assert_eq!(back_pay_now(&mut conn), 0);
+        // Merging it again pays it once.
+        save(&conn, "run_m", &with_session(one_task(LOW, &["passed"], "codex"), &session));
+        assert_eq!(count(&conn), 1);
+        assert_eq!(back_pay_now(&mut conn), 0);
+    }
+
+    /// xorshift64*: a fixed-seed generator, so a failure names its seed and step.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Random payrolls — new runs, saves of runs already paid, runs whose payroll was lost,
+    /// tampered balances, restarts — and after every step the ledger's invariants hold and the
+    /// ledger equals a model computed apart from the payroll code.
+    #[test]
+    fn random_payrolls_keep_the_ledger_and_balances_consistent() {
+        for seed in [0x5eed_0001_u64, 0x0bad_cafe, 0x1234_5678_9abc_def0] {
+            let dir = util::test_dir("world-payroll-property");
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            let session = session(&conn);
+            let mut rng = Rng(seed);
+            let agents = ["codex", "claude", "gemini", "kimi"];
+            let texts = [(LOW, 1), (MEDIUM, 2), (HIGH, 3)];
+            let kinds_pool = ["self", "direct", "downstream", "failed"];
+            // Model: entry key -> (agent, gross); runs saved so far.
+            let mut model: std::collections::BTreeMap<String, (String, i64)> = Default::default();
+            let mut saved_runs: Vec<(String, Value)> = Vec::new();
+            let mut lost: Vec<(String, Value)> = Vec::new();
+            let mut last_ids: Vec<i64> = Vec::new();
+            let mut last_rows = Vec::new();
+            for step in 0..400 {
+                let at = format!("seed {seed:#x}, step {step}");
+                match rng.below(10) {
+                    0..=4 => {
+                        // A new merged run of 1..=3 tasks.
+                        let run_id = format!("run_{step}");
+                        let mut tasks = Vec::new();
+                        let mut attempts = Vec::new();
+                        let mut owed = Vec::new();
+                        for t in 0..=rng.below(3) {
+                            let id = format!("t{t}");
+                            let (text, base) = texts[rng.below(3) as usize];
+                            tasks.push(task(&id, text));
+                            let mut reworks = 0;
+                            for n in 0..rng.below(4) {
+                                let kind = kinds_pool[rng.below(4) as usize];
+                                if kind == "self" || kind == "direct" {
+                                    reworks += 1;
+                                }
+                                attempts.push(attempt(&id, n as usize, agents[rng.below(4) as usize], kind));
+                            }
+                            let agent = agents[rng.below(4) as usize];
+                            attempts.push(attempt(&id, 9, agent, "passed"));
+                            let gross = 100 * (base - reworks).max(1);
+                            owed.push((format!("salary:{run_id}:{id}"), (agent.to_string(), gross)));
+                        }
+                        let run = merged(&session, tasks, attempts);
+                        if rng.below(4) == 0 {
+                            store_merged_unpaid(&mut conn, &run_id, &run);
+                            lost.push((run_id, run));
+                        } else {
+                            save(&conn, &run_id, &run);
+                            saved_runs.push((run_id, run));
+                        }
+                        model.extend(owed);
+                    }
+                    5 | 6 if !saved_runs.is_empty() => {
+                        // Saved again (a new revision): never paid twice.
+                        let (run_id, run) = saved_runs[rng.below(saved_runs.len() as u64) as usize].clone();
+                        save(&conn, &run_id, &run);
+                    }
+                    7 => {
+                        // Someone edits the balances; the start-up check rebuilds them.
+                        conn.execute("UPDATE world_balances SET balance = balance + 7", []).unwrap();
+                        let rebuilt = ledger::reconcile(&conn).unwrap();
+                        assert!(matches!(rebuilt, ledger::Reconciled::Rebuilt { .. } | ledger::Reconciled::Consistent), "{at}");
+                    }
+                    _ => {
+                        // Restart: reopen the file and run the start-up payroll.
+                        drop(conn);
+                        conn = crate::db::open_database(&dir).unwrap().conn;
+                        back_pay_now(&mut conn);
+                        saved_runs.append(&mut lost);
+                    }
+                }
+                // Only lost runs may still be owed; everything else is in the ledger exactly once.
+                let lost_keys: HashSet<String> = lost
+                    .iter()
+                    .flat_map(|(id, run)| {
+                        run["tasks"].as_array().unwrap().iter().map(move |t| format!("salary:{id}:{}", t["id"].as_str().unwrap()))
+                    })
+                    .collect();
+                let rows = rows(&conn);
+                let keys: Vec<&String> = rows.iter().map(|r| &r.0).collect();
+                let distinct: HashSet<&String> = keys.iter().copied().collect();
+                assert_eq!(distinct.len(), keys.len(), "{at}: one entry per key");
+                let expected: Vec<(&String, &(String, i64))> = model.iter().filter(|(k, _)| !lost_keys.contains(*k)).collect();
+                assert_eq!(rows.len(), expected.len(), "{at}");
+                for row in &rows {
+                    let (agent, gross) = &model[&row.0];
+                    assert_eq!((&row.1, row.2), (agent, *gross), "{at}: {}", row.0);
+                    assert_eq!((row.4, row.3), (row.2 / 10, row.2 - row.2 / 10), "{at}: 10% to the treasury");
+                }
+                // Append-only with growing ids: the earlier rows are unchanged and every new id is
+                // above every earlier one.
+                let ids: Vec<i64> = {
+                    let mut stmt = conn.prepare("SELECT id FROM world_ledger ORDER BY id").unwrap();
+                    stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+                };
+                assert!(ids.starts_with(&last_ids) && rows.starts_with(&last_rows), "{at}: earlier entries unchanged, new ids above them");
+                last_ids = ids;
+                last_rows = rows.clone();
+                // Balances equal the ledger's sums (a tamper step rebuilt them above).
+                let stored = ledger::stored_balances(&conn).unwrap();
+                assert_eq!(stored, ledger::ledger_balances(&conn).unwrap(), "{at}");
+                assert!(stored.values().all(|b| *b >= 0), "{at}: no negative balance");
+                let mut by_agent: std::collections::BTreeMap<String, i64> = Default::default();
+                let mut treasury = 0;
+                for row in &rows {
+                    *by_agent.entry(format!("member:{}", row.1)).or_default() += row.3;
+                    treasury += row.4;
+                }
+                if !rows.is_empty() {
+                    by_agent.insert("treasury".into(), treasury);
+                }
+                assert_eq!(ledger::ledger_balances(&conn).unwrap(), by_agent, "{at}");
+                assert_eq!(ledger::reconcile(&conn).unwrap(), ledger::Reconciled::Consistent, "{at}: a rebuild changes nothing");
+            }
+        }
+    }
 }

@@ -47,6 +47,11 @@ pub fn ledger_corrupt() -> bool {
     LEDGER_CORRUPT.load(Ordering::SeqCst)
 }
 
+/// Held by the test that sets the corrupt flag and by tests whose outcome reads it (payroll
+/// through `save_run`, the world routes), so they never see each other's flag.
+#[cfg(test)]
+pub static CORRUPT_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The answer of every world route while the ledger is corrupt.
 #[allow(dead_code)]
 pub fn ensure_ledger_ok() -> ApiResult<()> {
@@ -107,6 +112,7 @@ mod tests {
     /// The only test that touches the process-wide corrupt flag.
     #[test]
     fn startup_checks_balances_and_flags_a_corrupt_ledger() {
+        let _flag = CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let mut conn = util::test_conn("world-startup");
         let started = economy_started_at(&conn).unwrap().unwrap();
         assert!(started > 0);

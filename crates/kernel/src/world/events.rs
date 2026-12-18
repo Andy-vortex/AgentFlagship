@@ -29,9 +29,14 @@ thread_local! {
 static SINK: Mutex<Option<mpsc::UnboundedSender<Vec<Appended>>>> = Mutex::new(None);
 
 /// Notes a ledger row just inserted on this thread's connection.
-#[allow(dead_code)]
 pub fn note_appended(id: i64, entry_key: &str) {
     PENDING.with(|pending| pending.borrow_mut().push(Appended { id, entry_key: entry_key.to_string() }));
+}
+
+/// Takes the notes made on this thread so far (tests read what a writer noted).
+#[cfg(test)]
+pub fn take_pending() -> Vec<Appended> {
+    PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()))
 }
 
 /// Called by the database thread after every job. While a transaction is still open on `conn`
