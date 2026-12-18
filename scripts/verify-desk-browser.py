@@ -31,6 +31,55 @@ def check_state(page,tag,member,key,word):
     page.get_by_test_id('view-tab-3d').click()
     expect(tag).to_be_visible(timeout=20000)
 
+# Camera keys and the 「?」 help (office3d/logic/shortcuts.ts). 1–5 jump to the zones in ZONE_IDS order, 0 back
+# to the whole room. The view says where the camera ended up in data-camera-zone / data-camera-target, so
+# nothing here compares pixels. The fixture office has no hall yet: key 3 (meeting) must not move the camera.
+ZONES=['desks','board','meeting','lounge','shop']
+def check_camera_keys(page):
+    view=page.get_by_test_id('office3d')
+    zone=lambda: view.get_attribute('data-camera-zone')
+    expect(view).to_have_attribute('data-camera-zone','home')
+    # Tab reaches the new toolbar buttons right after the existing ones.
+    page.get_by_test_id('office3d-arrange-btn').focus()
+    for name in [f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
+        page.keyboard.press('Tab'); expect(page.get_by_test_id(name)).to_be_focused()
+    targets={}
+    for i,z in enumerate(ZONES):
+        page.keyboard.press(str(i+1))
+        if z=='meeting':
+            expect(page.get_by_test_id('office3d-camera-note')).to_contain_text('会议区还没解锁')
+            page.wait_for_timeout(1200); assert zone()=='board',zone()
+            continue
+        expect(view).to_have_attribute('data-camera-zone',z)
+        targets[z]=view.get_attribute('data-camera-target')
+    assert len(set(targets.values()))==4,targets
+    page.keyboard.press('0'); expect(view).to_have_attribute('data-camera-zone','home')
+    page.get_by_test_id('office3d-zone-board').click(); expect(view).to_have_attribute('data-camera-zone','board')
+    # Typing into a field inside the view types the digits and leaves the camera alone.
+    # (A plain text field added for this check only; the view has none of its own yet.)
+    probe=view.evaluate_handle("v=>{const i=document.createElement('input');i.type='text';v.appendChild(i);return i}").as_element()
+    probe.focus(); page.keyboard.type('104')
+    assert probe.input_value()=='104',probe.input_value(); page.wait_for_timeout(1200); assert zone()=='board',zone()
+    probe.evaluate('i=>i.remove()')
+    # Keys inside a panel of the view belong to the panel.
+    page.get_by_test_id('office3d-arrange-btn').click()
+    panel=page.get_by_test_id('office3d-arrange'); panel.locator('input[type=checkbox]').first.focus()
+    page.keyboard.press('4'); page.keyboard.press('ArrowLeft'); page.wait_for_timeout(1200); assert zone()=='board',zone()
+    panel.get_by_role('button',name='关闭布置').click(); expect(panel).to_have_count(0)
+    # 「?」: a real dialog; focus goes in, Tab stays in, Esc closes it and focus returns to the button.
+    btn=page.get_by_test_id('office3d-shortcuts-btn'); btn.click()
+    dialog=page.get_by_role('dialog',name='3D 办公室的快捷键')
+    expect(dialog).to_be_visible(); expect(dialog).to_be_focused()
+    expect(dialog.locator('[data-shortcut]')).to_have_count(20)
+    expect(dialog.locator('[data-shortcut=zone-meeting]')).to_contain_text('还没解锁')
+    for key in ['Tab']*3+['Shift+Tab']*3:
+        page.keyboard.press(key); assert dialog.evaluate('d=>d.contains(document.activeElement)'),key
+    page.keyboard.press('Escape'); expect(dialog).to_have_count(0); expect(btn).to_be_focused()
+    expect(view).to_be_visible()
+    page.keyboard.press('?'); expect(dialog).to_be_focused()
+    dialog.get_by_test_id('office3d-shortcuts-done').click(); expect(dialog).to_have_count(0); expect(btn).to_be_focused()
+    assert zone()=='board',zone()
+
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
@@ -94,6 +143,9 @@ with sync_playwright() as api:
                 elif case=='MERGED':
                     expect(inbox).to_have_count(0)
                     expect(page.locator('[data-desk-action]')).to_have_count(0)
+                    check_camera_keys(page)
+                    page.screenshot(path=str(out/'camera-keys.png'))
+                    print('PASS camera keys',flush=True)
                 else:
                     target=inbox.locator('[data-desk-target=receipt]')
                     expect(target).to_have_count(1)

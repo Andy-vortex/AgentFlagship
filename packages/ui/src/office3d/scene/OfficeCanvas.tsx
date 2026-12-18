@@ -9,7 +9,8 @@ import type { LightState } from '../logic/lighting.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { TagInput } from '../logic/tags.ts';
-import { CameraRig } from './CameraRig';
+import type { CameraCommand } from '../logic/cameraControl.ts';
+import { CameraRig, type CameraReport } from './CameraRig';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
@@ -39,6 +40,10 @@ export interface OfficeCanvasProps {
   resetToken: number;
   /** Width covered by the card or panel on the right, in CSS pixels. */
   insetRight: number;
+  /** Zone jump or keyboard camera move (CameraRig). */
+  cameraCommand?: CameraCommand | null;
+  /** Where the camera ended up after a move (CameraRig). */
+  onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
   onPick: (id: string) => void;
@@ -302,7 +307,8 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan} />
+      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan}
+        command={props.cameraCommand} onReport={props.onCameraReport} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector onAnchors={props.onAnchors} />
       {bench && <FrameProbe />}

@@ -1,17 +1,22 @@
-// One default three-quarter view; gentle orbit and zoom within limits; soft moves to a person and back.
+// One default three-quarter view; gentle orbit, pan and zoom within limits; soft moves to a person, a
+// zone (keys 1–5) and back. The limits and keyboard steps are plain numbers in logic/cameraControl.ts.
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { easeInOutCubic } from '../logic/motion.ts';
+import {
+  DEFAULT_DIR as DIR, DEFAULT_TARGET, ORBIT_LIMITS, ORBIT_STEP, PAN_STEP,
+  anglesOf, clampTarget, orbitStep, panStep, zoneView, zoomRange, zoomStep,
+  type CameraCommand, type CameraFocus,
+} from '../logic/cameraControl.ts';
 import { useSceneRuntime } from './sceneContext';
 
-const DEFAULT_TARGET = new THREE.Vector3(0, 0.2, 0.1);
 /** Direction from the target to the camera: front right, above. */
-const DEFAULT_DIR = new THREE.Vector3(0.5, 0.56, 0.66).normalize();
-const AZIMUTH = Math.atan2(DEFAULT_DIR.x, DEFAULT_DIR.z);
-const POLAR = Math.acos(DEFAULT_DIR.y);
+const DEFAULT_DIR = new THREE.Vector3(DIR.x, DIR.y, DIR.z);
 const MOVE_SECONDS = 0.8;
+/** A key press (turn, move, zoom) is a short glide rather than the long move to a person or zone. */
+const NUDGE_SECONDS = 0.25;
 export interface RoomSize { halfW: number; halfD: number }
 
 /** Corners of the room including its walls and the floating slab; the default view keeps all of them in frame. */
@@ -50,7 +55,7 @@ export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { t
   const corners = roomCorners(room);
   const cam = new THREE.PerspectiveCamera(fovDeg, Math.max(0.3, aspect), 0.1, 100);
   const p = new THREE.Vector3();
-  const target = DEFAULT_TARGET.clone();
+  const target = new THREE.Vector3(DEFAULT_TARGET.x, DEFAULT_TARGET.y, DEFAULT_TARGET.z);
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
   let distance = 10;
@@ -89,6 +94,18 @@ export function leftEdgePx(aspect: number, fovDeg: number, room: RoomSize, targe
 
 interface Tween {
   fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromPos: THREE.Vector3; toPos: THREE.Vector3; t: number;
+  seconds: number;
+  /** What the camera shows once the move is done. */
+  focus: CameraFocus;
+}
+
+/** What the camera shows after a move, for the view's `data-camera-*` attributes and tests. */
+export interface CameraReport {
+  focus: CameraFocus;
+  /** Where the middle of the picture is on the floor. */
+  x: number;
+  z: number;
+  distance: number;
 }
 
 interface CameraRigProps {
@@ -102,11 +119,15 @@ interface CameraRigProps {
    */
   insetRight: number;
   room: RoomSize;
+  /** A zone jump or a keyboard turn, move or zoom; a new `seq` runs it. */
+  command?: CameraCommand | null;
+  /** Called when a move has finished (at once with reduced motion) and when the user stops dragging. */
+  onReport?: (report: CameraReport) => void;
 }
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigProps) {
+export function CameraRig({ focusId, resetToken, insetRight, room, command, onReport }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -116,7 +137,20 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
   const userMoved = useRef(false);
   const dragging = useRef(false);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const report = useRef(onReport);
+  useEffect(() => {
+    report.current = onReport;
+  }, [onReport]);
   const inset = Math.max(0, Math.min(insetRight, size.width * 0.5));
+
+  const tell = (controls: OrbitControls, focus: CameraFocus) => {
+    report.current?.({
+      focus,
+      x: Math.round(controls.target.x * 100) / 100,
+      z: Math.round(controls.target.z * 100) / 100,
+      distance: Math.round(camera.position.distanceTo(controls.target) * 100) / 100,
+    });
+  };
 
   /** World offset that moves the picture left by half the covered width. */
   const sideShift = (distance: number, px: number) => {
@@ -139,43 +173,54 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
       const shiftPx = Math.max(0, Math.min(inset / 2, room0 - EDGE_PX));
       target = full.target.clone().add(sideShift(distance, shiftPx));
     }
-    controls.minDistance = Math.min(3.5, full.distance * 0.45);
-    controls.maxDistance = full.distance * 1.35;
+    const range = zoomRange(full.distance);
+    controls.minDistance = range.min;
+    controls.maxDistance = range.max;
     return { target, pos: target.clone().addScaledVector(DEFAULT_DIR, distance), distance, fullDistance: full.distance };
   };
 
-  const moveTo = (controls: OrbitControls, target: THREE.Vector3, pos: THREE.Vector3) => {
+  /** The target inside the room (logic/cameraControl.ts clampTarget). */
+  const inRoom = (v: THREE.Vector3) => {
+    const c = clampTarget(v, room);
+    return new THREE.Vector3(c.x, c.y, c.z);
+  };
+
+  const moveTo = (controls: OrbitControls, target: THREE.Vector3, pos: THREE.Vector3, focus: CameraFocus, seconds = MOVE_SECONDS) => {
     if (runtime.reducedMotion) {
       tween.current = null;
       controls.target.copy(target);
       camera.position.copy(pos);
       controls.update();
       invalidate();
+      tell(controls, focus);
       return;
     }
-    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0 };
+    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, focus };
     runtime.setMoving('camera', true);
     invalidate();
   };
 
-  // Orbit controls, limited to gentle turns and zoom around the default three-quarter view.
+  // Orbit controls, limited to gentle turns, pans inside the room and zoom around the default view.
   useEffect(() => {
     const controls = new OrbitControls(camera, gl.domElement);
-    controls.enablePan = false;
-    controls.enableDamping = true;
+    // Right drag or Shift + drag moves along the floor; the frame loop keeps the target inside the room.
+    controls.enablePan = true;
+    controls.screenSpacePanning = false;
+    controls.enableDamping = !runtime.reducedMotion;
     controls.dampingFactor = 0.09;
     controls.rotateSpeed = 0.5;
     controls.zoomSpeed = 0.6;
-    controls.minPolarAngle = POLAR - 0.45;
-    controls.maxPolarAngle = Math.min(Math.PI / 2 - 0.12, POLAR + 0.3);
-    controls.minAzimuthAngle = AZIMUTH - 0.7;
-    controls.maxAzimuthAngle = AZIMUTH + 0.7;
+    controls.minPolarAngle = ORBIT_LIMITS.minPolar;
+    controls.maxPolarAngle = ORBIT_LIMITS.maxPolar;
+    controls.minAzimuthAngle = ORBIT_LIMITS.minAzimuth;
+    controls.maxAzimuthAngle = ORBIT_LIMITS.maxAzimuth;
     controlsRef.current = controls;
     const pose = defaultPose(controls);
     controls.target.copy(pose.target);
     camera.position.copy(pose.pos);
     controls.update();
     invalidate();
+    tell(controls, 'home');
     const start = () => {
       dragging.current = true;
       userMoved.current = true;
@@ -185,6 +230,7 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
     };
     const end = () => {
       dragging.current = false;
+      tell(controls, 'free');
       invalidate();
     };
     const change = () => invalidate();
@@ -209,7 +255,7 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
     const controls = controlsRef.current;
     if (!controls || userMoved.current || focusId) return;
     const pose = defaultPose(controls);
-    moveTo(controls, pose.target, pose.pos);
+    moveTo(controls, pose.target, pose.pos, 'home');
     // defaultPose and moveTo read size, inset and the room, which are the dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.width, size.height, inset, room.halfW, room.halfD]);
@@ -225,9 +271,9 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
     const distance = Math.max(controls.minDistance, defaultPose(controls).fullDistance * 0.6);
     const right = new THREE.Vector3().crossVectors(Y_AXIS, dir).normalize();
     const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, size.height);
-    const target = new THREE.Vector3(p.x, 0.45, p.z).addScaledVector(right, (inset / 2) * worldPerPx);
+    const target = inRoom(new THREE.Vector3(p.x, 0.45, p.z).addScaledVector(right, (inset / 2) * worldPerPx));
     userMoved.current = true;
-    moveTo(controls, target, target.clone().addScaledVector(dir, distance));
+    moveTo(controls, target, target.clone().addScaledVector(dir, distance), 'person');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
@@ -236,9 +282,45 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
     if (resetToken === 0 || !controls) return;
     userMoved.current = false;
     const pose = defaultPose(controls);
-    moveTo(controls, pose.target, pose.pos);
+    moveTo(controls, pose.target, pose.pos, 'home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetToken]);
+
+  // Zone keys and keyboard turns, moves and zoom. A press during a glide starts from where the glide was
+  // going, so pressing a key three times turns three steps.
+  const seq = command?.seq ?? 0;
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!command || !controls) return;
+    const move = command.move;
+    const fromTarget = tween.current ? tween.current.toTarget.clone() : controls.target.clone();
+    const fromPos = tween.current ? tween.current.toPos.clone() : camera.position.clone();
+    const range = zoomRange(defaultPose(controls).fullDistance);
+    userMoved.current = true;
+    if (move.kind === 'zone') {
+      const h = Math.max(1, size.height);
+      const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range });
+      if (!view) return;
+      const target = inRoom(new THREE.Vector3(view.target.x, view.target.y, view.target.z).add(sideShift(view.distance, inset / 2)));
+      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.zone);
+      return;
+    }
+    const offset = fromPos.clone().sub(fromTarget);
+    if (move.kind === 'orbit') {
+      const o = orbitStep(offset, move.azimuth * ORBIT_STEP, move.polar * ORBIT_STEP, ORBIT_LIMITS, range.max);
+      moveTo(controls, fromTarget, fromTarget.clone().add(new THREE.Vector3(o.x, o.y, o.z)), 'free', NUDGE_SECONDS);
+    } else if (move.kind === 'pan') {
+      const t = panStep(fromTarget, anglesOf(offset).azimuth, move.right * PAN_STEP, move.forward * PAN_STEP, room);
+      const target = new THREE.Vector3(t.x, t.y, t.z);
+      moveTo(controls, target, target.clone().add(offset), 'free', NUDGE_SECONDS);
+    } else {
+      const distance = zoomStep(offset.length(), move.dir, range);
+      const dir = offset.lengthSq() > 0 ? offset.clone().normalize() : DEFAULT_DIR.clone();
+      moveTo(controls, fromTarget, fromTarget.clone().addScaledVector(dir, distance), 'free', NUDGE_SECONDS);
+    }
+    // Runs once per command; the other values are read at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seq]);
 
   // Closing the card returns to the default view, unless the user had moved the camera before opening it.
   const focusedBefore = useRef<string | null>(null);
@@ -249,22 +331,40 @@ export function CameraRig({ focusId, resetToken, insetRight, room }: CameraRigPr
     if (!controls || !had || focusId) return;
     userMoved.current = false;
     const pose = defaultPose(controls);
-    moveTo(controls, pose.target, pose.pos);
+    moveTo(controls, pose.target, pose.pos, 'home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
+  const scratch = useRef(new THREE.Vector3());
   useFrame((_, delta) => {
     const controls = controlsRef.current;
     if (!controls) return;
+    // With reduced motion the view stops where the hand lets go (no gliding on).
+    controls.enableDamping = !runtime.reducedMotion;
     const tw = tween.current;
     if (tw) {
-      tw.t = Math.min(1, tw.t + Math.min(delta, 0.1) / MOVE_SECONDS);
+      tw.t = Math.min(1, tw.t + Math.min(delta, 0.1) / tw.seconds);
       const k = easeInOutCubic(tw.t);
       controls.target.lerpVectors(tw.fromTarget, tw.toTarget, k);
       camera.position.lerpVectors(tw.fromPos, tw.toPos, k);
-      if (tw.t >= 1) tween.current = null;
+      if (tw.t >= 1) {
+        tween.current = null;
+        tell(controls, tw.focus);
+      }
     }
     const changed = controls.update();
+    if (!tween.current && (changed || dragging.current)) {
+      // A drag (or the glide after it) never takes the room out of the picture: keep the target inside it
+      // and move the camera along by the same amount.
+      const t = controls.target;
+      const c = clampTarget(t, room);
+      if (c.x !== t.x || c.y !== t.y || c.z !== t.z) {
+        const shift = scratch.current.set(c.x - t.x, c.y - t.y, c.z - t.z);
+        t.add(shift);
+        camera.position.add(shift);
+        camera.lookAt(t);
+      }
+    }
     runtime.setMoving('camera', Boolean(tween.current) || dragging.current || changed);
   });
 

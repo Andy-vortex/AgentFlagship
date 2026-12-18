@@ -304,6 +304,64 @@
 }
 .o3d-keys button:focus { outline: none; }
 
+/* ---------- camera keys: the view takes focus on a click so its keys work; the ring is for Tab only ---------- */
+.o3d:focus { outline: none; }
+.o3d-toolbar { flex-wrap: wrap; }
+.o3d-btn[aria-disabled='true'] { opacity: 0.5; }
+.o3d-btn[aria-current='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); }
+.o3d-btn--icon { width: 28px; padding: 0; justify-content: center; font-weight: 600; }
+.o3d-toolbar__note {
+  padding: var(--o3d-space-1) var(--o3d-space-3);
+  border-radius: var(--o3d-radius-pill);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+  color: var(--ao-text-secondary);
+  font-size: var(--ao-fs-caption);
+}
+.o3d-toolbar__note:empty { display: none; }
+
+/* ---------- 「?」 shortcut help (modal) ---------- */
+.o3d-help-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--o3d-space-4);
+  background: rgba(15, 23, 42, 0.18);
+}
+.o3d-help {
+  width: min(420px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: var(--o3d-space-4);
+  border-radius: var(--o3d-radius);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+  box-shadow: var(--ao-modal-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-3);
+  user-select: text;
+}
+.o3d-help:focus-visible { outline: none; }
+.o3d-help__list { margin: var(--o3d-space-1) 0 0; display: flex; flex-direction: column; gap: var(--o3d-space-1); }
+.o3d-help__row { display: flex; align-items: baseline; gap: var(--o3d-space-3); font-size: var(--ao-fs-body); }
+.o3d-help__row dt { flex: none; width: 128px; }
+.o3d-help__row dd { margin: 0; color: var(--ao-text-secondary); }
+.o3d-kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px var(--o3d-space-1);
+  border-radius: 4px;
+  border: 1px solid var(--ao-border-strong);
+  background: var(--ao-bg-subtle);
+  font-family: inherit;
+  font-size: var(--ao-fs-caption);
+  text-align: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .o3d-btn, .o3d-tag { transition: none; }
 }
