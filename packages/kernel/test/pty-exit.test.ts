@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PtyManager } from '../src/pty/pty-manager.js';
@@ -117,8 +117,11 @@ test('writing to a child that has closed its input does not raise an uncaught er
   t.after(() => { process.off('uncaughtException', record); });
   const ready = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  const handle = await pool.spawnProcess({ command: process.execPath,
-    args: ['-e', "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500)"],
+  // The child's code goes in a file: on Windows the child-process path starts it through cmd.exe,
+  // which splits an inline script at its spaces.
+  const script = path.join(home, 'closed-stdin.cjs');
+  writeFileSync(script, "process.stdin.destroy(); process.stdout.write('ready'); setTimeout(() => {}, 1500);\n");
+  const handle = await pool.spawnProcess({ command: process.execPath, args: [script],
     cwd: process.cwd(), onData: data => { if (data.includes('ready')) ready.resolve(); }, onExit() {}, onClosed: () => closed.resolve() });
   await ready.promise;
   for (let i = 0; i < 50; i++) {

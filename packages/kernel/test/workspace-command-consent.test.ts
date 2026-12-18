@@ -20,8 +20,13 @@ function tempDir(t: TestContext, prefix: string) {
 }
 
 function store(t: TestContext) {
-  const db = initDatabase(join(tempDir(t, 'af-cmd-db-'), 'state.sqlite'));
-  t.after(() => { if (db.isOpen) db.close(); });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'af-cmd-db-')));
+  const db = initDatabase(join(dir, 'state.sqlite'));
+  // One hook, in order: Windows refuses to delete a database file that is still open.
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return new ConsentStore(db);
 }
 
@@ -135,7 +140,9 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
     writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: [command] } }));
     git('add', '.'); git('commit', '-qm', 'config');
   };
-  const command = `node -e "require('fs').writeFileSync('setup-ran.txt','x')"`;
+  // A script file and a plain argument, no quotes: on Windows the command goes through cmd.exe.
+  writeFileSync(join(dir, 'mark.cjs'), "require('fs').writeFileSync(process.argv[2], 'x');\n");
+  const command = 'node mark.cjs setup-ran.txt';
   setup(command);
 
   // No confirmation hook at all: nothing runs.
