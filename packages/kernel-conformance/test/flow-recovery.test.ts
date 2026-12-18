@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // An interrupted run: the kernel stops while a worker is running, starts again on the same data
@@ -15,7 +15,7 @@ function alive(pid: number): boolean {
   try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
 }
 
-type Recovery = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; tasks: Array<{ id: string }> };
+type Recovery = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; reason?: string; tasks: Array<{ id: string }> };
 
 describe('interrupted run: restart on the same data folder, then resume', () => {
   let first: FlowKernel;
@@ -56,7 +56,7 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
       assert.equal(r.status, 200);
       return (r.body as Recovery[]).find(x => x.runId === runId);
     }, 'recovery entry for the interrupted run');
-    assert.ok(list.actions.includes('resume'), 'actions: ' + list.actions.join(','));
+    assert.ok(list.actions.includes('resume'), 'actions: ' + list.actions.join(',') + '; reason: ' + list.reason + kernelLogTail(second));
     assert.deepEqual(list.tasks.map(x => x.id), ['resumed']);
     assert.match(list.expectedSha, /^[0-9a-f]{40}$/);
     assert.equal(list.phase, 'INTERRUPTED');

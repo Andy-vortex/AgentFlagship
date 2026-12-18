@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use super::delivery::{Reason, Verdict};
 use crate::consent::{self, CHECK_OUTPUT_BYTES, Command};
 use crate::process::{self, Env, Output, Spec};
-use crate::util;
+use crate::{logging, util};
 
 pub const MAX_REVIEW_DIFF_BYTES: usize = 64 * 1024;
 const MAX_MODEL_REPLY_BYTES: usize = 24 * 1024;
@@ -325,7 +325,7 @@ async fn run(program: &str, args: &[&str], cwd: &Path, env: &[(String, String)],
             let code = if f.timed_out || f.stopped { None } else { f.code.map(i64::from) };
             Ran { code, output, truncated }
         }
-        Err(_) => Ran { code: None, output: String::new(), truncated: false },
+        Err(error) => Ran { code: None, output: format!("无法启动 {program}: {error}"), truncated: false },
     }
 }
 
@@ -484,6 +484,10 @@ pub async fn run_trusted_checks(
     }
     .await;
     let _ = std::fs::remove_dir_all(&scratch);
+    for check in results.iter().filter(|c| c.exit_code.is_none() && !c.environment_missing) {
+        let start = check.output.char_indices().rev().nth(599).map_or(0, |(i, _)| i);
+        logging::warn("CHECK", "检查没有有效的退出码", json!({ "name": check.name, "output": &check.output[start..] }));
+    }
     results
 }
 
