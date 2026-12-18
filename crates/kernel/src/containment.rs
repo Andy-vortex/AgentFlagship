@@ -126,6 +126,29 @@ pub(crate) fn token_state(token: Option<&Token>) -> TokenState {
     }
 }
 
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// The kernel-wide lock around starting a child process. Hold the guard across every spawn
+/// (`Command::spawn`, tokio's or std's, and the terminal's `openpty` → `spawn_command`).
+///
+/// Why (POSIX): portable-pty 0.9.0 calls `libc::openpty` and only afterwards sets `FD_CLOEXEC`
+/// on the two descriptors (`unix.rs:22-66`); a child forked by another thread in between keeps
+/// the master or slave of another executor's terminal for life (it could type into that
+/// executor's CLI or read its output, and an inherited slave keeps the pseudoterminal from
+/// closing). With every spawn under this lock no fork can fall into that window. portable-pty's
+/// own child closes every inherited descriptor above 2 (`close_random_fds`), so only children
+/// started some other way are at risk, but the lock is taken for all.
+///
+/// Windows needs no lock (std and tokio serialise their spawns internally, portable-pty creates
+/// the pseudoconsole's pipes not inheritable and calls `CreateProcessW` with
+/// `bInheritHandles = FALSE`); the lock is the same there, merely unneeded.
+///
+/// Never spawn while holding it from a thread that waits for another spawn, and keep the section
+/// short: no waiting for the child.
+pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    lock(&SPAWN)
+}
+
 /// Children the kernel started itself and waits for (pinned terminal leaders; the process layer
 /// may register its children too). The adopted-children sweep never touches them (design 2.2:
 /// "已知表来自 process/pty 的登记").

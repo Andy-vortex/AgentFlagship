@@ -353,6 +353,9 @@ impl PtyManager {
         command.cwd(&spec.cwd);
 
         let size = PtySize { rows: spec.rows.max(1), cols: spec.cols.max(1), pixel_width: 0, pixel_height: 0 };
+        // openpty → cloexec → spawn under the kernel-wide spawn lock: no other child may be
+        // forked while the new descriptors can still be inherited (see `containment::spawn_lock`).
+        let spawning = containment::spawn_lock();
         let pair = match native_pty_system().openpty(size) {
             Ok(pair) => pair,
             Err(e) => {
@@ -378,6 +381,7 @@ impl PtyManager {
         // The kernel keeps no handle to the terminal's child side, so its reader ends when the
         // child side is closed by every process that had it.
         drop(pair.slave);
+        drop(spawning);
         let pid = Some(contained.pid());
         let reader = match pair.master.try_clone_reader() {
             Ok(reader) => reader,
@@ -1234,6 +1238,51 @@ mod tests {
         manager.create(node("a", "setInterval(()=>{},1000)", &[])).unwrap();
         manager.create(node("b", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)", &[])).unwrap();
         assert_eq!(manager.stop_all(Duration::from_secs(10)).await, 0);
+    }
+
+    /// Security review: a child started by another thread while a terminal is being opened must
+    /// not inherit that terminal's master or slave (portable-pty sets `FD_CLOEXEC` only after
+    /// `openpty`). Every spawn takes `containment::spawn_lock`; with it, plain children started
+    /// throughout a series of terminal starts see no `/dev/ptmx` and no `/dev/pts/*`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_child_started_while_terminals_open_inherits_no_terminal() {
+        use std::process::{Command, Stdio};
+        let (manager, _, _, _) = manager();
+        let stop = Arc::new(AtomicBool::new(false));
+        let plain = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let (mut runs, mut leaks) = (0, Vec::new());
+                while !stop.load(Ordering::SeqCst) || runs < 20 {
+                    let child = {
+                        let _spawning = containment::spawn_lock();
+                        Command::new("/bin/ls")
+                            .args(["-l", "/proc/self/fd/"])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .unwrap()
+                    };
+                    let listing = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
+                    if listing.contains("/dev/ptmx") || listing.contains("/dev/pts/") {
+                        leaks.push(listing);
+                    }
+                    runs += 1;
+                }
+                (runs, leaks)
+            })
+        };
+        for i in 0..8 {
+            let id = format!("fd{i}");
+            manager.create(PtySpec::new(&id, "s", "sh", vec!["-c".into(), "exit 0".into()], std::env::temp_dir())).unwrap();
+            manager.wait(&id).await;
+        }
+        stop.store(true, Ordering::SeqCst);
+        let (runs, leaks) = plain.join().unwrap();
+        assert!(runs >= 20);
+        assert!(leaks.is_empty(), "a plain child held a terminal descriptor: {leaks:?}");
     }
 
     /// The output tap (`worker_tap`) has no exhaustive match: the new leader event reaches the
