@@ -50,6 +50,15 @@
     },
     {
       "$ref": "#/$defs/message.ERROR"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_PROFILE_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.MEMBER_PROFILE_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.LEDGER_APPENDED"
     }
   ],
   "$defs": {
@@ -404,6 +413,64 @@
       "required": [
         "type",
         "message"
+      ]
+    },
+    "message.WORLD_PROFILE_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_PROFILE_UPDATED"
+        },
+        "world": {
+          "$ref": "#/$defs/WorldProfile"
+        }
+      },
+      "required": [
+        "type",
+        "world"
+      ]
+    },
+    "message.MEMBER_PROFILE_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MEMBER_PROFILE_UPDATED"
+        },
+        "member": {
+          "$ref": "#/$defs/WorldMemberProfile"
+        }
+      },
+      "required": [
+        "type",
+        "member"
+      ]
+    },
+    "message.LEDGER_APPENDED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LEDGER_APPENDED"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerEntry"
+          }
+        },
+        "balances": {
+          "$ref": "#/$defs/WorldBalances"
+        },
+        "acquired": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnedItem"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "entries",
+        "balances"
       ]
     },
     "AgentInfo": {
@@ -983,6 +1050,25 @@
         "action"
       ]
     },
+    "EquippedItem": {
+      "type": "object",
+      "properties": {
+        "ownedId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "assetKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ownedId",
+        "itemId",
+        "assetKey"
+      ]
+    },
     "ExecutionReceipt": {
       "type": "object",
       "properties": {
@@ -1165,6 +1251,57 @@
       "required": [
         "path",
         "kind"
+      ]
+    },
+    "LedgerEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number"
+        },
+        "kind": {
+          "enum": [
+            "salary",
+            "purchase"
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "gross": {
+          "type": "number"
+        },
+        "memberDelta": {
+          "type": "number"
+        },
+        "treasuryDelta": {
+          "type": "number"
+        },
+        "salary": {
+          "$ref": "#/$defs/SalaryDetail"
+        },
+        "purchase": {
+          "$ref": "#/$defs/PurchaseDetail"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "createdAt",
+        "agentId",
+        "gross",
+        "memberDelta",
+        "treasuryDelta"
       ]
     },
     "ManualFallbackModel": {
@@ -1358,6 +1495,40 @@
         "workerCliOnly",
         "workerTimeoutSeconds",
         "updatedAt"
+      ]
+    },
+    "OwnedItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "const": "treasury"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "acquiredAt": {
+          "type": "number"
+        },
+        "ledgerId": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "owner",
+        "acquiredAt",
+        "ledgerId"
       ]
     },
     "PlanPayload": {
@@ -1718,6 +1889,25 @@
         "updatedAt"
       ]
     },
+    "PurchaseDetail": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "ownedId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "ownedId",
+        "requestId"
+      ]
+    },
     "RoutingCandidate": {
       "type": "object",
       "properties": {
@@ -1833,6 +2023,49 @@
         "manualFallbackConfigured",
         "manualFallbackReady",
         "manualFallbackSummary"
+      ]
+    },
+    "SalaryDetail": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "taskTitle": {
+          "type": "string"
+        },
+        "baseTier": {
+          "enum": [
+            2,
+            1,
+            3
+          ]
+        },
+        "reworkCount": {
+          "type": "number"
+        },
+        "finalTier": {
+          "enum": [
+            2,
+            1,
+            3
+          ]
+        }
+      },
+      "required": [
+        "runId",
+        "taskId",
+        "sessionId",
+        "taskTitle",
+        "baseTier",
+        "reworkCount",
+        "finalTier"
       ]
     },
     "SessionDetail": {
@@ -2357,6 +2590,140 @@
         "currency",
         "inputPerMillion",
         "outputPerMillion"
+      ]
+    },
+    "WorldBalances": {
+      "type": "object",
+      "properties": {
+        "treasury": {
+          "type": "number"
+        },
+        "members": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "treasury",
+        "members"
+      ]
+    },
+    "WorldMemberProfile": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "displayName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "characterKey": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "tonePreset": {
+          "enum": [
+            "default",
+            "warm",
+            "concise",
+            "humorous",
+            "formal",
+            "calm",
+            "energetic"
+          ]
+        },
+        "toneText": {
+          "type": "string"
+        },
+        "catchphrase": {
+          "type": "string"
+        },
+        "equipment": {
+          "type": "object",
+          "properties": {
+            "top": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "bottom": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "head": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "face": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "desk": {
+              "$ref": "#/$defs/EquippedItem"
+            }
+          }
+        },
+        "revision": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "known": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentId",
+        "displayName",
+        "characterKey",
+        "tonePreset",
+        "toneText",
+        "catchphrase",
+        "equipment",
+        "revision",
+        "updatedAt",
+        "known"
+      ]
+    },
+    "WorldProfile": {
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "economyStartedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "displayName",
+        "revision",
+        "updatedAt",
+        "economyStartedAt"
       ]
     }
   }

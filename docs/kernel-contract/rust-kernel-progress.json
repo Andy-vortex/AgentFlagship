@@ -1,12 +1,12 @@
 {
   "description": "Conformance files and the Rust kernel (crates/kernel). pnpm test:kernel-rs runs every file against the release build: a file marked pass must pass in full, a file marked not-yet must not pass in full (move it to pass when it does).",
-  "features": ["exit-when-stdin-closes"],
+  "features": ["exit-when-stdin-closes", "world"],
   "files": {
     "access.test.ts": { "status": "pass" },
     "lifecycle.test.ts": { "status": "pass" },
     "sessions.test.ts": { "status": "pass" },
     "stdin-exit.test.ts": { "status": "pass" },
-    "cross-kernel-db.test.ts": { "status": "pass", "pair": "typescript", "note": "runs with the TypeScript kernel as AO_KERNEL_CMD (A) and the Rust kernel as AO_KERNEL_CMD_B (B)" },
+    "cross-kernel-db.test.ts": { "status": "pass", "pair": "typescript", "note": "runs with the TypeScript kernel as AO_KERNEL_CMD (A) and the Rust kernel as AO_KERNEL_CMD_B (B). On Windows, with the TypeScript kernel as A, the supervised-run cases are not registered: on this line the TypeScript kernel cannot start an npm cmd-shim CLI there; register them once main is merged in. stage_offers is not covered (writing it over HTTP needs a plan of more than 12 tasks to finish its first stage)." },
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },
     "settings.test.ts": { "status": "pass" },
@@ -17,6 +17,12 @@
     "flow-run.test.ts": { "status": "pass" },
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
-    "parity.test.ts": { "status": "pass" }
+    "parity.test.ts": { "status": "pass" },
+    "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-migration.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-persona.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-profile.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
   }
 }

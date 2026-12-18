@@ -26,6 +26,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
     let router = crate::code_index::routes::routes(crate::workspace_files::routes(crate::workbench::routes(crate::relays::routes(
         crate::provider_routes::routes(crate::settings_routes::routes(router)),
     ))));
+    let router = crate::world::routes::routes(router);
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))

@@ -5,7 +5,7 @@
 //! values.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -20,9 +20,38 @@ const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const AAD: &[u8] = b"agentflagship/providers.api_key";
 
+/// How a finished temporary key file is published under its final name.
+type LinkFn = fn(&Path, &Path) -> std::io::Result<()>;
+
+enum KeyFile {
+    Key([u8; KEY_BYTES]),
+    Missing,
+    Malformed,
+}
+
+/// The volume cannot make hard links: `ERROR_INVALID_FUNCTION` / `ERROR_NOT_SUPPORTED` on
+/// Windows (FAT32, exFAT), `EPERM` (Linux vfat), `ENOTSUP` / `EOPNOTSUPP` / `ENOSYS` on Unix.
+fn links_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = error.raw_os_error() else { return false };
+    #[cfg(windows)]
+    let codes = [1, 50];
+    #[cfg(unix)]
+    let codes = {
+        use nix::errno::Errno;
+        [Errno::EPERM as i32, Errno::ENOTSUP as i32, Errno::EOPNOTSUPP as i32, Errno::ENOSYS as i32]
+    };
+    #[cfg(not(any(windows, unix)))]
+    let codes: [i32; 0] = [];
+    codes.contains(&code)
+}
+
 pub struct SecretBox {
     file: PathBuf,
     cached: Mutex<Option<[u8; KEY_BYTES]>>,
+    link: LinkFn,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,63 +71,89 @@ pub fn is_sealed(stored: &str) -> bool {
 
 impl SecretBox {
     pub fn new(file: PathBuf) -> SecretBox {
-        SecretBox { file, cached: Mutex::new(None) }
+        SecretBox { file, cached: Mutex::new(None), link: |from, to| fs::hard_link(from, to) }
     }
 
-    fn get_key(&self) -> Option<[u8; KEY_BYTES]> {
+    #[cfg(test)]
+    fn with_link(file: PathBuf, link: LinkFn) -> SecretBox {
+        SecretBox { file, cached: Mutex::new(None), link }
+    }
+
+    /// The key file as it is now. Only a missing file is `Missing`; any other read error is an
+    /// error, so a key that exists but cannot be read right now is never replaced.
+    fn read_key(&self) -> std::io::Result<KeyFile> {
         let mut cached = self.cached.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(key) = *cached {
-            return Some(key);
+            return Ok(KeyFile::Key(key));
         }
         let data = match fs::read(&self.file) {
             Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(KeyFile::Missing),
             Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    logging::warn("SECRETS", "无法读取密钥文件，已保存的 API Key 暂不可用", json!({ "error": error.to_string() }));
-                }
-                return None;
+                logging::warn("SECRETS", "无法读取密钥文件，已保存的 API Key 暂不可用", json!({ "error": error.to_string() }));
+                return Err(error);
             }
         };
         let key: [u8; KEY_BYTES] = match data.try_into() {
             Ok(key) => key,
             Err(_) => {
                 logging::warn("SECRETS", "密钥文件长度异常，已保存的 API Key 暂不可用", json!({}));
-                return None;
+                return Ok(KeyFile::Malformed);
             }
         };
         fsutil::make_file_private(&self.file, &mut |m| logging::warn("SECRETS", &m, json!({})));
         *cached = Some(key);
-        Some(key)
+        Ok(KeyFile::Key(key))
+    }
+
+    fn get_key(&self) -> Option<[u8; KEY_BYTES]> {
+        match self.read_key() {
+            Ok(KeyFile::Key(key)) => Some(key),
+            _ => None,
+        }
     }
 
     /// The existing key, or a new one published with a hard link (so a key another process wrote
-    /// first wins). A malformed key file is renamed aside, never overwritten.
+    /// first wins). Only a key file of the wrong length is renamed aside (never overwritten); one
+    /// that cannot be read fails this call and stays as it is. Where the volume has no hard links
+    /// (FAT32, exFAT, some network and FUSE file systems) the key file is created exclusively in
+    /// place, which keeps "first writer wins".
     fn get_or_create_key(&self) -> std::io::Result<[u8; KEY_BYTES]> {
-        if let Some(key) = self.get_key() {
-            return Ok(key);
-        }
-        if self.file.exists() {
-            let mut aside = self.file.file_name().unwrap_or_default().to_os_string();
-            aside.push(format!(".unusable-{}", util::now_ms()));
-            let aside = self.file.with_file_name(aside);
-            fs::rename(&self.file, &aside)?;
-            logging::warn("SECRETS", "原密钥文件不可用，已改名保留并生成新密钥", json!({ "file": aside.display().to_string() }));
+        match self.read_key()? {
+            KeyFile::Key(key) => return Ok(key),
+            KeyFile::Missing => {}
+            KeyFile::Malformed => {
+                let mut aside = self.file.file_name().unwrap_or_default().to_os_string();
+                aside.push(format!(".unusable-{}", util::now_ms()));
+                let aside = self.file.with_file_name(aside);
+                fs::rename(&self.file, &aside)?;
+                logging::warn("SECRETS", "原密钥文件不可用，已改名保留并生成新密钥", json!({ "file": aside.display().to_string() }));
+            }
         }
         if let Some(dir) = self.file.parent() {
             fsutil::ensure_private_dir(dir)?;
         }
+        let key = util::random_bytes::<KEY_BYTES>();
         let mut temp = self.file.file_name().unwrap_or_default().to_os_string();
         temp.push(format!(".{}.tmp", util::uuid_prefix(36)));
         let temp = self.file.with_file_name(temp);
-        let result = fsutil::write_new_private_file(&temp, &util::random_bytes::<KEY_BYTES>()).and_then(|_| {
-            match fs::hard_link(&temp, &self.file) {
-                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
-                _ => Ok(()),
-            }
-        });
+        let linked = fsutil::write_new_private_file(&temp, &key).and_then(|_| (self.link)(&temp, &self.file));
         let _ = fs::remove_file(&temp);
-        result?;
-        self.get_key().ok_or_else(|| std::io::Error::other("无法创建 API Key 加密密钥文件"))
+        let published = match linked {
+            Err(error) if links_unsupported(&error) => {
+                logging::warn("SECRETS", "所在磁盘不支持硬链接，改为直接创建密钥文件", json!({ "error": error.to_string() }));
+                fsutil::write_new_private_file(&self.file, &key)
+            }
+            other => other,
+        };
+        match published {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        match self.read_key()? {
+            KeyFile::Key(key) => Ok(key),
+            _ => Err(std::io::Error::other("无法创建 API Key 加密密钥文件")),
+        }
     }
 
     pub fn seal(&self, plain: &str) -> std::io::Result<String> {
@@ -230,6 +285,120 @@ mod tests {
         let stored = format!("{PREFIX_V1}{}", util::base64url(&raw));
         assert_eq!(SecretBox::new(file).open(&stored), Opened::Value("hello".into()));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn unusable_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| name.contains(".unusable-"))
+            .collect()
+    }
+
+    #[test]
+    fn a_key_file_that_cannot_be_read_fails_the_seal_and_is_kept_in_place() {
+        // A directory where the key file belongs: reading it fails with something other than
+        // "not found" on every platform (EISDIR on Unix, access denied on Windows).
+        let dir = util::test_dir("secret-unreadable");
+        let file = dir.join("secret.key");
+        fs::create_dir(&file).unwrap();
+        let secrets = SecretBox::new(file.clone());
+        assert!(secrets.seal("sk-value").is_err());
+        assert!(file.is_dir(), "the unreadable key file must stay where it is");
+        assert!(unusable_files(&dir).is_empty(), "{:?}", unusable_files(&dir));
+        assert_eq!(secrets.open("afsec:v1:AAAA"), Opened::NoKey);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_without_read_permission_fails_the_seal_and_is_not_renamed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = util::test_dir("secret-chmod");
+        let file = dir.join("secret.key");
+        let sealed = SecretBox::new(file.clone()).seal("sk-before").unwrap();
+        let original = fs::read(&file).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&file).is_ok() {
+            // root reads through 0o000, so there is no read error to provoke.
+            eprintln!("skipped: running as root, mode 000 does not stop reads");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        let secrets = SecretBox::new(file.clone());
+        assert!(secrets.seal("sk-after").is_err());
+        assert!(unusable_files(&dir).is_empty(), "{:?}", unusable_files(&dir));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original, "the key must not be replaced");
+        assert_eq!(SecretBox::new(file).open(&sealed), Opened::Value("sk-before".into()));
+    }
+
+    #[test]
+    fn a_key_file_of_the_wrong_length_is_renamed_aside_and_replaced() {
+        let dir = util::test_dir("secret-short");
+        let file = dir.join("secret.key");
+        fs::write(&file, b"too short").unwrap();
+        let secrets = SecretBox::new(file.clone());
+        let sealed = secrets.seal("sk-value").unwrap();
+        assert_eq!(fs::read(&file).unwrap().len(), KEY_BYTES);
+        let aside = unusable_files(&dir);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(fs::read(dir.join(&aside[0])).unwrap(), b"too short");
+        assert_eq!(SecretBox::new(file).open(&sealed), Opened::Value("sk-value".into()));
+    }
+
+    /// `ERROR_INVALID_FUNCTION` on Windows (FAT32/exFAT), `EPERM` on Linux (vfat).
+    fn link_refused_with_code_1(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(1))
+    }
+
+    fn link_unsupported(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    #[test]
+    fn without_hard_links_the_key_file_is_written_directly() {
+        for (label, link) in [("code1", link_refused_with_code_1 as LinkFn), ("unsupported", link_unsupported)] {
+            let dir = util::test_dir(&format!("secret-nolink-{label}"));
+            let file = dir.join("secret.key");
+            let sealed = SecretBox::with_link(file.clone(), link).seal("sk-on-fat").unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(fs::read(&file).unwrap().len(), KEY_BYTES, "{label}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+            assert_eq!(leftovers, vec!["secret.key".to_string()], "{label}");
+            assert_eq!(SecretBox::new(file).open(&sealed), Opened::Value("sk-on-fat".into()), "{label}");
+        }
+    }
+
+    /// Another process publishes its key between our link attempt and the direct write.
+    fn link_unsupported_after_another_writer(_: &Path, to: &Path) -> std::io::Result<()> {
+        fs::write(to, [9u8; KEY_BYTES]).unwrap();
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    #[test]
+    fn without_hard_links_a_key_written_first_by_another_process_wins() {
+        let dir = util::test_dir("secret-nolink-race");
+        let file = dir.join("secret.key");
+        let secrets = SecretBox::with_link(file.clone(), link_unsupported_after_another_writer);
+        let sealed = secrets.seal("sk-race").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), [9u8; KEY_BYTES]);
+        assert_eq!(SecretBox::new(file).open(&sealed), Opened::Value("sk-race".into()));
+    }
+
+    fn link_fails_otherwise(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("disk on fire"))
+    }
+
+    #[test]
+    fn other_link_errors_still_fail_the_seal() {
+        let dir = util::test_dir("secret-link-error");
+        let file = dir.join("secret.key");
+        assert!(SecretBox::with_link(file.clone(), link_fails_otherwise).seal("sk").is_err());
+        assert!(!file.exists());
     }
 
     #[test]

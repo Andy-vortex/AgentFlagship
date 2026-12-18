@@ -136,6 +136,71 @@ async function worker(script) {
   process.exitCode = rule.exit ?? 0;
 }
 
+// Supervisor CLIs other than claude, opt-in. Only when the script has a `supervisorCli` object does a
+// supervisor call to codex, opencode or grok answer, in that CLI's own output format as the
+// TypeScript kernel parses it (packages/kernel/src/supervisor/cli-output-cleaner.ts). Without it they
+// print "stub-cli: no model here" as before.
+//   "supervisorCli": { "text": "...", "model": "stub-codex-9", "inputTokens": 21, "outputTokens": 9,
+//                      "thought": "...", "exit": 0, "delayMs": 10 }
+// `text` defaults to reply.text, then to the claude stub's default answer. `thought` is reasoning the
+// CLI prints besides the answer (a cleaner must leave it out); "" prints none.
+const SUPERVISOR_FORMATS = {
+  /** `codex exec`: plain text in sections (header, user, thinking, codex, tokens used). CodexLiveStreamParser. */
+  async codex(text, o) {
+    const prompt = (args[args.length - 1] ?? '').split('\n')[0].slice(0, 80);
+    const effort = args.find((a) => a.startsWith('model_reasoning_effort='))?.split('=')[1] ?? 'medium';
+    for (const line of ['OpenAI Codex v0.0.0-stub (research preview)', '--------', `workdir: ${process.cwd()}`, `model: ${o.model}`,
+      'provider: stub', 'approval: never', 'sandbox: read-only', `reasoning effort: ${effort}`, '--------', 'user', prompt, '']) await out(line);
+    if (o.thought) for (const line of ['thinking', o.thought, '']) await out(line);
+    await out('codex');
+    for (const line of text.split('\n')) { await out(line); await sleep(o.delayMs); }
+    await out('tokens used');
+    await out(String(o.inputTokens + o.outputTokens));
+  },
+  /** `opencode run --format json`: NDJSON step_start, text, step_finish with tokens. OpenCodeJsonStreamParser. */
+  async opencode(text, o) {
+    const base = { timestamp: Date.now(), sessionID: 'ses_stub' };
+    const part = (type, extra) => ({ id: 'prt_stub_' + type, sessionID: 'ses_stub', messageID: 'msg_stub', type, ...extra });
+    await out(JSON.stringify({ type: 'step_start', ...base, part: part('step-start', {}) }));
+    if (o.thought) await out(JSON.stringify({ type: 'reasoning', ...base, part: part('reasoning', { text: o.thought }) }));
+    await sleep(o.delayMs);
+    await out(JSON.stringify({ type: 'text', ...base, part: part('text', { text }) }));
+    await out(JSON.stringify({ type: 'step_finish', ...base, part: part('step-finish', { reason: 'stop', cost: 0,
+      tokens: { input: o.inputTokens, output: o.outputTokens, reasoning: 0, cache: { read: 0, write: 0 } } }) }));
+  },
+  /** `grok -p … --output-format streaming-json`: NDJSON text pieces in `data`, then usage and end. GenericStreamJsonParser. */
+  async grok(text, o) {
+    await out(JSON.stringify({ type: 'available_commands', data: [] }));
+    if (o.thought) await out(JSON.stringify({ type: 'thought', data: o.thought }));
+    const size = Math.max(1, Math.ceil(text.length / 4));
+    for (let i = 0; i < text.length; i += size) {
+      await out(JSON.stringify({ type: 'text', data: text.slice(i, i + size) }));
+      await sleep(o.delayMs);
+    }
+    await out(JSON.stringify({ type: 'usage', usage: { input_tokens: o.inputTokens, output_tokens: o.outputTokens, total_tokens: o.inputTokens + o.outputTokens } }));
+    await out(JSON.stringify({ type: 'end' }));
+  },
+};
+
+function wantsSupervisorCli(script) {
+  return role === 'supervisor' && Object.hasOwn(SUPERVISOR_FORMATS, name) && !!script.supervisorCli && typeof script.supervisorCli === 'object';
+}
+
+async function supervisorCli(script) {
+  const given = script.supervisorCli;
+  const text = given.text ?? script.reply?.text ?? '这是主控的直接回答。';
+  const o = {
+    model: given.model ?? value('-m') ?? `stub-${name}-model`,
+    inputTokens: given.inputTokens ?? 12,
+    outputTokens: given.outputTokens ?? Math.ceil(text.length / 4),
+    thought: given.thought ?? '先想一想该怎么回答。',
+    delayMs: given.delayMs ?? 10,
+  };
+  log({ event: 'reply', format: name });
+  await SUPERVISOR_FORMATS[name](text, o);
+  process.exitCode = given.exit ?? 0;
+}
+
 if (flag('--version') || flag('-v')) {
   process.stdout.write('stub-cli 1.0.0\n');
 } else {
@@ -143,5 +208,6 @@ if (flag('--version') || flag('-v')) {
   log({ event: 'call', args: args.map((a) => (a.length > 80 ? a.slice(0, 80) + '…' : a)), model: value('--model') });
   if (role === 'supervisor' && name === 'claude') await supervisor(script);
   else if (role === 'worker') await worker(script);
+  else if (wantsSupervisorCli(script)) await supervisorCli(script);
   else process.stdout.write('stub-cli: no model here\n');
 }

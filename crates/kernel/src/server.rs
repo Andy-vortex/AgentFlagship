@@ -385,6 +385,14 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/workspace/asset",
     "GET /api/workspace/file",
     "GET /api/workspace/tree",
+    "GET /api/world",
+    "GET /api/world/catalog",
+    "GET /api/world/ledger",
+    "PATCH /api/world/members/{agentId}",
+    "DELETE /api/world/members/{agentId}/equipment/{slot}",
+    "PUT /api/world/members/{agentId}/equipment/{slot}",
+    "PATCH /api/world/profile",
+    "POST /api/world/purchases",
 ];
 
 fn template_matches(template: &str, path: &str) -> bool {
