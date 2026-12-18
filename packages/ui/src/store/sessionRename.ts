@@ -22,6 +22,20 @@ export function checkSessionTitle(raw: string): SessionTitleCheck {
 /** 哪个入口正在就地编辑：同一时刻只有一个输入框。 */
 export type RenameSurface = 'header' | 'rail' | 'drawer';
 
+/**
+ * “正在某个入口改名”的记录已经没有输入框可对应了：那个入口收起了（抽屉关了），或者那条对话已经不在列表里。
+ * 输入框这时是直接被卸掉的，不经过回车、Esc 或失焦，记录得由入口自己收掉（world-rulings：留给 P1 的第一条）。
+ */
+export function renameOutlives(
+  renaming: { sessionId: string; surface: RenameSurface } | null,
+  surface: RenameSurface,
+  shown: boolean,
+  sessionIds: readonly string[],
+): boolean {
+  if (!renaming || renaming.surface !== surface) return false;
+  return !shown || !sessionIds.includes(renaming.sessionId);
+}
+
 interface PendingRename {
   /** 本次请求的序号；同一会话连续改两次时，只有最新的那次决定界面上的标题。 */
   token: number;
@@ -42,6 +56,11 @@ export interface SessionRenameSlice {
   renameSession: (sessionId: string, rawTitle: string) => Promise<boolean>;
   /** 收到内核推来的会话（WS 推送、别的接口的返回）时先过一遍：改名还没回来时保留正在显示的新标题。 */
   absorbSessionUpdate: (session: SessionSummary) => SessionSummary;
+  /**
+   * 整表重新拉取（启动、重连后的 bootstrap）时用：每一条都像推送一样过一遍，改名还没回来的那几条保留新标题，
+   * 并记下内核现在的标题（world-rulings：留给 P1 的第二条）。
+   */
+  absorbSessionList: (sessions: SessionSummary[]) => SessionSummary[];
 }
 
 /** 挂这个切片的 store 至少要有这几样。 */
@@ -95,6 +114,20 @@ export function createSessionRenameSlice<T extends RenameHost>(api: RenameApi): 
         if (!pending) return session;
         set({ renamePending: { ...get().renamePending, [session.id]: { ...pending, confirmed: session.title } } } as Partial<T>);
         return { ...session, title: pending.optimistic };
+      },
+
+      absorbSessionList: (sessions) => {
+        const pendingNow = get().renamePending;
+        if (!sessions.some((s) => pendingNow[s.id])) return sessions;
+        const pending = { ...pendingNow };
+        const out = sessions.map((s) => {
+          const p = pending[s.id];
+          if (!p) return s;
+          pending[s.id] = { ...p, confirmed: s.title };
+          return { ...s, title: p.optimistic };
+        });
+        set({ renamePending: pending } as Partial<T>);
+        return out;
       },
 
       renameSession: async (sessionId, rawTitle) => {

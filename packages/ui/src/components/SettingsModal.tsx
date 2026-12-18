@@ -3,6 +3,8 @@ import { PluginPanel } from './PluginPanel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { version as packageVersion } from '../../../../package.json';
 import { AnimatePresence, motion } from 'framer-motion';
+import { Dialog } from './Dialog';
+import { rovingIndex } from './dialogLogic.ts';
 import {
   Bot,
   FlaskConical,
@@ -54,7 +56,7 @@ import { CliInstallButton } from './CliInstallButton';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
-import { MOTION_FAST, MOTION_BASE } from '../utils/motion';
+import { MOTION_FAST } from '../utils/motion';
 import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
 
@@ -1705,15 +1707,6 @@ export const SettingsModal: React.FC = () => {
   const worldAvailable = useWorldAvailable();
   const navGroups = NAV_GROUPS.filter((group) => worldAvailable || !group.requiresWorld);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeSettings();
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [open, closeSettings]);
-
   const tabCounts: Partial<Record<SettingsTab, string>> = useMemo(() => {
     const installedCli = cliStore.filter((c) => c.installed).length;
     const enabledSkills = skills.filter((s) => s.enabled).length;
@@ -1725,28 +1718,32 @@ export const SettingsModal: React.FC = () => {
   }, [cliStore, providers.length, skills]);
 
   const headerMeta = TAB_HEADER_META[activeTab];
+  const tabKeys = navGroups.flatMap((group) => group.items.map((item) => item.key));
+  const tabId = (key: SettingsTab) => `settings-tab-button-${key}`;
+  const panelId = 'settings-tab-panel';
+
+  // The categories are a vertical tab list: only the chosen one is in the Tab order, the arrow keys (and
+  // Home/End) move between them and switch at once, as the mouse does.
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const next = rovingIndex(tabKeys.length, tabKeys.indexOf(activeTab), e.key);
+    if (next === null) return;
+    e.preventDefault();
+    const key = tabKeys[next];
+    setSettingsTab(key);
+    document.getElementById(tabId(key))?.focus();
+  };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={MOTION_FAST}
-          onClick={closeSettings}
-          className="fixed inset-0 z-50 ao-frost-scrim flex items-center justify-center p-4 sm:p-5"
-        >
-          <motion.div
-            initial={{ scale: 0.98, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.98, opacity: 0 }}
-            transition={MOTION_BASE}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
-          >
+    <Dialog
+      open={open}
+      onClose={closeSettings}
+      title="设置中心"
+      describedBy="settings-header-title"
+      testId="settings-modal"
+      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
+    >
             {/* 左侧分组导航栏 */}
-            <nav className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
+            <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
               <div className="space-y-3 overflow-x-auto sm:overflow-y-auto flex sm:block gap-3">
                 <div className="hidden sm:flex items-center justify-between px-2 pt-0.5">
                   <span className="text-ao-title font-semibold tracking-tight text-ao-primary">
@@ -1755,6 +1752,12 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-ao-caption font-mono-tabular text-ao-muted">⌘,</span>
                 </div>
 
+                <div
+                  role="tablist"
+                  aria-orientation="vertical"
+                  aria-label="设置分类"
+                  className="flex sm:block gap-3 sm:space-y-3"
+                >
                 {navGroups.map((group) => (
                   <div key={group.groupLabel} className="space-y-0.5 shrink-0">
                     <div className="hidden sm:block px-2 pb-1 text-ao-caption font-medium text-ao-muted tracking-wide">
@@ -1767,9 +1770,16 @@ export const SettingsModal: React.FC = () => {
                         return (
                           <button
                             key={item.key}
+                            id={tabId(item.key)}
                             type="button"
+                            role="tab"
+                            aria-selected={active}
+                            aria-controls={panelId}
+                            tabIndex={active ? 0 : -1}
+                            data-autofocus={active ? '' : undefined}
                             data-testid={`settings-tab-${item.key}`}
                             onClick={() => setSettingsTab(item.key)}
+                            onKeyDown={onTabKeyDown}
                             className={`px-2 py-1 rounded-md text-ao-title flex items-center justify-between gap-2 transition-colors text-left cursor-pointer whitespace-nowrap ${
                               active
                                 ? 'bg-ao-surface text-ao-primary font-medium border border-ao-hairline'
@@ -1777,7 +1787,7 @@ export const SettingsModal: React.FC = () => {
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
-                              <span className={active ? 'text-ao-accent' : 'text-ao-muted'}>
+                              <span aria-hidden="true" className={active ? 'text-ao-accent' : 'text-ao-muted'}>
                                 {item.icon}
                               </span>
                               <span className="truncate">{item.label}</span>
@@ -1793,20 +1803,22 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                 ))}
+                </div>
               </div>
 
               {/* 界面亮度模式（跟随系统 / 浅色 / 深色） */}
               <div className="hidden sm:block pt-2 border-t border-ao-hairline">
-                <div className="px-1 mb-1 text-ao-body font-medium text-ao-muted">
+                <div id="settings-theme-label" className="px-1 mb-1 text-ao-body font-medium text-ao-muted">
                   外观主题
                 </div>
-                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-ao-canvas border border-ao-hairline">
+                <div role="group" aria-labelledby="settings-theme-label" className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-ao-canvas border border-ao-hairline">
                   {THEME_BUTTONS.map((tb) => {
                     const active = themeMode === tb.mode;
                     return (
                       <button
                         key={tb.mode}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setThemeMode(tb.mode)}
                         className={`h-6 rounded-md flex items-center justify-center gap-1 text-ao-body font-medium transition-colors cursor-pointer ${
                           active
@@ -1824,10 +1836,15 @@ export const SettingsModal: React.FC = () => {
             </nav>
 
             {/* 右侧主配置视图 */}
-            <div className="flex-1 min-w-0 flex flex-col bg-ao-surface">
+            <div
+              id={panelId}
+              role="tabpanel"
+              aria-labelledby={tabId(activeTab)}
+              className="flex-1 min-w-0 flex flex-col bg-ao-surface"
+            >
               <div className="shrink-0 px-5 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <h2 className="text-ao-heading font-semibold tracking-tight text-ao-primary">
+                  <h2 id="settings-header-title" className="text-ao-heading font-semibold tracking-tight text-ao-primary">
                     {headerMeta.title}
                   </h2>
                   <p className="text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
@@ -1863,9 +1880,6 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'update' && <UpdateTab />}
               </div>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </Dialog>
   );
 };
