@@ -60,6 +60,18 @@ function watch(t: TestContext, home: string) {
   return { opened, requests };
 }
 
+// After hooks run in the order they were added, and Windows cannot remove an open database file,
+// so every database is closed before its folder is removed, in one hook.
+function tempDatabases(t: TestContext, prefix: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const open: DatabaseSync[] = [];
+  t.after(() => {
+    for (const db of open) if (db.isOpen) db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, open: (file: string) => { const db = initDatabase(join(root, file)); open.push(db); return db; } };
+}
+
 function gate(granted: ExternalSourceId[]) {
   const set = new Set(granted);
   return (id: ExternalSourceId) => set.has(id);
@@ -129,9 +141,8 @@ test('granting a source reads it; withdrawing stops further reads and forgets ca
 });
 
 test('consent routes list every source as not agreed, and grant and withdraw per source', async (t) => {
-  const { root, home } = fakeHome(t);
-  const db = initDatabase(join(root, 'state.sqlite'));
-  t.after(() => db.close());
+  const { home } = fakeHome(t);
+  const db = tempDatabases(t, 'af-consent-state-').open('state.sqlite');
   const store = new ConsentStore(db);
   const changed: ExternalSourceId[] = [];
   const app = new Hono();
@@ -162,18 +173,16 @@ test('consent routes list every source as not agreed, and grant and withdraw per
 });
 
 test('migration 6 adds the consent tables to an existing database, starting with nothing agreed', (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-consent-db-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = join(root, 'history.db');
+  const dbs = tempDatabases(t, 'af-consent-db-');
+  const file = 'history.db';
   // Build a database as version 5 left it: the full schema without the version 6 tables.
-  const old = initDatabase(file);
+  const old = dbs.open(file);
   old.exec(`DROP TABLE external_source_consents; DROP TABLE workspace_command_approvals;
     DELETE FROM schema_migrations WHERE version = 6; PRAGMA user_version = 5;`);
   old.prepare("INSERT INTO app_settings (key, value_json, updated_at) VALUES ('kept', '\"yes\"', 1)").run();
   old.close();
 
-  const db = initDatabase(file);
-  t.after(() => { if (db.isOpen) db.close(); });
+  const db = dbs.open(file);
   assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 6);
   assert.equal((db.prepare("SELECT value_json FROM app_settings WHERE key = 'kept'").get() as { value_json: string }).value_json, '"yes"');
   const store = new ConsentStore(db);
@@ -182,10 +191,10 @@ test('migration 6 adds the consent tables to an existing database, starting with
   for (const id of EXTERNAL_SOURCE_IDS) assert.equal(store.isSourceGranted(id), false);
   db.close();
   // Reopening is a no-op and keeps what was stored.
-  const again = initDatabase(file);
+  const again = dbs.open(file);
   new ConsentStore(again).setSourceGranted('codex', true);
   again.close();
-  const third = initDatabase(file);
+  const third = dbs.open(file);
   assert.equal(new ConsentStore(third).isSourceGranted('codex'), true);
   third.close();
 });

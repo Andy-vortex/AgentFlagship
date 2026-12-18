@@ -19,9 +19,15 @@ function tempDir(t: TestContext, prefix: string) {
   return dir;
 }
 
+// After hooks run in the order they were added, and Windows cannot remove an open database file,
+// so the database is closed and its folder removed in one hook, in that order.
 function store(t: TestContext) {
-  const db = initDatabase(join(tempDir(t, 'af-cmd-db-'), 'state.sqlite'));
-  t.after(() => { if (db.isOpen) db.close(); });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'af-cmd-db-')));
+  const db = initDatabase(join(dir, 'state.sqlite'));
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return new ConsentStore(db);
 }
 
