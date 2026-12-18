@@ -184,17 +184,11 @@ const registry = {
 };
 const clone = <T>(v: T): T => structuredClone(v);
 
-// Block B9 compared every file with the official kenney.nl zips (downloaded 2026-12-18). A file is
-// "official" when it is byte-identical to a file in an official zip; the files below are not, so they stay
-// mirror copies until the planner decides whether to switch to the official files. One more or one fewer
-// mirror file than this list turns the test red.
-const MIRROR_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries([
-  ...['female-a', 'female-b', 'female-c', 'female-d', 'male-a', 'male-b', 'male-c', 'male-d'].map(c => [
-    `characters/character-${c}.glb`,
-    'Mini Characters 2.0 (official zip of 2026-12-18) has a rebuilt model: different body mesh and UVs, no TEXCOORD_1, some animation tracks changed',
-  ]),
-  ['characters/Textures/colormap.png', 'Mini Characters 2.0 has a repainted colour map (same 512x512 size, about two thirds of the pixels differ)'],
-]));
+// Block B9 compared every file with the official kenney.nl zips (downloaded 2026-12-18) and block B9b
+// replaced the character files with the official Mini Characters 2.0 ones. A file is "official" when it is
+// byte-identical to a file in an official zip; a mirror copy would have to be listed here with the reason.
+// The list is empty: one mirror file turns the test red.
+const MIRROR_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({});
 
 type ManifestEntry = { file: string; provenance?: unknown; official?: { evidence?: string }; evidence?: string[] };
 /** Every file is official (pointing at a recorded official-pack download) or a listed mirror exception. */
@@ -299,10 +293,20 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: 16 furniture files official, the 9 character files mirror.
+  // The exact set of mirror files is pinned: none. All 25 files (16 furniture, 8 characters, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 16);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 25);
+  for (const e of manifest.files) {
+    if (e.pack !== 'Mini Characters') continue;
+    // The character files are the official 2.0 files; the mirror copies they replaced are kept as history.
+    assert.equal(e.provenance, 'official', e.file);
+    assert.equal(e.official?.evidence, 'kenney-mini-characters-official-zip', e.file);
+    assert.equal(e.official?.pathInZip, 'Models/GLB format/' + e.file.slice('characters/'.length), e.file);
+    assert.equal(manifest.evidence['kenney-mini-characters-official-zip'].packVersion, '2.0');
+    assert.equal(e.previous?.provenance, 'mirror', e.file);
+    assert.notEqual(e.previous?.sha256, e.sha256, e.file);
+  }
   for (const e of manifest.files) {
     if (e.provenance !== 'official') continue;
     const ev = manifest.evidence[e.official.evidence];
@@ -317,12 +321,24 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   assert.match(provenanceProblems(back, MIRROR_EXCEPTIONS).join('\n'), /desk\.glb: mirror but not in the mirror-exception list/);
   assert.match(red(back), /desk\.glb: a mirror copy needs officialComparison/);
 
+  // A mirror copy (made up here from an official file: the checks are kept for any future mirror file) is
+  // valid only as a listed exception that says how the official file differs.
+  const mirrored = clone(manifest);
+  const asMirror = pick(mirrored, male);
+  delete asMirror.official;
+  asMirror.provenance = 'mirror';
+  asMirror.mirror = { repo: 'shorepine/kenney', commit: '0'.repeat(40), url: 'https://github.com/shorepine/kenney', gitBlobSha1: actualAssets.get(male)!.gitBlobSha1 };
+  asMirror.officialComparison = { evidence: 'kenney-mini-characters-official-zip', pathInZip: 'Models/GLB format/character-male-a.glb', result: 'different', sha256: '1'.repeat(64), bytes: 1 };
+  const listed = { [male]: 'made up for the test' };
+  assert.equal(red(mirrored), '');
+  assert.deepEqual(provenanceProblems(mirrored, listed), []);
+
   // The exception list may not grow or shrink.
-  const { [male]: _dropped, ...fewer } = MIRROR_EXCEPTIONS;
-  assert.match(provenanceProblems(manifest, fewer).join('\n'), /character-male-a\.glb: mirror but not in the mirror-exception list/);
+  assert.match(provenanceProblems(mirrored, MIRROR_EXCEPTIONS).join('\n'), /character-male-a\.glb: mirror but not in the mirror-exception list/);
   assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, [desk]: 'x' }).join('\n'), /desk\.glb: official but still in the mirror-exception list/);
   assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, 'furniture/sofa.glb': 'x' }).join('\n'), /sofa\.glb: in the mirror-exception list but not in the manifest/);
-  assert.match(provenanceProblems(manifest, { ...MIRROR_EXCEPTIONS, [male]: ' ' }).join('\n'), /male-a\.glb: a mirror exception needs a reason/);
+  assert.match(provenanceProblems(mirrored, { [male]: ' ' }).join('\n'), /male-a\.glb: a mirror exception needs a reason/);
+  assert.match(provenanceProblems(manifest, listed).join('\n'), /male-a\.glb: official but still in the mirror-exception list/);
   const odd = clone(manifest);
   pick(odd, desk).provenance = 'copied';
   assert.match(provenanceProblems(odd, MIRROR_EXCEPTIONS).join('\n'), /desk\.glb: provenance "copied" is neither official nor mirror/);
@@ -355,10 +371,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   assert.match(els, /kenney-furniture-kit-official-zip: zipSha256 is not 64 hex digits/);
 
   // A mirror file whose recorded official counterpart is identical should have been made official.
-  const same = clone(manifest);
+  const same = clone(mirrored);
   pick(same, male).officialComparison.sha256 = pick(same, male).sha256;
   assert.match(red(same), /character-male-a\.glb: the official file is identical, so provenance must be official/);
-  const noWhy = clone(manifest);
+  const noWhy = clone(mirrored);
   delete pick(noWhy, male).officialComparison;
   assert.match(red(noWhy), /character-male-a\.glb: a mirror copy needs officialComparison/);
 });
@@ -397,7 +413,7 @@ test('the facts read from a GLB: triangle count and the textures it references',
   const { join } = await import('node:path');
   const facts = assets.fileFacts(readFileSync(join(assets.MODELS_DIR, 'characters', 'character-male-a.glb')));
   assert.deepEqual(facts.images, ['Textures/colormap.png']);
-  assert.ok(facts.triangles! >= 690 && facts.triangles! <= 876, String(facts.triangles));
+  assert.equal(facts.triangles, 771);
   assert.equal(assets.fileFacts(Buffer.from('not a model')).triangles, null);
   // A git blob id is sha1("blob <size>\0" + bytes): the empty blob is a well-known value.
   assert.equal(assets.fileFacts(Buffer.alloc(0)).gitBlobSha1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
