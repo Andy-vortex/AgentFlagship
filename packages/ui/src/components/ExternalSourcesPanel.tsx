@@ -84,8 +84,6 @@ export const ExternalSourcesView: React.FC<ExternalSourcesViewProps> = ({ state,
 export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void; api?: SourceListApi }> = ({ onChanged, api = defaultApi }) => {
   const [state, setState] = useState<SourceListState>(initialSourceListState);
   const list = useRef<ExternalSourceList | null>(null);
-  const changed = useRef(onChanged);
-  changed.current = onChanged;
 
   useEffect(() => {
     const current = new ExternalSourceList(api, setState);
@@ -98,7 +96,7 @@ export const ExternalSourcesPanel: React.FC<{ onChanged?: () => void; api?: Sour
     const current = list.current;
     if (!current) return;
     await current.toggle(id, granted);
-    if (!current.state.error) changed.current?.();
+    if (!current.state.error) onChanged?.();
   };
 
   return <ExternalSourcesView state={state} onToggle={(id, granted) => void toggle(id, granted)} onRetry={() => void list.current?.load()} />;
