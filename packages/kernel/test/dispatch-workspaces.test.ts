@@ -59,14 +59,15 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dispatch-workspaces-')));
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
-  let stopService: (() => Promise<void>) | undefined;
+  // Filled in once the service exists; the hook below may run before that if setup fails.
+  const cleanup: { stopService?: () => Promise<void> } = {};
   const db = initDatabase(path.join(root, 'runs.sqlite'));
   const gitCalls = recordGitCalls();
   // One hook, in order: stop the service and close the database before their files are removed
   // (Windows refuses to delete files that are still open).
   t.after(async () => {
     try {
-      await stopService?.();
+      await cleanup.stopService?.();
     } finally {
       gitCalls.restore();
       if (db.isOpen) db.close();
@@ -105,7 +106,7 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
     repo, worktreeManager: new WorktreeManager(), scanner: { setAgentRuntimeOverlay() {} },
     broadcast, getSupervisorMcpConfigPath: () => undefined,
   } as unknown as OrchestratorDeps);
-  stopService = () => service.shutdown();
+  cleanup.stopService = () => service.shutdown();
 
   // 首批六个执行器全部就绪后再释放，避免机器快慢影响并发峰值。一直计数到真实集成完成。
   let release!: () => void;

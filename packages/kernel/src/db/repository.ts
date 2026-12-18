@@ -538,6 +538,8 @@ export class KernelRepository {
   private readonly ports = this.createPorts();
 
   private createPorts() {
+    // The getters below need the class instance, not the returned object.
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
     const owner = this;
     return {
       addMemory: (...args: Parameters<KernelRepository['addMemory']>) => owner.addMemory(...args),

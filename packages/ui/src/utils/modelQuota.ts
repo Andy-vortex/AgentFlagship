@@ -227,7 +227,7 @@ export function resolveAgentQuota(params: {
 
   if (cleanLog.trim()) {
     const modelMatches = Array.from(
-      cleanLog.matchAll(/(?:^|\s)model(?:\s*[:=]\s*|\s+)([a-zA-Z0-9._\/-]{3,64})/gi)
+      cleanLog.matchAll(/(?:^|\s)model(?:\s*[:=]\s*|\s+)([a-zA-Z0-9._/-]{3,64})/gi)
     );
     const lastModel = modelMatches[modelMatches.length - 1]?.[1]?.replace(/[.,;:'"]+$/, '');
     if (lastModel && !['is', 'to', 'the', 'name', 'default'].includes(lastModel.toLowerCase())) {

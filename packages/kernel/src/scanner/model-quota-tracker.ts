@@ -841,7 +841,7 @@ export class ModelQuotaTracker {
 
     // 1. 尝试识别显式输出的当前模型名
     const modelMatch = cleanText.match(
-      /(?:^|\s)model(?:\s*[:=]\s*|\s+)([a-zA-Z0-9._\/-]{3,64})/i
+      /(?:^|\s)model(?:\s*[:=]\s*|\s+)([a-zA-Z0-9._/-]{3,64})/i
     );
     if (modelMatch?.[1]) {
       const candidate = modelMatch[1].replace(/[.,;:'"]+$/, '');
