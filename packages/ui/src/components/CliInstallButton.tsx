@@ -1,6 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, Terminal } from 'lucide-react';
 import type { CliStoreItem } from '@agent-office/shared';
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Where Tab should go inside the dialog, or null to let the browser move focus normally.
+ * Wraps from the last control to the first (and back with Shift+Tab), and pulls focus back in when
+ * it is somewhere outside the dialog (index -1).
+ */
+export function trapTabTarget(count: number, current: number, shift: boolean): number | null {
+  if (count <= 0) return null;
+  if (current < 0) return shift ? count - 1 : 0;
+  if (shift && current === 0) return count - 1;
+  if (!shift && current === count - 1) return 0;
+  return null;
+}
+
+/** A pointer press outside both the dialog and its trigger closes the dialog. */
+export function isOutsidePress(target: unknown, inside: ReadonlyArray<{ contains(node: Node | null): boolean } | null>): boolean {
+  return !inside.some((el) => el?.contains(target as Node | null));
+}
 
 /**
  * Install entry for one CLI card. Package-manager installs run only after the user confirms the exact
@@ -15,6 +35,46 @@ export const CliInstallButton: React.FC<{
   const [copied, setCopied] = useState(false);
   const manual = item.installMode !== 'in-app';
   const progress = item.installProgress ?? 0;
+  const shown = open && !item.installing;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  /** Closes the dialog; focus goes back to the button that opened it unless the user clicked elsewhere. */
+  const close = (restoreFocus: boolean) => {
+    setOpen(false);
+    if (restoreFocus) triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!shown) return;
+    const panel = panelRef.current;
+    panel?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (isOutsidePress(e.target, [panelRef.current, triggerRef.current])) setOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPointer);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPointer);
+    };
+  }, [shown]);
+
+  const handleTrap = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !panelRef.current) return;
+    const items = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const next = trapTabTarget(items.length, items.indexOf(document.activeElement as HTMLElement), e.shiftKey);
+    if (next === null) return;
+    e.preventDefault();
+    items[next].focus();
+  };
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(item.installCommand).then(() => {
@@ -26,23 +86,27 @@ export const CliInstallButton: React.FC<{
   return (
     <div className="relative">
       <button
+        ref={triggerRef}
         type="button"
         data-testid={`cli-install-${item.id}`}
-        aria-expanded={open}
+        aria-expanded={shown}
+        aria-haspopup="dialog"
         disabled={Boolean(item.installing)}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? close(true) : setOpen(true))}
         className="h-6 px-2 rounded-md text-ao-body font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer ao-btn"
       >
         {manual ? <Terminal className="w-2.5 h-2.5" /> : <Download className="w-2.5 h-2.5" />}
         <span>{item.installing ? `${progress}%` : manual ? '手动安装' : '安装'}</span>
       </button>
 
-      {open && !item.installing && (
+      {shown && (
         <div
+          ref={panelRef}
           data-testid="cli-install-panel"
           role="dialog"
+          aria-modal="true"
           aria-label={`安装 ${item.displayName}`}
-          onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
+          onKeyDown={handleTrap}
           className="absolute right-0 top-full mt-1 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card space-y-2 text-ao-body text-ao-secondary"
         >
           <p className="leading-relaxed">
@@ -68,7 +132,7 @@ export const CliInstallButton: React.FC<{
             <button
               type="button"
               data-testid="cli-install-cancel"
-              onClick={() => setOpen(false)}
+              onClick={() => close(true)}
               className="h-6 px-2 rounded-md text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn-quiet"
             >
               {manual ? '知道了' : '取消'}
@@ -78,7 +142,7 @@ export const CliInstallButton: React.FC<{
                 type="button"
                 data-testid="cli-install-confirm"
                 onClick={() => {
-                  setOpen(false);
+                  close(true);
                   onInstall(item.id);
                 }}
                 className="h-6 px-2 rounded-md text-ao-body font-medium cursor-pointer ao-btn-primary"

@@ -9,6 +9,28 @@ def open_from_tag(page,tag):
     tag.click()
     page.get_by_test_id('office3d-card-action').click()
 
+# Member state as one word with an icon (office3d/logic/members.ts memberStatus): the name tag, the keyboard
+# list, the card and the roster (名单 view) must all say the same word. Ends back in the 3D view, card closed.
+STATES={'REVIEWING':('reviewing','验收中'),'REWORKING':('reworking','返工中'),'DESK_FAILURE':('failed','出错了')}
+def check_state(page,tag,member,key,word):
+    expect(tag).to_have_attribute('data-status',key)
+    expect(tag.locator('.o3d-tag__status')).to_have_text(word)
+    expect(tag.locator('.o3d-tag__status svg')).to_have_count(1)
+    expect(page.locator(f'[data-testid=office3d-member-key][data-member="{member}"]')).to_contain_text('，'+word)
+    tag.click()
+    card=page.get_by_test_id('office3d-card')
+    expect(card.locator('.o3d-chip')).to_have_text(word)
+    expect(card.locator('.o3d-chip')).to_have_attribute('data-status',key)
+    card.get_by_role('button',name='关闭名片').click()
+    expect(card).to_have_count(0)
+    page.get_by_test_id('view-tab-list').click()
+    chip=page.get_by_test_id(f'directory-agent-status-{member}')
+    expect(chip).to_have_text(word)
+    expect(chip).to_have_attribute('data-status',key)
+    expect(chip.locator('svg')).to_have_count(1)
+    page.get_by_test_id('view-tab-3d').click()
+    expect(tag).to_be_visible(timeout=20000)
+
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
@@ -20,7 +42,8 @@ with sync_playwright() as api:
     for case,label,member,line in [('TARGET_CHANGED','待合入','codex','待合入，等你处理'),('ADVICE','待审批','claude','方案等你确认'),
                        ('DESK_FAILURE','执行异常','gemini','执行异常，等你看看'),('CHECK_PERMISSION','待授权验证','codex','待授权验证，等你处理'),
                        ('MISSING_DEPENDENCY','缺少依赖','codex','缺少依赖，等你处理'),('AWAITING_MERGE','待合入','codex','待合入，等你处理'),
-                       ('INCOMPLETE_DIFF','差异不完整','codex','差异不完整，等你处理'),('MERGED','已合入','codex','做完了，歇着')]:
+                       ('INCOMPLETE_DIFF','差异不完整','codex','差异不完整，等你处理'),('MERGED','已合入','codex','做完了，歇着'),
+                       ('REVIEWING',None,'codex','检查重复预约'),('REWORKING',None,'codex','检查重复预约')]:
         with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
@@ -51,6 +74,7 @@ with sync_playwright() as api:
                 expect(tag.locator('.o3d-tag__line')).to_have_text(line)
                 page.wait_for_timeout(500)
                 page.screenshot(path=str(out/(case+'.png')))
+                if case in STATES: check_state(page,tag,member,*STATES[case])
                 if case=='ADVICE':
                     expect(inbox.locator('[data-desk-target=approval]')).to_have_count(1)
                     expect(inbox.locator('[data-desk-target=approval]')).to_contain_text(label)
@@ -63,6 +87,10 @@ with sync_playwright() as api:
                     expect(tag).to_have_attribute('data-desk-action','thread')
                     open_from_tag(page,tag)
                     expect(page.get_by_test_id('terminal-live-status')).to_be_visible()
+                elif case in ('REVIEWING','REWORKING'):
+                    # Work in progress: nothing waits for the user, so no inbox and no desk action.
+                    expect(inbox).to_have_count(0)
+                    expect(page.locator('[data-desk-action]')).to_have_count(0)
                 elif case=='MERGED':
                     expect(inbox).to_have_count(0)
                     expect(page.locator('[data-desk-action]')).to_have_count(0)
