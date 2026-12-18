@@ -22,6 +22,7 @@ function seed(c,folder){
       if(r.status!==0)throw Error('Git fixture init failed');
     };
     git('init','-q');
+    git('config','core.autocrlf','false');git('config','core.eol','lf');
     const file=join(folder,'main.mjs');
     writeFileSync(file,c.files['main.mjs'].replace('p+(p>=','p*q+(p*q>='));
     git('add','.');git('commit','-qm','Keep free shipping');

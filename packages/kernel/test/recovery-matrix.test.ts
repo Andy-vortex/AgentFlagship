@@ -52,6 +52,8 @@ async function interrupt(t: TestContext, point: Point) {
   // Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
   const show = (spec: string) => execFileSync('git', ['show', spec], { cwd: workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Tester');
   git('config', 'user.email', 'test@example.test');
   const tasks = point === '候选已集成首项' ? [task('api'), task('docs', ['api'])] : [task('api')];

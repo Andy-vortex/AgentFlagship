@@ -14,6 +14,10 @@ function fixture(t: TestContext) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
   git('init', '-b', 'main', repo);
   git('init', '-b', 'main', other);
+  for (const r of [repo, other]) {
+    git('-C', r, 'config', 'core.autocrlf', 'false');
+    git('-C', r, 'config', 'core.eol', 'lf');
+  }
   git('-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'init');
   git('-C', repo, 'worktree', 'add', '--detach', linked);
   return { repo, linked, other };

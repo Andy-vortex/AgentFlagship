@@ -24,6 +24,8 @@ async function fixture(t: TestContext) {
   const workspace = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'recovery-git-')));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   git(workspace, 'init', '-b', 'main');
+  git(workspace, 'config', 'core.autocrlf', 'false');
+  git(workspace, 'config', 'core.eol', 'lf');
   git(workspace, 'config', 'user.name', 'Recovery Test');
   git(workspace, 'config', 'user.email', 'recovery@example.test');
   git(workspace, 'config', 'commit.gpgsign', 'false');

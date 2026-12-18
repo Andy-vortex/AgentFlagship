@@ -54,6 +54,8 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
   // Committed bytes, exactly: a checkout may convert line endings (core.autocrlf on Windows).
   const show = (spec: string) => execFileSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
   git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
   const session = repo.createSession({}, dir, 'supervisor').id;
   repo.saveModelRoutingPolicy({ approvedVerificationChecksByWorkspace: { [dir]: checks } });

@@ -104,7 +104,7 @@ for (const count of [2,8]) test(count+' same-name Git projects share two workers
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   for(const s of projects) {
     const cwd=s.workspacePath;
-    mkdirSync(cwd,{recursive:true}); git(cwd,'init','-qb','main');
+    mkdirSync(cwd,{recursive:true}); git(cwd,'init','-qb','main'); git(cwd,'config','core.autocrlf','false'); git(cwd,'config','core.eol','lf');
     git(cwd,'config','user.name','Selftest'); git(cwd,'config','user.email','test@example.invalid');
     writeFileSync(join(cwd,'owner'),s.id);
     writeFileSync(join(cwd,'package.json'),JSON.stringify({name:'test',scripts:{test:'node check.cjs'}}));

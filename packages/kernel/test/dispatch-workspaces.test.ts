@@ -19,6 +19,8 @@ function createWorkspace(root: string, name: string): string {
   const cwd = path.join(root, name);
   mkdirSync(cwd);
   git(cwd, 'init', '-b', 'main');
+  git(cwd, 'config', 'core.autocrlf', 'false');
+  git(cwd, 'config', 'core.eol', 'lf');
   git(cwd, 'config', 'user.name', 'Dispatch Test');
   git(cwd, 'config', 'user.email', 'dispatch@example.test');
   git(cwd, 'commit', '--allow-empty', '-m', 'baseline');

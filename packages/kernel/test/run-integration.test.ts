@@ -39,6 +39,8 @@ function fixture(t: TestContext) {
   });
   mkdirSync(workspace);
   git(workspace, 'init', '-b', 'main');
+  git(workspace, 'config', 'core.autocrlf', 'false');
+  git(workspace, 'config', 'core.eol', 'lf');
   git(workspace, 'config', 'user.name', 'AgentOffice Test');
   git(workspace, 'config', 'user.email', 'agentoffice@example.test');
   git(workspace, 'config', 'commit.gpgsign', 'false');

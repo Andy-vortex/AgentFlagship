@@ -104,7 +104,7 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   assert.deepEqual(f.calls,['api']); assert.deepEqual(f.reviews,[]);
   const req=request(p,'prepare'); await assert.rejects(f.confirm({...req,expectedSha:base}));
   // The same commit succeeds with a prepared environment. Keep this control outside the target worktree.
-  const prepared=join(f.root,'prepared'); f.git('clone','--local','--quiet',f.dir,prepared);
+  const prepared=join(f.root,'prepared'); f.git('clone','--local','--quiet','--config','core.autocrlf=false','--config','core.eol=lf',f.dir,prepared);
   const ctl=(...args:string[])=>execFileSync('git',args,{cwd:prepared,encoding:'utf8',stdio:'pipe'}).trim();
   ctl('checkout','--detach',sha); assert.equal(ctl('rev-parse','HEAD'),sha);
   const mod=join(prepared,'node_modules',name); mkdirSync(mod,{recursive:true});

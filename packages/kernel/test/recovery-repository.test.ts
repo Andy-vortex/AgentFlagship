@@ -23,6 +23,8 @@ function fixture(t: TestContext, gitWorkspace = true) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, encoding: 'utf8' }).trim();
   if (gitWorkspace) {
     git('init', '-q', '-b', 'release/v1');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'core.eol', 'lf');
     git('-c', 'user.name=Tester', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'baseline');
   }
   const repo = new KernelRepository(db);

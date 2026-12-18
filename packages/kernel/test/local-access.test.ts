@@ -90,6 +90,8 @@ test('authenticated approval dispatches once through HTTP, SQLite, queue and iso
   const { kernel, headers, base, workspace } = await fixture(t);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, stdio: 'pipe' });
   git('init', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
   git('commit', '--allow-empty', '-m', 'start');
