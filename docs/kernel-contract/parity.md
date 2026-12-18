@@ -213,7 +213,7 @@ section 7.
 | D39 | stop-all | ops-lifecycle.ts | same | sessions, flow-workers |
 | D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
 | D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
-| D42 | routes marked exhausted after a usage limit (`markRouteExhausted`) | ops-context.ts:83 | missing | none |
+| D42 | routes marked exhausted after a usage limit (`markRouteExhausted`) | ops-context.ts:83 | same (nothing calls `markRouteExhausted` in the TS kernel, so its exhausted set is always empty; the Rust kernel passes an empty set) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |
 | D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: no caller in the TypeScript kernel, so neither kernel does it | none (code reading) |
 
