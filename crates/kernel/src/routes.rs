@@ -96,11 +96,15 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
                 repo::list_custom_agents(conn)?,
                 repo::list_memories(conn, Some(&path))?,
                 path,
+                crate::orchestrator::store::read_policy(conn)?,
+                repo::routing_providers(conn, &secrets)?,
             ))
         })
         .await?;
-    let (summary, detail, sessions, providers, custom_agents, memories, path) = data;
-    let agents = state.agents(summary["supervisorAgentId"].as_str().map(str::to_string)).await?;
+    let (summary, detail, sessions, providers, custom_agents, memories, path, policy, routing_providers) = data;
+    let supervisor = summary["supervisorAgentId"].as_str().unwrap_or_default().to_string();
+    let agents = state.agents(Some(supervisor.clone())).await?;
+    let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy);
     let worker = state.clone();
     let skills = tokio::task::spawn_blocking(move || worker.skills.list_json()).await.map_err(|e| ApiError::internal(e.to_string()))?;
     ok(json!({
@@ -113,6 +117,8 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
         "customAgents": custom_agents,
         "memories": memories,
         "workspacePath": path,
+        "routingPolicy": policy,
+        "routingPool": pool,
     }))
 }
 

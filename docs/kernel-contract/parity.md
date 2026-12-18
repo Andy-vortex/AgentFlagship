@@ -36,7 +36,7 @@ section 7.
 |---|---|---|---|---|
 | R1 | `GET /api/health` | server.ts:338 | same | access, stdin-exit |
 | R2 | `GET /api/logs/recent` | server.ts:342 | differs: the lines are the Rust log's JSON lines (log format differs, section 6) | settings |
-| R3 | `GET /api/bootstrap` | server.ts:348 | differs: no `routingPolicy`, no `routingPool` | sessions, flow-* |
+| R3 | `GET /api/bootstrap` | server.ts:348 | same | sessions, flow-*, parity |
 | R4 | `GET /api/agents` | server.ts:395 | differs: usage figures are not updated from worker output or model calls (B12) | settings |
 | R5 | `POST /api/agents/scan` | server.ts:401 | same | settings |
 | R6 | `POST /api/agents/quota/refresh` | server.ts:416 | same (models, balances; tallies see B12) | settings |
