@@ -1,0 +1,163 @@
+TARGET_CHANGED tags [] inbox ['等你处理 · 1待合入批次 lan_demo']
+Traceback (most recent call last):
+  File "/home/runner/work/AgentFlagship/AgentFlagship/_base/scripts/verify-desk-browser.py", line 45, in <module>
+    expect(tag).to_be_visible(timeout=20000)
+  File "/home/runner/work/_temp/pw/lib/python3.12/site-packages/playwright/sync_api/_generated.py", line 15028, in to_be_visible
+    self._sync(
+  File "/home/runner/work/_temp/pw/lib/python3.12/site-packages/playwright/_impl/_sync_base.py", line 125, in _sync
+    return task.result()
+           ^^^^^^^^^^^^^
+  File "/home/runner/work/_temp/pw/lib/python3.12/site-packages/playwright/_impl/assertions.py", line 869, in to_be_visible
+    await self._expect_impl(
+  File "/home/runner/work/_temp/pw/lib/python3.12/site-packages/playwright/_impl/assertions.py", line 122, in _expect_impl
+    _record_soft_or_raise(
+  File "/home/runner/work/_temp/pw/lib/python3.12/site-packages/playwright/_impl/_assertions.py", line 50, in _record_soft_or_raise
+    raise error
+AssertionError: Locator expected to be visible
+Actual value: None
+Error: element(s) not found 
+Call log:
+  - Expect "to_be_visible" get_by_test_id("desk-tag").filter(has_text="待合入").first with timeout 20000ms
+  - waiting for get_by_test_id("desk-tag").filter(has_text="待合入").first
+
+Aria snapshot:
+- banner:
+  - img "AgentFlagship"
+  - text: AgentFlagship
+  - button "af-browser-vlr7qrtv/last-seat":
+    - img
+    - text: af-browser-vlr7qrtv/last-seat
+  - button "重新扫描本地 CLI 智能体":
+    - img
+  - tablist "工作台浮窗视图入口":
+    - tab "2D 拓扑":
+      - img
+      - text: 2D 拓扑
+    - tab "3D 办公室" [selected]:
+      - img
+      - text: 3D 办公室
+    - tab "办公列表":
+      - img
+      - text: 办公列表
+    - tab "分屏":
+      - img
+      - text: 分屏
+  - button "切换皇冠主控大脑":
+    - img
+    - text: Claude Code
+    - img
+  - button "切换方案确认门禁开关" [pressed]:
+    - img
+    - text: 确认 ON
+  - text: 待合入(1/1)
+  - button "打开全局快捷指令面板 (⌘K)":
+    - img
+    - text: ⌘K
+  - button "展开或折叠右侧工作栏（实时终端与代码工作树）":
+    - img
+    - text: "1"
+- navigation "项目工作台":
+  - button "项目总览 1":
+    - img
+    - text: 项目总览 1
+  - button "last-seat 1" [pressed]:
+    - img
+    - text: last-seat 1
+- main:
+  - complementary "左侧空间工作导轨":
+    - button "折叠或展开左侧栏" [expanded]:
+      - img
+    - button "新建会话":
+      - img
+      - text: 新建会话
+    - button "展开或收起历史会话与项目记忆":
+      - img
+      - text: "0"
+    - text: 本项目最近会话
+    - button "全部 (1)"
+    - button "默认工作区 刚刚":
+      - img
+      - text: 默认工作区 刚刚
+    - text: 在岗智能体 (0)
+    - button "+ 更多 (24)"
+    - button "暂无已就绪工位 点击前往安装 CLI 或配置 DeepSeek 等 API 成员 →"
+    - button "打开全局快捷指令面板 (⌘K)":
+      - img
+    - button "打开本地中转网关配置":
+      - img
+    - button "打开 Skill 技能库管理":
+      - img
+    - button "切换外观主题亮度":
+      - img
+    - button "打开系统设置":
+      - img
+  - text: 我 12:01:05 避免最后一个名额被重复预约 执行方案 · 阶段 1/2 · 已批准 (1 项任务)
+  - button "展开方案":
+    - text: 展开方案
+    - img
+  - text: 12:01:05
+  - region "交付回执":
+    - img
+    - text: 交付回执
+    - button "等我处理 1 ↗"
+    - article:
+      - img
+      - heading "验收通过，待合入" [level=3]
+      - code: 302f41e6237a
+      - text: 01 执行 已回传 1/1 02 验收 通过 03 合入 待合入
+      - paragraph: 先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。
+      - group: 本轮用量 · 2 次尝试 · 3,950 已记录 Token
+      - group: 验收环境 · npm · package-lock.json
+      - group: 提交与检查 · test
+      - button "只核对目标"
+      - button "导出接班单":
+        - img
+        - text: 导出接班单
+  - textbox "研发指令输入框":
+    - /placeholder: 输入研发指令，@点名直通 Agent，/ 选择 Skill，或直接拖入 SPEC 文档与 UI 截图...
+  - button "点名":
+    - img
+    - text: 点名
+  - button "技能":
+    - img
+    - text: 技能
+  - button "前置":
+    - img
+    - text: 前置
+  - button "上传附件文档或截图":
+    - img
+    - text: 附件
+  - 'button "思考: 自适应"':
+    - img
+    - text: "思考: 自适应"
+    - img
+  - button "发送 ⌘⏎" [disabled]:
+    - img
+    - text: 发送 ⌘⏎
+  - region "侧边停靠工作台":
+    - separator "左右拉动调整侧边工作台宽度"
+    - img
+    - text: 工作台 · 侧边铺满
+    - button "弹出为可拉动独立浮窗":
+      - img
+      - text: 弹出浮窗
+    - button "关闭工作台浮窗":
+      - img
+      - text: 关闭
+    - paragraph: 办公室里现在没有人。
+    - list "办公室成员"
+    - text: 0 位成员
+    - button "回到默认视角"
+    - button "布置办公室"
+    - paragraph: 办公室里还没有人。装好命令行工具后，成员会来这里坐下。
+    - region "本会话待处理":
+      - text: 等你处理 · 1
+      - button "待合入 批次 lan_demo"
+- contentinfo:
+  - text: 内核已连接
+  - button "暂无可用成员 · 配置模型"
+  - button "0 人可用":
+    - text: 0 人可用
+    - img
+  - button "刷新模型用量":
+    - img

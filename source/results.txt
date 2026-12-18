@@ -1,0 +1,6 @@
+runner=ubuntu-24.04
+screenshots=success
+verify_desk=failure
+base_ref=ui/office-3d-rewrite
+base_build=success
+base_verify_desk=failure
