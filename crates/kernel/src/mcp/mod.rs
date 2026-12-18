@@ -168,13 +168,25 @@ async fn call_tool(state: &server::Shared, params: &Value) -> Value {
     }
 }
 
+/// The parent process id as the process started (POSIX). Read first thing in `main`, before the
+/// database opens and the CLIs are scanned (seconds on a busy machine): a parent that dies during
+/// that work must still be noticed, and a later first reading would already name the new reaper.
+#[cfg(unix)]
+static FIRST_PARENT: std::sync::OnceLock<nix::unistd::Pid> = std::sync::OnceLock::new();
+
+/// Records the parent process id for `parent_gone`; called at the very start of `main`.
+pub fn remember_parent() {
+    #[cfg(unix)]
+    let _ = FIRST_PARENT.set(nix::unistd::getppid());
+}
+
 /// Resolves when the process that started this one has ended (POSIX: the parent process id
-/// changed, so this process was handed to another reaper). Never resolves on Windows, where the
-/// end of stdin is the signal.
+/// changed since `remember_parent`, so this process was handed to another reaper). Never resolves
+/// on Windows, where the end of stdin is the signal.
 async fn parent_gone() {
     #[cfg(unix)]
     {
-        let first = nix::unistd::getppid();
+        let first = *FIRST_PARENT.get_or_init(nix::unistd::getppid);
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tick.tick().await;

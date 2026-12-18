@@ -6,6 +6,7 @@
     "lifecycle.test.ts": { "status": "pass" },
     "sessions.test.ts": { "status": "pass" },
     "stdin-exit.test.ts": { "status": "pass" },
+    "shutdown-idle-connection.test.ts": { "status": "pass" },
     "cross-kernel-db.test.ts": { "status": "pass", "pair": "typescript", "note": "runs with the TypeScript kernel as AO_KERNEL_CMD (A) and the Rust kernel as AO_KERNEL_CMD_B (B). On Windows, with the TypeScript kernel as A, the supervised-run cases are not registered: on this line the TypeScript kernel cannot start an npm cmd-shim CLI there; register them once main is merged in. stage_offers is not covered (writing it over HTTP needs a plan of more than 12 tasks to finish its first stage)." },
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },

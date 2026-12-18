@@ -246,6 +246,8 @@ fn watch_stdin() {
 }
 
 fn main() {
+    // Before anything else: `--mcp-stdio` ends when its parent dies, judged against this reading.
+    mcp::remember_parent();
     // A containment shim (`--contain-shim …`) runs before anything else is set up.
     if let Some(code) = containment::divert_shim_args(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);

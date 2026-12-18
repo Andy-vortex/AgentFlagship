@@ -30,7 +30,7 @@ Rust column names the target status the batch aims for.
 ## 1. HTTP routes (85 operations)
 
 Test names: `access`, `lifecycle`, `sessions`, `settings`, `workspace`, `consent`, `flow-plan`,
-`flow-run`, `flow-workers`, `flow-recovery`, `cross-kernel-db`, `mcp-stdio`, `stdin-exit` are the
+`flow-run`, `flow-workers`, `flow-recovery`, `cross-kernel-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
 conformance files of that name. Every operation is called by at least one of them; its answer is
 checked against `openapi.yaml`. General rules (access guard, bearer token, CORS, JSON errors) are
 section 7.
@@ -165,7 +165,7 @@ section 7.
 | P12 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `ANTIGRAVITY_MODEL`, `GROK_MODEL`, `KIMI_MODEL` | model-quota-tracker.ts | same | `cli_configs.rs` tests |
 | P13 | `AF_UNIT_PRICES` (cost snapshot of a call record) | accounting.ts | missing (no call records, B12); passed through to workers | none |
 | P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | missing (no integrity blocks, B9) | none |
-| P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle |
+| P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle, shutdown-idle-connection |
 | P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`) | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
