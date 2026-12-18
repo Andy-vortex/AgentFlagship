@@ -1,10 +1,12 @@
 // The small world (stages 2 and 3): world and member profiles, the ledger, the catalog and
 // owned items. Amounts are whole coins (integers). String lengths count Unicode characters.
+// Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of
+// leading and trailing whitespace, and their length limits apply to the trimmed value.
 // Only the Rust kernel serves these routes and events; see docs/kernel-contract/world-operations.json.
 
 /** World profile. displayName is shown inside the office only; it never renames the window or the product. */
 export interface WorldProfile {
-  /** 1..24 characters. */
+  /** 1..24 characters, stored trimmed. */
   displayName: string;
   revision: number;
   updatedAt: number;
@@ -35,18 +37,23 @@ export interface EquippedItem {
  */
 export interface WorldMemberProfile {
   agentId: string;
-  /** 1..16 characters; null: use AgentInfo.displayName. */
+  /** 1..16 characters, stored trimmed; null: use AgentInfo.displayName. */
   displayName: string | null;
   /** Id of a catalog item with category = 'character'; null: the UI picks a default from the member id. */
   characterKey: string | null;
   tonePreset: TonePreset;
-  /** 0..60 characters, single line. */
+  /** 0..60 characters, single line, stored trimmed. */
   toneText: string;
-  /** 0..20 characters, single line. */
+  /** 0..20 characters, single line, stored trimmed. */
   catchphrase: string;
   /** A missing slot means the default appearance for that slot. */
   equipment: Partial<Record<ApparelSlot, EquippedItem>>;
-  /** 0 while the profile was never edited. */
+  /**
+   * 0 while the profile was never edited. Goes up by one on every change: a profile edit, and
+   * equipping or emptying a slot when the equipment really changes (equipping the item already in
+   * the slot, or emptying an empty slot, keeps it and sends no event). A client keeps the profile
+   * with the higher revision when a snapshot and events interleave.
+   */
   revision: number;
   /** null while the profile was never edited. */
   updatedAt: number | null;
@@ -154,7 +161,7 @@ export interface LedgerQuery {
   limit?: number;
 }
 
-/** GET /api/world: fetched when the office opens and after every reconnect; events keep it current in between. */
+/** GET /api/world: the whole world state; events keep a client current after it. */
 export interface WorldSnapshot {
   world: WorldProfile;
   /** Every current member, plus uninstalled members that still have a profile or a wallet. */
@@ -162,6 +169,8 @@ export interface WorldSnapshot {
   balances: WorldBalances;
   inventory: OwnedItem[];
   catalogVersion: string;
+  /** The highest ledger id included in this snapshot; 0 for an empty ledger. A LEDGER_APPENDED entry with id <= ledgerHead is already in it. */
+  ledgerHead: number;
 }
 
 export interface UpdateWorldProfileRequest {
@@ -200,7 +209,11 @@ export interface PurchaseResponse {
   entry: LedgerEntry;
   owned: OwnedItem;
   balances: WorldBalances;
-  /** True when this requestId was already applied; nothing was charged again. */
+  /**
+   * True when this requestId was already applied: the response is the one stored for the first
+   * purchase, unchanged, and nothing was charged again. Its balances are those right after the
+   * first purchase, not the current ones; a client must not use them when duplicate is true.
+   */
   duplicate: boolean;
 }
 
@@ -210,8 +223,8 @@ export interface EquipRequest {
 
 /**
  * World events on the WebSocket, sent to every connection. They are not part of a session's
- * resume snapshot: after a reconnect the client fetches GET /api/world again. Clients must
- * ignore event types they do not know.
+ * resume snapshot and are not replayed; how a client catches up after a reconnect is up to it
+ * (for example GET /api/world again). Clients must ignore event types they do not know.
  */
 export type WorldServerEvent =
   | { type: 'WORLD_PROFILE_UPDATED'; world: WorldProfile }
