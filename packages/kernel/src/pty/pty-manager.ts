@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
+import { closeExitedConpty } from './conpty-close.js';
 import { workerEnv } from './worker-env.js';
 import { groupMembers } from './process-probe.js';
 
@@ -209,6 +210,37 @@ export class PtyManager {
         });
 
         ptyProc.onExit(({ exitCode, signal }) => {
+          // On Windows the pseudo console, its input pipe and node-pty's output thread stay open
+          // after the program exits until something closes them; left open they keep the kernel's
+          // event loop alive and leak a console host per run.
+          //
+          // When the program has exited by itself, only those are closed here. A stop requested
+          // while it ran (kill() below sets record.stopping) has already gone through node-pty's
+          // own kill(), which closes them. Calling that kill() after a natural exit would also
+          // fork a helper that cannot attach to the exited console and then, five seconds later,
+          // kill the shell's PID, which Windows may have reused by then (see conpty-close.ts).
+          //
+          // This runs exactly once, in node-pty's exit event and before leaderExited(), and does
+          // not look at record.exited, so it does not depend on how the exit is settled
+          // afterwards: process-group exit confirmation may hold onClosed back, retry or give up,
+          // and the pseudo console is still closed once. Exit confirmation itself is POSIX-only
+          // (process groups); nothing here kills a Windows descendant tree, which would need a
+          // Job Object.
+          if (process.platform === 'win32' && !record.stopping) {
+            let closed = false;
+            try {
+              closed = closeExitedConpty(ptyProc);
+            } catch {
+              // Fall back to kill() below.
+            }
+            if (!closed) {
+              try {
+                ptyProc.kill();
+              } catch {
+                // Already closed.
+              }
+            }
+          }
           this.leaderExited(record, signal ? 1 : exitCode, signal);
         });
 

@@ -158,8 +158,8 @@ test('超过确认时限仍有存活进程：放弃等待，只回调 onExit，�
 // ---------------------------------------------------------------------------
 async function fixture(t: TestContext, pty: PtyManagerOptions, firstCall = '', wrapStore = (store: QuarantineStore) => store) {
   const cwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-confirm-')));
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
   git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'README.md'), 'fixture\n');
@@ -194,6 +194,7 @@ exit 0
   t.after(async () => {
     if (db.isOpen) { await orchestrator.shutdown(); db.close(); }
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd, {force:true, recursive:true});
   });
   const task: ProposedTask = {id:'api', agentId:'worker1', title:'api', executionSpec:'Create requested files',
@@ -295,12 +296,13 @@ test('清理前发现进程停留在工作树内：只报告不结束，隔离�
 test('内核重启：回收已无进程的隔离目录，仍有进程的继续隔离', {timeout:30_000, skip:SKIP}, async t => {
   if (await processesInside(os.tmpdir()) === null) { t.skip('本机无法检查进程工作目录'); return; }
   const cwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-reclaim-')));
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const db = initDatabase(':memory:');
   t.after(() => {
     db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd, {force:true, recursive:true});
   });
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
@@ -333,9 +335,9 @@ test('内核重启：回收已无进程的隔离目录，仍有进程的继续�
 test('运行集成移除候选工作树前发现进程停留：只报告不结束，隔离而不移除；无进程后可回收', {timeout:30_000, skip:SKIP}, async t => {
   if (await processesInside(os.tmpdir()) === null) { t.skip('本机无法检查进程工作目录'); return; }
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentflagship-candidate-')));
-  const saved = {HOME: process.env.HOME, TMPDIR: process.env.TMPDIR};
-  process.env.HOME = scratch;
-  process.env.TMPDIR = scratch;
+  const saved = {HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP};
+  process.env.HOME = process.env.USERPROFILE = scratch;
+  process.env.TMPDIR = process.env.TEMP = process.env.TMP = scratch;
   const db = initDatabase(':memory:');
   t.after(() => {
     db.close();

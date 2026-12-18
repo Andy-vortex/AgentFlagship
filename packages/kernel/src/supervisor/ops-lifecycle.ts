@@ -29,6 +29,7 @@ type Port = Pick<OrchestrationPorts,
   'executeCliWorker' |
   'findAgentByIdOrName' |
   'flushThreadLog' |
+  'inFlight' |
   'lastThreadLogPersistAt' |
   'persistManagedRun' |
   'planThinkingMap' |
@@ -118,11 +119,10 @@ export async function shutdown(this: Port): Promise<void> {
     }
   }
   // 对正常关闭给出有限的回执窗口。未收到退出事件的实例继续视为未知。
-  if (exits.length) {
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.all(exits), new Promise<void>(resolve => { deadline = setTimeout(resolve, 2000); })]);
-    clearTimeout(deadline);
-  }
+  await settleWithin(exits, 2000);
+  // 已在运行的收尾（回读、集成、检查）在下一个检查点停止；等它们结束，调用方才可关闭数据库或删除目录。
+  // 这些收尾可能仍在等执行成员的退出确认，所以先等它们，再取消退出确认。
+  await settleWithin([...this.inFlight], 10_000);
   // 数据库随后关闭：仍处于退出确认中的执行成员不再重试或回调，迟到的退出一律忽略。
   try {
     this.deps.ptyManager.cancelExitConfirmations();
@@ -130,6 +130,13 @@ export async function shutdown(this: Port): Promise<void> {
     // 未接入进程池（仅 API 执行成员的测试装配）时无需处理
   }
   this.activeThreads.clear();
+}
+
+async function settleWithin(work: readonly Promise<unknown>[], ms: number): Promise<void> {
+  if (!work.length) return;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(work), new Promise<void>(resolve => { deadline = setTimeout(resolve, ms); })]);
+  clearTimeout(deadline);
 }
 
 export async function interveneThread(this: Port,

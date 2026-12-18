@@ -220,22 +220,39 @@ test('UI 给出 targetAgentId 时，点名后的 /plan 仍先规划且不刷新�
   assert.deepEqual(calls, []);
 });
 
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+/**
+ * A fake CLI installed the way npm installs one: an executable script on POSIX, and on Windows
+ * the standard cmd-shim (`<name>.cmd`) that runs node with the package's script.
+ */
+function installCli(dir: string, name: string, source: string): string {
+  if (process.platform !== 'win32') {
+    const file = join(dir, name);
+    writeFileSync(file, '#!/usr/bin/env node\n' + source, { mode: 0o755 });
+    return file;
+  }
+  mkdirSync(join(dir, 'node_modules', name + '-cli'), { recursive: true });
+  writeFileSync(join(dir, 'node_modules', name + '-cli', 'cli.js'), source);
+  writeFileSync(join(dir, name + '.cmd'), ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL',
+    'CALL :find_dp0', '', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\${name}-cli\\cli.js" %*`, ''].join('\r\n'));
+  return join(dir, name + '.cmd');
+}
 
 test('Claude 规划仅加载用户配置，保留工具隔离，拒绝错误和残缺结果', async (t) => {
   const { orchestrator } = fixture(t, false);
   const dir = mkdtempSync(join(tmpdir(), 'planner-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const executablePath = join(dir, 'claude');
-  writeFileSync(executablePath, `#!/usr/bin/env node
-const args = process.argv.slice(2);
+  const executablePath = installCli(dir, 'claude', `const args = process.argv.slice(2);
 const mode = args[1];
 if (mode === 'partial') console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'partial'}]}}));
 else console.log(JSON.stringify({type:'result',subtype:'success',is_error:mode==='auth',result:mode==='auth'?'Not logged in':JSON.stringify(args)}));
 if(mode==='exit') process.exitCode=1;
-`, { mode: 0o755 });
+`);
   let reason = '';
   const run = (prompt: string, model = 'chatgpt-api/gpt-6.2-sol') =>
     Orchestrator.prototype['tryRunCliPlanner'].call(orchestrator, { ...supervisor, executablePath }, prompt, dir, 'medium', model, undefined,
@@ -331,13 +348,11 @@ test('CLI 通过 stdin 接收大提示词，超时或取消丢弃输出', async 
   const { orchestrator } = fixture(t, false);
   const dir = mkdtempSync(join(tmpdir(), 'planner-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const executablePath = join(dir, 'claude');
-  writeFileSync(executablePath, `#!/usr/bin/env node
-const args = process.argv.slice(2);
+  const executablePath = installCli(dir, 'claude', `const args = process.argv.slice(2);
 const text = require('node:fs').readFileSync(0, 'utf8');
 console.log(JSON.stringify({type:'result', subtype:'success', is_error:false, result:args[args.indexOf('--system-prompt')+1]+text.length}));
 if (text === 'stall') setInterval(() => {}, 1000);
-`, { mode: 0o755 });
+`);
   let reason = '';
   const run = (text: string, timeoutMs: number, signal?: AbortSignal) =>
     Orchestrator.prototype['tryRunCliPlanner'].call(orchestrator, { ...supervisor, executablePath }, text, dir, 'high', undefined, undefined,

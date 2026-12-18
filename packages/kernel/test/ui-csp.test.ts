@@ -21,11 +21,12 @@ test('只有内联且无 src 的脚本进入哈希白名单', () => {
 });
 
 test('内核托管的界面带严格的内容安全策略，预览宿主页单独禁止联网', async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-csp-')));
-  const home = process.env.HOME;
-  process.env.HOME = root;
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'af-csp-')));
+  const home = process.env.HOME, userProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = root;
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);
