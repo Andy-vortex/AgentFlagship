@@ -17,12 +17,15 @@ use serde_json::Value;
 
 use crate::consent::{self, Command, CommandSet};
 use crate::process::{self, Env, Output, Spec};
+use crate::worktree_quarantine::{Quarantine, Target};
 
-const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
+pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SETUP_TIME_LIMIT: Duration = Duration::from_secs(30);
 const SETUP_COMMANDS: usize = 3;
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// Folders tried per thread: `<thread>`, then `<thread>-r2` … (TS `MAX_SLOT_CANDIDATES`).
+const MAX_SLOTS: usize = 50;
 const DEFAULT_SHARED_PATTERNS: &[&str] =
     &["node_modules", "packages/*/node_modules", "apps/*/node_modules", ".venv", ".turbo", ".next/cache"];
 
@@ -127,6 +130,11 @@ pub enum WorktreeError {
         request: Value,
         refused: bool,
     },
+    /// The setup commands could not be checked (for example a hidden character in them); the
+    /// reason is shown as it is and the work tree was removed again.
+    CommandCheck(String),
+    /// Every folder of the thread is quarantined or in use.
+    NoSlot,
 }
 
 impl std::fmt::Display for WorktreeError {
@@ -139,6 +147,8 @@ impl std::fmt::Display for WorktreeError {
             WorktreeError::Create(e) => write!(f, "Cannot create Git worktree from the explicit base: {e}"),
             WorktreeError::NotApproved { refused: true, .. } => write!(f, "你之前选择了不执行这个工作区的初始化命令，本次没有执行"),
             WorktreeError::NotApproved { refused: false, .. } => write!(f, "这个工作区的初始化命令需要你确认后才会执行，本次没有执行"),
+            WorktreeError::CommandCheck(reason) => write!(f, "{reason}"),
+            WorktreeError::NoSlot => write!(f, "同一线程的工作树目录均处于隔离中"),
         }
     }
 }
@@ -234,19 +244,56 @@ fn is_inside(child: &Path, parent: &Path) -> bool {
     child != parent && child.starts_with(parent) && !child.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-/// Work trees under `<data>/worktrees`.
+/// Work trees under `<data>/worktrees`, with the quarantine list they respect
+/// (`worktree_quarantine.rs`).
 #[derive(Clone)]
 pub struct Worktrees {
     base: PathBuf,
+    quarantine: Quarantine,
 }
 
 impl Worktrees {
+    /// Uses the process-wide quarantine list.
     pub fn new(data_dir: &Path) -> Worktrees {
-        Worktrees { base: data_dir.join("worktrees") }
+        Worktrees::with_quarantine(data_dir, Quarantine::global())
+    }
+
+    pub fn with_quarantine(data_dir: &Path, quarantine: Quarantine) -> Worktrees {
+        Worktrees { base: data_dir.join("worktrees"), quarantine }
     }
 
     pub fn base(&self) -> &Path {
         &self.base
+    }
+
+    pub fn quarantine_list(&self) -> &Quarantine {
+        &self.quarantine
+    }
+
+    /// TS `pickSlot`: the first of `<thread>`, `<thread>-r2` … `<thread>-r50` that is neither
+    /// quarantined nor in use (a folder found in use is quarantined on the way).
+    async fn pick_slot(&self, workspace: &Path, session_id: &str, thread_id: &str) -> Result<(PathBuf, String), WorktreeError> {
+        for slot in 1..=MAX_SLOTS {
+            let id = if slot == 1 { thread_id.to_string() } else { format!("{thread_id}-r{slot}") };
+            let dir = self.base.join(session_id).join(&id);
+            let branch = format!("agentoffice/{id}");
+            if self.is_quarantined(&dir).await {
+                continue;
+            }
+            if dir.symlink_metadata().is_ok() {
+                let target = Target {
+                    path: dir.clone(),
+                    workspace_path: workspace.into(),
+                    branch_name: Some(branch.clone()),
+                    thread_id: Some(thread_id.into()),
+                };
+                if self.guard(&target, "准备").await {
+                    continue;
+                }
+            }
+            return Ok((dir, branch));
+        }
+        Err(WorktreeError::NoSlot)
     }
 
     /// `isGitRepoWithHead`.
@@ -271,9 +318,6 @@ impl Worktrees {
         if !valid_id(session_id) || !valid_id(thread_id) {
             return Err(WorktreeError::InvalidId);
         }
-        let dir = self.base.join(session_id).join(thread_id);
-        let branch = format!("agentoffice/{thread_id}");
-        let dir_text = dir.to_string_lossy().to_string();
         if let Some(base_ref) = base_ref {
             if !self.is_git_repo_with_head(workspace).await {
                 return Err(WorktreeError::NotGit);
@@ -284,6 +328,8 @@ impl Worktrees {
                 return Err(WorktreeError::BadBase(base.stderr.trim().to_string()));
             }
             let commit = base.stdout.trim().to_string();
+            let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
+            let dir_text = dir.to_string_lossy().to_string();
             if dir.exists() {
                 return Err(WorktreeError::Exists);
             }
@@ -306,13 +352,16 @@ impl Worktrees {
             let execution_path = if workspace.exists() {
                 workspace.to_path_buf()
             } else {
+                let (dir, _) = self.pick_slot(workspace, session_id, thread_id).await?;
                 let _ = std::fs::create_dir_all(&dir);
                 dir
             };
             return Ok(Context { workspace_path: workspace.into(), execution_path, ..Context::default() });
         }
 
-        // A leftover from an earlier run is removed first.
+        let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
+        let dir_text = dir.to_string_lossy().to_string();
+        // A leftover from an earlier run (idle: pick_slot checked) is removed first.
         if dir.exists() {
             git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
             if dir.exists() {
@@ -345,7 +394,12 @@ impl Worktrees {
             };
             let request = match db.call(move |conn| consent::check_commands(conn, &set)).await {
                 Ok(request) => request,
-                Err(_) => Value::Null,
+                Err(error) => {
+                    // The reason (a hidden character, an unreadable database) is what the user
+                    // needs to see; it is not a missing approval.
+                    self.cleanup(&context).await;
+                    return Err(WorktreeError::CommandCheck(error.message));
+                }
             };
             if request["status"] != "approved" {
                 self.cleanup(&context).await;
@@ -378,9 +432,20 @@ impl Worktrees {
         linked
     }
 
-    /// `cleanupWorktree`. A path outside the worktrees folder is never removed.
+    /// `cleanupWorktree`. A path outside the worktrees folder is never removed; a quarantined
+    /// folder is left as it is, and one still in use (or that cannot be checked) is quarantined
+    /// and left too, with its branch.
     pub async fn cleanup(&self, context: &Context) {
         if !context.is_git_worktree || !is_inside(&context.execution_path, &self.base) {
+            return;
+        }
+        let target = Target {
+            path: context.execution_path.clone(),
+            workspace_path: context.workspace_path.clone(),
+            branch_name: context.branch_name.clone(),
+            thread_id: None,
+        };
+        if self.guard(&target, "清理").await {
             return;
         }
         unlink_shared_dirs(context);
@@ -414,15 +479,37 @@ impl Worktrees {
         if !is_inside(&dir, &self.base) || !dir.is_dir() {
             return;
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for thread in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                if thread.join(".git").exists() {
-                    let text = thread.to_string_lossy().to_string();
-                    git(&thread, &["worktree", "remove", "--force", &text]).await;
-                }
+        let entries: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let mut kept = Vec::new();
+        for thread in entries.iter().filter(|p| p.is_dir()) {
+            // Quarantined or still used folders stay as they are (and so does the session folder).
+            let name = thread.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let target = Target {
+                path: thread.clone(),
+                workspace_path: crate::worktree_quarantine::owning_repository(thread).unwrap_or_else(|| thread.clone()),
+                branch_name: thread.join(".git").exists().then(|| format!("agentoffice/{name}")),
+                thread_id: None,
+            };
+            if self.guard(&target, "清理").await {
+                kept.push(thread.clone());
+                continue;
+            }
+            if thread.join(".git").exists() {
+                let text = thread.to_string_lossy().to_string();
+                git(thread, &["worktree", "remove", "--force", &text]).await;
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        if kept.is_empty() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        for entry in entries.iter().filter(|p| !kept.contains(p)) {
+            if entry.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+                let _ = std::fs::remove_dir_all(entry);
+            } else if std::fs::remove_file(entry).is_err() {
+                let _ = std::fs::remove_dir(entry);
+            }
+        }
     }
 
     /// `pruneStaleWorktrees`: removes stray files, empty session folders and the folders of
@@ -458,7 +545,10 @@ impl Worktrees {
                 .is_some_and(|age| age > STALE_AFTER);
             if active.is_some() || old {
                 self.cleanup_session(&name).await;
-                removed += 1;
+                // cleanup_session keeps quarantined and used folders, and then the session folder.
+                if target.symlink_metadata().is_err() {
+                    removed += 1;
+                }
             }
         }
         removed
