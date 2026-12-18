@@ -88,8 +88,60 @@ fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Opti
         .optional()?)
 }
 
-/// `checkCommands`: the stored record of this set, stored as `pending` the first time.
+/// A character that can make the text shown for approval differ from the text that runs: every
+/// control character but tab (Unicode Cc, line breaks included), every format character (Cf:
+/// bidirectional controls, zero-width characters, the byte order mark, tag characters…), and the
+/// line and paragraph separators U+2028, U+2029.
+pub fn is_hidden_character(c: char) -> bool {
+    let n = c as u32;
+    (c.is_control() && c != '\t')
+        || matches!(
+            n,
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
+}
+
+/// The first hidden character in a command's name or text, if any.
+fn hidden_character(commands: &[Command]) -> Option<(&str, char)> {
+    commands
+        .iter()
+        .find_map(|c| c.name.chars().chain(c.command.chars()).find(|ch| is_hidden_character(*ch)).map(|ch| (c.name.as_str(), ch)))
+}
+
+/// `checkCommands`: the stored record of this set, stored as `pending` the first time. A set with
+/// a hidden character is refused and never recorded, so it can never be approved.
 pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
+    if let Some((name, c)) = hidden_character(&set.commands) {
+        return Err(ApiError::bad_request(
+            format!(
+                "命令「{}」里有不可见的控制字符或格式字符（U+{:04X}），界面显示的内容可能和实际执行的不一样，不能登记授权。请在 {} 里删掉这个字符后再试",
+                name.chars().filter(|ch| !is_hidden_character(*ch)).collect::<String>(),
+                c as u32,
+                set.origin
+            ),
+            "WORKSPACE_COMMAND_HIDDEN_CHARACTERS",
+        ));
+    }
     let hash = command_hash(&set.workspace_key, &set.source, &set.commands);
     if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
         return Ok(existing);
@@ -107,6 +159,10 @@ pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
 
 /// `isCommandSetApproved`: read only, records nothing.
 pub fn is_approved(conn: &Connection, workspace_key: &str, source: &str, commands: &[Command]) -> ApiResult<bool> {
+    // A record approved before hidden characters were refused does not count.
+    if hidden_character(commands).is_some() {
+        return Ok(false);
+    }
     let hash = command_hash(workspace_key, source, commands);
     Ok(conn
         .query_row(
@@ -362,6 +418,64 @@ mod tests {
         assert!(revoke(&conn, id).unwrap());
         assert!(!revoke(&conn, id).unwrap());
         assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+    }
+
+    #[test]
+    fn commands_with_invisible_characters_are_refused() {
+        // Bidirectional controls and zero-width characters make the text a user approves look
+        // unlike the text that runs; such a set is never recorded, so it can never be approved.
+        let conn = conn("consent-hidden");
+        let set = |command: &str| CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", command)],
+        };
+        for hidden in [
+            '\u{0}',
+            '\n',
+            '\r',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+            '\u{9f}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202b}',
+            '\u{202c}',
+            '\u{202d}',
+            '\u{202e}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{e0001}',
+            '\u{e0041}',
+        ] {
+            let command = format!("node --test{hidden} && echo ok");
+            let error = check_commands(&conn, &set(&command)).unwrap_err();
+            assert_eq!(error.code, Some("WORKSPACE_COMMAND_HIDDEN_CHARACTERS"), "U+{:04X}", hidden as u32);
+            assert!(error.message.contains(&format!("U+{:04X}", hidden as u32)), "{}", error.message);
+            assert!(!is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &set(&command).commands).unwrap());
+        }
+        let mut named = set("node --test");
+        named.commands[0].name = "te\u{202e}st".into();
+        assert!(check_commands(&conn, &named).is_err(), "the name is shown too");
+        assert!(list_requests(&conn, None).unwrap().is_empty(), "nothing was recorded");
+        // Tabs, ordinary spaces and visible non-ASCII text stay allowed.
+        assert_eq!(check_commands(&conn, &set("node\t--test \"项目 ✓\" é")).unwrap()["status"], "pending");
     }
 
     #[test]
