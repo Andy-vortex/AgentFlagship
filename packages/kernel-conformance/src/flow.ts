@@ -213,3 +213,54 @@ export async function startFlowKernel(t: TestContext | { after(fn: () => unknown
     git: (...args: string[]) => runGit(kernel.workspace, args),
   });
 }
+
+/** A delivery receipt as the flow helpers read it; the rest stays unknown. */
+export interface DeliveryReceipt { runId: string; reason: string; integration: string; [key: string]: unknown }
+
+/** The delivery receipt of `runId` once `match` holds for it (GET /api/sessions/{id}/recoveries, delivery view). */
+export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, match: (d: DeliveryReceipt) => boolean, timeoutMs = 120_000): Promise<DeliveryReceipt> {
+  return until(async () => {
+    const view = await kernel.api<{ deliveries: DeliveryReceipt[] }>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+    return view.body.deliveries.find(d => d.runId === runId && match(d));
+  }, 'delivery receipt of ' + runId + kernelLogTail(kernel), timeoutMs);
+}
+
+/** Sends the goal, approves the plan card it turns into and returns the run id. */
+export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
+  const card = await requestPlan(kernel, events, sessionId, content);
+  const planId = card.message.planPayload.planId;
+  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
+  return 'run_' + planId;
+}
+
+export interface MergedRuns {
+  /** The first run: its worker ran, it stopped at CHECK_PERMISSION. */
+  gatedRun: string;
+  gated: DeliveryReceipt;
+  /** The second run, after the command was approved: reviewed and merged. */
+  mergedRun: string;
+  merged: DeliveryReceipt;
+  /** The final BATCH_REVIEW_UPDATED status of the merged run. */
+  review: string;
+}
+
+/**
+ * Runs the scripted plan through to a merge on a workspace from startFlowKernel, whose package.json
+ * `test` command nobody approved yet (as flow-run.test.ts does step by step): the first run stops at
+ * CHECK_PERMISSION after its workers ran, the pending command is approved, and a second run is
+ * reviewed and merged. Needs the routing policy of policyFor() (checks and review on).
+ */
+export async function runToMerge(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<MergedRuns> {
+  const gatedRun = await planAndApprove(kernel, events, sessionId, content);
+  const gated = await deliveryOf(kernel, sessionId, gatedRun, d => d.reason === 'CHECK_PERMISSION');
+  const commands = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
+  const pending = (commands.body.requests ?? []).filter(r => r.status === 'pending');
+  if (pending.length !== 1) throw new Error('expected one pending workspace command: ' + JSON.stringify(commands.body));
+  const decided = await kernel.api<unknown>('POST /api/workspace-commands/{id}/decision', { params: { id: pending[0].id }, body: { decision: 'approve', contentHash: pending[0].contentHash } });
+  if (decided.status !== 200) throw new Error('approving the command failed: ' + JSON.stringify(decided.body));
+  const mergedRun = await planAndApprove(kernel, events, sessionId, content);
+  const review = (await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === mergedRun && e.status !== 'REVIEWING', 120_000)).status as string;
+  const merged = await deliveryOf(kernel, sessionId, mergedRun, d => d.reason === 'MERGED');
+  return { gatedRun, gated, mergedRun, merged, review };
+}

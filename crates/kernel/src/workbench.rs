@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rusqlite::Connection;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::routing::js_number;
@@ -36,50 +36,6 @@ pub fn parse_action(value: &Value) -> Option<Action> {
         "close" if keys(["type", "path"]) => field("path").map(Action::Close),
         _ => None,
     }
-}
-
-/// `tally` of shared/accounting.ts, reduced to the totals a project card needs: one slot per
-/// call id (the last update wins), priced only for API calls with an API-reported usage.
-fn tally(calls: &[Value]) -> Map<String, Value> {
-    let mut unique: Vec<&Value> = Vec::new();
-    for call in calls {
-        match unique.iter().position(|c| c["id"] == call["id"]) {
-            Some(i) => unique[i] = call,
-            None => unique.push(call),
-        }
-    }
-    let (mut input, mut output, mut unpriced, mut missing, mut estimated) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    let mut amounts: Map<String, Value> = Map::new();
-    for e in &unique {
-        let (i, o) = (e["input"].as_f64(), e["output"].as_f64());
-        input += i.unwrap_or(0.0);
-        output += o.unwrap_or(0.0);
-        if i.is_none() || o.is_none() {
-            missing += 1.0;
-        }
-        if e["source"] == "estimated" || e["source"] == "mixed" {
-            estimated += 1.0;
-        }
-        let rate = &e["rate"];
-        match (rate.is_object(), i, o) {
-            (true, Some(i), Some(o)) if e["channel"] == "api" && e["source"] == "api" => {
-                let amount = (rate["inputPerMillion"].as_f64().unwrap_or(f64::NAN) * i
-                    + rate["outputPerMillion"].as_f64().unwrap_or(f64::NAN) * o)
-                    / 1e6;
-                let currency = rate["currency"].as_str().unwrap_or_default().to_string();
-                let sum = amounts.get(&currency).and_then(Value::as_f64).unwrap_or(0.0) + amount;
-                amounts.insert(currency, js_number(sum));
-            }
-            _ => unpriced += 1.0,
-        }
-    }
-    let mut out = Map::new();
-    out.insert("calls".into(), json!(unique.len()));
-    for (k, v) in [("input", input), ("output", output), ("estimated", estimated), ("missing", missing), ("unpriced", unpriced)] {
-        out.insert(k.into(), js_number(v));
-    }
-    out.insert("amounts".into(), Value::Object(amounts));
-    out
 }
 
 fn add(target: &mut Value, key: &str, by: f64) {
@@ -157,14 +113,14 @@ pub fn overview(conn: &Connection) -> ApiResult<(Value, Vec<Value>)> {
         }
         add(card, "tasks", receipt["total"].as_f64().unwrap_or(0.0));
         add(card, "returned", receipt["completed"].as_f64().unwrap_or(0.0));
-        let calls = run["calls"].as_array().filter(|c| !c.is_empty());
+        // Streams are deduplicated inside each run only: different runs can share call ids.
         let usage = &mut card["usage"];
-        let Some(calls) = calls else {
+        let sum = &receipt["usage"];
+        if sum.is_null() {
             add(usage, "runsWithoutUsage", 1.0);
             continue;
-        };
-        let sum = tally(calls);
-        add(usage, "calls", sum["calls"].as_f64().unwrap_or(0.0));
+        }
+        add(usage, "calls", sum["rows"].as_array().map_or(0, Vec::len) as f64);
         for k in ["input", "output", "estimated", "missing", "unpriced"] {
             add(usage, k, sum[k].as_f64().unwrap_or(0.0));
         }
@@ -267,23 +223,5 @@ mod tests {
         ] {
             assert!(parse_action(&bad).is_none(), "{bad}");
         }
-    }
-
-    #[test]
-    fn tally_keeps_the_last_update_of_each_call_and_prices_api_calls_only() {
-        let rate = json!({"asOf": "x", "currency": "USD", "inputPerMillion": 2, "outputPerMillion": 4});
-        let calls = [
-            json!({"id": "a", "channel": "api", "source": "api", "input": 1, "output": 1, "rate": rate}),
-            json!({"id": "a", "channel": "api", "source": "api", "input": 1_000_000, "output": 500_000, "rate": rate}),
-            json!({"id": "b", "channel": "cli", "source": "estimated", "input": 10}),
-        ];
-        let sum = tally(&calls);
-        assert_eq!(sum["calls"], 2);
-        assert_eq!(sum["input"], 1_000_010);
-        assert_eq!(sum["output"], 500_000);
-        assert_eq!(sum["missing"], 1);
-        assert_eq!(sum["estimated"], 1);
-        assert_eq!(sum["unpriced"], 1);
-        assert_eq!(sum["amounts"]["USD"], 4);
     }
 }
