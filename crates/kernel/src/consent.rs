@@ -136,19 +136,31 @@ fn hidden_character(commands: &[Command]) -> Option<(&str, char)> {
         .find_map(|c| c.name.chars().chain(c.command.chars()).find(|ch| is_hidden_character(*ch)).map(|ch| (c.name.as_str(), ch)))
 }
 
+/// `unsafeWorkspaceCommands` (`UnsafeWorkspaceCommandsError`): why a set with a hidden character
+/// is neither offered for approval nor run, word for word as the TypeScript kernel says it. The
+/// first command with one is named; its hidden characters are listed once each, in order.
+pub fn unsafe_reason(source: &str, commands: &[Command]) -> Option<String> {
+    let command = commands.iter().find(|c| c.name.chars().chain(c.command.chars()).any(is_hidden_character))?;
+    let mut shown: Vec<String> = Vec::new();
+    for c in command.name.chars().chain(command.command.chars()).filter(|c| is_hidden_character(*c)) {
+        let escaped = escape_hidden(c);
+        if !shown.contains(&escaped) {
+            shown.push(escaped);
+        }
+    }
+    Some(format!(
+        "{source} 里的命令“{}”含有看不见的字符（{}），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。",
+        command.name,
+        shown.join("、")
+    ))
+}
+
 /// `checkCommands`: the stored record of this set, stored as `pending` the first time. A set with
-/// a hidden character is refused and never recorded, so it can never be approved.
+/// a hidden character is refused with `unsafe_reason` and never recorded, so it can never be
+/// approved.
 pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
-    if let Some((name, c)) = hidden_character(&set.commands) {
-        return Err(ApiError::bad_request(
-            format!(
-                "命令「{}」里有不可见的控制字符或格式字符（{}），界面显示的内容可能和实际执行的不一样，不能登记授权。请在 {} 里删掉这个字符后再试",
-                name.chars().map(|ch| if is_hidden_character(ch) { escape_hidden(ch) } else { ch.to_string() }).collect::<String>(),
-                escape_hidden(c),
-                set.origin
-            ),
-            "WORKSPACE_COMMAND_HIDDEN_CHARACTERS",
-        ));
+    if let Some(reason) = unsafe_reason(&set.source, &set.commands) {
+        return Err(ApiError::bad_request(reason, "WORKSPACE_COMMAND_HIDDEN_CHARACTERS"));
     }
     let hash = command_hash(&set.workspace_key, &set.source, &set.commands);
     if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
@@ -520,13 +532,25 @@ mod tests {
             ("node a.js\u{E0001}", "\\u{E0001}"),
         ] {
             let error = check_commands(&conn, &set(refused)).unwrap_err();
-            assert!(error.message.contains("命令「test」") && error.message.contains(shown), "{refused:?}: {}", error.message);
+            assert_eq!(
+                error.message,
+                format!(
+                    "package.json 里的命令“test”含有看不见的字符（{shown}），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。"
+                ),
+                "{refused:?}"
+            );
         }
+        // Every hidden character of the command is listed once, in order (`invisibleCommandCharacters`).
+        let error = check_commands(&conn, &set("echo safe\u{202E}\u{2066} && rm -rf x\u{2069}\u{202E}")).unwrap_err();
+        assert!(error.message.contains("（\\u202E、\\u2066、\\u2069）"), "{}", error.message);
 
+        // The name is checked too, and given as it is written, as the TypeScript kernel does.
         let mut named = set("node --test");
         named.commands[0].name = "te\u{202e}st".into();
         let error = check_commands(&conn, &named).unwrap_err();
-        assert!(error.message.contains("命令「te\\u202Est」"), "the name is shown too: {}", error.message);
+        assert!(error.message.starts_with("package.json 里的命令“te\u{202e}st”含有看不见的字符（\\u202E）"), "{}", error.message);
+        assert_eq!(unsafe_reason(PACKAGE_SCRIPTS_SOURCE, &named.commands).as_deref(), Some(error.message.as_str()));
+        assert_eq!(unsafe_reason(PACKAGE_SCRIPTS_SOURCE, &set("node a.js").commands), None);
         assert_eq!(list_requests(&conn, None).unwrap().len(), 2, "only the two clean sets were recorded");
 
         // A record approved before this rule (or written by another kernel) does not count.

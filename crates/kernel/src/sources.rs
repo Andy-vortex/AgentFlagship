@@ -14,9 +14,10 @@ struct Entry {
     reads: &'static str,
 }
 
-const MODEL_ONLY: &str = "只取当前使用的模型名称，不读取其中的其他内容";
-const MODEL_AND_URL: &str = "只取当前使用的模型名称和接口地址，不读取其中的其他内容";
-const MODEL_URL_CONTEXT: &str = "只取当前使用的模型名称、接口地址和上下文长度，不读取其中的其他内容";
+// The file is read whole and the fields picked from it, so the text says so (external-sources.ts).
+const MODEL_ONLY: &str = "读入整个文件，只取用当前使用的模型名称；其他内容不保存、不发送";
+const MODEL_AND_URL: &str = "读入整个文件，只取用当前使用的模型名称和接口地址；其他内容不保存、不发送";
+const MODEL_URL_CONTEXT: &str = "读入整个文件，只取用当前使用的模型名称、接口地址和上下文长度；其他内容不保存、不发送";
 
 const CATALOG: &[Entry] = &[
     Entry { id: "claude", name: "Claude Code", rel: &[&[".claude", "settings.json"]], includes_secrets: false, reads: MODEL_URL_CONTEXT },
