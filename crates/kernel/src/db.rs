@@ -1,6 +1,7 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
-//! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts), and used only
-//! from one dedicated thread so a slow query never blocks the async server.
+//! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
+//! and then to this kernel's own version 7, and used only from one dedicated thread so a slow
+//! query never blocks the async server.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,9 @@ use serde_json::json;
 use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
-/// Highest schema version this kernel knows (`LATEST_SCHEMA_VERSION` in the TypeScript kernel).
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+/// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
+/// (`LATEST_SCHEMA_VERSION` there is 6); version 7 (the small world) exists only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 7;
 
 pub struct Migration {
     pub version: i64,
@@ -50,6 +52,14 @@ fn v5(conn: &Connection) -> rusqlite::Result<()> {
 fn v6(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(include_str!("../sql/006.sql"))
 }
+/// The small world (stage 2 and 3). Re-entrant: the DDL is `IF NOT EXISTS` and the one profile
+/// row is `INSERT OR IGNORE`, so `economy_started_at` keeps the moment of the first upgrade.
+fn v7(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(include_str!("../sql/007_world.sql"))?;
+    let now = util::now_ms();
+    conn.execute("INSERT OR IGNORE INTO world_profile (id, economy_started_at, updated_at) VALUES (1, ?, ?)", params![now, now])?;
+    Ok(())
+}
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, name: "baseline_v1_core_and_fts", up: v1 },
@@ -58,6 +68,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 4, name: "v4_token_efficiency_telemetry", up: v4 },
     Migration { version: 5, name: "delivery_ledger_and_stage_claims", up: v5 },
     Migration { version: 6, name: "consent_gates", up: v6 },
+    Migration { version: 7, name: "world_profiles_and_ledger", up: v7 },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
@@ -91,12 +102,32 @@ impl std::fmt::Display for MigrationError {
 /// records the step in `schema_migrations` and sets `user_version`. A failing step is rolled back
 /// and stops the run; earlier steps stay committed, as in the TypeScript kernel.
 pub fn run_migrations(conn: &Connection, steps: &[Migration]) -> Result<Vec<i64>, MigrationError> {
+    migrate(conn, steps, &mut |_| {})
+}
+
+/// `run_migrations` with a call before each step's transaction (tests use it to let a second
+/// connection upgrade the same file at that moment).
+fn migrate(conn: &Connection, steps: &[Migration], before_step: &mut dyn FnMut(i64)) -> Result<Vec<i64>, MigrationError> {
     let wrap = |version| move |error| MigrationError::Sql { version, error };
     conn.execute_batch(SCHEMA_MIGRATIONS_TABLE).map_err(wrap(0))?;
     let current = user_version(conn).map_err(wrap(0))?;
     let mut applied = Vec::new();
     for step in steps.iter().filter(|s| s.version > current) {
+        before_step(step.version);
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(wrap(step.version))?;
+        // Another process (the kernel and `--mcp-stdio` open the same file) may have applied this
+        // step since `current` was read; under the write lock the version is final.
+        match user_version(conn) {
+            Ok(now) if now >= step.version => {
+                conn.execute_batch("COMMIT;").map_err(wrap(step.version))?;
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(MigrationError::Sql { version: step.version, error });
+            }
+        }
         let result = (step.up)(conn)
             .and_then(|_| {
                 conn.execute(
@@ -294,6 +325,7 @@ impl Db {
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
                     job(&mut conn);
+                    crate::world::events::hand_off(&conn);
                 }
                 if let Err((_, error)) = conn.close() {
                     logging::warn("DB", "关闭数据库失败", json!({ "error": error.to_string() }));
@@ -360,12 +392,55 @@ mod tests {
         assert_eq!(n, 1);
     }
 
+    /// Every object version 7 adds, as (type, name). `sqlite_sequence` is SQLite's own table for
+    /// the first AUTOINCREMENT table; the autoindexes back the PRIMARY KEY and UNIQUE constraints.
+    const V7_OBJECTS: &[(&str, &str)] = &[
+        ("index", "sqlite_autoindex_member_equipment_1"),
+        ("index", "sqlite_autoindex_member_equipment_2"),
+        ("index", "sqlite_autoindex_member_profiles_1"),
+        ("index", "sqlite_autoindex_world_balances_1"),
+        ("index", "sqlite_autoindex_world_ledger_1"),
+        ("index", "sqlite_autoindex_world_owned_items_1"),
+        ("index", "sqlite_autoindex_world_owned_items_2"),
+        ("index", "world_ledger_agent"),
+        ("index", "world_ledger_run"),
+        ("index", "world_owned_owner"),
+        ("table", "member_equipment"),
+        ("table", "member_profiles"),
+        ("table", "sqlite_sequence"),
+        ("table", "world_balances"),
+        ("table", "world_ledger"),
+        ("table", "world_owned_items"),
+        ("table", "world_profile"),
+        ("trigger", "world_ledger_no_delete"),
+        ("trigger", "world_ledger_no_overwrite"),
+        ("trigger", "world_ledger_no_update"),
+        ("trigger", "world_ledger_post"),
+    ];
+
+    /// Every object of sqlite_master, internal ones included, as (type, name, sql).
+    fn full_schema(conn: &Connection) -> Vec<(String, String, String)> {
+        let mut stmt = conn.prepare("SELECT type, name, coalesce(sql, '') FROM sqlite_master ORDER BY type, name").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    }
+
     #[test]
-    fn fresh_database_reaches_version_6_with_every_step_recorded() {
+    fn version_7_adds_exactly_the_world_objects_and_leaves_version_6_untouched() {
+        let before = full_schema(&migrated_to(6));
+        let after = full_schema(&migrated_to(7));
+        for object in &before {
+            assert!(after.contains(object), "a version 6 object changed or vanished: {object:?}");
+        }
+        let added: Vec<(&str, &str)> = after.iter().filter(|o| !before.contains(o)).map(|(t, n, _)| (t.as_str(), n.as_str())).collect();
+        assert_eq!(added, V7_OBJECTS);
+    }
+
+    #[test]
+    fn fresh_database_reaches_version_7_with_every_step_recorded() {
         let conn = migrated_to(0);
         let applied = run_migrations(&conn, MIGRATIONS).unwrap();
-        assert_eq!(applied, [1, 2, 3, 4, 5, 6]);
-        assert_eq!(user_version(&conn).unwrap(), 6);
+        assert_eq!(applied, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(user_version(&conn).unwrap(), 7);
         let rows: Vec<(i64, String)> = conn
             .prepare("SELECT version, name FROM schema_migrations ORDER BY version")
             .unwrap()
@@ -375,9 +450,28 @@ mod tests {
             .collect();
         let expected: Vec<(i64, String)> = MIGRATIONS.iter().map(|m| (m.version, m.name.to_string())).collect();
         assert_eq!(rows, expected);
-        for table in ["sessions", "messages_fts", "repo_symbols_fts", "external_source_consents", "workspace_command_approvals"] {
+        for table in [
+            "sessions",
+            "messages_fts",
+            "repo_symbols_fts",
+            "external_source_consents",
+            "workspace_command_approvals",
+            "world_profile",
+            "member_profiles",
+            "world_ledger",
+            "world_balances",
+            "world_owned_items",
+            "member_equipment",
+        ] {
             assert!(schema(&conn).iter().any(|(_, name, _)| name == table), "{table}");
         }
+        let (rows, name, started, updated): (i64, String, i64, i64) = conn
+            .query_row("SELECT count(*), display_name, economy_started_at, updated_at FROM world_profile", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!((rows, name.as_str()), (1, "我的办公室"));
+        assert!(started > 0 && started == updated);
         let columns: Vec<String> =
             conn.prepare("PRAGMA table_info(sessions)").unwrap().query_map([], |r| r.get(1)).unwrap().map(Result::unwrap).collect();
         assert!(columns.contains(&"rolling_summary".to_string()) && columns.contains(&"summarized_count".to_string()));
@@ -385,9 +479,9 @@ mod tests {
 
     #[test]
     fn every_intermediate_version_migrates_to_the_same_schema_and_keeps_data() {
-        let fresh = migrated_to(6);
+        let fresh = migrated_to(7);
         let reference = schema(&fresh);
-        for start in 1..=5 {
+        for start in 1..=6 {
             let conn = migrated_to(start);
             assert_eq!(user_version(&conn).unwrap(), start);
             conn.execute(
@@ -401,8 +495,8 @@ mod tests {
             )
             .unwrap();
             let applied = run_migrations(&conn, MIGRATIONS).unwrap();
-            assert_eq!(applied, ((start + 1)..=6).collect::<Vec<_>>(), "from {start}");
-            assert_eq!(user_version(&conn).unwrap(), 6);
+            assert_eq!(applied, ((start + 1)..=7).collect::<Vec<_>>(), "from {start}");
+            assert_eq!(user_version(&conn).unwrap(), 7);
             assert_eq!(schema(&conn), reference, "schema after migrating from {start}");
             let hits: i64 =
                 conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '迁移前'", [], |r| r.get(0)).unwrap();
@@ -431,13 +525,13 @@ mod tests {
         let path = dir.join("history.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 7;").unwrap();
+            conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 8;").unwrap();
         }
         let before = fs::read(&path).unwrap();
         let error = open_database(&dir).err().expect("must refuse");
-        assert!(matches!(error, OpenError::Newer { found: 7 }));
+        assert!(matches!(error, OpenError::Newer { found: 8 }));
         assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(!backup_path(&path, 7).exists());
+        assert!(!backup_path(&path, 8).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -456,7 +550,7 @@ mod tests {
         }
         let opened = open_database(&dir).unwrap();
         assert_eq!(opened.previous_version, Some(4));
-        assert_eq!(opened.applied, [5, 6]);
+        assert_eq!(opened.applied, [5, 6, 7]);
         let backup = backup_path(&path, 4);
         assert_eq!(opened.backup.as_deref(), Some(backup.as_path()));
         drop(opened);
@@ -472,12 +566,372 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let again = open_database(&dir).unwrap();
-        assert_eq!(again.previous_version, Some(6));
+        assert_eq!(again.previous_version, Some(7));
         assert!(again.backup.is_none() && again.applied.is_empty());
         let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!(names.iter().filter(|n| n.ends_with(".bak")).count(), 1, "{names:?}");
         drop(again);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_version_6_database_is_backed_up_and_upgraded_to_7_keeping_its_data() {
+        let dir = util::test_dir("backup6");
+        let path = dir.join("history.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            run_migrations(&conn, &MIGRATIONS[..6]).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s6', '六', '/w', 'claude', 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let opened = open_database(&dir).unwrap();
+        assert_eq!(opened.previous_version, Some(6));
+        assert_eq!(opened.applied, [7]);
+        let backup = backup_path(&path, 6);
+        assert_eq!(opened.backup.as_deref(), Some(backup.as_path()));
+        let title: String = opened.conn.query_row("SELECT title FROM sessions WHERE id = 's6'", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "六");
+        drop(opened);
+        let copy = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(user_version(&copy).unwrap(), 6);
+        assert!(!schema(&copy).iter().any(|(_, name, _)| name.starts_with("world_")), "the backup is the version 6 file");
+        drop(copy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn v7_is_reentrant() {
+        let conn = migrated_to(7);
+        let (started, updated): (i64, i64) =
+            conn.query_row("SELECT economy_started_at, updated_at FROM world_profile", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let before = full_schema(&conn);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        v7(&conn).unwrap();
+        assert_eq!(full_schema(&conn), before);
+        let rows: Vec<(i64, i64)> = conn
+            .prepare("SELECT economy_started_at, updated_at FROM world_profile")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [(started, updated)], "one row, and the economy start is kept");
+    }
+
+    #[test]
+    fn v7_failure_leaves_version_6() {
+        fn world_then_broken(conn: &Connection) -> rusqlite::Result<()> {
+            v7(conn)?;
+            conn.execute_batch("THIS IS NOT SQL;")
+        }
+        let conn = migrated_to(6);
+        let before = full_schema(&conn);
+        let steps = [Migration { version: 7, name: "world_profiles_and_ledger", up: world_then_broken }];
+        let error = run_migrations(&conn, &steps).unwrap_err();
+        assert!(matches!(error, MigrationError::Sql { version: 7, .. }));
+        assert_eq!(user_version(&conn).unwrap(), 6);
+        assert_eq!(full_schema(&conn), before, "no world table, index or trigger is left");
+        let recorded: i64 = conn.query_row("SELECT count(*) FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(recorded, 0);
+        assert_eq!(run_migrations(&conn, MIGRATIONS).unwrap(), [7], "the real step still applies afterwards");
+    }
+
+    static ONCE_ONLY_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[test]
+    fn concurrent_upgrade_runs_step_once() {
+        // A step that fails when run a second time, so a duplicate run cannot go unnoticed.
+        fn once_only(conn: &Connection) -> rusqlite::Result<()> {
+            ONCE_ONLY_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            conn.execute_batch("CREATE TABLE once_only (x);")
+        }
+        let dir = util::test_dir("concurrent");
+        let path = dir.join("history.db");
+        let open = || {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            conn
+        };
+        let (a, b) = (open(), open());
+        run_migrations(&a, &MIGRATIONS[..6]).unwrap();
+        let steps = [Migration { version: 7, name: "once_only", up: once_only }];
+        // A has read version 6; before it starts the step, B (the other process) upgrades the file.
+        let mut b_applied = Vec::new();
+        let a_applied = migrate(&a, &steps, &mut |_| b_applied = run_migrations(&b, &steps).unwrap()).unwrap();
+        assert_eq!(b_applied, [7]);
+        assert!(a_applied.is_empty(), "A finds the step done and skips it");
+        assert_eq!(ONCE_ONLY_RUNS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(user_version(&a).unwrap(), 7);
+        let recorded: i64 = a.query_row("SELECT count(*) FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(recorded, 1);
+        // The same with the real version 7 step: its row in schema_migrations is written once.
+        drop((a, b));
+        fs::remove_dir_all(&dir).unwrap();
+        let dir = util::test_dir("concurrent7");
+        let path = dir.join("history.db");
+        let open = || {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            conn
+        };
+        let (a, b) = (open(), open());
+        run_migrations(&a, &MIGRATIONS[..6]).unwrap();
+        let mut stamp = 0;
+        let a_applied = migrate(&a, MIGRATIONS, &mut |_| {
+            assert_eq!(run_migrations(&b, MIGRATIONS).unwrap(), [7]);
+            stamp = b.query_row("SELECT applied_at FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        })
+        .unwrap();
+        assert!(a_applied.is_empty());
+        let after: i64 = a.query_row("SELECT applied_at FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(after, stamp, "the step's record is not rewritten");
+        drop((a, b));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn salary_with(conn: &Connection, verb: &str, key: &str, agent: &str, gross: i64) -> rusqlite::Result<usize> {
+        let treasury = gross * 10 / 100;
+        conn.execute(
+            &format!(
+                "{verb} INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+                 VALUES (?, 'salary', ?, ?, ?, ?, 'run_1', 't1', 1, 0, 1, 1)"
+            ),
+            params![key, agent, gross, gross - treasury, treasury],
+        )
+    }
+
+    fn salary(conn: &Connection, key: &str, agent: &str, gross: i64) -> rusqlite::Result<usize> {
+        salary_with(conn, "INSERT", key, agent, gross)
+    }
+
+    /// A purchase paid by `agent`, or by the treasury when `agent` is `None`.
+    fn purchase(conn: &Connection, verb: &str, key: &str, agent: Option<&str>, gross: i64) -> rusqlite::Result<usize> {
+        let (member, treasury) = if agent.is_some() { (-gross, 0) } else { (0, -gross) };
+        conn.execute(
+            &format!(
+                "{verb} INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+                 VALUES (?, 'purchase', ?, ?, ?, ?, 'apparel.top.hoodie-blue', '{{}}', 1)"
+            ),
+            params![key, agent, gross, member, treasury],
+        )
+    }
+
+    fn balances(conn: &Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT account, balance FROM world_balances ORDER BY account")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn rejected_with(result: rusqlite::Result<usize>, text: &str) {
+        let error = result.expect_err("the statement must be rejected").to_string();
+        assert!(error.contains(text), "{error}");
+    }
+
+    #[test]
+    fn ledger_trigger_opens_and_adds_to_accounts() {
+        let conn = migrated_to(7);
+        salary(&conn, "salary:run_1:t1", "codex", 300).unwrap();
+        assert_eq!(balances(&conn), [("member:codex".to_string(), 270), ("treasury".to_string(), 30)]);
+        salary(&conn, "salary:run_1:t2", "codex", 100).unwrap();
+        salary(&conn, "salary:run_1:t3", "claude", 200).unwrap();
+        // The first debit of an account that exists, and of the treasury.
+        purchase(&conn, "INSERT", "purchase:req-treasury", None, 50).unwrap();
+        purchase(&conn, "INSERT", "purchase:req-codex", Some("codex"), 60).unwrap();
+        assert_eq!(balances(&conn), [("member:claude".to_string(), 180), ("member:codex".to_string(), 300), ("treasury".to_string(), 10)]);
+        // The same entry again changes nothing, however it is inserted.
+        for verb in ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE"] {
+            assert_eq!(salary_with(&conn, verb, "salary:run_1:t1", "codex", 300).unwrap(), 0, "{verb}");
+            assert_eq!(purchase(&conn, verb, "purchase:req-codex", Some("codex"), 60).unwrap(), 0, "{verb}");
+        }
+        assert_eq!(balances(&conn), [("member:claude".to_string(), 180), ("member:codex".to_string(), 300), ("treasury".to_string(), 10)]);
+    }
+
+    /// Inference checked for the design's trigger: `INSERT … SELECT … WHERE … ON CONFLICT` parses
+    /// and works inside a trigger on the bundled SQLite, but SQLite tests the CHECK on the candidate
+    /// row before it looks for the conflict, so that form refuses every debit of an existing account.
+    #[test]
+    fn upsert_in_a_trigger_parses_but_checks_the_candidate_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE l (agent TEXT, delta INTEGER);
+             CREATE TABLE b (account TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK (balance >= 0));
+             CREATE TRIGGER p AFTER INSERT ON l BEGIN
+               INSERT INTO b(account, balance) SELECT NEW.agent, NEW.delta WHERE NEW.agent IS NOT NULL
+                 ON CONFLICT(account) DO UPDATE SET balance = balance + excluded.balance;
+             END;",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO l VALUES ('a', 100)", []).unwrap();
+        conn.execute("INSERT INTO l VALUES ('a', 20)", []).unwrap();
+        let balance: i64 = conn.query_row("SELECT balance FROM b", [], |r| r.get(0)).unwrap();
+        assert_eq!(balance, 120);
+        rejected_with(conn.execute("INSERT INTO l VALUES ('a', -10)", []), "CHECK constraint failed: balance >= 0");
+    }
+
+    fn ledger_rows(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT json_array(id, entry_key, kind, agent_id, gross, member_delta, treasury_delta, task_title) FROM world_ledger ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn ledger_is_append_only() {
+        let conn = migrated_to(7);
+        salary(&conn, "salary:run_1:t1", "codex", 100).unwrap();
+        purchase(&conn, "INSERT", "purchase:req-1", Some("codex"), 50).unwrap();
+        let rows = ledger_rows(&conn);
+        let money = balances(&conn);
+        rejected_with(
+            conn.execute("UPDATE world_ledger SET gross = 1000, member_delta = 900, treasury_delta = 100", []),
+            "world_ledger is append-only",
+        );
+        rejected_with(conn.execute("UPDATE world_ledger SET task_title = 'x' WHERE id = 1", []), "world_ledger is append-only");
+        rejected_with(conn.execute("UPDATE OR REPLACE world_ledger SET task_title = 'x'", []), "world_ledger is append-only");
+        rejected_with(conn.execute("DELETE FROM world_ledger", []), "world_ledger is append-only");
+        rejected_with(conn.execute("DELETE FROM world_ledger WHERE kind = 'purchase'", []), "world_ledger is append-only");
+        // REPLACE would delete the old row without the DELETE trigger; it is skipped instead.
+        assert_eq!(conn.execute("INSERT OR REPLACE INTO world_ledger SELECT * FROM world_ledger", []).unwrap(), 0);
+        assert_eq!(conn.execute("REPLACE INTO world_ledger SELECT * FROM world_ledger", []).unwrap(), 0);
+        assert_eq!(
+            conn.execute(
+                "INSERT OR REPLACE INTO world_ledger (id, entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+                 VALUES (2, 'purchase:other', 'purchase', NULL, 1, 0, -1, 'i', '{}', 1)",
+                [],
+            )
+            .unwrap(),
+            0,
+            "same id, new key"
+        );
+        assert_eq!(
+            conn.execute(
+                "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+                 VALUES ('purchase:req-1', 'purchase', 'codex', 1, -1, 0, 'i', '{}', 1)
+                 ON CONFLICT(entry_key) DO UPDATE SET gross = 1",
+                [],
+            )
+            .unwrap(),
+            0,
+            "an upsert is skipped before it can update"
+        );
+        assert_eq!(ledger_rows(&conn), rows);
+        assert_eq!(balances(&conn), money);
+        assert_eq!(money, [("member:codex".to_string(), 40), ("treasury".to_string(), 10)]);
+    }
+
+    #[test]
+    fn balances_never_go_negative() {
+        let conn = migrated_to(7);
+        salary(&conn, "salary:run_1:t1", "codex", 100).unwrap();
+        // The conflict clause of the outer INSERT cannot turn the refusal into a skipped row.
+        for verb in ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE", "INSERT OR FAIL", "INSERT OR ROLLBACK"] {
+            rejected_with(purchase(&conn, verb, "purchase:too-much", Some("codex"), 91), "world balance cannot go negative");
+            rejected_with(purchase(&conn, verb, "purchase:treasury", None, 11), "world balance cannot go negative");
+            rejected_with(purchase(&conn, verb, "purchase:stranger", Some("nobody"), 10), "world balance cannot go negative");
+        }
+        assert_eq!(ledger_rows(&conn).len(), 1, "a refused purchase leaves no ledger row");
+        assert_eq!(balances(&conn), [("member:codex".to_string(), 90), ("treasury".to_string(), 10)]);
+        purchase(&conn, "INSERT", "purchase:exact", Some("codex"), 90).unwrap();
+        purchase(&conn, "INSERT", "purchase:treasury-exact", None, 10).unwrap();
+        assert_eq!(balances(&conn), [("member:codex".to_string(), 0), ("treasury".to_string(), 0)]);
+        rejected_with(purchase(&conn, "INSERT", "purchase:one-more", Some("codex"), 1), "world balance cannot go negative");
+        // Inside a transaction the refusal fails only that statement; the caller rolls back.
+        conn.execute_batch("BEGIN").unwrap();
+        salary(&conn, "salary:run_2:t1", "claude", 100).unwrap();
+        rejected_with(purchase(&conn, "INSERT", "purchase:claude", Some("claude"), 91), "world balance cannot go negative");
+        conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(balances(&conn), [("member:codex".to_string(), 0), ("treasury".to_string(), 0)]);
+        // Written directly, the balances table refuses a negative value too.
+        rejected_with(
+            conn.execute("UPDATE world_balances SET balance = -1 WHERE account = 'treasury'", []),
+            "CHECK constraint failed: balance >= 0",
+        );
+        rejected_with(conn.execute("INSERT INTO world_balances VALUES ('member:x', -5)", []), "CHECK constraint failed: balance >= 0");
+    }
+
+    #[test]
+    fn ledger_check_constraints() {
+        let conn = migrated_to(7);
+        let insert = |sql: &str| {
+            conn.execute(&format!("INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, item_id, request_json, created_at) VALUES {sql}"), [])
+        };
+        // A salary whose parts do not add up to the gross.
+        rejected_with(insert("('a', 'salary', 'codex', 100, 90, 9, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        // A salary that takes money away.
+        rejected_with(insert("('b', 'salary', 'codex', 100, 110, -10, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        // A salary without its basis or payee.
+        rejected_with(insert("('c', 'salary', 'codex', 100, 90, 10, 'r', 't', NULL, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('d', 'salary', NULL, 100, 90, 10, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        // Tiers outside 1..3.
+        rejected_with(insert("('e', 'salary', 'codex', 400, 360, 40, 'r', 't', 4, 0, 4, NULL, NULL, 1)"), "CHECK constraint failed");
+        // A purchase that charges both sides.
+        rejected_with(
+            insert("('f', 'purchase', 'codex', 100, -100, -100, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1)"),
+            "CHECK constraint failed",
+        );
+        // A treasury purchase charged to a member, and one without its item.
+        rejected_with(
+            insert("('g', 'purchase', NULL, 100, -100, 0, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1)"),
+            "CHECK constraint failed",
+        );
+        rejected_with(
+            insert("('h', 'purchase', NULL, 100, 0, -100, NULL, NULL, NULL, NULL, NULL, NULL, '{}', 1)"),
+            "CHECK constraint failed",
+        );
+        // Nothing for nothing, and unknown kinds (there is no 'grant').
+        rejected_with(insert("('i', 'salary', 'codex', 0, 0, 0, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(
+            insert("('j', 'grant', NULL, 1000, 0, 1000, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            "CHECK constraint failed",
+        );
+        let entries: i64 = conn.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap();
+        assert_eq!(entries, 0);
+        assert!(balances(&conn).is_empty());
+    }
+
+    #[test]
+    fn equipment_slots_and_owners_are_checked() {
+        let conn = migrated_to(7);
+        salary(&conn, "salary:run_1:t1", "codex", 300).unwrap();
+        purchase(&conn, "INSERT", "purchase:hoodie", Some("codex"), 200).unwrap();
+        conn.execute("INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES ('own_0000000000000001', 'apparel.top.hoodie-blue', 'member:codex', 2, 1)", [])
+            .unwrap();
+        rejected_with(
+            conn.execute("INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES ('own_0000000000000002', 'x', 'treasury', 99, 1)", []),
+            "FOREIGN KEY constraint failed",
+        );
+        for slot in ["top", "bottom", "head", "face", "desk"] {
+            conn.execute(
+                "INSERT OR REPLACE INTO member_equipment (agent_id, slot, owned_id, equipped_at) VALUES ('codex', ?, 'own_0000000000000001', 1)",
+                [slot],
+            )
+            .unwrap();
+        }
+        for slot in ["accessory", "character", ""] {
+            rejected_with(
+                conn.execute(
+                    "INSERT INTO member_equipment (agent_id, slot, owned_id, equipped_at) VALUES ('codex', ?, 'own_0000000000000001', 1)",
+                    [slot],
+                ),
+                "CHECK constraint failed",
+            );
+        }
+        rejected_with(
+            conn.execute(
+                "INSERT INTO member_equipment (agent_id, slot, owned_id, equipped_at) VALUES ('codex', 'head', 'own_missing', 1)",
+                [],
+            ),
+            "FOREIGN KEY constraint failed",
+        );
     }
 
     #[test]

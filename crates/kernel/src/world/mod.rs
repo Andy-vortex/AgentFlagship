@@ -1,0 +1,147 @@
+//! The small world (stages 2 and 3): the office's name, member profiles, the coin ledger with its
+//! balances, the built-in catalog, purchases and equipment. Data lives in the version 7 tables of
+//! `history.db` (sql/007_world.sql); amounts are whole coins.
+//!
+//! Hook points outside this folder, all placed once by the skeleton:
+//! - `main.rs`: `world::startup` after interrupted runs are marked, and `world::events::start`
+//!   once the shared state exists;
+//! - `routes.rs`: `world::routes::routes` in the route chain;
+//! - `db.rs`: `world::events::hand_off` after every job of the database thread;
+//! - `orchestrator/runs.rs`: `world::payroll::on_merged` in `save_run`.
+//!
+//! Every other part of the world is changed only inside this folder.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::http::StatusCode;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde_json::json;
+
+use crate::error::{ApiError, ApiResult};
+use crate::logging;
+
+// Parts not wired to a route or caller yet are filled in by later blocks of the world work.
+#[allow(dead_code)]
+pub mod catalog;
+#[allow(dead_code)]
+pub mod equip;
+pub mod events;
+#[allow(dead_code)]
+pub mod ledger;
+pub mod payroll;
+#[allow(dead_code)]
+pub mod persona;
+#[allow(dead_code)]
+pub mod profile;
+#[allow(dead_code)]
+pub mod purchase;
+pub mod routes;
+#[allow(dead_code)]
+pub mod validate;
+
+/// Set at start-up when the ledger sums to a negative balance (someone edited the file): the
+/// world routes answer 503 `WORLD_LEDGER_CORRUPT` and the rest of the kernel works as usual.
+static LEDGER_CORRUPT: AtomicBool = AtomicBool::new(false);
+
+pub fn ledger_corrupt() -> bool {
+    LEDGER_CORRUPT.load(Ordering::SeqCst)
+}
+
+/// The answer of every world route while the ledger is corrupt.
+#[allow(dead_code)]
+pub fn ensure_ledger_ok() -> ApiResult<()> {
+    if ledger_corrupt() {
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "小世界账本数据异常，请检查数据库", Some("WORLD_LEDGER_CORRUPT")));
+    }
+    Ok(())
+}
+
+/// What `startup` found and did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Startup {
+    pub balances: ledger::Reconciled,
+    /// Salary entries written for merged runs that were missed (see `payroll::back_pay`).
+    pub back_paid: usize,
+}
+
+/// Start-up step, run once after `runs::recover` and before anyone connects, in one IMMEDIATE
+/// transaction: the balances are checked against the ledger (and rebuilt from it when they
+/// differ), then salaries that a failed write left out are paid. With a corrupt ledger nothing
+/// is changed or paid and the world routes answer 503.
+pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let balances = ledger::reconcile(&tx)?;
+    let corrupt = matches!(balances, ledger::Reconciled::Corrupt { .. });
+    LEDGER_CORRUPT.store(corrupt, Ordering::SeqCst);
+    let back_paid = match (corrupt, economy_started_at(&tx)?) {
+        (false, Some(started)) => payroll::back_pay(&tx, started)?,
+        _ => 0,
+    };
+    tx.commit()?;
+    match &balances {
+        ledger::Reconciled::Consistent => {}
+        ledger::Reconciled::Rebuilt { accounts } => {
+            logging::warn("WORLD", "余额与账本不一致，已按账本重建", json!({ "accounts": accounts }))
+        }
+        ledger::Reconciled::Corrupt { accounts } => {
+            logging::error("WORLD", "账本算出负余额，小世界接口暂停服务", json!({ "accounts": accounts }))
+        }
+    }
+    if back_paid > 0 {
+        logging::info("WORLD", "已补记漏发的薪水", json!({ "count": back_paid }));
+    }
+    Ok(Startup { balances, back_paid })
+}
+
+/// When salaries started (the moment of the upgrade to version 7); runs merged earlier are never
+/// paid. `None` only if the profile row is missing.
+pub fn economy_started_at(conn: &Connection) -> ApiResult<Option<i64>> {
+    Ok(conn.query_row("SELECT economy_started_at FROM world_profile WHERE id = 1", [], |r| r.get(0)).optional()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util;
+
+    /// The only test that touches the process-wide corrupt flag.
+    #[test]
+    fn startup_checks_balances_and_flags_a_corrupt_ledger() {
+        let mut conn = util::test_conn("world-startup");
+        let started = economy_started_at(&conn).unwrap().unwrap();
+        assert!(started > 0);
+        assert_eq!(startup(&mut conn).unwrap(), Startup { balances: ledger::Reconciled::Consistent, back_paid: 0 });
+        assert!(!ledger_corrupt() && ensure_ledger_ok().is_ok());
+        assert!(conn.is_autocommit(), "the transaction is closed");
+
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+             VALUES ('salary:r:t', 'salary', 'codex', 200, 180, 20, 'r', 't', 2, 0, 2, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE world_balances SET balance = 1 WHERE account = 'treasury'", []).unwrap();
+        let rebuilt = startup(&mut conn).unwrap();
+        assert_eq!(rebuilt.balances, ledger::Reconciled::Rebuilt { accounts: vec!["treasury".into()] });
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+
+        // A hand-edited file whose ledger sums below zero: nothing changes, the world routes stop.
+        conn.execute_batch("DROP TRIGGER world_ledger_post;").unwrap();
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+             VALUES ('purchase:x', 'purchase', 'codex', 500, -500, 0, 'i', '{}', 1)",
+            [],
+        )
+        .unwrap();
+        let corrupt = startup(&mut conn).unwrap();
+        assert_eq!(corrupt.balances, ledger::Reconciled::Corrupt { accounts: vec!["member:codex".into()] });
+        assert!(ledger_corrupt());
+        let error = ensure_ledger_ok().unwrap_err();
+        assert_eq!((error.status, error.code), (StatusCode::SERVICE_UNAVAILABLE, Some("WORLD_LEDGER_CORRUPT")));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+
+        let mut healthy = util::test_conn("world-startup-healthy");
+        startup(&mut healthy).unwrap();
+        assert!(!ledger_corrupt(), "a later healthy start clears the flag");
+    }
+}
