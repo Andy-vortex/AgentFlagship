@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 
 use super::managed::{get_thread, update_thread};
 use crate::server::Shared;
@@ -115,8 +116,9 @@ pub async fn stop_session(state: &Shared, session_id: &str) {
 }
 
 /// `shutdown`: aborts every run and worker, then gives the workers up to two seconds to record
-/// their exits. A worker that has not exited by then stays unknown, and recovery handles it.
-pub async fn shut_down(state: &Shared) {
+/// their exits. The worker lifecycles still running then are returned: the caller hands them to
+/// `settle` once every terminal has stopped, before the database closes.
+pub async fn shut_down(state: &Shared) -> Vec<JoinHandle<()>> {
     let registry = state.orchestrator.registry();
     for (_, ctl) in registry.all() {
         let _ = ctl.abort.send(true);
@@ -126,13 +128,65 @@ pub async fn shut_down(state: &Shared) {
         let (st, id) = (state.clone(), rt.thread_id.clone());
         tokio::spawn(async move { st.pty.stop(&id).await });
     }
-    let lifecycles = registry.take_lifecycles();
-    if !lifecycles.is_empty() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
-            for handle in lifecycles {
-                let _ = handle.await;
-            }
-        })
-        .await;
+    let mut lifecycles = registry.take_lifecycles();
+    wait_for(&mut lifecycles, Duration::from_secs(2)).await;
+    lifecycles
+}
+
+/// How long the shutdown waits, after the terminals have stopped, for workers to record their exits.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// A worker whose process exited while the terminals were being stopped records that exit (the
+/// attempt's `exitedAt`, which recovery needs before it offers a resume) before the database
+/// closes. A worker whose exit is still not confirmed after `SETTLE` stays unknown, as before.
+pub async fn settle(mut lifecycles: Vec<JoinHandle<()>>) {
+    wait_for(&mut lifecycles, SETTLE).await;
+}
+
+/// Waits up to `limit` for `handles`; keeps those still running.
+async fn wait_for(handles: &mut Vec<JoinHandle<()>>, limit: Duration) {
+    if handles.is_empty() {
+        return;
+    }
+    let _ = tokio::time::timeout(limit, async {
+        for handle in handles.iter_mut() {
+            let _ = handle.await;
+        }
+    })
+    .await;
+    handles.retain(|handle| !handle.is_finished());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    // The shutdown's two waits, scaled down: an exit recorded after the first wait is still awaited by the second.
+    #[tokio::test]
+    async fn an_exit_recorded_after_the_first_wait_is_still_awaited_by_the_second() {
+        let recorded = Arc::new(AtomicBool::new(false));
+        let mark = recorded.clone();
+        let mut lifecycles = vec![tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            mark.store(true, Ordering::SeqCst);
+        })];
+        wait_for(&mut lifecycles, Duration::from_millis(50)).await;
+        assert!(!recorded.load(Ordering::SeqCst));
+        assert_eq!(lifecycles.len(), 1);
+        wait_for(&mut lifecycles, Duration::from_secs(10)).await;
+        assert!(recorded.load(Ordering::SeqCst));
+        assert!(lifecycles.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_never_records_its_exit_is_given_up_after_the_limit() {
+        let started = std::time::Instant::now();
+        let mut lifecycles = vec![tokio::spawn(std::future::pending::<()>())];
+        wait_for(&mut lifecycles, Duration::from_millis(100)).await;
+        assert_eq!(lifecycles.len(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

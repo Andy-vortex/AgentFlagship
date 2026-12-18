@@ -415,7 +415,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
 
     state.orchestrator.shut_down();
     state.code_index.cancel();
-    orchestrator::control::shut_down(&state).await;
+    let lifecycles = orchestrator::control::shut_down(&state).await;
     state.hub.close_all();
     let _ = shutdown_sender.send(());
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)
@@ -434,6 +434,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         }
     };
     tokio::join!(children, http);
+    // A worker whose process exited during the stop above records that exit before the database closes.
+    orchestrator::control::settle(lifecycles).await;
     // Workers whose exit is still unconfirmed get a last kill; survivors are quarantined.
     orchestrator::exit_confirm::abandon_all(&state).await;
     let closing = state.clone();
