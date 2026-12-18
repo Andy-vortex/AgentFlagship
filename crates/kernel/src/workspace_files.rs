@@ -2,12 +2,17 @@
 //!
 //! Path rules, the same refusals and codes as the TypeScript kernel:
 //! - an absolute path, or any `..` segment (split on `/` and `\`), is `403 PATH_FORBIDDEN`;
-//! - a sensitive name (`.env*`, keys, credentials, secrets) is `403 SENSITIVE_FILE_BLOCKED`;
+//! - a `:` anywhere, or a segment ending in a dot or a space (names Windows reads as another
+//!   file: `.env::$DATA`, `server.key.`), is `403 PATH_FORBIDDEN` on every platform;
+//! - a sensitive name (`.env*`, keys, credentials, secrets) is `403 SENSITIVE_FILE_BLOCKED`, by
+//!   the words of the request and again by the real name (an 8.3 short name such as `ENV~1`);
 //! - the joined path must lie strictly inside the workspace root, first by its words and then by
-//!   its real path with every symbolic link resolved (`resolvesOutside`), else `PATH_FORBIDDEN`;
+//!   its real path with every symbolic link and junction resolved (`resolvesOutside`), else
+//!   `PATH_FORBIDDEN`;
 //! - the file itself must be a regular file and not a symbolic link, else `404 FILE_NOT_FOUND`.
-//!   The file is opened without following a final symbolic link and checked again on the open
-//!   handle, so a link swapped in after the check is not read.
+//!   The file is opened by its real path without following a final link, and after the open the
+//!   real path is resolved again and compared with the open handle, so a link swapped in after
+//!   the check is not read.
 //!
 //! Reads are bounded: 40 KiB of a text preview, 10 MiB of an asset.
 
@@ -103,14 +108,36 @@ fn forbidden() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "禁止越权访问工作区之外的路径", Some("PATH_FORBIDDEN"))
 }
 
+fn sensitive_blocked() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "安全策略禁止读取敏感配置文件", Some("SENSITIVE_FILE_BLOCKED"))
+}
+
+/// Path words that Windows reads as another name than they spell: a `:` (an alternate data
+/// stream such as `.env::$DATA`, or a drive) and a segment ending in a dot or a space, which
+/// Windows trims (`server.key.` opens `server.key`). Refused on every platform: a workspace file
+/// has no business being named so. `.` and `..` segments are left to the other checks.
+pub fn has_alias_syntax(rel: &str) -> bool {
+    rel.contains(':') || rel.split(['/', '\\']).any(|part| part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
+}
+
 /// The checks every path query goes through before the root is known.
 pub fn check_relative(rel: &str) -> ApiResult<()> {
     let absolute = rel.starts_with('/') || rel.starts_with('\\') || Path::new(rel).is_absolute() || has_prefix(rel);
-    if absolute || rel.split(['/', '\\']).any(|part| part == "..") {
+    if absolute || rel.split(['/', '\\']).any(|part| part == "..") || has_alias_syntax(rel) {
         return Err(forbidden());
     }
     if is_sensitive(rel) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "安全策略禁止读取敏感配置文件", Some("SENSITIVE_FILE_BLOCKED")));
+        return Err(sensitive_blocked());
+    }
+    Ok(())
+}
+
+/// The checks on a real path (every link resolved, an 8.3 short name expanded): it lies inside
+/// the real root, and its name there is not a sensitive one.
+pub fn check_real(real_root: &Path, real: &Path) -> ApiResult<()> {
+    let Ok(rest) = real.strip_prefix(real_root) else { return Err(forbidden()) };
+    if is_sensitive(&rest.to_string_lossy()) {
+        return Err(sensitive_blocked());
     }
     Ok(())
 }
@@ -131,21 +158,64 @@ fn join(root: &Path, rel: &str) -> PathBuf {
     out
 }
 
+/// A path the workspace views may read, as [`inside`] resolved it.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// The path as the request words it, joined to the root: its last name must itself be a
+    /// regular file, not a link.
+    lexical: PathBuf,
+    /// The real path when the target exists; the read goes through it.
+    real: Option<PathBuf>,
+    real_root: PathBuf,
+}
+
 /// The target inside `root`, refused when it is the root itself, lies outside by its words, or
-/// resolves outside through a symbolic link anywhere on the way (`resolvesOutside`).
-pub fn inside(root: &Path, rel: &str) -> ApiResult<PathBuf> {
+/// resolves outside through a symbolic link or junction anywhere on the way (`resolvesOutside`),
+/// and refused as sensitive when its real name is (an 8.3 short name such as `ENV~1` for `.env`).
+pub fn inside(root: &Path, rel: &str) -> ApiResult<Target> {
+    check_relative(rel)?;
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let target = join(&root, rel);
     if target == root || !target.starts_with(&root) {
         return Err(forbidden());
     }
-    if let Ok(real) = std::fs::canonicalize(&target) {
-        let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        if !real.starts_with(&real_root) {
-            return Err(forbidden());
+    let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let real = match std::fs::canonicalize(&target) {
+        Ok(real) => {
+            check_real(&real_root, &real)?;
+            Some(real)
         }
+        Err(_) => None,
+    };
+    Ok(Target { lexical: target, real, real_root })
+}
+
+/// Opens the target: its last name as asked must be a regular file and not a link, and the file
+/// is opened by its real path and confirmed on the open handle ([`open_verified`]).
+pub fn open_target(target: &Target) -> Option<(File, u64)> {
+    let real = target.real.as_deref()?;
+    let asked = std::fs::symlink_metadata(&target.lexical).ok()?;
+    if asked.file_type().is_symlink() || !asked.is_file() {
+        return None;
     }
-    Ok(target)
+    open_verified(&target.real_root, real)
+}
+
+/// Opens an already resolved real path and checks again after the open, so a directory on the
+/// way swapped for a link or junction between the check and the open is not followed out: the
+/// path must still resolve to itself, inside the real root and not sensitive, and the open
+/// handle must be the very file that path names now (same volume and file index, or device and
+/// inode). A hard link is not refused (accepted risk: whoever can make one already has the
+/// user's rights).
+pub fn open_verified(real_root: &Path, real: &Path) -> Option<(File, u64)> {
+    let (file, len) = open_regular(real)?;
+    let again = std::fs::canonicalize(real).ok()?;
+    if again != real || check_real(real_root, &again).is_err() {
+        return None;
+    }
+    let opened = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
+    let named = same_file::Handle::from_path(&again).ok()?;
+    (opened == named).then_some((file, len))
 }
 
 /// Opens a regular file without following a final symbolic link; `None` when it is not one.
@@ -179,11 +249,11 @@ pub enum Preview {
 }
 
 /// The first 40 KiB of a regular file, decoded leniently like `Buffer.toString('utf8')`.
-pub fn preview(path: &Path) -> Preview {
-    if std::fs::symlink_metadata(path).is_err() {
+pub fn preview(target: &Target) -> Preview {
+    if std::fs::symlink_metadata(&target.lexical).is_err() {
         return Preview::Missing;
     }
-    let Some((file, _)) = open_regular(path) else { return Preview::NotRegular };
+    let Some((file, _)) = open_target(target) else { return Preview::NotRegular };
     let mut buf = Vec::new();
     if file.take(PREVIEW_BYTES + 1).read_to_end(&mut buf).is_err() {
         return Preview::Missing;
@@ -218,8 +288,8 @@ pub enum Asset {
     Bytes(Vec<u8>),
 }
 
-pub fn read_asset(path: &Path) -> Asset {
-    let Some((file, len)) = open_regular(path) else { return Asset::Missing };
+pub fn read_asset(target: &Target) -> Asset {
+    let Some((file, len)) = open_target(target) else { return Asset::Missing };
     if len > ASSET_BYTES {
         return Asset::TooLarge;
     }
@@ -316,8 +386,8 @@ async fn asset_route(State(state): State<Shared>, Query(q): Params) -> ApiResult
     let (root, _) = root_for(&state, q.get("sessionId").cloned(), q.get("threadId").cloned()).await?;
     let target = inside(Path::new(&root), &rel)?;
     let not_regular = {
-        let target = target.clone();
-        move || std::fs::symlink_metadata(&target).map(|m| m.file_type().is_symlink() || !m.is_file()).ok()
+        let asked = target.lexical.clone();
+        move || std::fs::symlink_metadata(&asked).map(|m| m.file_type().is_symlink() || !m.is_file()).ok()
     };
     let (kind, asset) =
         tokio::task::spawn_blocking(move || (not_regular(), read_asset(&target))).await.map_err(|e| ApiError::internal(e.to_string()))?;
