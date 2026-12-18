@@ -1,0 +1,211 @@
+// The ledger drawer (block B14, design 6.5): every entry, the treasury's, or one member's, newest
+// first, paged with B11's loadLedger / loadMoreLedger. A modal dialog on the right.
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { motion } from 'framer-motion';
+import { Loader2, X } from 'lucide-react';
+import { useOfficeStore } from '../../store/useOfficeStore';
+import { useWorldStore } from '../../world/store.ts';
+import { useLedgerFeed } from '../../world/hooks.ts';
+import { describeWorldFailure } from '../../world/api.ts';
+import { ledgerFeedKey, selectCatalogItem } from '../../world/model.ts';
+import { MOTION_BASE } from '../../utils/motion';
+import { currencyName, formatCoinAmount } from './walletFormat.ts';
+import { memberLabel, type LedgerTextContext } from './ledgerText.ts';
+import {
+  emptyLedgerText,
+  filterQuery,
+  filterView,
+  memberUninstalled,
+  walletMemberRows,
+  type LedgerFilter,
+} from './walletModel.ts';
+import { useDialogFocus } from './useDialogFocus.ts';
+import { LedgerList } from './LedgerList';
+
+function filterValue(filter: LedgerFilter): string {
+  return filter.kind === 'member' ? 'member:' + filter.agentId : filter.kind;
+}
+
+function parseFilter(value: string): LedgerFilter {
+  if (value.startsWith('member:')) return { kind: 'member', agentId: value.slice('member:'.length) };
+  return value === 'treasury' ? { kind: 'treasury' } : { kind: 'all' };
+}
+
+export const LedgerDrawer: React.FC<{
+  initialFilter: LedgerFilter;
+  returnTo: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+}> = ({ initialFilter, returnTo, onClose }) => {
+  const [filter, setFilter] = useState<LedgerFilter>(initialFilter);
+  const [announcement, setAnnouncement] = useState('');
+  const world = useWorldStore();
+  const agents = useOfficeStore((s) => s.agents);
+  const query = filterQuery(filter);
+  const key = ledgerFeedKey(query);
+  const feed = useLedgerFeed(query);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
+  const selectId = useId();
+
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  const close = useCallback(() => closeRef.current(), []);
+  useDialogFocus(panelRef, true, close, returnTo);
+
+  // A click outside the drawer (on the dimmed page) closes it.
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!panelRef.current?.contains(e.target as Node)) close();
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [close]);
+
+  // First page of a view the first time it is shown; a failed view waits for 重试.
+  useEffect(() => {
+    if (world.status !== 'ready') return;
+    if (!feed || feed.status === 'idle') void useWorldStore.getState().loadLedger(query);
+    // The key is the query; `query` itself is a new object every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, world.status, feed?.status]);
+
+  // Item names come from the catalog; ask for it once if nobody has yet.
+  useEffect(() => {
+    if (world.status === 'ready' && world.catalogStatus === 'idle') void useWorldStore.getState().loadCatalog();
+  }, [world.status, world.catalogStatus]);
+
+  const currency = currencyName(world.catalog);
+  const members = walletMemberRows(world.members, world.balances, agents);
+  const nameOf = (agentId: string) => members.find((m) => m.agentId === agentId)?.name
+    ?? agents.find((a) => a.id === agentId)?.displayName ?? agentId;
+  const text: LedgerTextContext = {
+    nameOf,
+    isUninstalled: (agentId) => memberUninstalled(agentId, world.members, agents),
+    itemOf: (itemId) => selectCatalogItem(world, itemId),
+    catalogLoaded: world.catalog !== null,
+    currency,
+    view: filterView(filter),
+  };
+  const filterName = filter.kind === 'member'
+    ? memberLabel(nameOf(filter.agentId), memberUninstalled(filter.agentId, world.members, agents))
+    : filter.kind === 'treasury' ? '金库' : '全部';
+  const balanceLine = filter.kind === 'member'
+    ? `${filterName} 的钱包：${formatCoinAmount(world.balances.members[filter.agentId] ?? 0, currency)}`
+    : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
+
+  // A member picked from the popover stays in the list even if it has nothing yet.
+  const options = (() => {
+    const list = members.map((m) => ({ agentId: m.agentId, label: memberLabel(m.name, m.uninstalled) }));
+    if (filter.kind === 'member' && !list.some((m) => m.agentId === filter.agentId)) list.push({ agentId: filter.agentId, label: filterName });
+    return list;
+  })();
+
+  const loadMore = useCallback(() => { void useWorldStore.getState().loadMoreLedger(query); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key]);
+  const retry = useCallback(() => {
+    const s = useWorldStore.getState();
+    const current = s.ledgers[key];
+    if (current && current.entries.length && current.nextBefore !== null) void s.loadMoreLedger(query);
+    else void s.loadLedger(query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const entries = feed?.entries ?? [];
+  const failure = feed?.error ? describeWorldFailure('loadLedger', feed.error) : null;
+  const firstLoad = !feed || ((feed.status === 'loading' || feed.status === 'idle') && entries.length === 0);
+
+  let body: React.ReactNode;
+  if (world.status !== 'ready') {
+    body = <p className="px-3 py-4 text-ao-body text-ao-muted">账本暂时读不到。小世界的数据加载好之后再来看。</p>;
+  } else if (entries.length === 0 && feed?.status === 'error' && failure) {
+    body = (
+      <div role="alert" className="px-3 py-4 text-ao-body" data-testid="ledger-error">
+        <p className="text-ao-primary">{failure.headline}</p>
+        <p className="mt-1 text-ao-caption text-ao-muted">{failure.hint}</p>
+        <button type="button" onClick={retry} className="mt-2 h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer">
+          重试
+        </button>
+      </div>
+    );
+  } else if (firstLoad) {
+    body = (
+      <p className="px-3 py-4 text-ao-body text-ao-muted flex items-center gap-1" data-testid="ledger-loading">
+        <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        正在读取账本…
+      </p>
+    );
+  } else if (entries.length === 0) {
+    body = <p className="px-3 py-4 text-ao-body text-ao-muted" data-testid="ledger-empty">{emptyLedgerText(filter, filterName)}</p>;
+  } else {
+    body = (
+      <LedgerList
+        feedKey={key}
+        entries={entries}
+        hasMore={feed?.nextBefore !== null && feed?.nextBefore !== undefined}
+        loadingMore={feed?.status === 'loading'}
+        failure={failure}
+        text={text}
+        label={`账本流水（${filterName}），新的在上`}
+        onLoadMore={loadMore}
+        onRetry={retry}
+        onAnnounce={setAnnouncement}
+      />
+    );
+  }
+
+  // Portalled to the body: the top bar is a stacking context and does not select text.
+  return createPortal(
+    <>
+      <div className="fixed inset-0 top-10 bg-ao-scrim z-40" aria-hidden="true" data-testid="ledger-scrim" />
+      <motion.aside
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid="ledger-drawer"
+        initial={{ x: 24, opacity: 0 }}
+        animate={{ x: 0, opacity: 1 }}
+        transition={MOTION_BASE}
+        className="fixed right-0 top-10 bottom-0 w-[400px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer z-50 flex flex-col outline-none"
+      >
+        <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
+          <h2 id={titleId} className="flex-1 text-ao-title font-medium text-ao-primary">账本</h2>
+          <button
+            type="button"
+            aria-label="关闭账本"
+            onClick={close}
+            className="p-1 text-ao-muted hover:text-ao-primary rounded-md cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
+          <label htmlFor={selectId} className="text-ao-caption text-ao-muted shrink-0">看谁的流水</label>
+          <select
+            id={selectId}
+            data-autofocus
+            data-testid="ledger-filter"
+            value={filterValue(filter)}
+            onChange={(e) => setFilter(parseFilter(e.target.value))}
+            className="min-w-0 flex-1 h-7 px-2 rounded-md bg-ao-canvas border border-ao-hairline text-ao-body text-ao-primary cursor-pointer"
+          >
+            <option value="all">全部流水</option>
+            <option value="treasury">金库</option>
+            {options.map((m) => (
+              <option key={m.agentId} value={'member:' + m.agentId}>{m.label}</option>
+            ))}
+          </select>
+        </div>
+        {world.status === 'ready' && (
+          <p className="px-3 py-1 text-ao-caption text-ao-secondary font-mono-tabular" data-testid="ledger-balance">{balanceLine}</p>
+        )}
+        {body}
+        <div aria-live="polite" className="sr-only">{announcement}</div>
+      </motion.aside>
+    </>,
+    document.body,
+  );
+};

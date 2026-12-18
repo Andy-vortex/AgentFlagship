@@ -17,6 +17,38 @@ out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏和左栏撑破' * 3  # 84 characters
 
+
+def check_wallet_hidden(browser, url, tmp):
+    """B14: this fixture kernel has no world routes, so the top bar shows no wallet (and no way into the ledger), and
+    nothing about the world reaches the console. A fresh page records the console from its first line. The only
+    world-related line allowed is the browser's own network log for a GET /api/world probe answered 404 or 501."""
+    import re
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(12000)
+    console, page_errors, world_answers = [], [], []
+    page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('response', lambda r: world_answers.append((r.url, r.status)) if '/api/world' in r.url else None)
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.wait_for_timeout(1500)  # any world request has settled by now
+        expect(page.locator('header').first).to_be_visible()
+        expect(page.get_by_test_id('wallet-chip')).to_have_count(0)
+        expect(page.get_by_test_id('wallet-chip-root')).to_have_count(0)
+        expect(page.get_by_test_id('ledger-drawer')).to_have_count(0)
+        assert all(status in (404, 501) for _, status in world_answers), world_answers
+        worldish = re.compile(r'world|ledger|wallet|小世界|账本|金库|钱包', re.I)
+        probe = re.compile(r'/api/world$')
+        noisy = [c for c in console if c[0] in ('error', 'warning') and (worldish.search(c[1]) or worldish.search(c[2]))
+                 and not (c[1].startswith('Failed to load resource') and probe.search(c[2].split('?')[0]))]
+        assert not noisy, noisy
+        assert not page_errors, page_errors
+        print('PASS wallet hidden: no world routes, no wallet in the top bar, no world errors in the console', world_answers, flush=True)
+    finally:
+        page.close()
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -272,6 +304,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
         assert saved_title(active) == LONG
 
+        check_wallet_hidden(browser, url, tmp)
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)
     except Exception:

@@ -3,6 +3,7 @@ import { FolderOpen } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
 import { openProject, ProjectWorkbench } from './ProjectWorkbench';
+import { WalletChip } from './world/WalletChip';
 
 /**
  * 标题栏：只放「在哪个项目里」。可以拖动窗口，左侧给 macOS 的红绿灯留位。
@@ -19,6 +20,7 @@ export const TopBar: React.FC = () => {
     <header className="h-10 shrink-0 bg-ao-rail border-b border-ao-hairline ao-drag-region ao-macos-traffic-inset pl-3 pr-2 flex items-center gap-2 select-none relative z-40">
       <img src="/agentflagship-icon.png" alt="AgentFlagship" className="w-5 h-5 rounded-md object-cover shrink-0" />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
+      <WalletChip />
       {inElectron && (
         <button
           type="button"
