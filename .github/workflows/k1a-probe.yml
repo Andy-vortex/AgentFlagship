@@ -26,4 +26,4 @@ jobs:
           rustup toolchain install
           rustc --version
       - run: cargo clippy --locked -p contain --all-targets -- -D warnings
-      - run: cargo test --locked -p contain
+      - run: cargo test --locked -p contain --no-fail-fast
