@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // A whole supervised run through HTTP and WebSocket only: plan, teams, dispatch preview, approval,
@@ -116,7 +116,7 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     assert.equal(approved.status, 200);
     await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status === 'REVIEWING', 120_000);
     const passed = await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status !== 'REVIEWING', 60_000);
-    assert.equal(passed.status, 'PASSED', passed.reason);
+    assert.equal(passed.status, 'PASSED', passed.reason + kernelLogTail(kernel));
     const feedback = await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' && e.message.content.includes('`test`：通过'), 60_000);
     assert.equal(feedback.message.senderId, 'claude');
     const review = kernel.calls().find(c => c.event === 'review');

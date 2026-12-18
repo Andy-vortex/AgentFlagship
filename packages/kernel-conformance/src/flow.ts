@@ -122,6 +122,17 @@ export function killLeftoverStubs(stubLog: string, root: string): void {
   }
 }
 
+/**
+ * The last lines of the kernel's own log, if it keeps one where the Rust kernel does
+ * (`<home>/.agenthub/logs/kernel.log`), for assertion messages: a failure on a system nobody can
+ * run locally then says what the kernel saw.
+ */
+export function kernelLogTail(kernel: { home: string }, lines = 30): string {
+  const file = path.join(kernel.home, '.agenthub', 'logs', 'kernel.log');
+  if (!existsSync(file)) return '';
+  return '\nkernel log:\n' + readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
+}
+
 function runGit(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
