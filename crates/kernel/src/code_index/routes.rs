@@ -144,6 +144,7 @@ async fn map(State(state): State<Shared>, Query(p): Params) -> ApiResult<Respons
         query: q(&p, "query").map(str::to_string),
         max_chars: number(&p, "maxChars", 6000.0),
         max_files: 45.0,
+        target_files: Vec::new(),
     };
     Ok(ok(query::repo_map(&state, &root, opts).await?))
 }

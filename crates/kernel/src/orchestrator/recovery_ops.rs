@@ -316,6 +316,7 @@ async fn resume(
         allow_auto_publish: false,
         level: None,
         recovery: Some((integration, rows)),
+        disable_prerequisites: false,
     };
     dispatch(state, session_id, &tasks, s(run, "goal"), options).await
 }

@@ -77,7 +77,13 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 /// `executeCliWorker`: runs the CLI in a terminal until it exits, times out or is stopped.
-async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, dir: &str, timeout_s: i64) -> Exit {
+/// What the prompt of one attempt is built from.
+struct PromptInput {
+    blocks: super::worker_prompt::Blocks,
+    revision: bool,
+}
+
+async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, dir: &str, timeout_s: i64, input: &PromptInput) -> Exit {
     let agent = &job.agent;
     let display = s(agent, "displayName");
     let Some(exe) = agent["executablePath"].as_str().filter(|p| !p.is_empty() && agent["installed"] == true) else {
@@ -92,8 +98,8 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
     };
     let policy = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
     let id = s(agent, "id");
-    let revision = false;
-    let text = prompt(thread, &job.task, job.level, policy["workerDispatchPreface"].as_str().unwrap_or_default(), revision);
+    let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
+    let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
     let model = job.route["modelId"]
         .as_str()
         .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
@@ -354,7 +360,20 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     let started_at = util::now_ms();
     let timeout_s =
         state.db.call(|c| super::store::read_policy(c)).await.ok().and_then(|p| p["workerTimeoutSeconds"].as_i64()).unwrap_or(600).max(0);
-    let exit = execute(state, rt, job, thread, &dir, timeout_s).await;
+    let (goal, prerequisites_disabled, revision) = {
+        let run = run_ref.lock().await;
+        let writing =
+            job.task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) && ["implement", "docs"].contains(&s(&job.task, "role"));
+        let revision =
+            writing && run.attempts().iter().any(|a| a["taskId"] == task_id.as_str() && !a["after"].is_null() && a["receipt"] == "PASSED");
+        (run.user_goal.clone(), run.disable_prerequisites, revision)
+    };
+    let blocks = super::worker_prompt::build(
+        state,
+        super::worker_prompt::Inputs { thread, level: job.level, workspace: &workspace, goal: &goal, prerequisites_disabled },
+    )
+    .await;
+    let exit = execute(state, rt, job, thread, &dir, timeout_s, &PromptInput { blocks, revision }).await;
     let aborted = rt.aborted_by_user.load(Ordering::SeqCst);
     // onClosed: the attempt's exit is recorded even while the kernel shuts down.
     {

@@ -148,6 +148,15 @@ describe('direct answers, @ dispatch, /compact and named skills', () => {
     assert.equal(kernel.calls().filter(c => c.event === 'plan').length, plansBefore, 'no plan was asked for');
   });
 
+  it('a worker asked to write a file is told how its delivery will be checked', { timeout: 120_000 }, async () => {
+    const sessionId = await newSession('交付要求');
+    const hint = '[交付落地验收要求]\n完成后系统将自动核验以下交付项：\n- 必须将目标文件/代码改动真实写入工作区磁盘，不能只停留在口头方案';
+    kernel.setScript({ workers: [{ match: hint, write: { 'hint.txt': '按要求写入\n' }, lines: ['已写入 hint.txt'] }] });
+    const sent = await send(sessionId, `@${WORKER} 在工作区根目录写入 hint.txt`);
+    assert.equal(sent.status, 201);
+    await until(() => kernel.calls().some(c => c.event === 'worker' && c.match === hint), 'the worker prompt carried the delivery hint', 60_000);
+  });
+
   it('no event seen on the socket broke the schema', () => {
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });

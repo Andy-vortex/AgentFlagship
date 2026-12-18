@@ -42,6 +42,7 @@ pub mod store;
 pub mod teams;
 pub mod text;
 pub mod worker;
+pub mod worker_prompt;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

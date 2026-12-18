@@ -27,6 +27,8 @@ pub struct MapOptions {
     pub max_chars: f64,
     /// Files shown at most (5 to 120; 45 when not given).
     pub max_files: f64,
+    /// Files ranked first and shown with more symbols (`targetFiles`).
+    pub target_files: Vec<String>,
 }
 
 fn is_entry_file(lower: &str) -> bool {
@@ -47,7 +49,13 @@ pub async fn repo_map(state: &Shared, root: &str, opts: MapOptions) -> ApiResult
 /// `buildRepoMapContextBlock` for the planner (no tool hint): empty when the project has no
 /// indexed file or the map cannot be built.
 pub async fn planning_block(state: &Shared, root: &str, max_chars: f64, max_files: f64) -> String {
-    let opts = MapOptions { focus_dir: None, query: None, max_chars, max_files };
+    let opts = MapOptions { focus_dir: None, query: None, max_chars, max_files, target_files: Vec::new() };
+    context_block(state, root, opts).await
+}
+
+/// `buildRepoMapContextBlock` without the tool hint: empty when the project has no indexed file
+/// or the map cannot be built.
+pub async fn context_block(state: &Shared, root: &str, opts: MapOptions) -> String {
     let Ok(map) = repo_map(state, root, opts).await else { return String::new() };
     let text = map["map"].as_str().unwrap_or_default();
     let count = map["stats"]["fileCount"].as_i64().unwrap_or(0);
@@ -68,6 +76,14 @@ fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiRes
     let max_files = clamp_floor(opts.max_files, 5.0, 120.0) as usize;
     let focus = opts.focus_dir.as_deref().unwrap_or_default().replace('\\', "/");
     let focus = focus.trim_matches('/').to_string();
+    let targets: Vec<String> = opts
+        .target_files
+        .iter()
+        .map(|f| {
+            let f = f.replace('\\', "/");
+            f.strip_prefix("./").map(str::to_string).unwrap_or(f)
+        })
+        .collect();
     let mut tokens: Vec<String> = Vec::new();
     let query = opts.query.as_deref().unwrap_or_default().to_lowercase();
     for t in query.split(|c: char| c.is_whitespace() || "/.,:;()[]{}'\"`".contains(c)).map(str::trim) {
@@ -82,6 +98,9 @@ fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiRes
             let lower = f.rel_path.to_lowercase();
             let deg = degrees.get(&f.rel_path).copied().unwrap_or(0);
             let mut score = (deg * 6).min(60) + (f.exports_count * 2).min(30);
+            if targets.contains(&f.rel_path) {
+                score += 200;
+            }
             if !focus.is_empty() && (f.rel_path == focus || f.rel_path.starts_with(&format!("{focus}/"))) {
                 score += 90;
             }
@@ -116,7 +135,8 @@ fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiRes
         let file_syms: Vec<&SymbolRec> = symbols.iter().filter(|s| s.rel_path == f.rel_path).collect();
         let ordered: Vec<&SymbolRec> =
             file_syms.iter().filter(|s| s.sym.exported).chain(file_syms.iter().filter(|s| !s.sym.exported)).copied().collect();
-        let chosen = &ordered[..ordered.len().min(8)];
+        let per_file = if targets.contains(&f.rel_path) { 16 } else { 8 };
+        let chosen = &ordered[..ordered.len().min(per_file)];
         let refs = if *deg > 0 { format!(", refs:{deg}") } else { String::new() };
         let mut lines = vec![format!("\n## {} ({}L{refs})", f.rel_path, f.line_count)];
         for s in chosen {

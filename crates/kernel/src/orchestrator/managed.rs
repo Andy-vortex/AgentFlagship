@@ -99,6 +99,8 @@ pub struct Run {
     pub abort: watch::Receiver<bool>,
     /// The candidate commit as last read (`sourceRef`), kept in step by the integration steps.
     pub candidate_sha: String,
+    /// `managed.disablePrerequisites`: no prerequisite skills in the workers' prompts.
+    pub disable_prerequisites: bool,
 }
 
 impl Run {

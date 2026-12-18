@@ -39,6 +39,8 @@ pub struct DispatchOptions {
     pub allow_auto_publish: bool,
     pub level: Option<Level>,
     pub recovery: Option<(Arc<RunIntegration>, Vec<ResumeRow>)>,
+    /// `/noprereq` of the message, when the run record does not carry it.
+    pub disable_prerequisites: bool,
 }
 
 fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
@@ -122,6 +124,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         allow_auto_publish: opts.allow_auto_publish,
         abort: abort_rx,
         candidate_sha: String::new(),
+        disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order)) else { return Ok(()) };
@@ -555,6 +558,7 @@ mod tests {
             allow_auto_publish: true,
             abort: rx,
             candidate_sha: String::new(),
+            disable_prerequisites: false,
         };
         let task = json!({"id": "docs", "role": "docs", "title": "写文档", "executionSpec": "spec", "writeScope": ["docs/a.md"], "acceptanceCriteria": ["说明 core"]});
         let text =

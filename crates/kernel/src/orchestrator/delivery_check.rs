@@ -137,22 +137,62 @@ pub enum Kind {
 
 /// `inferExpectedDeliverables` for a request with only the user's goal, in the fixed order.
 pub fn expected_kinds(goal: &str) -> Vec<Kind> {
-    let text = intent_text(goal);
+    task_kinds("", goal, "", &[])
+}
+
+/// `inferExpectedDeliverables`: what a task must deliver, from its title, the user's goal, its
+/// execution spec and its target files, in the fixed order.
+pub fn task_kinds(title: &str, goal: &str, spec: &str, targets: &[String]) -> Vec<Kind> {
+    let text = [js_trim(title).to_string(), intent_text(goal), intent_text(spec)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     let lower = text.to_lowercase();
-    let mut kinds = vec![Kind::Text];
-    if LINK_ASK_1.is_match(&text) || LINK_ASK_2.is_match(&text) || LINK_ASK_3.is_match(&lower) {
-        kinds.push(Kind::Link);
+    let mut found = vec![Kind::Text];
+    if !targets.is_empty() {
+        found.push(Kind::File);
+        if targets.iter().any(|f| IMAGE_EXT.is_match(f)) {
+            found.push(Kind::Image);
+        }
+        if targets.iter().any(|f| SVG_EXT.is_match(f) || HTML_EXT.is_match(f)) {
+            found.push(Kind::HtmlSvg);
+        }
     }
-    if IMAGE_ASK_1.is_match(&text) || IMAGE_ASK_2.is_match(&lower) {
-        kinds.push(Kind::Image);
+    if LINK_ASK_1.is_match(&text) || LINK_ASK_2.is_match(&text) || LINK_ASK_3.is_match(&lower) {
+        found.push(Kind::Link);
     }
     if HTML_ASK.is_match(&text) {
-        kinds.push(Kind::HtmlSvg);
+        found.push(Kind::HtmlSvg);
+    }
+    if IMAGE_ASK_1.is_match(&text) || IMAGE_ASK_2.is_match(&lower) {
+        found.push(Kind::Image);
     }
     if FILE_ASK_1.is_match(&text) || FILE_ASK_2.is_match(&text) {
-        kinds.push(Kind::File);
+        found.push(Kind::File);
     }
-    kinds
+    [Kind::Text, Kind::Link, Kind::Image, Kind::HtmlSvg, Kind::File].into_iter().filter(|k| found.contains(k)).collect()
+}
+
+/// `buildDeliveryRequirementHint`: the delivery items a worker is told will be checked.
+pub fn requirement_hint(kinds: &[Kind]) -> String {
+    if kinds.iter().all(|k| *k == Kind::Text) {
+        return String::new();
+    }
+    let mut items = Vec::new();
+    if kinds.contains(&Kind::Link) {
+        items.push("正文中必须包含真实可点击的完整 https:// 或 http:// 链接（禁止占位域名）");
+    }
+    if kinds.contains(&Kind::Image) {
+        items.push("必须实际落地图片文件（或完整 SVG / Markdown 图片），确保文件非空且可预览");
+    }
+    if kinds.contains(&Kind::HtmlSvg) {
+        items.push("若输出 HTML/SVG，需确保标签完整闭合（包含 </html> 或 </svg>）并尽量落地对应文件");
+    }
+    if kinds.contains(&Kind::File) {
+        items.push("必须将目标文件/代码改动真实写入工作区磁盘，不能只停留在口头方案");
+    }
+    format!("[交付落地验收要求]\n完成后系统将自动核验以下交付项：\n- {}", items.join("\n- "))
 }
 
 fn sensitive(rel: &str) -> bool {

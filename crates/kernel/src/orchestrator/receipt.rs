@@ -85,15 +85,17 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
     (args, env)
 }
 
-/// The worker prompt (`buildWorkerPromptParts` without the blueprint, repository map, session
-/// memory, skills and attachment blocks, which the Rust kernel does not build).
-pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revision: bool) -> String {
+/// The worker prompt (`buildWorkerPromptParts`); the context blocks come from worker_prompt.rs.
+pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revision: bool, blocks: &super::worker_prompt::Blocks) -> String {
     let mut prefix = Vec::new();
     let spec = s(thread, "executionSpec");
     if level != Level::Low && !spec.contains("[主控管理者派单指示]") {
         prefix.push(if preface.trim().is_empty() { routing::DEFAULT_WORKER_DISPATCH_PREFACE } else { preface.trim() }.to_string());
     }
     prefix.push("重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件（如 SUMMARY.md、REPORT.md）；但若用户明确要求制作网页、HTML、SVG、脚本或具体交付文件，请在当前工作区创建保存该成品文件，并在回复正文中完整输出可渲染代码块与文件落地路径。".into());
+    prefix.push(blocks.prerequisite_hint.clone());
+    prefix.push(blocks.blueprint.clone());
+    prefix.retain(|p| !p.is_empty());
     let writing = task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) && ["implement", "docs"].contains(&s(task, "role"));
     let rework = thread["reworkReason"].as_str().filter(|r| !r.is_empty());
     let resubmitting = writing && !revision && rework.is_some();
@@ -102,6 +104,11 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
         Level::High => suffix.push("[推理模式: 深度思考] 请充分推演架构边界、异常路径与潜在副作用，确保实现严谨完备。".to_string()),
         Level::Low => suffix.push("[推理模式: 快速响应] 请直接切入主题并给出精炼准确的结果或最小必要修改。".to_string()),
         Level::Medium => {}
+    }
+    for block in [&blocks.delivery_hint, &blocks.memory, &blocks.context] {
+        if !block.is_empty() {
+            suffix.push(block.clone());
+        }
     }
     suffix.push(format!("任务标题: {}", s(thread, "title")));
     let targets: Vec<&str> = thread["targetFiles"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -117,6 +124,9 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
         }
     }
     suffix.push(format!("执行规范:\n{spec}"));
+    if !blocks.attachments.is_empty() {
+        suffix.push(blocks.attachments.clone());
+    }
     if writing {
         let mode = if revision {
             "候选修订：依据变更要求处理已交付的版本。"
@@ -379,11 +389,11 @@ mod tests {
     fn the_prompt_carries_spec_targets_and_the_write_instruction() {
         let thread = json!({"title": "写入 a.ts", "executionSpec": "[执行单] a · implement", "targetFiles": ["a.ts"]});
         let task = json!({"role": "implement", "writeScope": ["a.ts"]});
-        let p = prompt(&thread, &task, Level::Medium, "", false);
+        let p = prompt(&thread, &task, Level::Medium, "", false, &Default::default());
         assert!(p.starts_with(routing::DEFAULT_WORKER_DISPATCH_PREFACE));
         assert!(p.contains("\n\n---\n\n任务标题: 写入 a.ts\n\n目标文件: a.ts\n\n执行规范:\n[执行单] a · implement"));
         assert!(p.ends_with("无法执行则具体说明阻塞。"));
-        assert!(!prompt(&thread, &task, Level::Low, "", false).contains("[主控管理者派单指示]"));
+        assert!(!prompt(&thread, &task, Level::Low, "", false, &Default::default()).contains("[主控管理者派单指示]"));
     }
 
     #[test]

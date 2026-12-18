@@ -133,7 +133,8 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         _ => None,
     });
     let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
-    let opts = DispatchOptions { run_id, attachments, locked, allow_auto_publish: true, level, recovery: None };
+    let opts =
+        DispatchOptions { run_id, attachments, locked, allow_auto_publish: true, level, recovery: None, disable_prerequisites: false };
     dispatch(state, session_id, &final_tasks, &goal, opts).await
 }
 

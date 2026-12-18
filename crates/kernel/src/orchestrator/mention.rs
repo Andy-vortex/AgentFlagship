@@ -110,6 +110,7 @@ pub async fn dispatch(
         locked,
         allow_auto_publish: false,
         level: Some(assessment.level),
+        disable_prerequisites: directive.disable_prerequisites,
         ..Default::default()
     };
     super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await

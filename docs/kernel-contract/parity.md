@@ -194,7 +194,7 @@ section 7.
 | D20 | approve, run record, dispatch | ops-approval.ts | same | flow-run |
 | D21 | scheduling, slots, dependencies | ops-scheduling.ts | same | flow-run, `dispatch.rs` |
 | D22 | worker run in its work tree, time limit, receipt, rework | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers |
-| D23 | worker prompt: blueprint, repo map, context pack, skills, session memory, attachment text | ops-prompts.ts, ops-workers.ts | missing (task, contract, routing preface, rework reason only) | none |
+| D23 | worker prompt: blueprint, repo map, context pack, skills, session memory, attachment text | ops-prompts.ts, ops-workers.ts | differs: same blocks in the same order and the same delivery hint and compact blueprint (unit tests against the TS strings); the context pack and repo map come from the Rust index, whose ranking is not compared line by line | parity (delivery hint), worker_prompt unit tests |
 | D24 | read-back blobs of a worker's files | readback.ts | missing | none |
 | D25 | answer cleaning: Claude stream-json, Codex, noise filter | cli-output-cleaner.ts | same | `cleaner.rs` tests |
 | D26 | answer cleaning: OpenCode, Aider, generic stream-json; live terminal parsing | cli-output-cleaner.ts | missing (generic path) | none |

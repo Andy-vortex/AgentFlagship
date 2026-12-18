@@ -98,6 +98,7 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
                 query: s(args, "query").map(str::to_string),
                 max_chars: n(args, "max_chars").unwrap_or(6000.0),
                 max_files: 45.0,
+                target_files: Vec::new(),
             };
             Ok(text(pretty(&query::repo_map(state, &root, opts).await?)))
         }
