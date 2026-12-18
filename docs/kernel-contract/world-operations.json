@@ -55,10 +55,10 @@
     {
       "method": "GET",
       "path": "/api/world/ledger",
-      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id.",
+      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world).",
       "query": "LedgerQuery",
       "responses": { "200": "LedgerPage" },
-      "errors": { "400": ["INVALID_LEDGER_QUERY"] }
+      "errors": { "400": ["INVALID_LEDGER_QUERY"], "503": ["WORLD_LEDGER_CORRUPT"] }
     },
     {
       "method": "POST",

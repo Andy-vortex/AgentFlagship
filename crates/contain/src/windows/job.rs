@@ -1,0 +1,220 @@
+//! [`Job`]: one Job Object per executor or child process (design 2.1).
+//!
+//! The Job is created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and nothing else: no
+//! `BREAKAWAY_OK`, no `SILENT_BREAKAWAY_OK` (so no member can leave it, not even through a nested
+//! Job that allows breakaway), no `DIE_ON_UNHANDLED_EXCEPTION`. Its handle is never inheritable
+//! and only this process holds it: when the last handle closes (drop, or the kernel dies) every
+//! member is ended.
+
+use std::ffi::c_void;
+use std::io;
+use std::mem::{offset_of, size_of};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::ptr;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+use super::process::Process;
+use super::sys::{check, owned};
+use super::toolhelp;
+use crate::common::{HowFound, Member, Pid};
+
+/// The exit code members get when [`Job::terminate`] is used by the containment code.
+pub const TERMINATED_EXIT_CODE: u32 = 1;
+
+/// A Job Object handle owned by this process. Dropping it closes the handle; if it was the last
+/// one, every process still in the Job (and its child Jobs) is ended.
+#[derive(Debug)]
+pub struct Job {
+    handle: OwnedHandle,
+}
+
+impl Job {
+    /// A new, empty kill-on-close Job (design 2.1 "限制").
+    pub fn new() -> io::Result<Job> {
+        // SAFETY: null security attributes (default, not inheritable) and a null name (an
+        // anonymous Job nobody else can open by name) are documented as allowed.
+        let job = Job { handle: owned(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })? };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the pointer and length describe `info`, which outlives the call.
+        check(unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast::<c_void>(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        })?;
+        Ok(job)
+    }
+
+    /// Puts `process` into the Job. If the process is already in another Job (the kernel's own
+    /// Job, say), this Job becomes a child of that one (nested Jobs, Windows 8 and later).
+    pub fn assign(&self, process: &Process) -> io::Result<()> {
+        // SAFETY: both handles are open; the process handle needs PROCESS_SET_QUOTA and
+        // PROCESS_TERMINATE, which the creator's handle and `Process::open` have (otherwise the
+        // call fails and reports it).
+        check(unsafe { AssignProcessToJobObject(self.raw(), process.raw()) })
+    }
+
+    /// For a child started with `CREATE_SUSPENDED` (design 2.1, process layer): puts it into the
+    /// Job while it has not run any code, then resumes its main thread, found through a Toolhelp
+    /// thread snapshot. `process` pins the id, so the snapshot cannot name another process.
+    ///
+    /// On error the child may stay suspended; dropping the Job (if the assignment succeeded) or
+    /// terminating the process ends it.
+    pub fn adopt_suspended(&self, process: &Process) -> io::Result<()> {
+        self.assign(process)?;
+        toolhelp::resume_threads_of(process.pid()).map(drop)
+    }
+
+    /// Whether `process` is in this Job or one of its child Jobs.
+    pub fn contains(&self, process: &Process) -> io::Result<bool> {
+        let mut result = 0;
+        // SAFETY: both handles are open; `result` outlives the call.
+        check(unsafe { IsProcessInJob(process.raw(), self.raw(), &mut result) })?;
+        Ok(result != 0)
+    }
+
+    /// Ends every process in the Job and its child Jobs (`TerminateJobObject`); no process id is
+    /// involved. Ending is asynchronous: confirm with [`Job::is_empty`] / [`Job::wait_empty`].
+    pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
+        // SAFETY: the Job handle is open with all access (we created it).
+        check(unsafe { TerminateJobObject(self.raw(), exit_code) })
+    }
+
+    /// `ActiveProcesses` of the Job's basic accounting: the processes currently in the Job,
+    /// child Jobs included.
+    pub fn active_processes(&self) -> io::Result<u32> {
+        Ok(accounting(self.raw())?.ActiveProcesses)
+    }
+
+    /// The confirmation test of design 2.1: no process left in the Job.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        Ok(self.active_processes()? == 0)
+    }
+
+    /// Polls [`Job::is_empty`] every 20 ms for up to `limit`; `true` once the Job is empty.
+    pub fn wait_empty(&self, limit: Duration) -> io::Result<bool> {
+        let start = Instant::now();
+        loop {
+            if self.is_empty()? {
+                return Ok(true);
+            }
+            if start.elapsed() >= limit {
+                return Ok(false);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Ids of the processes in the Job and its child Jobs (`JobObjectBasicProcessIdList`), for
+    /// reporting. Not pinned: a listed process may exit at any time.
+    pub fn process_ids(&self) -> io::Result<Vec<Pid>> {
+        process_ids(self.raw())
+    }
+
+    /// The live members with their identities (`how_found: job`), for the member list of 2.0.
+    /// A process that exits while it is being listed, or that cannot be opened to read its
+    /// creation time, is left out; [`Job::process_ids`] and [`Job::active_processes`] still count
+    /// it, and only those decide whether the Job is empty.
+    pub fn members(&self) -> io::Result<Vec<Member>> {
+        Ok(self
+            .process_ids()?
+            .into_iter()
+            .filter_map(|pid| Process::open_limited(pid, 0).ok())
+            .filter(Process::is_running)
+            .map(|p| Member { id: p.identity(), how_found: HowFound::Job })
+            .collect())
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.handle.as_raw_handle()
+    }
+}
+
+fn query<T>(job: HANDLE, class: JOBOBJECTINFOCLASS, out: &mut T) -> io::Result<()> {
+    // SAFETY: the pointer and length describe `*out`, a plain-data struct of the type `class`
+    // expects (callers pair them); a null `job` means the calling process's own Job.
+    check(unsafe { QueryInformationJobObject(job, class, (out as *mut T).cast::<c_void>(), size_of::<T>() as u32, ptr::null_mut()) })
+}
+
+fn accounting(job: HANDLE) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    query(job, JobObjectBasicAccountingInformation, &mut info)?;
+    Ok(info)
+}
+
+fn process_ids(job: HANDLE) -> io::Result<Vec<Pid>> {
+    // The struct is a header of two u32 counters followed by a ULONG_PTR array; keep the buffer
+    // in `usize` units so it is aligned for the struct.
+    let header = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / size_of::<usize>();
+    let mut room = 64usize;
+    for _ in 0..8 {
+        let mut buf = vec![0usize; header + room];
+        // SAFETY: the buffer is writable for its whole byte length and aligned for the struct;
+        // a null `job` means the calling process's own Job.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicProcessIdList,
+                buf.as_mut_ptr().cast::<c_void>(),
+                (buf.len() * size_of::<usize>()) as u32,
+                ptr::null_mut(),
+            )
+        };
+        let more_data = ok == 0 && io::Error::last_os_error().raw_os_error() == Some(ERROR_MORE_DATA as i32);
+        if ok == 0 && !more_data {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the buffer starts with the struct's header, which the call wrote (on success and
+        // on ERROR_MORE_DATA); it is aligned and large enough to read the two counters.
+        let (assigned, listed) = unsafe {
+            let list = buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+            ((*list).NumberOfAssignedProcesses as usize, (*list).NumberOfProcessIdsInList as usize)
+        };
+        if !more_data && listed >= assigned {
+            return Ok(buf[header..header + listed.min(room)].iter().map(|&pid| pid as u32).collect());
+        }
+        room = (assigned + 16).max(room * 2);
+    }
+    Err(io::Error::other("the Job's process list kept growing"))
+}
+
+/// Whether the calling process's own (innermost) Job is one the kernel made for it alone: a
+/// kill-on-close Job without breakaway in which this process is the only member.
+///
+/// This is what the Windows shim waits for before it starts the CLI (design 2.1). A plain
+/// "am I in any Job" (`IsProcessInJob(self, NULL)`) is not enough: a child is created inside its
+/// parent's Job, and the kernel itself is usually in one (the desktop session's or the CI
+/// runner's, design 7.2 V13), so that test passes before the kernel has assigned anything. The
+/// parent's Job always also holds the parent, so "only member" tells the two apart.
+pub(crate) fn own_job_is_ours_alone() -> bool {
+    let mut in_job = 0;
+    // SAFETY: the pseudo handle of the current process is always valid; a null Job asks about any
+    // Job; `in_job` outlives the call.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut in_job) } == 0 || in_job == 0 {
+        return false;
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    if query(ptr::null_mut(), JobObjectExtendedLimitInformation, &mut limits).is_err() {
+        return false;
+    }
+    let flags = limits.BasicLimitInformation.LimitFlags;
+    if flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0
+        || flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) != 0
+    {
+        return false;
+    }
+    matches!(process_ids(ptr::null_mut()).as_deref(), Ok([only]) if *only == std::process::id())
+}

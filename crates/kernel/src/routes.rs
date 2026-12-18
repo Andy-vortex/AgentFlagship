@@ -172,6 +172,11 @@ struct CreateSessionRequest {
 async fn create_session(State(state): State<Shared>, Query(query): Q, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let request: CreateSessionRequest = parse_json(&bytes, "会话参数无效", "INVALID_SESSION")?;
+    // A title that trims to nothing still means the default title, as before; anything else must pass.
+    let title = match request.title {
+        Some(raw) if !repo::trim_session_title(&raw).is_empty() => Some(checked_title(&raw)?),
+        _ => None,
+    };
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
     let workspace = state.workspace.clone();
     let first = state.first_installed_cli.clone();
@@ -179,7 +184,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
         .db
         .call(move |conn| {
             let input = repo::NewSession {
-                title: request.title,
+                title,
                 workspace_path: request.workspace_path,
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,
@@ -194,6 +199,11 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
         .await?;
     state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": summary }));
     Ok(json_response(StatusCode::CREATED, json!({ "session": detail })))
+}
+
+/// The trimmed session title, or `400 INVALID_SESSION` saying which rule it breaks.
+fn checked_title(raw: &str) -> ApiResult<String> {
+    repo::check_session_title(raw).map_err(|message| ApiError::bad_request(message, "INVALID_SESSION"))
 }
 
 async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
@@ -221,6 +231,7 @@ struct UpdateSessionRequest {
 async fn update_session(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let request: UpdateSessionRequest = parse_json(&bytes, "会话参数无效", "INVALID_SESSION")?;
+    let title = request.title.as_deref().map(checked_title).transpose()?;
     let supervisor_changed = request.supervisor_agent_id.is_some();
     let updated = state
         .db
@@ -232,7 +243,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
                 }
             }
             let patch = repo::SessionPatch {
-                title: request.title,
+                title,
                 workspace_path: request.workspace_path,
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,

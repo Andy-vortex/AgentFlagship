@@ -38,9 +38,9 @@ async fn a_task_is_staged_into_the_candidate_and_published() {
     let child = worktree::Worktrees::new(&data).prepare(&db, &ws, "s1", "t1", Some(&base)).await.unwrap();
     std::fs::write(child.execution_path.join("b.txt"), "b\n").unwrap();
     // Outside the scope: refused, nothing merged.
-    let err = run.stage(&child, &base, Some(&["src".into()])).await.unwrap_err();
+    let err = run.stage(&child, &base, Some(&["src".into()]), None).await.unwrap_err();
     assert!(err.to_string().contains("Path outside write scope"), "{err}");
-    let staged = run.stage(&child, &base, None).await.unwrap();
+    let staged = run.stage(&child, &base, None, None).await.unwrap();
     assert!(!staged.files.is_empty());
     assert_eq!(staged.files, ["b.txt"]);
     assert_eq!(run.verify_delivery(&base, &base, &staged.sha, None).await.unwrap(), ["b.txt"]);

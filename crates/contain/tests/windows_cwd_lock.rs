@@ -1,10 +1,9 @@
-//! K1v V3 (design `stage1-process-containment.md` 9.1): on Windows a directory that is some
-//! process's current directory (or contains one, or contains a file it holds open) cannot be
-//! renamed or removed, so "rename away and back" detects an occupied workspace (2.1, 3.4).
+//! The folder-in-use probe (`contain::windows::probe_folder`, design 2.1, 3.4), Windows only.
+//! Started as the K1v V3 probe: a directory that is some process's current directory (or contains
+//! one, or contains a file it holds open without `FILE_SHARE_DELETE`) cannot be renamed or
+//! removed, so "rename away and back" detects an occupied workspace.
 #![cfg(windows)]
 #![deny(clippy::undocumented_unsafe_blocks)]
-
-mod support;
 
 use std::fs;
 use std::os::windows::io::AsRawHandle;
@@ -14,8 +13,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use support::win::{self, Job};
-use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+use contain::common::DirUse;
+use contain::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED, Job, Process, probe_folder};
 
 struct Scratch(PathBuf);
 
@@ -51,12 +50,11 @@ fn occupant(cwd: &Path, log: Option<&Path>) -> (Child, Job) {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn the occupant");
-    let job = Job::kill_on_close().unwrap();
-    job.assign(child.as_raw_handle()).unwrap();
-    win::resume_only_thread(child.id()).unwrap();
+    let job = Job::new().unwrap();
+    job.adopt_suspended(&Process::from_raw_pinned(child.as_raw_handle(), child.id()).unwrap()).unwrap();
     // Let cmd start ping (ping inherits the same current directory).
     for _ in 0..100 {
-        if job.pids().unwrap().len() >= 2 {
+        if job.process_ids().unwrap().len() >= 2 {
             break;
         }
         thread::sleep(Duration::from_millis(50));
@@ -65,33 +63,40 @@ fn occupant(cwd: &Path, log: Option<&Path>) -> (Child, Job) {
     (child, job)
 }
 
-/// The probe of 2.1: rename to a sibling and straight back; `Err` means "occupied".
-fn rename_probe(dir: &Path) -> std::io::Result<()> {
-    let aside = dir.with_extension("probe");
-    fs::rename(dir, &aside)?;
-    fs::rename(&aside, dir)
+fn probe(dir: &Path) -> DirUse {
+    probe_folder(dir).expect("the probe puts the folder back")
 }
 
 /// Ends the occupant and everything it started (its Job), then reaps it.
 fn finish((mut child, job): (Child, Job)) {
     job.terminate(1).unwrap();
     child.wait().unwrap();
-    for _ in 0..100 {
-        if job.accounting().unwrap().ActiveProcesses == 0 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    assert!(job.wait_empty(Duration::from_secs(5)).unwrap());
 }
 
 fn wait_free(dir: &Path) -> bool {
     for _ in 0..100 {
-        if rename_probe(dir).is_ok() {
+        if probe(dir) == DirUse::Idle {
             return true;
         }
         thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+#[test]
+fn a_free_folder_is_idle_and_left_in_place_and_a_missing_one_is_missing() {
+    let root = Scratch::new("free");
+    let d = root.0.join("ws");
+    fs::create_dir_all(d.join("sub")).unwrap();
+    fs::write(d.join("sub").join("f.txt"), "x").unwrap();
+    assert_eq!(probe(&d), DirUse::Idle);
+    assert_eq!(fs::read_to_string(d.join("sub").join("f.txt")).unwrap(), "x", "the folder is back with its contents");
+    let names: Vec<_> = fs::read_dir(&root.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("ws")], "no probe leftovers");
+
+    let gone = root.0.join("gone");
+    assert_eq!(probe(&gone), DirUse::Missing(gone.clone()));
 }
 
 #[test]
@@ -101,10 +106,11 @@ fn a_directory_that_is_a_current_directory_cannot_be_renamed_or_removed() {
     fs::create_dir(&d).unwrap();
     let occupant = occupant(&d, None);
 
-    let renamed = rename_probe(&d);
+    let probed = probe(&d);
     let removed = fs::remove_dir(&d);
-    eprintln!("V3 cwd=D: rename -> {renamed:?}; remove_dir -> {removed:?}");
-    assert!(renamed.is_err(), "rename of an occupied directory must fail");
+    eprintln!("V3 cwd=D: probe -> {probed:?}; remove_dir -> {removed:?}");
+    assert!(probed.in_use(), "an occupied directory is in use");
+    assert_eq!(probed, DirUse::InUse { pids: vec![] }, "Windows cannot name the holder");
     assert!(removed.is_err(), "remove_dir of an occupied directory must fail");
     assert!(d.is_dir());
 
@@ -121,9 +127,9 @@ fn a_current_directory_below_the_workspace_also_blocks_renaming_the_workspace() 
     fs::write(d.join("f.txt"), "x").unwrap();
     let occupant = occupant(&sub, None);
 
-    let renamed = rename_probe(&d);
-    eprintln!("V3 cwd=D\\a\\b: rename D -> {renamed:?}");
-    assert!(renamed.is_err(), "rename of a directory with an occupied descendant must fail");
+    let probed = probe(&d);
+    eprintln!("V3 cwd=D\\a\\b: probe D -> {probed:?}");
+    assert!(probed.in_use(), "a directory with an occupied descendant is in use");
 
     // What a blind remove_dir_all does to such a tree: it fails; report what it took first.
     let removed = fs::remove_dir_all(&d);
@@ -155,9 +161,9 @@ fn an_open_file_without_share_delete_blocks_renaming_the_workspace() {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(d.join("no-share-delete.log"))
         .unwrap();
-    let renamed = rename_probe(&d);
-    eprintln!("V3 file open without FILE_SHARE_DELETE: rename D -> {renamed:?}");
-    assert!(renamed.is_err(), "a file opened without FILE_SHARE_DELETE blocks the rename");
+    let probed = probe(&d);
+    eprintln!("V3 file open without FILE_SHARE_DELETE: probe D -> {probed:?}");
+    assert!(probed.in_use(), "a file opened without FILE_SHARE_DELETE blocks the rename");
     drop(held);
     assert!(wait_free(&d));
 
@@ -168,18 +174,15 @@ fn an_open_file_without_share_delete_blocks_renaming_the_workspace() {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(d.join("share-delete.log"))
         .unwrap();
-    let renamed = rename_probe(&d);
-    eprintln!("V3 file open with FILE_SHARE_DELETE (observation only): rename D -> {renamed:?}");
+    let probed = probe(&d);
+    eprintln!("V3 file open with FILE_SHARE_DELETE (observation only): probe D -> {probed:?}");
     drop(shared);
     assert!(wait_free(&d));
 
     // A real writer: cmd redirecting ping's output into D, its current directory elsewhere.
     let occupant = occupant(&root.0, Some(&d.join("out.log")));
-    let renamed = rename_probe(&d);
-    eprintln!(
-        "V3 cmd `>` redirect into D (observation only): rename D -> {renamed:?}; writer running: {:?}",
-        win::names(&occupant.1.pids().unwrap())
-    );
+    let probed = probe(&d);
+    eprintln!("V3 cmd `>` redirect into D (observation only): probe D -> {probed:?}; writer pids: {:?}", occupant.1.process_ids().unwrap());
     finish(occupant);
     assert!(wait_free(&d), "after the occupant is gone the probe succeeds");
 }

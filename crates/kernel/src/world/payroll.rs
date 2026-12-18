@@ -14,6 +14,7 @@
 //! pay all end in the same single row. Nothing here is remembered in memory.
 
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -87,7 +88,9 @@ pub fn on_merged(conn: &Connection, run_id: &str, snapshot: &Value, receipt: &Va
 /// `LEDGER_APPENDED`).
 pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corrupt: bool) -> Vec<Appended> {
     if corrupt {
-        logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
+        if first_corrupt_warning(run_id) {
+            logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
+        }
         return Vec::new();
     }
     match pay_in_savepoint(conn, run_id, snapshot) {
@@ -102,6 +105,14 @@ pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corr
             Vec::new()
         }
     }
+}
+
+/// Whether this is the first time this process holds back `run_id`'s pay for a corrupt ledger: a
+/// merged run is saved again and again (settling, stage offers), and one warning per run is
+/// enough. Kept in memory only.
+fn first_corrupt_warning(run_id: &str) -> bool {
+    static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    WARNED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(run_id.to_string())
 }
 
 /// `pay_run` inside `SAVEPOINT world_pay`: on any error everything it wrote is rolled back and the
@@ -120,6 +131,11 @@ fn pay_in_savepoint(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiRes
 
 /// When the run was merged: its first delivery event with phase `PUBLISHED`. `None` when no such
 /// event exists (never published, or its session and with it the events were deleted).
+///
+/// Accepted limit (planner's ruling): `delivery_events` are deleted with their session. If a
+/// merged run's payroll write failed and its session is deleted before the next start, the merge
+/// time is gone and that salary is never back-paid. A salary already written stays: the ledger has
+/// no link to sessions.
 pub fn merged_at(conn: &Connection, run_id: &str) -> ApiResult<Option<i64>> {
     Ok(conn
         .query_row("SELECT min(recorded_at) FROM delivery_events WHERE run_id = ? AND phase = 'PUBLISHED'", [run_id], |r| {
@@ -530,6 +546,10 @@ mod tests {
         conn.execute_batch("DROP TRIGGER world_ledger_no_delete; DELETE FROM world_ledger; DELETE FROM world_balances;").unwrap();
         let saved = runs::get_run(&conn, "run_c").unwrap().unwrap();
         assert!(pay_merged(&conn, "run_c", &saved, true).is_empty(), "nothing is written while the ledger is corrupt");
+        assert!(pay_merged(&conn, "run_c", &saved, true).is_empty());
+        // One warning per run: the two calls above used up run_c's.
+        assert!(!first_corrupt_warning("run_c"));
+        assert!(first_corrupt_warning("run_c_other") && !first_corrupt_warning("run_c_other"));
         assert_eq!(count(&conn), 0);
         assert_eq!(back_pay_now(&mut conn), 1, "a healthy start pays what was held back");
         assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));

@@ -1,2 +1,36 @@
 //! Windows: Job Objects (create, assign, resume a suspended child, terminate, query), Toolhelp
-//! snapshots, the folder-in-use probe. Owned by K1b (design 2.1, 8.2); empty until then.
+//! snapshots, the folder-in-use probe and the degraded tree kill (design
+//! `stage1-process-containment.md` 2.1, 5). Owned by K1b.
+//!
+//! How the kernel uses it:
+//!
+//! - **Process layer** (K3): add [`CREATE_SUSPENDED`] to the creation flags, spawn, wrap the
+//!   child with [`Process::from_raw_pinned`] (tokio's `Child::raw_handle` and `Child::id`), then
+//!   [`Job::adopt_suspended`]. Stop with [`Job::terminate`], confirm with [`Job::is_empty`].
+//! - **PTY executors** (K4): start the shim through portable-pty, wrap its handle with
+//!   [`Process::from_raw_pinned`] (`Child::as_raw_handle`, `Child::process_id`) and
+//!   [`Job::assign`] it right away; the shim ([`crate::shim_windows`]) starts the CLI only once
+//!   it sees itself alone in a kill-on-close Job.
+//! - **Quarantine and reclaim** (K6): [`probe_folder`].
+//! - If assigning fails: [`degraded::kill_tree`] (log a warning, report `degraded`).
+//!
+//! Every handle is an `OwnedHandle` inside these types and is closed on drop.
+
+pub mod degraded;
+mod job;
+mod occupancy;
+mod process;
+mod sys;
+pub mod toolhelp;
+
+pub(crate) use job::own_job_is_ours_alone;
+pub use job::{Job, TERMINATED_EXIT_CODE};
+pub use occupancy::probe_folder;
+pub use process::Process;
+pub(crate) use sys::check;
+
+/// `CREATE_SUSPENDED`, for `creation_flags` of a child that [`Job::adopt_suspended`] will take.
+pub const CREATE_SUSPENDED: u32 = windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+/// `CREATE_NO_WINDOW`, for children that must never show a console window.
+pub const CREATE_NO_WINDOW: u32 = windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;

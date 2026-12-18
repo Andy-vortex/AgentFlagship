@@ -1997,6 +1997,15 @@ paths:
                     $ref: "#/components/schemas/SessionDetail"
                 required:
                   - "session"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_SESSION"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2072,6 +2081,15 @@ paths:
                     $ref: "#/components/schemas/SessionSummary"
                 required:
                   - "session"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_SESSION"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3939,7 +3957,7 @@ paths:
       operationId: "getApiWorldLedger"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id."
+      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world)."
       parameters:
         - name: "account"
           in: "query"
@@ -3983,6 +4001,15 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: "503 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORLD_LEDGER_CORRUPT"
   "/api/world/members/{agentId}":
     patch:
       operationId: "patchApiWorldMembersAgentId"

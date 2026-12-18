@@ -1,28 +1,37 @@
-//! K1v V1 (design `stage1-process-containment.md` 9.1) and the Job items of 7.3, Windows only.
+//! The Job half of `contain::windows` (design `stage1-process-containment.md` 2.1, 7.3), Windows
+//! only. Started as the K1v V1 probe; now runs against the product API.
 //!
-//! - The process handle a ConPTY spawn returns (created exactly like portable-pty 0.9.0) can be put
-//!   straight into a kill-on-close Job, and so can the two fallback handles of V1.
-//! - A child started with `CREATE_SUSPENDED` is in the Job before it runs; resumed through a
-//!   Toolhelp thread snapshot it starts grandchildren that are in the Job too, and
-//!   `TerminateJobObject` / closing the last Job handle ends all of them.
+//! - The process handle a ConPTY spawn returns (created exactly like portable-pty 0.9.0) goes
+//!   straight into a kill-on-close Job through `Process::from_raw_pinned`, and so do the two
+//!   fallback handles of V1.
+//! - A child started with `CREATE_SUSPENDED` is in the Job before it runs (`adopt_suspended`);
+//!   once resumed, its grandchildren (detached ones included) are in the Job too, and
+//!   `terminate` / dropping the last Job handle ends all of them.
+//! - The member list, the process id list past its first buffer, the degraded tree kill.
+//!
+//! No window is ever shown: children get `CREATE_NO_WINDOW` or a pseudoconsole; the one case
+//! that needs a real new console (`start`) runs only when `CI` is set.
 #![cfg(windows)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod support;
 
+use std::fs;
 use std::io::Write;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::win::{self, ConPty, Job};
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-};
+use contain::common::{HowFound, Pid};
+use contain::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED, Job, Process, degraded, toolhelp};
+use support::win::{self, ConPty};
+use windows_sys::Win32::System::Threading::{PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
 const LONG_PING: &str = "ping -n 60 127.0.0.1 >nul";
+const LIMIT: Duration = Duration::from_secs(30);
 
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
@@ -35,16 +44,51 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-fn spawn_suspended(script: &str) -> std::process::Child {
+/// Image names of the Job's members (diagnostics and "is ping running in it yet").
+fn member_names(job: &Job) -> Vec<(Pid, String)> {
+    let table = toolhelp::processes().unwrap();
+    job.process_ids()
+        .unwrap()
+        .into_iter()
+        .map(|pid| (pid, table.iter().find(|e| e.pid == pid).map_or_else(|| "?".to_string(), |e| e.exe.clone())))
+        .collect()
+}
+
+fn count(job: &Job, exe: &str) -> usize {
+    member_names(job).iter().filter(|(_, n)| n.eq_ignore_ascii_case(exe)).count()
+}
+
+fn spawn_cmd(script: &str, flags: u32) -> Child {
     Command::new("cmd.exe")
         // raw_arg: cmd does not understand the \" escaping Rust would apply to quotes.
         .raw_arg(format!("/d /c {script}"))
-        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .creation_flags(flags | CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn cmd.exe suspended")
+        .expect("spawn cmd.exe")
+}
+
+fn pinned(child: &Child) -> Process {
+    Process::from_raw_pinned(child.as_raw_handle(), child.id()).expect("pin the child")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("contain-job-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -52,27 +96,31 @@ fn a_pseudoconsole_child_handle_goes_straight_into_a_kill_on_close_job() {
     let mut pty = ConPty::new(80, 25).expect("CreatePseudoConsole");
     let reader = win::drain_answering_dsr(&mut pty);
     // `pause` holds cmd until we press a key, so ping starts only after the assignment (the shim
-    // of 2.1 plays the same role by waiting for IsProcessInJob).
+    // of 2.1 plays the same role by waiting until it is alone in its Job).
     let child = pty.spawn(&format!("cmd.exe /d /c pause >nul & {LONG_PING}"), None, None).expect("spawn on the pseudoconsole");
-    let job = Job::kill_on_close().expect("job");
+    let job = Job::new().expect("job");
+    let process = Process::from_raw_pinned(child.process.as_raw_handle(), child.pid).expect("wrap the CreateProcessW handle");
+    assert_eq!(process.pid(), child.pid);
 
-    job.assign(child.process.as_raw_handle()).expect("AssignProcessToJobObject with the CreateProcessW handle");
-    assert!(job.contains(child.process.as_raw_handle()).unwrap(), "IsProcessInJob(child, J)");
-    assert!(win::is_in_job(child.process.as_raw_handle(), std::ptr::null_mut()).unwrap());
+    job.assign(&process).expect("AssignProcessToJobObject with the CreateProcessW handle");
+    assert!(job.contains(&process).unwrap(), "IsProcessInJob(child, J)");
 
     let input = pty.input.as_mut().unwrap();
     // Keep pressing Enter until pause has returned and ping is running inside the job.
-    let joined = until(Duration::from_secs(30), || {
+    let joined = until(LIMIT, || {
         let _ = input.write_all(b"\r").and_then(|()| input.flush());
-        let pids = job.pids().unwrap();
-        win::names(&pids).iter().any(|(_, name)| name.eq_ignore_ascii_case("PING.EXE"))
+        count(&job, "PING.EXE") == 1
     });
-    assert!(joined, "ping joins the job: {:?}", win::names(&job.pids().unwrap()));
+    assert!(joined, "ping joins the job: {:?}", member_names(&job));
+    let members = job.members().unwrap();
+    assert!(members.iter().all(|m| m.how_found == HowFound::Job));
+    assert!(members.iter().any(|m| m.id == process.identity()), "the child is listed with its identity: {members:?}");
 
     job.terminate(1).expect("TerminateJobObject");
-    assert!(win::wait(child.process.as_raw_handle(), 20_000), "the child ends with the job");
-    assert_eq!(win::exit_code(child.process.as_raw_handle()).unwrap(), 1);
-    assert!(until(Duration::from_secs(20), || job.accounting().unwrap().ActiveProcesses == 0), "ActiveProcesses == 0");
+    assert!(process.wait(LIMIT), "the child ends with the job");
+    assert_eq!(process.exit_code().unwrap(), Some(1));
+    assert!(job.wait_empty(LIMIT).unwrap(), "ActiveProcesses == 0");
+    assert!(job.members().unwrap().is_empty());
 
     pty.close();
     drop(pty);
@@ -86,66 +134,199 @@ fn the_v1_fallback_handles_have_enough_rights_too() {
     let a = pty.spawn(&format!("cmd.exe /d /c {LONG_PING}"), None, None).expect("spawn a");
     let b = pty.spawn(&format!("cmd.exe /d /c {LONG_PING}"), None, None).expect("spawn b");
 
-    // Fallback 1: DuplicateHandle down to exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE.
+    // Fallback 1: DuplicateHandle down to exactly PROCESS_SET_QUOTA | PROCESS_TERMINATE. This is a
+    // property of the system (such a handle cannot even read the creation time, so it is not a
+    // `Process`); checked with the probe helper.
     let narrow = win::duplicate_with(a.process.as_raw_handle(), PROCESS_SET_QUOTA | PROCESS_TERMINATE).expect("duplicate");
-    let job_a = Job::kill_on_close().unwrap();
+    let job_a = win::Job::kill_on_close().unwrap();
     job_a.assign(narrow.as_raw_handle()).expect("assign through the narrowed duplicate");
     assert!(job_a.contains(a.process.as_raw_handle()).unwrap());
 
-    // Fallback 2: OpenProcess by pid while our creator handle pins the pid.
-    let opened = win::open_process(b.pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE).expect("OpenProcess");
-    let job_b = Job::kill_on_close().unwrap();
-    job_b.assign(opened.as_raw_handle()).expect("assign through OpenProcess");
-    assert!(job_b.contains(b.process.as_raw_handle()).unwrap());
+    // Fallback 2: `Process::open` by pid while our creator handle pins the pid.
+    let opened = Process::open(b.pid).expect("OpenProcess");
+    let job_b = Job::new().unwrap();
+    job_b.assign(&opened).expect("assign through OpenProcess");
+    assert!(job_b.contains(&opened).unwrap());
 
     drop(job_a);
     drop(job_b);
     assert!(win::wait(a.process.as_raw_handle(), 20_000), "a ends when its job is closed");
-    assert!(win::wait(b.process.as_raw_handle(), 20_000), "b ends when its job is closed");
+    assert!(opened.wait(LIMIT), "b ends when its job is closed");
     pty.close();
     drop(pty);
     reader.join().unwrap();
 }
 
 #[test]
-fn a_suspended_child_is_in_the_job_before_it_runs_and_its_grandchildren_die_with_the_job() {
-    let job = Job::kill_on_close().unwrap();
-    // Grandchildren through a pipeline (cmd starts each side itself); no `start`, no window.
-    let mut child = spawn_suspended(&format!("ping -n 60 127.0.0.1 | ping -n 60 127.0.0.1 | {LONG_PING}"));
-    job.assign(child.as_raw_handle()).expect("assign the suspended child");
-    assert_eq!(job.pids().unwrap(), vec![child.id() as usize], "only the suspended child is in the job");
+fn a_raw_handle_for_another_pid_is_refused() {
+    let mut child = spawn_cmd(LONG_PING, CREATE_SUSPENDED);
+    let err = Process::from_raw_pinned(child.as_raw_handle(), child.id() + 4).unwrap_err();
+    assert!(err.to_string().contains("expected"), "{err}");
+    let process = pinned(&child);
+    assert!(process.is_running());
+    assert_eq!(process.exit_code().unwrap(), None);
+    process.terminate(3).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+    assert_eq!(process.exit_code().unwrap(), Some(3));
+}
 
-    assert_eq!(win::resume_only_thread(child.id()).expect("resume via Toolhelp"), 1, "exactly one thread");
-    let pings = || win::names(&job.pids().unwrap()).iter().filter(|(_, n)| n.eq_ignore_ascii_case("PING.EXE")).count();
-    let all = until(Duration::from_secs(30), || pings() >= 3);
-    eprintln!("V1 suspended child: job members {:?}", win::names(&job.pids().unwrap()));
+#[test]
+fn a_suspended_child_is_in_the_job_before_it_runs_and_its_grandchildren_die_with_the_job() {
+    let job = Job::new().unwrap();
+    // Grandchildren through a pipeline (cmd starts each side itself); no `start`, no window.
+    let mut child = spawn_cmd(&format!("ping -n 60 127.0.0.1 | ping -n 60 127.0.0.1 | {LONG_PING}"), CREATE_SUSPENDED);
+    let process = pinned(&child);
+    job.assign(&process).expect("assign the suspended child");
+    assert_eq!(job.process_ids().unwrap(), vec![child.id()], "only the suspended child is in the job");
+    assert_eq!(toolhelp::threads_of(child.id()).unwrap().len(), 1, "exactly one (suspended) thread");
+
+    // `adopt_suspended` = assign (again: a no-op for a member) + resume.
+    job.adopt_suspended(&process).expect("resume via Toolhelp");
+    let all = until(LIMIT, || count(&job, "PING.EXE") >= 3);
+    eprintln!("suspended child: job members {:?}", member_names(&job));
     assert!(all, "three pings in the job");
 
     job.terminate(1).expect("TerminateJobObject");
-    let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(1));
-    assert!(until(Duration::from_secs(20), || job.accounting().unwrap().ActiveProcesses == 0), "ActiveProcesses == 0");
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(job.wait_empty(LIMIT).unwrap(), "ActiveProcesses == 0");
+}
+
+#[test]
+fn a_detached_grandchild_of_an_exited_child_is_still_in_the_job_and_dies_with_it() {
+    let scratch = Scratch::new("detached");
+    let pid_file = scratch.0.join("grandchild.pid");
+    // The child starts a detached node (DETACHED_PROCESS, no console, no window), records its pid
+    // and exits: the grandchild is an orphan whose parent is gone.
+    let script = "const {spawn}=require('child_process');const fs=require('fs');\
+                  const g=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore',windowsHide:true});\
+                  fs.writeFileSync(process.argv[1],String(g.pid));g.unref();";
+    let mut child = Command::new("node")
+        .args(["-e", script])
+        .arg(&pid_file)
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn node suspended");
+    let job = Job::new().unwrap();
+    job.adopt_suspended(&pinned(&child)).expect("adopt");
+    assert_eq!(child.wait().unwrap().code(), Some(0), "the child exits on its own");
+    assert!(until(LIMIT, || fs::read_to_string(&pid_file).is_ok_and(|s| !s.is_empty())), "the grandchild pid was written");
+    let gpid: Pid = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+    // The grandchild is pinned through the job's member list (it is in the job, so it is ours).
+    assert!(job.process_ids().unwrap().contains(&gpid), "detached grandchild is in the job: {:?}", member_names(&job));
+    let grandchild = Process::open(gpid).expect("open the grandchild");
+    assert!(job.contains(&grandchild).unwrap());
+    assert!(grandchild.is_running());
+
+    job.terminate(1).unwrap();
+    assert!(grandchild.wait(LIMIT), "the detached grandchild ends with the job");
+    assert!(job.wait_empty(LIMIT).unwrap());
 }
 
 #[test]
 fn closing_the_last_job_handle_kills_every_member() {
-    let job = Job::kill_on_close().unwrap();
-    let mut child = spawn_suspended(&format!("ping -n 60 127.0.0.1 | {LONG_PING}"));
-    job.assign(child.as_raw_handle()).unwrap();
-    win::resume_only_thread(child.id()).unwrap();
-    let pings = || win::names(&job.pids().unwrap()).iter().filter(|(_, n)| n.eq_ignore_ascii_case("PING.EXE")).count();
-    assert!(until(Duration::from_secs(30), || pings() >= 2), "members: {:?}", win::names(&job.pids().unwrap()));
+    let job = Job::new().unwrap();
+    let mut child = spawn_cmd(&format!("ping -n 60 127.0.0.1 | {LONG_PING}"), CREATE_SUSPENDED);
+    job.adopt_suspended(&pinned(&child)).unwrap();
+    assert!(until(LIMIT, || count(&job, "PING.EXE") >= 2), "members: {:?}", member_names(&job));
 
-    let members: Vec<OwnedHandle> = job
-        .pids()
-        .unwrap()
-        .into_iter()
-        .filter_map(|pid| win::open_process(pid as u32, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION).ok())
-        .collect();
+    let members: Vec<Process> = job.process_ids().unwrap().into_iter().filter_map(|pid| Process::open(pid).ok()).collect();
     assert!(members.len() >= 3);
     drop(job);
     for member in &members {
-        assert!(win::wait(member.as_raw_handle(), 20_000), "member {} ends on close", win::pid_of(member.as_raw_handle()));
+        assert!(member.wait(LIMIT), "member {} ends on close", member.pid());
     }
     child.wait().unwrap();
+}
+
+/// More members than the first buffer of the process id list holds (64).
+#[test]
+fn the_process_id_list_grows_past_its_first_buffer() {
+    let job = Job::new().unwrap();
+    let mut children: Vec<Child> = (0..70)
+        .map(|_| {
+            Command::new("ping.exe")
+                .args(["-n", "60", "127.0.0.1"])
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn ping suspended")
+        })
+        .collect();
+    for child in &children {
+        job.assign(&pinned(child)).unwrap();
+    }
+    let mut ids = job.process_ids().unwrap();
+    ids.sort_unstable();
+    let mut expected: Vec<Pid> = children.iter().map(Child::id).collect();
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+    assert_eq!(job.active_processes().unwrap(), 70);
+
+    job.terminate(1).unwrap();
+    for child in &mut children {
+        assert_eq!(child.wait().unwrap().code(), Some(1));
+    }
+    assert!(job.wait_empty(LIMIT).unwrap());
+}
+
+/// `cmd /c start` opens a new console window, so this runs on CI only (design 2.1: processes with
+/// `CREATE_NEW_CONSOLE` stay in the Job).
+#[test]
+fn a_new_console_process_stays_in_the_job_ci_only() {
+    if std::env::var_os("CI").is_none() {
+        eprintln!("skipped: needs a real new console window; runs only when CI is set");
+        return;
+    }
+    let job = Job::new().unwrap();
+    let mut child = spawn_cmd("start \"\" /min ping -n 60 127.0.0.1", CREATE_SUSPENDED);
+    job.adopt_suspended(&pinned(&child)).unwrap();
+    child.wait().unwrap();
+    assert!(until(LIMIT, || count(&job, "PING.EXE") == 1), "the new-console ping is in the job: {:?}", member_names(&job));
+    job.terminate(1).unwrap();
+    assert!(job.wait_empty(LIMIT).unwrap());
+}
+
+/// The degraded mode of 2.1: no Job; the tree is found by parent ids and creation times and ended
+/// process by process. An unrelated process started at the same time is left alone.
+#[test]
+fn the_degraded_tree_kill_ends_the_tree_and_nothing_else() {
+    let mut root = spawn_cmd(&format!("ping -n 60 127.0.0.1 | {LONG_PING}"), 0);
+    let mut bystander = spawn_cmd(LONG_PING, 0);
+    let root_process = pinned(&root);
+    let bystander_process = pinned(&bystander);
+
+    let pings_under_root = || {
+        let table = toolhelp::processes().unwrap();
+        let mut seen = vec![root.id()];
+        let mut i = 0;
+        while i < seen.len() {
+            let parent = seen[i];
+            seen.extend(table.iter().filter(|e| e.parent_pid == parent && e.pid != parent).map(|e| e.pid));
+            i += 1;
+        }
+        table.iter().filter(|e| seen.contains(&e.pid) && e.exe.eq_ignore_ascii_case("PING.EXE")).map(|e| e.pid).collect::<Vec<_>>()
+    };
+    assert!(until(LIMIT, || pings_under_root().len() >= 2), "two pings under the root");
+    let pings: Vec<Process> = pings_under_root().into_iter().map(|pid| Process::open(pid).unwrap()).collect();
+
+    let report = degraded::kill_tree(&root_process).expect("kill_tree");
+    eprintln!("degraded kill: {:?}", report.iter().map(|k| (k.pid, k.exe.as_str(), k.result.is_ok())).collect::<Vec<_>>());
+    assert_eq!(report[0].pid, root.id(), "root first");
+    for ping in &pings {
+        assert!(report.iter().any(|k| k.pid == ping.pid() && k.result.is_ok()), "ping {} was ended", ping.pid());
+        assert!(ping.wait(LIMIT), "ping {} is gone", ping.pid());
+    }
+    assert_eq!(root.wait().unwrap().code(), Some(contain::windows::TERMINATED_EXIT_CODE as i32));
+    assert!(!report.iter().any(|k| k.pid == bystander.id()));
+    assert!(bystander_process.is_running(), "the bystander is not part of the tree");
+
+    // Clean up the bystander and its ping through the same function.
+    degraded::kill_tree(&bystander_process).unwrap();
+    bystander.wait().unwrap();
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::complexity::Level;
 use super::text::js_tail;
-use super::{cleaner, routing};
+use super::{cleaner, delivery_check, readback, routing};
 use crate::util;
 use crate::worktree::{self, Context, Worktrees};
 
@@ -22,15 +22,22 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-/// `buildPurifiedCliArgs` for the CLIs the Rust kernel drives; any other CLI gets the prompt as
-/// its only argument.
+/// `buildPurifiedCliArgs` (orchestration-support.ts): the arguments and environment patch of each
+/// worker CLI; any other CLI gets the prompt as its only argument. A blank model is no model.
 pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Option<&str>) -> (Vec<String>, Vec<(String, Option<String>)>) {
     let level = level.as_str();
-    let mut args: Vec<String>;
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let with_model = |args: &mut Vec<String>, flag: &str| {
+        if let Some(m) = model {
+            args.extend([flag.to_string(), m.to_string()]);
+        }
+    };
     let mut env = Vec::new();
+    let mut args;
     match agent {
         "claude" => {
-            args = [
+            args = list(&[
                 "-p",
                 prompt,
                 "--effort",
@@ -41,16 +48,12 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
-            ]
-            .map(String::from)
-            .to_vec();
-            if let Some(m) = model {
-                args.extend(["--model".into(), m.into()]);
-            }
+            ]);
+            with_model(&mut args, "--model");
             env.push(("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), Some("1".into())));
         }
         "codex" => {
-            args = [
+            args = list(&[
                 "exec",
                 "-c",
                 &format!("model_reasoning_effort={level}"),
@@ -59,30 +62,65 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
                 "--skip-git-repo-check",
                 "--cd",
                 dir,
-            ]
-            .map(String::from)
-            .to_vec();
-            if let Some(m) = model {
-                args.extend(["-m".into(), m.into()]);
-            }
+            ]);
+            with_model(&mut args, "-m");
             args.push(prompt.into());
         }
         "opencode" => {
-            args = ["run", "--format", "json"].map(String::from).to_vec();
-            if let Some(m) = model {
-                args.extend(["-m".into(), m.into()]);
-            }
+            args = list(&["run", "--format", "json"]);
+            with_model(&mut args, "-m");
             args.push(prompt.into());
         }
+        "aider" => {
+            args = list(&["--yes", "--no-auto-commits", "--no-pretty", "--stream", "--no-show-model-warnings"]);
+            with_model(&mut args, "--model");
+            args.extend(["--message".into(), prompt.into()]);
+        }
+        "antigravity" => {
+            args = list(&["-p", prompt, "--output-format", "stream-json", "--effort", level, "--add-dir", dir]);
+            with_model(&mut args, "--model");
+        }
         "grok" => {
-            args = ["-p", prompt, "--output-format", "streaming-json"].map(String::from).to_vec();
-            if let Some(m) = model {
-                args.extend(["-m".into(), m.into()]);
-            }
+            args = list(&["-p", prompt, "--output-format", "streaming-json"]);
+            with_model(&mut args, "-m");
+            env.push(("GROK_DISABLE_AUTOUPDATER".into(), Some("1".into())));
+        }
+        "cursor" => {
+            args = list(&["-p", "--output-format", "stream-json", "--stream-partial-output", "--workspace", dir]);
+            with_model(&mut args, "--model");
+            args.push(prompt.into());
+        }
+        "codebuddy" => {
+            args = list(&["-p", prompt, "--output-format", "stream-json"]);
+            with_model(&mut args, "--model");
+        }
+        "gemini" | "qwen" | "kimi" => {
+            args = list(&["-p", prompt, "--output-format", "stream-json"]);
+            with_model(&mut args, "-m");
+        }
+        "copilot" => {
+            args = list(&["-p", prompt, "--output-format", "json", "--no-ask-user"]);
+            with_model(&mut args, "--model");
         }
         _ => args = vec![prompt.into()],
     }
     (args, env)
+}
+
+/// The flags the thread log shows before the prompt (`effortFlagPreview` of ops-workers.ts).
+pub fn cli_preview(agent: &str, level: Level, model: Option<&str>) -> String {
+    let level = level.as_str();
+    let model = model.filter(|m| !m.is_empty());
+    let with = |flag: &str| model.map(|m| format!(" {flag} {m}")).unwrap_or_default();
+    match agent {
+        "claude" => format!("--effort {level}{}", with("--model")),
+        "codex" => format!("-c model_reasoning_effort={level}{}", with("-m")),
+        "antigravity" => format!("--effort {level} --output-format stream-json{}", with("--model")),
+        "grok" => format!("--output-format streaming-json{}", with("-m")),
+        "copilot" => format!("--output-format json{}", with("--model")),
+        "cursor" | "codebuddy" | "gemini" | "qwen" | "kimi" => format!("--output-format stream-json{}", with("--model")),
+        _ => model.map(|m| format!("-m {m}")).unwrap_or_default(),
+    }
 }
 
 /// The worker prompt (`buildWorkerPromptParts`); the context blocks come from worker_prompt.rs.
@@ -239,29 +277,6 @@ fn rework_reason(code: i64, logs: &str) -> (String, String) {
     (format!("子任务进程非正常退出 (exitCode={code})，需核验输出并重试"), tail)
 }
 
-/// The delivery check of the Rust kernel: a writing task must leave its target files in the work
-/// tree (the TypeScript `verifyTaskDelivery` also checks links, pictures and markup).
-fn delivery_check(task: &Value, ctx: &Context, files: &[Value]) -> Result<(), String> {
-    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
-    if read_only {
-        return Ok(());
-    }
-    let missing: Vec<&str> = task["targetFiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|f| std::fs::metadata(ctx.execution_path.join(f)).map(|m| m.len() == 0).unwrap_or(true))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!("目标文件未落地：{}", missing.join("、")));
-    }
-    if files.is_empty() && task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) {
-        return Err("未检测到文件变更".into());
-    }
-    Ok(())
-}
-
 pub struct ReceiptInput<'a> {
     pub thread: &'a Value,
     pub task: &'a Value,
@@ -272,6 +287,14 @@ pub struct ReceiptInput<'a> {
     pub checkpoint: bool,
     pub started_at: i64,
     pub agent: &'a str,
+    /// `currentThreadGoal`: the run's user goal.
+    #[allow(dead_code)] // read by the full delivery check
+    pub goal: &'a str,
+    /// Files earlier passed attempts of the task delivered (`readback::prior_files`).
+    #[allow(dead_code)] // read by the read-back
+    pub prior: &'a [String],
+    /// The answer text the live parser or an API worker kept (`runtime.assistantOutput`).
+    pub assistant: &'a str,
 }
 
 /// `collectExecutionReceipt`.
@@ -284,7 +307,7 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
     let timed_out = input.exit.timed_out || input.log.contains("[超时保护]");
-    let excerpt = cleaner::extract(input.agent, input.log, "", 28_000);
+    let excerpt = cleaner::extract(input.agent, input.log, input.assistant, 28_000);
     let base = |status: &str, summary: String| {
         json!({"status": status, "durationMs": duration, "filesChanged": files.len(), "additions": additions, "deletions": deletions,
                "files": files, "summary": summary, "outputExcerpt": excerpt, "verifiedAt": util::now_ms()})
@@ -330,20 +353,25 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     }
     let limit = regex::Regex::new(r"\[超时保护\](?:\x1b\[[0-9;]*m)?\s*子 CLI 执行超过\s*(\d+)\s*秒").expect("valid");
     let label = limit.captures(input.log).map(|c| format!("{}s", &c[1])).unwrap_or_else(|| "600s".into());
-    let check = match input.ctx {
-        Some(ctx) => delivery_check(input.task, ctx, &files),
-        None => Err("缺少执行工作树".into()),
-    };
-    if let Err(problem) = &check
-        && !timed_out
+    let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
+    if !timed_out
+        && let Some(ctx) = input.ctx
+        && let Err(error) = readback::readback(&input, ctx, &files).await
     {
-        let mut r = base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"));
-        r["testOutput"] = json!(problem);
-        return r;
+        delivery_check::add_readback_failure(&mut check, &error);
     }
-    if timed_out {
-        let mut r = base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"));
-        r["testOutput"] = json!(check.err().unwrap_or_default());
+    let field = delivery_check::receipt_field(&check);
+    let problem = check["summary"].as_str().unwrap_or_default();
+    if check["passed"] != true || timed_out {
+        let mut r = if timed_out {
+            base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"))
+        } else {
+            base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"))
+        };
+        r["testOutput"] = json!(problem);
+        if let Some(field) = field {
+            r["deliveryCheck"] = field;
+        }
         return r;
     }
     let summary = if files.is_empty() {
@@ -353,6 +381,9 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     };
     let mut r = base("PASSED", summary);
     r["testOutput"] = json!(tail);
+    if let Some(field) = field {
+        r["deliveryCheck"] = field;
+    }
     r
 }
 
@@ -360,9 +391,40 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
 mod tests {
     use super::*;
 
+    type Env = Vec<(String, Option<String>)>;
+
+    fn args_of(agent: &str, model: Option<&str>) -> (Vec<String>, Env) {
+        cli_args(agent, "do it", "/w", Level::High, model)
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> Env {
+        pairs.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect()
+    }
+
     #[test]
-    fn cli_arguments_follow_the_typescript_kernel() {
-        let (args, env) = cli_args("codex", "do it", "/w", Level::High, Some("m1"));
+    fn claude_arguments_follow_the_typescript_kernel() {
+        let base = [
+            "-p",
+            "do it",
+            "--effort",
+            "high",
+            "--permission-mode",
+            "acceptEdits",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ];
+        let (args, env) = args_of("claude", Some("m1"));
+        assert_eq!(args, [&base[..], &["--model", "m1"]].concat());
+        assert_eq!(env, env_of(&[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")]));
+        assert_eq!(args_of("claude", None).0, base);
+        assert_eq!(cli_args("claude", "p", "/w", Level::Low, None).0[..4], ["-p", "p", "--effort", "low"]);
+    }
+
+    #[test]
+    fn codex_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("codex", Some("m1"));
         assert_eq!(
             args,
             [
@@ -380,9 +442,133 @@ mod tests {
             ]
         );
         assert!(env.is_empty());
-        let (args, env) = cli_args("claude", "p", "/w", Level::Low, None);
-        assert_eq!(args[..4], ["-p", "p", "--effort", "low"]);
-        assert_eq!(env[0].0, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
+        assert_eq!(
+            args_of("codex", None).0,
+            ["exec", "-c", "model_reasoning_effort=high", "--sandbox", "workspace-write", "--skip-git-repo-check", "--cd", "/w", "do it"]
+        );
+    }
+
+    #[test]
+    fn opencode_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("opencode", Some("m1"));
+        assert_eq!(args, ["run", "--format", "json", "-m", "m1", "do it"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("opencode", None).0, ["run", "--format", "json", "do it"]);
+    }
+
+    #[test]
+    fn aider_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("aider", Some("m1"));
+        assert_eq!(
+            args,
+            ["--yes", "--no-auto-commits", "--no-pretty", "--stream", "--no-show-model-warnings", "--model", "m1", "--message", "do it"]
+        );
+        assert!(env.is_empty());
+        assert_eq!(
+            args_of("aider", None).0,
+            ["--yes", "--no-auto-commits", "--no-pretty", "--stream", "--no-show-model-warnings", "--message", "do it"]
+        );
+    }
+
+    #[test]
+    fn antigravity_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("antigravity", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "stream-json", "--effort", "high", "--add-dir", "/w", "--model", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(
+            args_of("antigravity", None).0,
+            ["-p", "do it", "--output-format", "stream-json", "--effort", "high", "--add-dir", "/w"]
+        );
+        assert_eq!(cli_args("antigravity", "p", "/w", Level::Medium, None).0[5], "medium");
+    }
+
+    #[test]
+    fn grok_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("grok", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "streaming-json", "-m", "m1"]);
+        assert_eq!(env, env_of(&[("GROK_DISABLE_AUTOUPDATER", "1")]));
+        assert_eq!(args_of("grok", None).0, ["-p", "do it", "--output-format", "streaming-json"]);
+    }
+
+    #[test]
+    fn cursor_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("cursor", Some("m1"));
+        assert_eq!(
+            args,
+            ["-p", "--output-format", "stream-json", "--stream-partial-output", "--workspace", "/w", "--model", "m1", "do it"]
+        );
+        assert!(env.is_empty());
+        assert_eq!(
+            args_of("cursor", None).0,
+            ["-p", "--output-format", "stream-json", "--stream-partial-output", "--workspace", "/w", "do it"]
+        );
+    }
+
+    #[test]
+    fn codebuddy_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("codebuddy", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "stream-json", "--model", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("codebuddy", None).0, ["-p", "do it", "--output-format", "stream-json"]);
+    }
+
+    #[test]
+    fn gemini_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("gemini", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "stream-json", "-m", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("gemini", None).0, ["-p", "do it", "--output-format", "stream-json"]);
+    }
+
+    #[test]
+    fn qwen_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("qwen", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "stream-json", "-m", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("qwen", None).0, ["-p", "do it", "--output-format", "stream-json"]);
+    }
+
+    #[test]
+    fn kimi_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("kimi", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "stream-json", "-m", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("kimi", None).0, ["-p", "do it", "--output-format", "stream-json"]);
+    }
+
+    #[test]
+    fn copilot_arguments_follow_the_typescript_kernel() {
+        let (args, env) = args_of("copilot", Some("m1"));
+        assert_eq!(args, ["-p", "do it", "--output-format", "json", "--no-ask-user", "--model", "m1"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("copilot", None).0, ["-p", "do it", "--output-format", "json", "--no-ask-user"]);
+    }
+
+    #[test]
+    fn other_clis_get_the_prompt_alone_and_a_blank_model_is_no_model() {
+        let (args, env) = args_of("someone-else", Some("m1"));
+        assert_eq!(args, ["do it"]);
+        assert!(env.is_empty());
+        assert_eq!(args_of("gemini", Some("  ")).0, ["-p", "do it", "--output-format", "stream-json"]);
+        assert_eq!(args_of("gemini", Some("")).0, ["-p", "do it", "--output-format", "stream-json"]);
+        assert_eq!(args_of("copilot", Some(" m2 ")).0[5..], ["--model", "m2"]);
+    }
+
+    #[test]
+    fn the_logged_flags_follow_the_typescript_kernel() {
+        let shown = |agent: &str, model: Option<&str>| cli_preview(agent, Level::High, model);
+        assert_eq!(shown("claude", Some("m1")), "--effort high --model m1");
+        assert_eq!(shown("claude", None), "--effort high");
+        assert_eq!(shown("codex", Some("m1")), "-c model_reasoning_effort=high -m m1");
+        assert_eq!(shown("antigravity", Some("m1")), "--effort high --output-format stream-json --model m1");
+        assert_eq!(shown("grok", Some("m1")), "--output-format streaming-json -m m1");
+        assert_eq!(shown("copilot", None), "--output-format json");
+        for agent in ["cursor", "codebuddy", "gemini", "qwen", "kimi"] {
+            assert_eq!(shown(agent, Some("m1")), "--output-format stream-json --model m1");
+        }
+        assert_eq!(shown("aider", Some("m1")), "-m m1");
+        assert_eq!(shown("opencode", None), "");
+        assert_eq!(shown("gemini", Some("")), "--output-format stream-json");
     }
 
     #[test]
