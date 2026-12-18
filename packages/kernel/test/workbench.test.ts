@@ -99,8 +99,8 @@ test('usage scoped by session + path; repeated call ids, mismatched runs, missin
 for (const count of [2,8]) test(count+' same-name Git projects share two workers; switch, close, review and restart never cross sessions',async t=>{
   const { root,path,db,repo,board,a,b,focus }=fixture(t);
   const projects=[a,b,...Array.from({length:count-2},(_,i)=>repo.createSession({},join(root,'queued-'+i,'repo'),'supervisor'))];
-  const previous={HOME:process.env.HOME,TMPDIR:process.env.TMPDIR};
-  process.env.HOME=process.env.TMPDIR=root;
+  const previous={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP};
+  process.env.HOME=process.env.USERPROFILE=process.env.TMPDIR=process.env.TEMP=process.env.TMP=root;
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   for(const s of projects) {
     const cwd=s.workspacePath;

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lab, request, task } from './support/delivery-lab.js';
 import { projectDelivery } from '../src/supervisor/delivery.js';
+import { defaultNpmCache } from '../src/supervisor/preflight.js';
+import { npmCommand } from '../src/supervisor/run-review.js';
 
 // The reviewer double requests a field rename. Actual package scripts must validate each revision.
 test('压力 · 改契约时重跑依赖消费者与全部检查，保留独立文档',{timeout:120000},async t=>{
@@ -70,8 +72,13 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   const pack=join(f.root,'package'); mkdirSync(pack);
   writeFileSync(join(pack,'package.json'),JSON.stringify(pkg));
   writeFileSync(join(pack,'index.js'),'module.exports=42;');
-  const npm=(...args:string[])=>execFileSync('npm',args,{cwd:pack,encoding:'utf8',timeout:15000,
-    env:{PATH:process.env.PATH,HOME:f.root,npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_update_notifier:'false'}});
+  // Cache the package where the kernel's offline preparation looks for it.
+  const npm=(...args:string[])=>{
+    const command=npmCommand(args);
+    return execFileSync(command.file,command.args,{cwd:pack,encoding:'utf8',timeout:15000,windowsVerbatimArguments:command.windowsVerbatimArguments,
+      env:{PATH:process.env.PATH,HOME:f.root,USERPROFILE:f.root,npm_config_cache:defaultNpmCache(),
+        npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_update_notifier:'false'}});
+  };
   const filename=name+'-1.0.0.tgz'; npm('pack','--silent');
   const integrity='sha512-'+createHash('sha512').update(readFileSync(join(pack,filename))).digest('base64');
   const manifest={name:'prepared',devDependencies:{[name]:'1.0.0'},scripts:{test:'node check.cjs'}};

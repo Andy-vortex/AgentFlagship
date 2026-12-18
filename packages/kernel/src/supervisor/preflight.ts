@@ -1,12 +1,11 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { VerificationPlan } from '@agent-office/shared';
-import { defaultNpmCache, npmCommand } from '../utils/npm-command.js';
-import { runTrustedChecks, type RunTrustedChecksInput } from './run-review.js';
+import { npmCommand, runTrustedChecks, type RunTrustedChecksInput } from './run-review.js';
 
 const exec = promisify(execFile);
 const managers: Record<string,string> = {
@@ -43,6 +42,17 @@ export async function preflight(cwd: string, base: string, sha: string, signal?:
     plan.note = '可批准离线准备，需本机 npm 已缓存锁定包';
   } catch { /* No inferred permission on missing input. */ }
   return plan;
+}
+
+/**
+ * npm's own default cache directory, for runs that point HOME at a temporary directory but
+ * must still find packages the user already cached: `%LOCALAPPDATA%\npm-cache` on Windows,
+ * `~/.npm` elsewhere.
+ */
+export function defaultNpmCache(
+  platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir(),
+): string {
+  return platform === 'win32' ? win32.join(env.LOCALAPPDATA || home, 'npm-cache') : posix.join(home, '.npm');
 }
 
 // Keep package installation and the new checks outside all existing worktrees.

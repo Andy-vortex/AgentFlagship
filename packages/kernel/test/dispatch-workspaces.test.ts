@@ -7,6 +7,7 @@ import test from 'node:test';
 import type { AgentInfo, ProposedTask, ThreadNode, WsServerEvent } from '@agent-office/shared';
 import { initDatabase } from '../src/db/database.js';
 import { KernelRepository } from '../src/db/repository.js';
+import { sameGitPath } from '../src/pty/git-paths.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 
@@ -103,7 +104,7 @@ test('真实 Git 调度三个会话各 12 项，共享仓库最多 3 项、全�
   assert.equal(Math.max(...samples.map((sample) => sample.length)), 6);
   for (const sample of samples) assert.equal(new Set(sample.map((entry) => entry.worker)).size, sample.length);
   for (const cwd of [shared, other]) {
-    const peak = Math.max(...samples.map((sample) => sample.filter((entry) => entry.repository === path.join(cwd, '.git')).length));
+    const peak = Math.max(...samples.map((sample) => sample.filter((entry) => sameGitPath(entry.repository, path.join(cwd, '.git'))).length));
     assert.equal(peak, 3);
     assert.equal(git(cwd, 'rev-list', '--count', 'HEAD'), '1');
     assert.equal(git(cwd, 'status', '--porcelain'), '');

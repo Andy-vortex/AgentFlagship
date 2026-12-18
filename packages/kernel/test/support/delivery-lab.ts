@@ -33,7 +33,7 @@ export function request(p: RecoveryPreview, action: 'resume' | 'prepare' | 'publ
 // One real repository, database and worktree manager per run. The only model adapters are local fixtures.
 export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] = ['test']) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'af-delivery-')));
-  const prev = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   const dir = join(root, 'repo');
   const dbPath = join(root, 'state.sqlite');
   let db = initDatabase(dbPath);
@@ -48,7 +48,7 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
       rmSync(root, { recursive: true, force: true });
     }
   });
-  process.env.HOME = process.env.TMPDIR = root;
+  process.env.HOME = process.env.USERPROFILE = process.env.TMPDIR = process.env.TEMP = process.env.TMP = root;
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
   git('init', '-q', '-b', 'main');

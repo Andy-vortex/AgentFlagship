@@ -12,10 +12,11 @@ import { SOCKET_PROTOCOL } from '../src/local-access.js';
 
 async function fixture(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
-  const home = process.env.HOME;
-  process.env.HOME = root;
+  const home = process.env.HOME, userProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = root;
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);

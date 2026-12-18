@@ -10,7 +10,8 @@ import { initDatabase } from '../src/db/database.js';
 import { KernelRepository } from '../src/db/repository.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
-import { defaultNpmCache, npmCommand } from '../src/utils/npm-command.js';
+import { defaultNpmCache } from '../src/supervisor/preflight.js';
+import { npmCommand } from '../src/supervisor/run-review.js';
 import type { AgentInfo, ProposedTask } from '@agent-office/shared';
 
 function git(cwd: string, ...args: string[]) {

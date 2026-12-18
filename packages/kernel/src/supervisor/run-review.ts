@@ -3,7 +3,6 @@ import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { npmCommand, type NpmCommand } from '../utils/npm-command.js';
 
 export const MAX_REVIEW_DIFF_BYTES = 64 * 1024;
 const MAX_CHECK_OUTPUT_BYTES = 16 * 1024;
@@ -282,6 +281,28 @@ export interface RunTrustedChecksInput {
   approvedChecks: readonly string[];
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+
+export interface NpmCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * How to start npm with the given arguments without handing anything else to a shell.
+ *
+ * On Windows npm is `npm.cmd`, which Node only starts through cmd.exe. The command line is
+ * built the way Node's own `shell: true` builds it, and only plain tokens are accepted so
+ * cmd.exe has nothing to expand, quote or redirect.
+ */
+export function npmCommand(
+  args: readonly string[], platform: NodeJS.Platform = process.platform, comspec = process.env.ComSpec,
+): NpmCommand {
+  if (platform !== 'win32') return { file: 'npm', args: [...args] };
+  const unsafe = args.find((arg) => !/^[\w.@/=+-]+$/.test(arg));
+  if (unsafe !== undefined) throw new Error(`npm argument cannot be passed through cmd.exe: ${JSON.stringify(unsafe)}`);
+  return { file: comspec || 'cmd.exe', args: ['/d', '/s', '/c', `"npm.cmd ${args.join(' ')}"`], windowsVerbatimArguments: true };
 }
 
 type ProcessResult = { exitCode: number | null; output: string; outputTruncated: boolean };
