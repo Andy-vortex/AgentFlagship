@@ -56,11 +56,16 @@ async function runGit(cwd: string, args: string[]): Promise<ExecResult> {
     }));
     return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
   } catch (err) {
-    const error = err as { stdout?: string; stderr?: string; message?: string };
+    const error = err as { stdout?: string; stderr?: string; message?: string; code?: unknown; signal?: unknown };
+    // A Git process that is ended from outside, or that fails without writing anything, leaves
+    // stderr empty; report the exit status instead so the failure still explains itself.
+    const stderr = error.stderr?.trim()
+      ? error.stderr
+      : `${error.message?.trim() || 'git failed'} (exit ${String(error.code)}${error.signal ? `, signal ${String(error.signal)}` : ''})`;
     return {
       ok: false,
       stdout: error.stdout ?? '',
-      stderr: error.stderr ?? error.message ?? '',
+      stderr,
     };
   }
 }
