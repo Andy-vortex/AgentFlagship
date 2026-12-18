@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { easeInOutCubic } from '../logic/motion.ts';
 import {
   DEFAULT_DIR as DIR, DEFAULT_TARGET, ORBIT_LIMITS, ORBIT_STEP, PAN_STEP,
-  anglesOf, clampTarget, orbitStep, panStep, zoneView, zoomRange, zoomStep,
+  anglesOf, clampTarget, isNewCommand, orbitStep, panStep, zoneView, zoomRange, zoomStep,
   type CameraCommand, type CameraFocus,
 } from '../logic/cameraControl.ts';
 import { useSceneRuntime } from './sceneContext';
@@ -288,10 +288,14 @@ export function CameraRig({ focusId, resetToken, insetRight, room, command, onRe
 
   // Zone keys and keyboard turns, moves and zoom. A press during a glide starts from where the glide was
   // going, so pressing a key three times turns three steps.
+  // A rebuilt scene (lost WebGL context, error boundary retry) mounts a new rig while the view still holds
+  // the last command: that one counts as already done, so the camera starts from the default view.
   const seq = command?.seq ?? 0;
+  const done = useRef(seq);
   useEffect(() => {
     const controls = controlsRef.current;
-    if (!command || !controls) return;
+    if (!command || !controls || !isNewCommand(command, done.current)) return;
+    done.current = command.seq;
     const move = command.move;
     const fromTarget = tween.current ? tween.current.toTarget.clone() : controls.target.clone();
     const fromPos = tween.current ? tween.current.toPos.clone() : camera.position.clone();
