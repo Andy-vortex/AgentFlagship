@@ -82,3 +82,25 @@ async fn a_moved_base_is_refused_and_a_kept_candidate_reconnects() {
     run.close(false).await.unwrap();
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[tokio::test]
+async fn a_moved_candidate_branch_is_not_deleted() {
+    let ws = repo().await;
+    let run = RunIntegration::open(&ws, "run_z").await.unwrap();
+    let reference = format!("refs/heads/{}", run.candidate_branch);
+    // The candidate work tree is gone and its branch moved on since the last integration.
+    git(&ws, &["worktree", "remove", &text(&run.execution_path)]).await.unwrap();
+    run.state.lock().await.removed = true;
+    std::fs::write(ws.join("d.txt"), "d\n").unwrap();
+    git(&ws, &["add", "."]).await.unwrap();
+    git(&ws, &["commit", "-qm", "moved"]).await.unwrap();
+    let moved = head(&ws).await.unwrap();
+    git(&ws, &["update-ref", &reference, &moved]).await.unwrap();
+
+    let err = run.close(false).await.unwrap_err();
+    assert!(err.to_string().contains("candidate branch changed"), "{err}");
+    assert_eq!(git(&ws, &["rev-parse", "--verify", &reference]).await.unwrap().trim(), moved);
+    let config = std::fs::read_to_string(ws.join(".git").join("config")).unwrap();
+    assert!(!config.contains("[branch"), "{config}");
+    let _ = std::fs::remove_dir_all(&ws);
+}
