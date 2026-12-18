@@ -1,7 +1,7 @@
 import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import {
@@ -10,6 +10,8 @@ import {
 } from './components/FloatingWorkspaceWindow';
 import { GroupChat } from './components/GroupChat';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { ErrorBanner } from './components/ErrorBanner';
+import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 
@@ -55,11 +57,9 @@ export const App: React.FC = () => {
   const leftRailExpanded = useOfficeStore((s) => s.leftRailExpanded);
   const stageFloatOpen = useOfficeStore((s) => s.stageFloatOpen);
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
-  const errorBanner = useOfficeStore((s) => s.errorBanner);
   const wsStatus = useOfficeStore((s) => s.wsStatus);
 
   const bootstrap = useOfficeStore((s) => s.bootstrap);
-  const clearError = useOfficeStore((s) => s.clearError);
   const syncSystemTheme = useOfficeStore((s) => s.syncSystemTheme);
   const closeStageFloat = useOfficeStore((s) => s.closeStageFloat);
   const setInspectorOpen = useOfficeStore((s) => s.setInspectorOpen);
@@ -276,35 +276,8 @@ export const App: React.FC = () => {
     <div data-testid="app-shell" data-kernel-status={wsStatus} className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
       <TopBar />
 
-      {/* 极简系统错误 / 连接提示横幅 */}
-      {errorBanner && (
-        <div role="alert" className="shrink-0 min-h-9 px-4 py-1 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-ao-body text-red-700 dark:text-red-300">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            <span className="truncate">{errorBanner}</span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {!bootstrapped && (
-              <button
-                type="button"
-                onClick={() => void bootstrap()}
-                className="h-6 px-2 rounded-md bg-red-500/20 hover:bg-red-500/30 text-ao-caption flex items-center gap-1 cursor-pointer"
-              >
-                <RefreshCw className="w-2.5 h-2.5" />
-                <span>重新连接</span>
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="关闭错误提示"
-              onClick={clearError}
-              className="p-0.5 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-      )}
+      {/* 错误提示：哪个操作没成、为什么、能做什么；可展开原始信息、复制、关闭 */}
+      <ErrorBanner />
 
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
@@ -405,6 +378,7 @@ export const App: React.FC = () => {
       <HistoryDrawer />
       <OnDemandSettings />
       <AttachmentPreviewModal />
+      <UndoDeleteToast />
     </div>
   );
 };

@@ -1,0 +1,143 @@
+// Mounts the batches of scene/instancing.ts: the furniture of every desk as instances, the merged
+// shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
+// number of its instances changes; otherwise its matrices, colours and glow are written in place.
+// Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
+import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import type * as THREE from 'three';
+import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
+import { mixHex, type LightState } from '../logic/lighting.ts';
+import { defaultView } from './CameraRig';
+import {
+  boardFrameParts, bulbIntensity, bulbParts, C, chairParts, glassParts, IDENTITY, MAX_PINS, modelBatch, mugParts,
+  partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings,
+  type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
+} from './instancing.ts';
+import { useLoadedModel } from './Model';
+
+/** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
+function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
+  const invalidate = useThree(s => s.invalidate);
+  useEffect(() => () => batch?.dispose(), [batch]);
+  useLayoutEffect(() => {
+    if (!batch) return;
+    batch.setMatrices(matrices);
+    invalidate();
+  }, [batch, matrices, invalidate]);
+  useEffect(() => (batch && small ? small.track(batch) : undefined), [batch, small]);
+}
+
+function ModelInstances({ spec, small }: { spec: ModelBatchSpec; small: SmallThings }) {
+  const model = useLoadedModel(spec.model);
+  const count = spec.matrices.length;
+  const batch = useMemo(() => (model ? modelBatch(model.gltf.scene, model.offset, count, spec.cast) : null), [model, count, spec.cast]);
+  useBatch(batch, spec.matrices, spec.small ? small : undefined);
+  return batch ? <primitive object={batch.object} /> : null;
+}
+
+const TEMPLATES = { chair: chairParts, mug: mugParts, bulb: bulbParts } as const;
+
+/** Instances of one simple template (chair, mug or bulb); `lamps` sets the glow of bulbs. */
+function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof TEMPLATES; matrices: readonly THREE.Matrix4[]; small?: SmallThings; lamps?: number }) {
+  const count = matrices.length;
+  const batch = useMemo(() => (count > 0 ? partsBatch(TEMPLATES[kind](), count) : null), [kind, count]);
+  useBatch(batch, matrices, small);
+  const invalidate = useThree(s => s.invalidate);
+  useLayoutEffect(() => {
+    if (!batch || lamps === undefined) return;
+    batch.setLook({ emissiveIntensity: bulbIntensity(lamps) });
+    invalidate();
+  }, [batch, lamps, invalidate]);
+  return batch ? <primitive object={batch.object} /> : null;
+}
+
+/** One face per desk screen, coloured and lit per desk. */
+function ScreenInstances({ matrices, looks }: { matrices: readonly THREE.Matrix4[]; looks: readonly ScreenLook[] }) {
+  const count = matrices.length;
+  const batch = useMemo(() => (count > 0 ? screenBatch(count) : null), [count]);
+  useBatch(batch, matrices);
+  const invalidate = useThree(s => s.invalidate);
+  useLayoutEffect(() => {
+    if (!batch) return;
+    batch.setLooks(looks);
+    invalidate();
+  }, [batch, looks, invalidate]);
+  return batch ? <primitive object={batch.object} /> : null;
+}
+
+export interface InstancedFurnitureProps {
+  plan: RoomPlan;
+  desks: readonly DeskPlace[];
+  /** One screen look per desk, in the order of `desks`. */
+  screens: readonly ScreenLook[];
+  pieces: readonly PieceView[];
+  /** Lamp level 0..1: how brightly the bulbs glow. */
+  lamps: number;
+}
+
+/** Desks with their screens, keyboards and things, chairs, mugs, lamps, the coffee bar, rug, plants and the optional pieces. */
+export function InstancedFurniture({ plan, desks, screens, pieces, lamps }: InstancedFurnitureProps) {
+  const inst = useMemo(() => roomInstances(plan, desks, pieces), [plan, desks, pieces]);
+  const small = useMemo(() => new SmallThings(), []);
+  const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
+  const width = useThree(s => s.size.width);
+  const height = useThree(s => s.size.height);
+  const view = useMemo(() => defaultView(width / Math.max(1, height), camera.fov, plan), [width, height, camera, plan]);
+  // From far away keyboards, mice and desk mugs are not drawn (checked on every rendered frame, before drawing).
+  useFrame(({ camera: cam }) => {
+    small.set(smallPropsVisible(cam.position.distanceTo(view.target), view.distance));
+  });
+  return (
+    <>
+      {inst.models.map(spec => <ModelInstances key={spec.key} spec={spec} small={small} />)}
+      <SimpleInstances kind="chair" matrices={inst.chairs} />
+      <SimpleInstances kind="mug" matrices={inst.deskMugs} small={small} />
+      <SimpleInstances kind="mug" matrices={inst.roomMugs} />
+      <SimpleInstances kind="bulb" matrices={inst.bulbs} lamps={lamps} />
+      <ScreenInstances matrices={inst.screens} looks={screens} />
+    </>
+  );
+}
+
+/** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
+export function RoomShell({ plan }: { plan: RoomPlan }) {
+  const batch = useMemo(() => partsBatch(shellParts(plan), 1), [plan]);
+  useBatch(batch, IDENTITY);
+  return <primitive object={batch.object} />;
+}
+
+/** Window panes lit by the hour of the day. */
+export function WindowGlass({ plan, light }: { plan: RoomPlan; light: LightState }) {
+  const batch = useMemo(() => partsBatch(glassParts(plan), 1), [plan]);
+  useBatch(batch, IDENTITY);
+  const invalidate = useThree(s => s.invalidate);
+  const glass = mixHex('#4a5672', '#e6f0f9', light.windows);
+  useLayoutEffect(() => {
+    batch.setLook({ color: glass, emissive: glass, emissiveIntensity: 0.25 + 0.45 * light.windows });
+    invalidate();
+  }, [batch, glass, light.windows, invalidate]);
+  return <primitive object={batch.object} />;
+}
+
+/** The frame of the board by the door, amber with one amber pin per waiting person (at most four). */
+export function BoardSigns({ plan, waitingCount }: { plan: RoomPlan; waitingCount: number }) {
+  const frame = useMemo(() => partsBatch(boardFrameParts(plan), 1), [plan]);
+  useBatch(frame, IDENTITY);
+  const pins = useMemo(() => partsBatch(pinParts(), MAX_PINS), []);
+  const pinAt = useMemo(() => pinMatrices(plan, waitingCount), [plan, waitingCount]);
+  useBatch(pins, pinAt);
+  const invalidate = useThree(s => s.invalidate);
+  const active = waitingCount > 0;
+  useLayoutEffect(() => {
+    frame.setLook(active
+      ? { color: C.boardWait, emissive: C.boardWait, emissiveIntensity: 0.25 }
+      : { color: C.boardEdge, emissive: '#000000', emissiveIntensity: 0 });
+    invalidate();
+  }, [frame, active, invalidate]);
+  return (
+    <>
+      <primitive object={frame.object} />
+      <primitive object={pins.object} />
+    </>
+  );
+}

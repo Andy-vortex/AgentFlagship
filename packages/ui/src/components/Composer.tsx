@@ -27,7 +27,7 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
   const skills = useEnabledSkills();
   const sessionId = session?.id;
-  const { draft, upload, remove } = useAttachmentUpload(sessionId);
+  const { draft, upload, retry, canRetry, remove } = useAttachmentUpload(sessionId);
   const { inputText, setInputText, sending, setSending, pendingAttachments } = draft;
   const [prerequisitesActive, setPrerequisitesActive] = useState(true);
   const [command, setCommand] = useState<{ trigger: '@' | '/'; query: string; start: number } | null>(null);
@@ -277,9 +277,27 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
                 >
                   {item.fileName}
                 </button>
-                <span className={item.error ? 'text-red-600 dark:text-red-400' : 'text-ao-muted'}>
-                  {item.uploading ? '正在传…' : item.error ? '没传上' : formatBytes(item.size)}
-                </span>
+                {item.error && !item.uploading ? (
+                  <>
+                    <span role="alert" data-testid="upload-error" title={item.error}
+                      className="text-red-600 dark:text-red-400 truncate max-w-[240px]">
+                      没传上：{item.error}
+                    </span>
+                    {canRetry(item.localId) && (
+                      <button
+                        type="button"
+                        data-testid="upload-retry"
+                        aria-label={`重传附件 ${item.fileName}`}
+                        onClick={() => void retry(item.localId)}
+                        className="h-5 px-1.5 rounded text-ao-accent hover:bg-ao-active cursor-pointer"
+                      >
+                        重传
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-ao-muted">{item.uploading ? '正在传…' : formatBytes(item.size)}</span>
+                )}
                 <button
                   type="button"
                   aria-label={`移除附件 ${item.fileName}`}

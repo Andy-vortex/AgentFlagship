@@ -193,7 +193,13 @@ export function Person({ id, model, spot, working, selected, onPick }: PersonPro
           <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false} />
         </mesh>
       )}
+      {/*
+        Hit zone for picking and hover. Not drawn (no draw call, nothing uploaded): three's raycaster and
+        React Three Fiber's events test meshes whether visible or not, so picking is unchanged.
+      */}
       <mesh
+        name={'hit:' + id}
+        visible={false}
         position={[0, 0.45, 0]}
         onClick={handleClick}
         onPointerOver={e => {
@@ -205,7 +211,6 @@ export function Person({ id, model, spot, working, selected, onPick }: PersonPro
         }}
       >
         <cylinderGeometry args={[0.3, 0.3, 0.95, 12]} />
-        <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
       </mesh>
     </group>
   );
