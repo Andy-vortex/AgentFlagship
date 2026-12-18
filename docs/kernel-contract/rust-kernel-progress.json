@@ -17,10 +17,10 @@
     "consent-runs.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "mcp-stdio.test.ts": { "status": "pass" },
     "flow-answers.test.ts": { "status": "not-yet" },
-    "flow-api-worker.test.ts": { "status": "not-yet" },
+    "flow-api-worker.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-approval.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-delivery.test.ts": { "status": "not-yet" },
-    "flow-insights.test.ts": { "status": "not-yet" },
+    "flow-insights.test.ts": { "status": "pass" },
     "flow-plan.test.ts": { "status": "pass" },
     "flow-review-integrity.test.ts": { "status": "not-yet" },
     "flow-run.test.ts": { "status": "pass" },
@@ -31,9 +31,10 @@
     "parity.test.ts": { "status": "pass" },
     "world-catalog.test.ts": { "status": "pass", "note": "small world: catalog cases (block W10) against the catalog of block W7" },
     "world-economy.test.ts": { "status": "not-yet", "note": "small world: cases written by block W10; the world routes still answer 501 until block W9 (purchases, equipment) and W8 (salaries to buy with) is merged" },
-    "world-migration.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
-    "world-persona.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
-    "world-profile.test.ts": { "status": "not-yet", "note": "small world: shell until block W6 writes the cases" },
+    "world-migration.test.ts": { "status": "pass" },
+    "world-pending.test.ts": { "status": "not-yet", "note": "small world: planner rulings 7 (U+200D between emoji) and 11 (a newer database is refused without a -wal or -shm) the kernel does not follow yet; move each case to its file when it passes" },
+    "world-persona.test.ts": { "status": "not-yet", "note": "small world: cases written (W6); pass once the tone block (W4) is in" },
+    "world-profile.test.ts": { "status": "pass" },
     "world-salary.test.ts": { "status": "not-yet", "note": "small world: salary cases (block W10) against the payroll of block W8; 12 of 13 pass, the delivery-check case is left for the planner to rule on (see the W8 report)" }
   }
 }

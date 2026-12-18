@@ -40,7 +40,7 @@ function readStdin() {
     let text = '';
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => { text += chunk; });
-    process.stdin.on('end', () => resolve(text));
+    process.stdin.on('end', () => { recordPrompt({ stdin: text }); resolve(text); });
     process.stdin.on('error', () => resolve(text));
   });
 }
@@ -237,6 +237,15 @@ function applySequences(script) {
     }
   }
 }
+
+// Full prompts, opt-in: with AF_STUB_PROMPT_LOG set to a file, every call appends one line with its
+// whole argv, and a call that reads stdin (a plan or review prompt) one more line with that text;
+// lines of one call share its pid. AF_STUB_LOG keeps only the first 80 characters of each argument.
+function recordPrompt(entry) {
+  if (!process.env.AF_STUB_PROMPT_LOG) return;
+  try { appendFileSync(process.env.AF_STUB_PROMPT_LOG, JSON.stringify({ name, role, pid: process.pid, ...entry }) + '\n'); } catch { /* best effort */ }
+}
+if (!flag('--version') && !flag('-v')) recordPrompt({ args });
 
 if (flag('--version') || flag('-v')) {
   process.stdout.write('stub-cli 1.0.0\n');
