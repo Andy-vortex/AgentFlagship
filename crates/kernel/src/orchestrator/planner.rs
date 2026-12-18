@@ -346,8 +346,15 @@ struct Cli<'a> {
     system: Option<&'a str>,
 }
 
-/// One tool-free Claude CLI planning request. `Err` holds the reason in the planner's words.
-async fn run_claude(
+/// [`run_claude_metered`] without a usage meter.
+#[cfg(all(test, unix))]
+async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sender<Stream>, probe: &CliProbe) -> Result<String, String> {
+    run_claude_metered(cli, prompt, limit, out, probe, None).await
+}
+
+/// One tool-free Claude CLI planning request, its usage recorded for `meter`'s agent. `Err` holds
+/// the reason in the planner's words.
+async fn run_claude_metered(
     cli: Cli<'_>,
     prompt: &str,
     limit: Duration,
@@ -513,7 +520,7 @@ pub async fn review_call_metered(
     let probe = CliProbe::default();
     let model = planning_model(model);
     let cli = Cli { executable, cwd: &cwd.to_string_lossy(), level: "high", model: model.as_deref(), system: Some(system) };
-    let result = run_claude(cli, prompt, limit, &out, &probe, meter).await;
+    let result = run_claude_metered(cli, prompt, limit, &out, &probe, meter).await;
     drop(out);
     let _ = drain.await;
     let _ = std::fs::remove_dir_all(&cwd);
@@ -599,7 +606,7 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
         let (cwd, level) = (input.workspace.clone(), level.as_str());
         let (meter, prefix, planner_id, planner_name) = (meter.clone(), prefix.clone(), planner_id.clone(), planner_name.clone());
         async move {
-            match run_claude(
+            match run_claude_metered(
                 Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref(), system: None },
                 &text,
                 limit,
