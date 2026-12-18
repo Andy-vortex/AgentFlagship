@@ -14,6 +14,8 @@ import {
 import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { deferredPanel } from './DeferredPanel';
+import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
+import { tabList } from './tabList.ts';
 
 import { OfficeDirectoryView } from './OfficeDirectoryView';
 
@@ -30,6 +32,24 @@ const FLOAT_VIEW_TABS: ReadonlyArray<{
   { key: 'list', label: '完整办公列表', icon: Users },
   { key: 'split', label: '分屏协同', icon: Rows2 },
 ];
+
+const FLOAT_TAB_KEYS: readonly ViewMode[] = FLOAT_VIEW_TABS.map((t) => t.key);
+const FLOAT_TABS_PREFIX = 'float-view';
+
+/** The docked panel's width in percent of the row (the store clamps to the same range). */
+const DOCK_RESIZE: SeparatorRange = { min: 32, max: 74, reset: 56, step: 2, panel: 'right' };
+/** The floating window's size limits: at least 480×360, at most the viewport less a 16px margin. */
+const floatLimits = () => ({
+  width: { min: 480, max: Math.max(520, window.innerWidth - 32), reset: defaultFloatSize().width, step: 16 },
+  height: { min: 360, max: Math.max(400, window.innerHeight - 32), reset: defaultFloatSize().height, step: 16 },
+});
+function defaultFloatSize() {
+  if (typeof window === 'undefined') return { width: 980, height: 640 };
+  return {
+    width: Math.min(1040, Math.max(520, Math.round(window.innerWidth * 0.82))),
+    height: Math.min(680, Math.max(400, Math.round(window.innerHeight * 0.8))),
+  };
+}
 
 const ACTIVE_STATUS_SET = new Set([
   'PENDING',
@@ -54,8 +74,8 @@ function useActiveThreadCount(): number {
   }, [selectedRunId, threads]);
 }
 
-const WorkspaceStageContent: React.FC<{ viewMode: ViewMode }> = ({ viewMode }) => (
-  <div className="flex-1 min-h-0 w-full relative overflow-hidden bg-ao-canvas">
+const WorkspaceStageContent: React.FC<{ viewMode: ViewMode; panelProps?: React.HTMLAttributes<HTMLDivElement> }> = ({ viewMode, panelProps }) => (
+  <div {...panelProps} className="flex-1 min-h-0 w-full relative overflow-hidden bg-ao-canvas">
     {viewMode === '2d' && <Flow2DView />}
     {viewMode === '3d' && <Office3DView />}
     {viewMode === 'list' && <OfficeDirectoryView />}
@@ -83,9 +103,11 @@ const WorkspaceStageContent: React.FC<{ viewMode: ViewMode }> = ({ viewMode }) =
 const StageViewSwitcher: React.FC = () => {
   const viewMode = useOfficeStore((s) => s.viewMode);
   const setViewMode = useOfficeStore((s) => s.setViewMode);
+  const tabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: setViewMode, idPrefix: FLOAT_TABS_PREFIX, label: '浮窗视图' });
 
   return (
     <div
+      {...tabs.list}
       data-no-drag="true"
       className="h-6 p-0.5 rounded-md bg-ao-canvas border border-ao-hairline flex items-center gap-0.5 relative overflow-x-auto no-scrollbar"
     >
@@ -95,17 +117,18 @@ const StageViewSwitcher: React.FC = () => {
         return (
           <button
             key={tab.key}
+            {...tabs.tab(tab.key)}
             type="button"
             data-testid={`float-tab-${tab.key}`}
             title={`切换至「${tab.label}」`}
-            onClick={() => setViewMode(tab.key)}
+            onClick={() => tabs.select(tab.key)}
             className={`relative px-2 h-full rounded text-ao-caption font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
                 ? 'bg-ao-elevated border-ao-hairline text-ao-primary'
                 : 'border-transparent text-ao-muted hover:text-ao-secondary'
             }`}
           >
-            <Icon className="w-2.5 h-2.5 shrink-0" />
+            <Icon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
             <span>{tab.label}</span>
           </button>
         );
@@ -169,16 +192,30 @@ export const DockedWorkspacePanel: React.FC = () => {
         resizing ? '' : 'transition-[width] duration-ao-fast ease-ao'
       }`}
     >
-      {/* 左侧边缘宽度拉动条 */}
+      {/* 左侧边缘宽度拉动条：鼠标拖动，或者聚焦后用 ← → 调（Shift 走得快），Home/End 到最窄/最宽，回车恢复默认 */}
       <div
         role="separator"
+        // A focusable separator is a widget in ARIA (window-splitter pattern); jsx-a11y counts it as
+        // non-interactive, so its tabindex rule is switched off for this element (as in App.tsx).
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
         aria-orientation="vertical"
-        aria-label="左右拉动调整侧边工作台宽度"
+        aria-label="调整侧边工作台的宽度"
+        aria-valuemin={DOCK_RESIZE.min}
+        aria-valuemax={DOCK_RESIZE.max}
+        aria-valuenow={stageDockedWidthPercent}
+        aria-valuetext={`占这一行的 ${stageDockedWidthPercent}%`}
         data-testid="docked-stage-resizer"
-        title="左右拖动调整停靠工作台宽度（双击恢复默认比例）"
+        title="左右拖动调整停靠工作台宽度（双击恢复默认比例）；聚焦后也可以用 ← → 调整，回车恢复"
         onPointerDown={handleStartResize}
-        onDoubleClick={() => setStageDockedWidthPercent(56)}
-        className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active transition-colors"
+        onDoubleClick={() => setStageDockedWidthPercent(DOCK_RESIZE.reset)}
+        onKeyDown={(e) => {
+          const next = separatorWidthForKey(e.key, e.shiftKey, stageDockedWidthPercent, DOCK_RESIZE);
+          if (next === null) return;
+          e.preventDefault();
+          setStageDockedWidthPercent(next);
+        }}
+        className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active focus-visible:bg-ao-active transition-colors"
       />
 
       {/* 停靠工作台顶栏 */}
@@ -242,13 +279,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
 
   const activeCount = useActiveThreadCount();
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(() => {
-    if (typeof window === 'undefined') return { width: 980, height: 640 };
-    return {
-      width: Math.min(1040, Math.max(520, Math.round(window.innerWidth * 0.82))),
-      height: Math.min(680, Math.max(400, Math.round(window.innerHeight * 0.8))),
-    };
-  });
+  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(defaultFloatSize);
+  const viewTabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: () => {}, idPrefix: FLOAT_TABS_PREFIX, label: '浮窗视图' });
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -312,7 +344,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     dragCleanupRef.current = onUp;
   };
 
-  const handleCornerResizeDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleCornerResizeDown = (e: React.PointerEvent<HTMLElement>) => {
     if (stageFloatMaximized) return;
     e.preventDefault();
     e.stopPropagation();
@@ -434,21 +466,31 @@ export const FloatingWorkspaceWindow: React.FC = () => {
           </div>
         </div>
 
-        <WorkspaceStageContent viewMode={viewMode} />
+        <WorkspaceStageContent viewMode={viewMode} panelProps={viewTabs.panel()} />
 
-        {/* 右下角自由拉动缩放手柄 */}
+        {/* 右下角自由拉动缩放手柄：鼠标拖动，或者聚焦后 ← → 改宽、↑ ↓ 改高（Shift 走得快），Home/End 最小/最大，回车恢复 */}
         {!stageFloatMaximized && (
-          <div
+          <button
+            type="button"
             data-testid="float-resize-handle"
-            aria-label="拉动调整浮窗尺寸"
-            title="按住拖动缩放浮窗大小"
+            aria-label={`调整浮窗大小，现在 ${floatSize.width} × ${floatSize.height}。方向键改宽高，回车恢复默认`}
+            data-width={floatSize.width}
+            data-height={floatSize.height}
+            title="按住拖动缩放浮窗大小；聚焦后也可以用方向键调整，回车恢复"
             onPointerDown={handleCornerResizeDown}
+            onKeyDown={(e) => {
+              const limits = floatLimits();
+              const next = cornerSizeForKey(e.key, e.shiftKey, floatSize, limits.width, limits.height);
+              if (next === null) return;
+              e.preventDefault();
+              setFloatSize(next);
+            }}
             className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-ao-muted hover:text-ao-primary"
           >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
               <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
             </svg>
-          </div>
+          </button>
         )}
       </section>
     </div>

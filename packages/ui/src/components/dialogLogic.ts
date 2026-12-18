@@ -115,3 +115,16 @@ export function rovingIndex(count: number, current: number, key: string): number
       return null;
   }
 }
+
+/**
+ * The chain of places focus may go back to on close: an element named explicitly by the caller first
+ * (Dialog's `returnFocus`), then whatever opened the dialog. The explicit one is not listed twice.
+ */
+export function returnChain<T>(explicit: T | null | undefined, openers: readonly T[]): T[] {
+  return explicit ? [explicit, ...openers.filter((el) => el !== explicit)] : [...openers];
+}
+
+/** Where a dialog with `portal` set is mounted: the document's body; without it, in place (null). */
+export function portalTarget<B>(portal: boolean, doc: { body: B | null } | undefined): B | null {
+  return portal && doc ? doc.body : null;
+}

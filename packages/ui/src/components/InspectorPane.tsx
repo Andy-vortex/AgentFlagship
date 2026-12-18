@@ -35,7 +35,8 @@ import {
   type ThreadNode,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { getPtyBuffer, useOfficeStore } from '../store/useOfficeStore';
+import { getPtyBuffer, useOfficeStore, type InspectorTab } from '../store/useOfficeStore';
+import { tabList, type TabList } from './tabList.ts';
 import {
   formatDuration,
   getThreadStatusMeta,
@@ -965,6 +966,41 @@ const LiveTerminalView: React.FC<{
  * 右侧按需滑出监视抽屉：
  * 顶部线程控制栏 + 三段式 Tab（实时终端流 / 调用指令 / 落地回执）
  */
+const INSPECTOR_TAB_LABELS: Record<InspectorTab, string> = { terminal: '实时终端', receipt: '代码工作树', spec: '任务指令' };
+const TWO_TABS: readonly InspectorTab[] = ['terminal', 'receipt'];
+const THREE_TABS: readonly InspectorTab[] = ['terminal', 'receipt', 'spec'];
+
+/** The inspector's view tabs: a real tab list (tabList.ts), the chosen one underlined and aria-selected. */
+const InspectorTabStrip: React.FC<{
+  tabs: TabList<InspectorTab>;
+  keys: readonly InspectorTab[];
+  active: InspectorTab;
+  badge?: (id: InspectorTab) => React.ReactNode;
+}> = ({ tabs, keys, active, badge }) => (
+  <div {...tabs.list} className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
+    {keys.map((id) => {
+      const selected = active === id;
+      return (
+        <button
+          key={id}
+          {...tabs.tab(id)}
+          type="button"
+          data-testid={`inspector-tab-${id}`}
+          data-active={selected ? 'true' : 'false'}
+          onClick={() => tabs.select(id)}
+          className={`relative py-2 text-ao-body font-medium transition-colors flex items-center gap-1 cursor-pointer ${
+            selected ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
+          }`}
+        >
+          <span>{INSPECTOR_TAB_LABELS[id]}</span>
+          {badge?.(id)}
+          {selected && <span aria-hidden="true" className="absolute left-0 right-0 bottom-0 h-[2px] bg-ao-primary" />}
+        </button>
+      );
+    })}
+  </div>
+);
+
 export const InspectorPane: React.FC = () => {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const workspacePath = useOfficeStore((s) => s.workspacePath);
@@ -983,6 +1019,10 @@ export const InspectorPane: React.FC = () => {
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
 
   const activeTab = inspectorTab;
+  // Tabs (tabList.ts): the supervisor stream and the empty state have two, a selected thread has three.
+  const twoTabActive: InspectorTab = activeTab === 'receipt' ? 'receipt' : 'terminal';
+  const twoTabs = tabList({ keys: TWO_TABS, active: twoTabActive, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
+  const threeTabs = tabList({ keys: THREE_TABS, active: activeTab, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const [interveneOpen, setInterveneOpen] = useState(false);
   const [interveneText, setInterveneText] = useState('');
   const [quickInjectText, setQuickInjectText] = useState('');
@@ -1068,31 +1108,9 @@ export const InspectorPane: React.FC = () => {
           </div>
         </div>
 
-        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
-          {(
-            [
-              { id: 'terminal', label: '实时终端' },
-              { id: 'receipt', label: '代码工作树' },
-            ] as const
-          ).map((tab) => {
-            const active = (activeTab === 'receipt' ? 'receipt' : 'terminal') === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`inspector-tab-${tab.id}`}
-                onClick={() => setInspectorTab(tab.id)}
-                className={`relative py-2 text-ao-body font-medium transition-colors cursor-pointer ${
-                  active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
-                }`}
-              >
-                {tab.label}
-                {active && <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-ao-primary" />}
-              </button>
-            );
-          })}
-        </div>
+        <InspectorTabStrip tabs={twoTabs} keys={TWO_TABS} active={twoTabActive} />
 
+        <div {...twoTabs.panel()} className="flex-1 min-h-0 flex flex-col">
         {activeTab === 'receipt' ? (
           <CodeWorktreeView
             sessionId={activeSession?.id}
@@ -1125,6 +1143,7 @@ export const InspectorPane: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -1144,31 +1163,9 @@ export const InspectorPane: React.FC = () => {
           </button>
         </div>
 
-        <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
-          {(
-            [
-              { id: 'terminal', label: '实时终端' },
-              { id: 'receipt', label: '代码工作树' },
-            ] as const
-          ).map((tab) => {
-            const active = (activeTab === 'receipt' ? 'receipt' : 'terminal') === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`inspector-tab-${tab.id}`}
-                onClick={() => setInspectorTab(tab.id)}
-                className={`relative py-2 text-ao-body font-medium transition-colors cursor-pointer ${
-                  active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
-                }`}
-              >
-                {tab.label}
-                {active && <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-ao-primary" />}
-              </button>
-            );
-          })}
-        </div>
+        <InspectorTabStrip tabs={twoTabs} keys={TWO_TABS} active={twoTabActive} />
 
+        <div {...twoTabs.panel()} className="flex-1 min-h-0 flex flex-col">
         {activeTab === 'receipt' ? (
           <CodeWorktreeView
             sessionId={activeSession?.id}
@@ -1183,6 +1180,7 @@ export const InspectorPane: React.FC = () => {
             </p>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -1423,28 +1421,11 @@ export const InspectorPane: React.FC = () => {
       </div>
 
       {/* 三段式清爽 Tab 导航：实时终端 | 代码工作树 | 任务指令 */}
-      <div className="shrink-0 px-4 border-b border-ao-hairline flex items-center gap-4 bg-ao-surface">
-        {(
-          [
-            { id: 'terminal', label: '实时终端' },
-            { id: 'receipt', label: '代码工作树' },
-            { id: 'spec', label: '任务指令' },
-          ] as const
-        ).map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={`inspector-tab-${tab.id}`}
-              data-active={active ? 'true' : 'false'}
-              onClick={() => setInspectorTab(tab.id)}
-              className={`relative py-2 text-ao-body font-medium transition-colors flex items-center gap-1 cursor-pointer ${
-                active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-secondary'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.id === 'receipt' && receipt && (
+      <InspectorTabStrip
+        tabs={threeTabs}
+        keys={THREE_TABS}
+        active={activeTab}
+        badge={(id) => id === 'receipt' && receipt && (
                 <span
                   className="px-1  rounded text-ao-caption font-mono-tabular bg-ao-elevated border border-ao-hairline"
                   style={{
@@ -1454,14 +1435,10 @@ export const InspectorPane: React.FC = () => {
                   {receipt.filesChanged}
                 </span>
               )}
-              {active && <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-ao-primary" />}
-            </button>
-          );
-        })}
-      </div>
+      />
 
       {/* Tab 内容区 */}
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      <div {...threeTabs.panel()} className="flex-1 min-h-0 overflow-hidden flex flex-col">
         {activeTab === 'terminal' && (() => {
           const liveBuffer = activeThreadBuffer || activeThread.logSnapshot || '';
           const lineCount = liveBuffer ? liveBuffer.split(/\r?\n/).filter(Boolean).length : 0;
