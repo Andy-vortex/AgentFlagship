@@ -12,6 +12,7 @@ import {
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
 import { KernelRestarter, type KernelRestartStatus } from './kernel-restart';
+import { isMainWindowSender } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import type { DesktopMenuAction } from './preload';
 
@@ -321,16 +322,13 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('desktop:kernel-session', event => {
-    const sender = mainWindow?.webContents;
-    if (!sender || sender.isDestroyed() || event.sender !== sender ||
-        event.senderFrame !== sender.mainFrame || event.senderFrame.url !== targetUrl + '/') {
+    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) {
       throw new Error('仅允许主窗口连接内核');
     }
     return kernelManager.getSessionToken();
   });
   ipcMain.handle('desktop:kernel-notice', event => {
-    const sender = mainWindow?.webContents;
-    if (!sender || sender.isDestroyed() || event.sender !== sender) return null;
+    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) return null;
     const notice = pendingKernelNotice;
     pendingKernelNotice = null;
     return notice;
