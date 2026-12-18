@@ -1,0 +1,211 @@
+// Every failure the screen shows goes through here: what did not happen, why, and what to do next.
+// Kernel text is data. It is only ever rendered as plain text (React text nodes), never as HTML.
+// Keep this file free of runtime imports so the unit tests can load it directly.
+
+export type KernelErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'not-connected';
+
+export interface KernelErrorInit {
+  kind: KernelErrorKind;
+  status?: number;
+  code?: string;
+  /** The kernel's own `error` text, or the underlying exception message. */
+  serverMessage?: string;
+  /** Everything we know, for the expandable detail. Plain text. */
+  raw: string;
+}
+
+/** A failed kernel request. `message` is already a short Chinese reason. */
+export class KernelError extends Error {
+  kind: KernelErrorKind;
+  status?: number;
+  code?: string;
+  serverMessage?: string;
+  raw: string;
+
+  constructor(init: KernelErrorInit) {
+    super(explain(init).reason);
+    this.name = 'KernelError';
+    this.kind = init.kind;
+    this.status = init.status;
+    this.code = init.code;
+    this.serverMessage = init.serverMessage;
+    this.raw = init.raw;
+  }
+}
+
+export interface ErrorCopy {
+  /** Short reason. Leave out to use the kernel's own Chinese text (it is specific, e.g. upload limits). */
+  reason?: string;
+  /** Append the kernel's Chinese text after the reason. */
+  withServer?: boolean;
+  hint: string;
+}
+
+const REFRESH = '刷新列表后再试。';
+const OPEN_IN_EDITOR = '可以在编辑器里直接打开。';
+
+/** Kernel error code → copy. The one place to add a new code. */
+export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
+  SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
+  MESSAGE_NOT_FOUND: { reason: '找不到这条消息', hint: '回到最新消息后再试。' },
+  MEMORY_NOT_FOUND: { reason: '这条记忆已经不存在', hint: REFRESH },
+  SKILL_NOT_FOUND: { reason: '这个技能已经不存在', hint: REFRESH },
+  PROVIDER_NOT_FOUND: { reason: '关联的模型服务商不存在', hint: '在设置里确认服务商还在，再试一次。' },
+  CUSTOM_AGENT_NOT_FOUND: { reason: '这个成员已经不存在', hint: REFRESH },
+  LOCAL_RELAY_NOT_FOUND: { reason: '没找到可导入的本地中转程序', hint: '重新扫描本地中转程序后再试。' },
+  EXTERNAL_SOURCE_NOT_FOUND: { reason: '没有这个配置来源', hint: REFRESH },
+  WORKSPACE_COMMANDS_NOT_FOUND: { reason: '这条命令记录已经不存在', hint: REFRESH },
+  WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
+  FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },
+  PATH_FORBIDDEN: { reason: '路径在项目目录之外，不允许访问', hint: '只能打开当前项目里的文件。' },
+  WORKSPACE_FORBIDDEN: { reason: '只能访问已经打开的项目目录', hint: '先打开这个项目，再试一次。' },
+  SENSITIVE_FILE_BLOCKED: { reason: '这是敏感配置文件，安全策略不允许读取', hint: OPEN_IN_EDITOR },
+  FILE_TOO_LARGE: { reason: '文件超过 10MB 预览上限', hint: OPEN_IN_EDITOR },
+  UNSUPPORTED_ASSET_TYPE: { reason: '这种文件不能预览（只支持图片、SVG、HTML、PDF）', hint: OPEN_IN_EDITOR },
+  UPLOAD_TOO_LARGE: { hint: '压缩或拆成几次上传。' },
+  UPLOAD_FILE_TOO_LARGE: { hint: '换一个小一点的文件，或压缩后重传。' },
+  UPLOAD_TOO_MANY_FILES: { hint: '分几次上传。' },
+  INVALID_FORM_DATA: { reason: '上传的内容不完整', hint: '重传一次。' },
+  NO_FILE_UPLOADED: { reason: '没有收到文件', hint: '重新选择文件后重传。' },
+  INVALID_MESSAGE: { reason: '消息内容是空的', hint: '写点内容再发送。' },
+  API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
+  DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
+  RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
+  INTERNAL_ERROR: { reason: '内核处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
+};
+
+/** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
+const INPUT_CODE = /^(INVALID|MISSING)_[A-Z0-9_]+$/;
+const INPUT_COPY: ErrorCopy = { hint: '检查填写的内容后再试。' };
+
+const STATUS_COPY: Readonly<Record<number, ErrorCopy>> = {
+  400: { reason: '请求内容无效', hint: '检查填写的内容后再试。' },
+  401: { reason: '本机会话已失效', hint: '刷新页面或重新打开应用，重新连接本机内核。' },
+  403: { reason: '没有权限执行这个操作', hint: '确认操作的是当前项目里的内容。' },
+  404: { reason: '要操作的内容不存在', hint: '刷新页面后再试。' },
+  408: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+  409: { reason: '内容已经变化，和这次操作冲突', hint: '刷新后再试。' },
+  413: { reason: '内容太大', hint: '减小内容后再试。' },
+  504: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+};
+const SERVER_ERROR_COPY: ErrorCopy = { reason: '内核出错了', hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' };
+
+const KIND_COPY: Readonly<Record<Exclude<KernelErrorKind, 'http'>, Required<Pick<ErrorCopy, 'reason' | 'hint'>>>> = {
+  network: { reason: '连不上本机内核', hint: '内核可能已退出或正在重启。稍后再试；桌面版可以重新打开应用。' },
+  timeout: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+  aborted: { reason: '操作已取消', hint: '需要的话再操作一次。' },
+  'not-connected': { reason: '还没有连上本机内核', hint: '等连接恢复后再试。' },
+};
+
+const UNKNOWN_HINT = '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。';
+const MAX_REASON = 200;
+const MAX_RAW = 4000;
+
+const hasChinese = (text: string | undefined): text is string => !!text && /[\u4e00-\u9fff]/.test(text);
+const clip = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
+
+export interface Explained {
+  reason: string;
+  hint: string;
+  /** Plain-text original information; empty when there is nothing more than the reason. */
+  raw: string;
+  /** False when the code (or exception) is not in the tables above and fallback copy was used. */
+  known: boolean;
+}
+
+/** Turn a kernel failure into Chinese copy. */
+export function explain(init: KernelErrorInit): Explained {
+  const raw = clip(init.raw, MAX_RAW);
+  if (init.kind !== 'http') return { ...KIND_COPY[init.kind], raw, known: true };
+  const server = hasChinese(init.serverMessage) ? clip(init.serverMessage.trim(), MAX_REASON) : undefined;
+  const byCode = init.code ? ERROR_COPY[init.code] ?? (INPUT_CODE.test(init.code) ? INPUT_COPY : undefined) : undefined;
+  const status = init.status ?? 0;
+  const byStatus = STATUS_COPY[status] ?? (status >= 500 ? SERVER_ERROR_COPY : undefined);
+  if (byCode) {
+    const base = byCode.reason ?? server ?? byStatus?.reason ?? '请求没有成功';
+    const reason = byCode.reason && byCode.withServer && server ? `${byCode.reason}：${server}` : base;
+    return { reason, hint: byCode.hint, raw, known: true };
+  }
+  // No code, or one this screen does not know yet: the kernel's Chinese text is the most specific reason we have.
+  const reason = server ?? byStatus?.reason ?? `内核返回了错误（状态 ${status || '未知'}）`;
+  return { reason, hint: byStatus?.hint ?? UNKNOWN_HINT, raw, known: false };
+}
+
+function rawLine(parts: Array<string | number | undefined>): string {
+  return parts.filter((p) => p !== undefined && p !== '').join(' · ');
+}
+
+/** A non-2xx response. `body` is the parsed JSON if any, `text` the raw body. */
+export function kernelHttpError(status: number, body: unknown, text: string): KernelError {
+  const fields = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+  const error = typeof fields.error === 'string' ? fields.error : undefined;
+  const code = typeof fields.code === 'string' ? fields.code : undefined;
+  const details = typeof fields.details === 'string' ? fields.details : undefined;
+  const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
+  return new KernelError({
+    kind: 'http', status, code, serverMessage,
+    raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
+  });
+}
+
+/** A request that never got a response: offline kernel, timeout, cancellation, no session yet. */
+export function kernelTransportError(err: unknown): KernelError {
+  if (err instanceof KernelError) return err;
+  const name = err instanceof Error || (typeof err === 'object' && err !== null && 'name' in err)
+    ? String((err as { name?: unknown }).name ?? '') : '';
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const raw = rawLine([name, message]) || String(err);
+  if (name === 'TimeoutError') return new KernelError({ kind: 'timeout', serverMessage: message, raw });
+  if (name === 'AbortError') return new KernelError({ kind: 'aborted', serverMessage: message, raw });
+  if (message === NOT_CONNECTED) return new KernelError({ kind: 'not-connected', serverMessage: message, raw });
+  return new KernelError({ kind: 'network', serverMessage: message, raw });
+}
+
+/** The exact text kernelFetch rejects with before a session exists (api/session.ts). */
+export const NOT_CONNECTED = '仅可访问已连接的本机内核';
+
+/** What the user was doing. Names follow the words already on screen. */
+export const ACTION_LABELS = {
+  bootstrap: '连接本机内核',
+  createSession: '新建对话',
+  switchSession: '打开对话',
+  turnPage: '加载历史消息',
+  updateSession: '修改对话设置',
+  deleteSession: '删除对话',
+  sendMessage: '发送消息',
+  upload: '上传附件',
+  approvePlan: '确认方案',
+  revisePlan: '提交修改意见',
+  cancelPlan: '取消方案',
+  stopAll: '停止全部任务',
+  intervene: '操作任务',
+  scanAgents: '扫描本机 CLI',
+  installCli: '安装 CLI',
+  scanRelays: '扫描本地中转程序',
+} as const;
+export type ActionId = keyof typeof ACTION_LABELS;
+
+export interface UiError {
+  /** One line: 「<动作>失败：<原因>」 */
+  headline: string;
+  hint: string;
+  raw: string;
+  known: boolean;
+}
+
+/** Anything thrown → copy. Errors that are not from a kernel request keep their own Chinese text. */
+export function explainAny(err: unknown): Explained {
+  if (err instanceof KernelError) return explain(err);
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError' || err instanceof TypeError) return explain(kernelTransportError(err));
+    const raw = rawLine([err.name, err.message]);
+    if (hasChinese(err.message)) return { reason: clip(err.message, MAX_REASON), hint: '稍后再试。', raw: '', known: true };
+    return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(raw, MAX_RAW), known: false };
+  }
+  return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(String(err), MAX_RAW), known: false };
+}
+
+export function describeFailure(action: ActionId, err: unknown): UiError {
+  const { reason, hint, raw, known } = explainAny(err);
+  return { headline: `${ACTION_LABELS[action]}失败：${reason}`, hint, raw, known };
+}

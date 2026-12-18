@@ -125,6 +125,9 @@ jobs:
       # the same Google Chrome over the DevTools protocol; the report is printed in this step's log.
       - name: verify-office3d-perf
         run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-desk/office3d-perf"
+      # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
+      - name: verify-errors-browser
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors"'
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
