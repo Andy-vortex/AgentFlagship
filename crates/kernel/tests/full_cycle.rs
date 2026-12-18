@@ -55,10 +55,43 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A stub command `name` in `bin` that runs `script` with Node.
+/// A stub command `name` in `bin` that runs `script` with Node. On Windows it is an npm shim of
+/// the standard form, as a real global npm install writes it, running a one-line script named
+/// after the CLI: the kernel starts such a shim as `node <script>` (not through cmd.exe, which
+/// cannot take a multi-line prompt), and the stub sees its own name in argv[1] as on POSIX.
 fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path) {
     if cfg!(windows) {
-        std::fs::write(bin.join(format!("{name}.cmd")), format!("@\"{}\" \"{}\" %*\r\n", node.display(), script.display())).unwrap();
+        let dir = bin.join("node_modules").join("af-stubs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let import = format!(
+            "import {{ pathToFileURL }} from 'node:url';\nawait import(pathToFileURL({}).href);\n",
+            json!(script.to_string_lossy())
+        );
+        std::fs::write(dir.join(format!("{name}.mjs")), import).unwrap();
+        let shim = [
+            "@ECHO off",
+            "GOTO start",
+            ":find_dp0",
+            "SET dp0=%~dp0",
+            "EXIT /b",
+            ":start",
+            "SETLOCAL",
+            "CALL :find_dp0",
+            "",
+            "IF EXIST \"%dp0%\\node.exe\" (",
+            "  SET \"_prog=%dp0%\\node.exe\"",
+            ") ELSE (",
+            "  SET \"_prog=node\"",
+            "  SET PATHEXT=%PATHEXT:;.JS;=;%",
+            ")",
+            "",
+            &format!(
+                "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\af-stubs\\{name}.mjs\" %*"
+            ),
+            "",
+        ]
+        .join("\r\n");
+        std::fs::write(bin.join(format!("{name}.cmd")), shim).unwrap();
     } else {
         let file = bin.join(name);
         std::fs::write(&file, format!("#!{}\nimport({});\n", node.display(), json!(script.to_string_lossy()))).unwrap();
