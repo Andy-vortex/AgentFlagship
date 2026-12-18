@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { WORLD_ERROR_CODES, WORLD_ROUTES } from '@agent-office/shared';
 import { TypeSchemas, type JsonSchema } from './type-schema.js';
 import { toYaml } from './yaml.js';
 
@@ -11,6 +12,10 @@ import { toYaml } from './yaml.js';
  * query, headers, request body type, each c.json/error-helper status and type) and the WebSocket message unions in the shared protocol. The prose parts of the
  * contract live in docs/kernel-contract/*.md. Run with --write to refresh the committed files;
  * test/kernel-contract-drift.test.ts fails while they are stale.
+ *
+ * Operations only the Rust kernel serves cannot be read from server.ts. They are declared in
+ * docs/kernel-contract/world-operations.json with types from @agent-office/shared, merged into
+ * openapi.yaml and marked `x-kernel: rust-only` (listed in Generated.rustOnly).
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +25,8 @@ export const contractDir = path.join(repoRoot, 'docs', 'kernel-contract');
 const serverFile = path.join(kernelDir, 'src', 'server.ts');
 const protocolFile = path.join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts');
 const virtualFile = path.join(here, '__contract_types__.ts');
+const worldFile = path.join(contractDir, 'world-operations.json');
+const RUST_ONLY = 'rust-only';
 
 const METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
 /** Helpers called as helper(c, status, message, code) that answer with an ApiErrorResponse. */
@@ -62,18 +69,86 @@ const BINARY: Record<string, string> = {
 
 export interface Generated {
   files: Record<string, string>;
+  /** Every operation of openapi.yaml, including the rust-only ones. */
   operations: string[];
+  /** Operations from world-operations.json (`x-kernel: rust-only`): in the contract, not served by the TypeScript kernel. */
+  rustOnly: string[];
   serverEvents: string[];
   clientMessages: string[];
   opaque: string[];
 }
 
-function program(): { program: ts.Program; virtual: ts.SourceFile } {
+/** One entry of world-operations.json; type names are exports of @agent-office/shared. */
+export interface DeclaredOperation {
+  method: string;
+  path: string;
+  description: string;
+  pathParameters?: Array<{ name: string; type: string }>;
+  query?: string;
+  requestBody?: string;
+  responses: Record<string, string>;
+  errors?: Record<string, string[]>;
+  events?: string[];
+}
+
+const TYPE_NAME = /^[A-Z][A-Za-z0-9]*$/;
+
+function readWorldOperations(): DeclaredOperation[] {
+  return checkWorldOperations(JSON.parse(readFileSync(worldFile, 'utf8')));
+}
+
+/** Checks the content of world-operations.json against itself and against WORLD_ROUTES / WORLD_ERROR_CODES; throws on the first problem. */
+export function checkWorldOperations(doc: unknown): DeclaredOperation[] {
+  const list = (doc as { operations?: DeclaredOperation[] } | null)?.operations;
+  if (!Array.isArray(list) || !list.length) throw new Error('world-operations.json: no operations');
+  const keys = new Set<string>();
+  for (const op of list) {
+    const key = op.method + ' ' + op.path;
+    if (!METHODS.has(op.method.toLowerCase()) || op.method !== op.method.toUpperCase()) throw new Error('world-operations.json: bad method in ' + key);
+    if (!op.path.startsWith('/api/')) throw new Error('world-operations.json: path outside /api: ' + key);
+    if (keys.has(key)) throw new Error('world-operations.json: duplicate ' + key);
+    keys.add(key);
+    if (typeof op.description !== 'string' || op.description.trim().length < 20) throw new Error('world-operations.json: ' + key + ' needs a description');
+    const inPath = [...op.path.matchAll(/\{(\w+)\}/g)].map(m => m[1]);
+    const declared = (op.pathParameters ?? []).map(p => p.name);
+    if (JSON.stringify(inPath) !== JSON.stringify(declared)) throw new Error('world-operations.json: path parameters of ' + key + ' are ' + inPath.join(',') + ', declared ' + declared.join(','));
+    const successes = Object.keys(op.responses ?? {});
+    if (!successes.length || successes.some(s => !/^2\d\d$/.test(s))) throw new Error('world-operations.json: ' + key + ' needs 2xx responses only in responses');
+    for (const [status, codes] of Object.entries(op.errors ?? {})) {
+      if (!/^[45]\d\d$/.test(status) || ['401', '403', '500'].includes(status)) throw new Error('world-operations.json: ' + key + ' error status ' + status);
+      if (!Array.isArray(codes) || !codes.length) throw new Error('world-operations.json: ' + key + ' ' + status + ' needs codes');
+    }
+    for (const name of typeNames(op)) if (!TYPE_NAME.test(name)) throw new Error('world-operations.json: ' + key + ' type ' + name);
+  }
+  const routes = Object.values(WORLD_ROUTES).map(r => r.method + ' ' + r.path).sort();
+  if (JSON.stringify([...keys].sort()) !== JSON.stringify(routes)) {
+    throw new Error('world-operations.json and WORLD_ROUTES in packages/shared/src/world.ts list different operations');
+  }
+  const codes = [...new Set(list.flatMap(op => Object.values(op.errors ?? {}).flat()))].sort();
+  if (JSON.stringify(codes) !== JSON.stringify([...WORLD_ERROR_CODES].sort())) {
+    throw new Error('world-operations.json and WORLD_ERROR_CODES in packages/shared/src/world.ts list different error codes');
+  }
+  return list;
+}
+
+/** Shared type names an operation refers to; the path parameter type "string" is not one. */
+function typeNames(op: DeclaredOperation): string[] {
+  return [
+    ...(op.pathParameters ?? []).map(p => p.type).filter(t => t !== 'string'),
+    ...(op.query ? [op.query] : []),
+    ...(op.requestBody ? [op.requestBody] : []),
+    ...Object.values(op.responses ?? {}),
+  ];
+}
+
+function program(world: DeclaredOperation[]): { program: ts.Program; virtual: ts.SourceFile } {
   const parsed = ts.getParsedCommandLineOfConfigFile(path.join(kernelDir, 'tsconfig.json'), {}, {
     ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new Error(String(d.messageText)); },
   });
   if (!parsed) throw new Error('cannot read kernel tsconfig');
   const lines = Object.entries(BODY_TYPES).map(([, expr], i) => `export type Body${i} = ${expr};`);
+  const shared = [...new Set(world.flatMap(typeNames))].sort();
+  lines.push(...shared.map(name => `export type World_${name} = import('@agent-office/shared').${name};`));
   const virtualText = lines.join('\n') + '\n';
   const host = ts.createCompilerHost(parsed.options);
   const getSourceFile = host.getSourceFile.bind(host);
@@ -102,8 +177,18 @@ function withoutNull(type: ts.Type): ts.Type[] {
 }
 
 export function generate(): Generated {
-  const { program: p, virtual } = program();
+  const world = readWorldOperations();
+  const { program: p, virtual } = program(world);
+  const unresolved = p.getSemanticDiagnostics(virtual);
+  if (unresolved.length) {
+    throw new Error('contract types do not resolve: ' + unresolved.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('; '));
+  }
   const checker = p.getTypeChecker();
+  const sharedType = (name: string): ts.Type => {
+    const alias = virtual.statements.find((s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === 'World_' + name);
+    if (!alias) throw new Error('no virtual alias for ' + name);
+    return checker.getTypeAtLocation(alias.name);
+  };
   const server = p.getSourceFile(serverFile)!;
   const http = new TypeSchemas(checker, '#/components/schemas/');
   const bodyAliases = new Map<string, ts.Type>();
@@ -245,18 +330,75 @@ export function generate(): Generated {
     return op;
   };
 
+  /** An operation from world-operations.json, described from its declared types instead of a handler. */
+  const declaredOperation = (key: string, op: DeclaredOperation) => {
+    const parameters: unknown[] = [];
+    for (const param of op.pathParameters ?? []) {
+      const schema = param.type === 'string' ? { type: 'string' } : http.schema(sharedType(param.type), key + ' ' + param.name);
+      parameters.push({ name: param.name, in: 'path', required: true, schema });
+    }
+    if (op.query) {
+      const query = sharedType(op.query);
+      const props = checker.getPropertiesOfType(query).slice().sort((a, b) => a.getName().localeCompare(b.getName()));
+      for (const prop of props) {
+        const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+        const type = decl ? checker.getTypeOfSymbolAtLocation(prop, decl) : checker.getTypeOfSymbol(prop);
+        parameters.push({ name: prop.getName(), in: 'query', required: (prop.flags & ts.SymbolFlags.Optional) === 0,
+          schema: http.schema(type, key + ' ?' + prop.getName()) });
+      }
+    }
+    const responses: Record<string, unknown> = {};
+    for (const [status, name] of Object.entries(op.responses)) {
+      responses[status] = { description: 'Success', content: { 'application/json': { schema: http.schema(sharedType(name), key + ' ' + status) } } };
+    }
+    for (const [status, codes] of Object.entries(op.errors ?? {}).sort((a, b) => Number(a[0]) - Number(b[0]))) {
+      responses[status] = errorResponse(Number(status), new Set(codes));
+    }
+    responses['401'] = { $ref: '#/components/responses/Unauthorized' };
+    responses['403'] = { $ref: '#/components/responses/Forbidden' };
+    responses['500'] = { $ref: '#/components/responses/InternalError' };
+    const out: Record<string, unknown> = {
+      operationId: operationId(key),
+      'x-kernel': RUST_ONLY,
+      'x-source': 'docs/kernel-contract/world-operations.json',
+      description: op.description,
+    };
+    if (parameters.length) out.parameters = parameters;
+    if (op.requestBody) {
+      out.requestBody = { required: true, content: { 'application/json': { schema: http.schema(sharedType(op.requestBody), key + ' body') } } };
+    }
+    out.responses = responses;
+    if (op.events?.length) out['x-events'] = op.events;
+    return out;
+  };
+
   visit(server);
+  const rustOnly: string[] = [];
+  for (const op of world) {
+    const key = op.method + ' ' + op.path;
+    const method = op.method.toLowerCase();
+    if (paths[op.path]?.[method]) throw new Error(key + ' is registered by server.ts and declared in world-operations.json');
+    (paths[op.path] ??= {})[method] = declaredOperation(key, op);
+    operations.push(key);
+    rustOnly.push(key);
+  }
   // The value is an integer by rule (see PROTOCOL_VERSION); TypeScript only says number.
   const health = (paths['/api/health'].get as any).responses['200'].content['application/json'].schema;
   health.properties.protocolVersion = { type: 'integer', minimum: 1 };
 
   const ws = wsSchemas(p, checker);
+  for (const op of world) {
+    for (const event of op.events ?? []) {
+      if (!ws.serverTypes.includes(event)) throw new Error('world-operations.json: ' + op.method + ' ' + op.path + ' names unknown event ' + event);
+    }
+  }
   const doc = {
     openapi: '3.1.0',
     info: {
       title: 'AgentFlagship kernel HTTP interface',
       version: String(readProtocolVersion()),
       description: 'Generated from packages/kernel/src/server.ts (and the route modules it registers) by packages/kernel/test/support/contract/generate.ts. ' +
+        'Operations marked x-kernel: rust-only come from docs/kernel-contract/world-operations.json; only the Rust kernel serves them. ' +
         'Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md.',
     },
     servers: [{ url: 'http://127.0.0.1:{port}', variables: { port: { default: '3001' } } }],
@@ -282,6 +424,7 @@ export function generate(): Generated {
   return {
     files,
     operations,
+    rustOnly,
     serverEvents: ws.serverTypes,
     clientMessages: ws.clientTypes,
     opaque: [...http.opaque, ...ws.opaque].sort(),
@@ -385,6 +528,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       writeFileSync(target, text);
     }
   }
-  console.log(JSON.stringify({ operations: result.operations.length, serverEvents: result.serverEvents.length,
+  console.log(JSON.stringify({ operations: result.operations.length, rustOnly: result.rustOnly.length, serverEvents: result.serverEvents.length,
     clientMessages: result.clientMessages.length, opaque: result.opaque }, null, 2));
 }

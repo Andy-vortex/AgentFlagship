@@ -1,6 +1,6 @@
 # Kernel WebSocket interface
 
-Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 16 event types) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
+Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 19 event types, 3 of them sent only by the Rust kernel) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
 
 Source of the behaviour described here: `packages/kernel/src/server.ts` (connection handling and `broadcast`) and `packages/kernel/src/local-access.ts` (`checkUpgrade`).
 
@@ -56,6 +56,11 @@ Events are sent in the order the kernel produces them; there is no sequence numb
 | `PROVIDERS_UPDATED` | providers or custom agents changed |
 | `ROUTING_POLICY_UPDATED` | routing policy or the candidate pool changed |
 | `ERROR` | background orchestration failed after an HTTP request had already been answered |
+| `WORLD_PROFILE_UPDATED` | Rust kernel only: the world was renamed (`PATCH /api/world/profile`); carries the new `world` |
+| `MEMBER_PROFILE_UPDATED` | Rust kernel only: a member profile changed (`PATCH /api/world/members/{agentId}`, or equipping/emptying a slot when something changed); carries the whole `member` |
+| `LEDGER_APPENDED` | Rust kernel only: ledger entries were committed: all salaries of one merged run (member pay and treasury share in the same event), or one purchase (with `acquired`, the items it added); carries the new `balances`. Sent after the transaction commits, never for a duplicate purchase request |
+
+The three world events go to every socket, whatever session it subscribed to, and are not part of the resume snapshot and not replayed. How a client catches up after a reconnect is up to it (for example `GET /api/world` again; its `ledgerHead` tells which ledger entries the snapshot already includes); the contract requires no particular way. `MEMBER_PROFILE_UPDATED` carries the member `revision`, which goes up by one on every real change (profile edits and equipment changes; a no-op equip or unequip neither raises it nor sends the event), so a client keeps whichever of snapshot and event has the higher revision. A client must ignore event types it does not know, which is what lets these events be added without a protocol version change. Their routes and types: `world-operations.json` and `packages/shared/src/world.ts`. No kernel sends them yet (small world, stages 2 and 3).
 
 Where one HTTP request causes several events (for example `POST /api/providers` sends `PROVIDERS_UPDATED` then `AGENTS_UPDATED`), they are sent in that order. The kernel queues them before it writes the HTTP response, but they travel on another connection, so a client must not assume it receives them before the response.
 
@@ -63,4 +68,4 @@ Provider objects in events carry masked keys only, never the stored secret.
 
 ## What the conformance suite checks
 
-Every event any test sees is validated against the schema; a mismatch fails the test. Observed deterministically: `SESSION_RESUMED`, `SESSION_UPDATED`, `MESSAGE_ADDED`, `AGENTS_UPDATED`, `CLI_INSTALL_PROGRESS`, `SKILLS_UPDATED`, `PROVIDERS_UPDATED`, `ROUTING_POLICY_UPDATED`, `MEMORY_ADDED`. The other seven need a scripted supervisor and worker run; [`uncovered.json`](./uncovered.json) gives the reason for each. All three client messages are sent by the suite.
+Every event any test sees is validated against the schema; a mismatch fails the test. Observed deterministically: `SESSION_RESUMED`, `SESSION_UPDATED`, `MESSAGE_ADDED`, `AGENTS_UPDATED`, `CLI_INSTALL_PROGRESS`, `SKILLS_UPDATED`, `PROVIDERS_UPDATED`, `ROUTING_POLICY_UPDATED`, `MEMORY_ADDED`. The other seven need a scripted supervisor and worker run; [`uncovered.json`](./uncovered.json) gives the reason for each. The three world events have a reason there too until the world blocks write their cases. All three client messages are sent by the suite.

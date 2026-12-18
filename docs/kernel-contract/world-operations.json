@@ -1,0 +1,77 @@
+{
+  "description": "HTTP operations of the small world (stages 2 and 3). Only the Rust kernel serves them, so they cannot be read from the TypeScript kernel's server.ts. The contract generator (packages/kernel/test/support/contract/generate.ts) reads this file, turns the named types into schemas and merges each operation into openapi.yaml with x-kernel: rust-only. Type names are exports of @agent-office/shared (packages/shared/src/world.ts); a pathParameters type is \"string\" or such an export. method and path must equal WORLD_ROUTES and the error codes must equal WORLD_ERROR_CODES in world.ts (checked by the generator). Every operation also answers 401, 403 and 500 INTERNAL_ERROR like every /api route.",
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/api/world",
+      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version and ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
+      "responses": { "200": "WorldSnapshot" },
+      "errors": { "503": ["WORLD_LEDGER_CORRUPT"] }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/world/profile",
+      "description": "Renames the world (shown in the office only). displayName is stored trimmed of leading and trailing whitespace and must be 1..24 characters after trimming, no control, bidi-control or zero-width characters, no line break. A revision that differs from the stored one is 409 REVISION_CONFLICT; without revision the last write wins.",
+      "requestBody": "UpdateWorldProfileRequest",
+      "responses": { "200": "WorldProfileResponse" },
+      "errors": { "400": ["INVALID_WORLD_PROFILE"], "409": ["REVISION_CONFLICT"] },
+      "events": ["WORLD_PROFILE_UPDATED"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/world/catalog",
+      "description": "The built-in catalog. The only source of item prices.",
+      "responses": { "200": "WorldCatalog" }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/world/members/{agentId}",
+      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
+      "pathParameters": [{ "name": "agentId", "type": "string" }],
+      "requestBody": "UpdateMemberProfileRequest",
+      "responses": { "200": "MemberProfileResponse" },
+      "errors": { "400": ["INVALID_MEMBER_PROFILE"], "404": ["MEMBER_NOT_FOUND"], "409": ["REVISION_CONFLICT"] },
+      "events": ["MEMBER_PROFILE_UPDATED"]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/world/members/{agentId}/equipment/{slot}",
+      "description": "Equips an owned item in a slot, replacing what was there. The item must belong to this member (409 NOT_OWNER) and its catalog slot must be this slot (409 SLOT_MISMATCH). Retired items can still be equipped. Costs nothing and writes no ledger entry. When the equipment changes, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; equipping the item already in the slot answers 200 with the revision unchanged and sends no event.",
+      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "ApparelSlot" }],
+      "requestBody": "EquipRequest",
+      "responses": { "200": "MemberProfileResponse" },
+      "errors": { "400": ["INVALID_EQUIPMENT"], "404": ["MEMBER_NOT_FOUND", "OWNED_ITEM_NOT_FOUND"], "409": ["NOT_OWNER", "SLOT_MISMATCH"] },
+      "events": ["MEMBER_PROFILE_UPDATED"]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/world/members/{agentId}/equipment/{slot}",
+      "description": "Empties a slot. When the slot held an item, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; an empty slot answers 200 with the revision unchanged and sends no event (idempotent).",
+      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "ApparelSlot" }],
+      "responses": { "200": "MemberProfileResponse" },
+      "errors": { "400": ["INVALID_EQUIPMENT"], "404": ["MEMBER_NOT_FOUND"] },
+      "events": ["MEMBER_PROFILE_UPDATED"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/world/ledger",
+      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id.",
+      "query": "LedgerQuery",
+      "responses": { "200": "LedgerPage" },
+      "errors": { "400": ["INVALID_LEDGER_QUERY"] }
+    },
+    {
+      "method": "POST",
+      "path": "/api/world/purchases",
+      "description": "Buys a catalog item in one transaction: the ledger entry and the owned item are written together or not at all. Apparel is paid by a member, furniture, decor and rooms by the treasury (409 PAYER_MISMATCH). The same requestId with the same request answers the response stored for the first purchase, unchanged except duplicate: true, and charges nothing; its balances are the ones right after the first purchase, not the current ones, and a client must not use them when duplicate is true; with a different request it is 409 IDEMPOTENCY_KEY_REUSED. 409 INSUFFICIENT_FUNDS names balance and price in its message. Answers 200, like the other routes.",
+      "requestBody": "PurchaseRequest",
+      "responses": { "200": "PurchaseResponse" },
+      "errors": {
+        "400": ["INVALID_PURCHASE"],
+        "404": ["ITEM_NOT_FOUND", "MEMBER_NOT_FOUND"],
+        "409": ["ITEM_RETIRED", "PAYER_MISMATCH", "ITEM_LOCKED", "ALREADY_OWNED", "OWNED_LIMIT", "INSUFFICIENT_FUNDS", "IDEMPOTENCY_KEY_REUSED"]
+      },
+      "events": ["LEDGER_APPENDED"]
+    }
+  ]
+}
