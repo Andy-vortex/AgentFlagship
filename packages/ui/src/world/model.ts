@@ -1,0 +1,332 @@
+// Pure state of the small world and the rules that merge snapshots, events and responses into it.
+// No React, no zustand, no network: store.ts wires these to the kernel, tests call them directly.
+//
+// Ordering and idempotency rules (see also the report of block B11):
+// - World profile and member profiles carry `revision`. A newer copy replaces the stored one when
+//   its revision is >= the stored revision. ">=" and not ">" because equipping and unequipping are
+//   not specified to bump the revision; an equal-revision copy that arrives later is taken as newer
+//   (one WebSocket delivers in commit order). Re-applying an identical copy changes nothing.
+// - Ledger entries are append-only and keyed by `id`: merging is a union by id, newest first.
+//   Owned items are keyed by `id` the same way (they are never sold or given away).
+// - Balances are absolute. They come with a ledger position: an event's or a purchase's highest
+//   entry id. `ledgerHead` remembers the position of the balances on screen; balances from a
+//   position <= ledgerHead are older (or the same) and are dropped. A snapshot has no position,
+//   so after a snapshot ledgerHead is null and the next event's balances are taken.
+// - Events that arrive while a snapshot request is in flight are queued and replayed, in arrival
+//   order and through the same rules, after the snapshot lands. Whatever the snapshot already
+//   contained converges: any later change has its own event, which comes after.
+import type {
+  AgentInfo,
+  ApparelSlot,
+  LedgerEntry,
+  LedgerPage,
+  LedgerQuery,
+  OwnedItem,
+  WorldBalances,
+  WorldCatalog,
+  WorldCatalogItem,
+  WorldMemberProfile,
+  WorldProfile,
+  WorldServerEvent,
+  WorldSnapshot,
+} from '@agent-office/shared';
+import type { WorldApiError } from './api.ts';
+
+/**
+ * idle: never asked. loading: first snapshot on its way. ready: data on screen (a refresh may be
+ * in flight, see `syncing`). unavailable: the kernel has no world routes; the world UI stays
+ * hidden and silent. error: the first load failed (see `error`).
+ */
+export type WorldStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
+
+export type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+
+/** One filtered view of the ledger, paged with `before`. */
+export interface LedgerFeed {
+  query: LedgerFeedQuery;
+  /** Newest first. */
+  entries: LedgerEntry[];
+  /** null: nothing older to load (or not loaded yet, see status). */
+  nextBefore: number | null;
+  status: LoadState;
+  error: WorldApiError | null;
+}
+
+/** The filter part of a ledger query (paging fields excluded). */
+export type LedgerFeedQuery = { agentId: string } | { account: 'treasury' } | Record<string, never>;
+
+export interface WorldData {
+  status: WorldStatus;
+  /** Last snapshot failure; kept next to stale data when a refresh fails. */
+  error: WorldApiError | null;
+  /** A snapshot request is in flight; events are queued in `pending` meanwhile. */
+  syncing: boolean;
+  world: WorldProfile | null;
+  /** By agentId. A current member without an entry has the default profile. */
+  members: Record<string, WorldMemberProfile>;
+  balances: WorldBalances;
+  /** Owned items, oldest purchase first. */
+  inventory: OwnedItem[];
+  catalogVersion: string | null;
+  catalog: WorldCatalog | null;
+  catalogStatus: LoadState;
+  catalogError: WorldApiError | null;
+  /** Ledger position of `balances`; null right after a snapshot. */
+  ledgerHead: number | null;
+  /** By ledgerFeedKey(). */
+  ledgers: Record<string, LedgerFeed>;
+  pending: WorldServerEvent[];
+}
+
+export function initialWorldData(): WorldData {
+  return {
+    status: 'idle', error: null, syncing: false,
+    world: null, members: {}, balances: { treasury: 0, members: {} }, inventory: [], catalogVersion: null,
+    catalog: null, catalogStatus: 'idle', catalogError: null,
+    ledgerHead: null, ledgers: {}, pending: [],
+  };
+}
+
+// ---- merging ---------------------------------------------------------------
+
+export function applyWorldProfile(data: WorldData, world: WorldProfile): WorldData {
+  if (data.world && world.revision < data.world.revision) return data;
+  return { ...data, world };
+}
+
+export function applyMember(data: WorldData, member: WorldMemberProfile): WorldData {
+  const stored = data.members[member.agentId];
+  if (stored && member.revision < stored.revision) return data;
+  return { ...data, members: { ...data.members, [member.agentId]: member } };
+}
+
+export function applyBalances(data: WorldData, balances: WorldBalances, position: number): WorldData {
+  if (data.ledgerHead !== null && position <= data.ledgerHead) return data;
+  return { ...data, balances, ledgerHead: position };
+}
+
+export function mergeInventory(inventory: OwnedItem[], items: readonly OwnedItem[]): OwnedItem[] {
+  const known = new Set(inventory.map((o) => o.id));
+  const fresh = items.filter((o) => !known.has(o.id));
+  if (!fresh.length) return inventory;
+  return [...inventory, ...fresh].sort((a, b) => a.ledgerId - b.ledgerId);
+}
+
+/** Union by id, newest first. Returns the same array when nothing is new. */
+export function mergeEntries(list: LedgerEntry[], entries: readonly LedgerEntry[]): LedgerEntry[] {
+  const known = new Set(list.map((e) => e.id));
+  const fresh = entries.filter((e) => !known.has(e.id));
+  if (!fresh.length) return list;
+  return [...list, ...fresh].sort((a, b) => b.id - a.id);
+}
+
+export function feedMatches(query: LedgerFeedQuery, entry: LedgerEntry): boolean {
+  if ('agentId' in query) return entry.agentId === query.agentId;
+  if ('account' in query) return entry.treasuryDelta !== 0;
+  return true;
+}
+
+/** Live entries go to the top of every feed they belong to (and to nothing older). */
+export function mergeIntoFeeds(ledgers: Record<string, LedgerFeed>, entries: readonly LedgerEntry[]): Record<string, LedgerFeed> {
+  let changed = false;
+  const next: Record<string, LedgerFeed> = {};
+  for (const [key, feed] of Object.entries(ledgers)) {
+    const merged = mergeEntries(feed.entries, entries.filter((e) => feedMatches(feed.query, e)));
+    if (merged !== feed.entries) changed = true;
+    next[key] = merged === feed.entries ? feed : { ...feed, entries: merged };
+  }
+  return changed ? next : ledgers;
+}
+
+export interface Appended {
+  /** Entries seen here for the first time (for the payroll toast and coin animation). */
+  entries: LedgerEntry[];
+  acquired: OwnedItem[];
+}
+
+export function applyLedgerAppended(
+  data: WorldData,
+  entries: readonly LedgerEntry[],
+  balances: WorldBalances | null,
+  acquired: readonly OwnedItem[],
+): WorldData {
+  let next = data;
+  if (balances && entries.length) next = applyBalances(next, balances, Math.max(...entries.map((e) => e.id)));
+  const inventory = mergeInventory(next.inventory, acquired);
+  const ledgers = mergeIntoFeeds(next.ledgers, entries);
+  if (inventory !== next.inventory || ledgers !== next.ledgers) next = { ...next, inventory, ledgers };
+  return next;
+}
+
+/** Apply one event to ready data. Unknown types (a newer kernel) change nothing. */
+export function applyWorldEvent(data: WorldData, event: WorldServerEvent): WorldData {
+  switch (event.type) {
+    case 'WORLD_PROFILE_UPDATED':
+      return applyWorldProfile(data, event.world);
+    case 'MEMBER_PROFILE_UPDATED':
+      return applyMember(data, event.member);
+    case 'LEDGER_APPENDED':
+      return applyLedgerAppended(data, event.entries, event.balances, event.acquired ?? []);
+    default:
+      return data;
+  }
+}
+
+/**
+ * An event from the kernel, whatever the state: queued while a snapshot is in flight, applied
+ * when data is on screen, dropped otherwise (the next snapshot will contain it).
+ */
+export function receiveWorldEvent(data: WorldData, event: WorldServerEvent): WorldData {
+  if (data.syncing) return { ...data, pending: [...data.pending, event] };
+  if (data.status !== 'ready') return data;
+  return applyWorldEvent(data, event);
+}
+
+/** Replace the world with a snapshot, then replay what arrived meanwhile. Ledger feeds are kept. */
+export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldData {
+  const members: Record<string, WorldMemberProfile> = {};
+  for (const m of snapshot.members) members[m.agentId] = m;
+  let next: WorldData = {
+    ...data,
+    status: 'ready', error: null, syncing: false,
+    world: snapshot.world,
+    members,
+    balances: snapshot.balances,
+    inventory: [...snapshot.inventory].sort((a, b) => a.ledgerId - b.ledgerId),
+    catalogVersion: snapshot.catalogVersion,
+    ledgerHead: null,
+    pending: [],
+  };
+  for (const event of data.pending) next = applyWorldEvent(next, event);
+  return next;
+}
+
+// ---- ledger paging -----------------------------------------------------------
+
+export function ledgerFeedQuery(query: LedgerQuery = {}): LedgerFeedQuery {
+  if (query.agentId !== undefined) return { agentId: query.agentId };
+  if (query.account === 'treasury') return { account: 'treasury' };
+  return {};
+}
+
+export function ledgerFeedKey(query: LedgerQuery = {}): string {
+  const q = ledgerFeedQuery(query);
+  if ('agentId' in q) return 'agent:' + q.agentId;
+  if ('account' in q) return 'treasury';
+  return 'all';
+}
+
+/**
+ * Merge a first page (newest entries) into a feed. When the page does not reach the entries
+ * already held and there is more behind it, the old entries may have a gap before them: they are
+ * dropped and paging restarts from the page.
+ */
+export function mergeFirstPage(feed: LedgerFeed | undefined, query: LedgerFeedQuery, page: LedgerPage): LedgerFeed {
+  const base: LedgerFeed = { query, entries: [], nextBefore: null, status: 'ready', error: null };
+  if (!feed || feed.status !== 'ready' || !feed.entries.length) {
+    return { ...base, entries: mergeEntries(feed?.entries ?? [], page.entries), nextBefore: page.nextBefore };
+  }
+  // The page holds every matching entry down to its oldest one; it joins the held list when it
+  // reaches the newest held entry (ids of a filtered feed are not contiguous, so compare, not +1).
+  const newestHeld = feed.entries[0].id;
+  const oldestOnPage = page.entries.length ? page.entries[page.entries.length - 1].id : -Infinity;
+  const overlaps = page.nextBefore === null || oldestOnPage <= newestHeld;
+  if (!overlaps) return { ...base, entries: [...page.entries], nextBefore: page.nextBefore };
+  return { ...base, entries: mergeEntries(feed.entries, page.entries), nextBefore: feed.nextBefore };
+}
+
+/** Append an older page. */
+export function mergeOlderPage(feed: LedgerFeed, page: LedgerPage): LedgerFeed {
+  return { ...feed, status: 'ready', error: null, entries: mergeEntries(feed.entries, page.entries), nextBefore: page.nextBefore };
+}
+
+// ---- selectors -----------------------------------------------------------------
+
+/** The stored profile, or null when the member never had one in a snapshot or event. */
+export function selectMemberProfile(data: WorldData, agentId: string): WorldMemberProfile | null {
+  return data.members[agentId] ?? null;
+}
+
+/** The name to show for a member: the world profile's name, else AgentInfo.displayName, else the id. */
+export function selectMemberDisplayName(data: WorldData, agentId: string, agents: readonly Pick<AgentInfo, 'id' | 'displayName'>[]): string {
+  const own = data.members[agentId]?.displayName;
+  if (own) return own;
+  return agents.find((a) => a.id === agentId)?.displayName || agentId;
+}
+
+/** A member's wallet; members without any ledger entry have 0. */
+export function selectMemberBalance(data: WorldData, agentId: string): number {
+  return data.balances.members[agentId] ?? 0;
+}
+
+export function selectTreasuryBalance(data: WorldData): number {
+  return data.balances.treasury;
+}
+
+/** The world's display name, or `fallback` while the world is not loaded or unavailable. */
+export function selectWorldDisplayName(data: WorldData, fallback: string): string {
+  return data.status === 'ready' && data.world ? data.world.displayName : fallback;
+}
+
+export type OwnerKey = OwnedItem['owner'];
+
+export function memberOwner(agentId: string): OwnerKey {
+  return `member:${agentId}`;
+}
+
+/** Items held by one owner ('treasury' or memberOwner(id)), oldest first. */
+export function selectOwnedBy(data: Pick<WorldData, 'inventory'>, owner: OwnerKey): OwnedItem[] {
+  return data.inventory.filter((o) => o.owner === owner);
+}
+
+/** Who owns copies of a catalog item (each owner once). */
+export function selectOwnersOf(data: Pick<WorldData, 'inventory'>, itemId: string): OwnerKey[] {
+  return [...new Set(data.inventory.filter((o) => o.itemId === itemId).map((o) => o.owner))];
+}
+
+/** Whether the item is owned: by `owner` when given, by anyone otherwise. */
+export function selectIsOwned(data: Pick<WorldData, 'inventory'>, itemId: string, owner?: OwnerKey): boolean {
+  return data.inventory.some((o) => o.itemId === itemId && (owner === undefined || o.owner === owner));
+}
+
+export function selectEquipped(data: WorldData, agentId: string, slot: ApparelSlot) {
+  return data.members[agentId]?.equipment[slot] ?? null;
+}
+
+/** Whether an owned item is equipped by anyone, and where. */
+export function selectEquippedOwned(data: WorldData, ownedId: string): { agentId: string; slot: ApparelSlot } | null {
+  for (const member of Object.values(data.members)) {
+    for (const [slot, item] of Object.entries(member.equipment)) {
+      if (item?.ownedId === ownedId) return { agentId: member.agentId, slot: slot as ApparelSlot };
+    }
+  }
+  return null;
+}
+
+export function selectCatalogItem(data: WorldData, itemId: string): WorldCatalogItem | null {
+  return data.catalog?.items.find((i) => i.id === itemId) ?? null;
+}
+
+/** For display only ("还差 18"): the kernel decides whether a purchase goes through. */
+export function shortfall(price: number, balance: number): number {
+  return Math.max(0, price - balance);
+}
+
+/**
+ * A hint for greying out the buy button before asking the kernel (allowed by ruling 24 and
+ * data draft 4.6 item 7). The purchase result is what counts.
+ */
+export type PurchaseHint = 'ok' | 'free' | 'retired' | 'owned' | 'locked' | 'insufficient' | 'unknown';
+
+export function selectPurchaseHint(data: WorldData, itemId: string, payer: { kind: 'member'; agentId: string } | { kind: 'treasury' }): PurchaseHint {
+  const item = selectCatalogItem(data, itemId);
+  if (!item) return 'unknown';
+  if (item.payer === 'free') return 'free';
+  if (item.retired) return 'retired';
+  const owner: OwnerKey = payer.kind === 'member' ? memberOwner(payer.agentId) : 'treasury';
+  const count = data.inventory.filter((o) => o.owner === owner && o.itemId === itemId).length;
+  if ((!item.stackable && count > 0) || (item.maxOwned !== undefined && count >= item.maxOwned)) return 'owned';
+  if ((item.requires ?? []).some((id) => !selectIsOwned(data, id, 'treasury'))) return 'locked';
+  const balance = payer.kind === 'member' ? selectMemberBalance(data, payer.agentId) : selectTreasuryBalance(data);
+  return balance < item.price ? 'insufficient' : 'ok';
+}

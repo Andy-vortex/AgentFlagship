@@ -44,6 +44,7 @@ import { apiClient } from '../api/client';
 import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
+import { routeWorldEvent } from '../world/events';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -662,6 +663,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   },
 
   handleWsEvent: (event) => {
+    if (routeWorldEvent(event)) return;
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();
