@@ -211,9 +211,12 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const args = [...(options.args ?? [])];
   if (stdinStop && !args.includes('--exit-when-stdin-closes')) args.push('--exit-when-stdin-closes');
   const stdinPipe = options.stdinPipe || stdinStop;
+  // This repository's TypeScript kernel (no AO_KERNEL_CMD) stops cleanly when its IPC channel
+  // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
+  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD;
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
-    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
+    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(ipcStop ? ['ipc' as const] : [])], windowsHide: true,
   });
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
@@ -253,8 +256,9 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     for (const s of sockets) await s.close();
     if (alive) {
       // Windows has no SIGTERM (see above): a kernel there is stopped cleanly only by closing its
-      // stdin, when it was started to exit on that.
+      // stdin, when it was started to exit on that, or (this repository's kernel) its IPC channel.
       if (process.platform === 'win32' && stdinPipe && args.includes('--exit-when-stdin-closes')) child.stdin?.end();
+      else if (ipcStop && child.connected) child.disconnect();
       else child.kill('SIGTERM');
       const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
       const code = await exited;
