@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Every asset file in packages/ui/public/models with its source and licence. Checked by packages/ui/test/office3d/settings.test.ts; THIRD-PARTY-NOTICES.md section 2 is generated from it by scripts/assets-notices.mjs. Only CC0-1.0 with licenseStatus \"verified\" passes. provenance \"official\" means byte-identical to a file in an official Kenney zip (official.evidence, official.pathInZip); \"mirror\" files carry officialComparison saying how the official zip differs. assetKeys maps world asset keys (<category>.<item>.<variant>) to a file here or to \"procedural\" (drawn by code, no file).",
+  "about": "Every asset file in packages/ui/public/models with its source and licence. Checked by packages/ui/test/office3d/settings.test.ts; THIRD-PARTY-NOTICES.md section 2 is generated from it by scripts/assets-notices.mjs. Only CC0-1.0 with licenseStatus \"verified\" passes. provenance \"official\" means byte-identical to a file in an official Kenney zip (official.evidence, official.pathInZip); \"mirror\" files carry officialComparison saying how the official zip differs; previous records a mirror copy an official file replaced. assetKeys maps world asset keys (<category>.<item>.<variant>) to a file here or to \"procedural\" (drawn by code, no file).",
   "evidence": {
     "kenney-furniture-kit-page": {
       "url": "https://kenney.nl/assets/furniture-kit",
@@ -62,32 +62,31 @@
       "zipFile": "kenney_mini-characters.zip",
       "zipBytes": 4024187,
       "zipSha256": "add348e98ab9e23d9973c4740ef2c5cceb229c742106aca2d56b30a8f1241bb7",
-      "note": "Downloaded the same way as the Furniture Kit. License.txt names the pack \"Mini Characters (2.0)\" with creation date 07-11-2026. None of the 9 character files here is byte-identical to the same-named file in this zip (the official pack was rebuilt: different meshes, UVs and texture; see officialComparison on each entry), so they stay mirror copies."
+      "note": "Downloaded the same way as the Furniture Kit (block B9). License.txt names the pack \"Mini Characters (2.0)\" with creation date 07-11-2026. Block B9b replaced the 9 character files that had come from the mirror with the files at official.pathInZip in this zip (the official pack had been rebuilt: different meshes, UVs and colour map; same skeleton, node names and 32 animation names)."
     }
   },
   "files": [
     {
       "file": "characters/Textures/colormap.png",
       "kind": "texture",
-      "sha256": "0d4947d34ff32acf4a359c7f22ca784e057e7e72f622170a9a77b6fc88fdb70e",
-      "bytes": 8706,
+      "sha256": "3aba07b39c13e9fa9a02cba6246fdd9d711bb15702e00e10ad84595b25452f95",
+      "bytes": 10852,
       "triangles": null,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/Textures/colormap.png",
-        "gitBlobSha1": "166a545e0e6fda582acc5b6475643acba1288bd7"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/Textures/colormap.png",
-        "result": "different",
-        "sha256": "3aba07b39c13e9fa9a02cba6246fdd9d711bb15702e00e10ad84595b25452f95",
-        "bytes": 10852
+        "pathInZip": "Models/GLB format/Textures/colormap.png"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/Textures/colormap.png",
+        "gitBlobSha1": "166a545e0e6fda582acc5b6475643acba1288bd7",
+        "sha256": "0d4947d34ff32acf4a359c7f22ca784e057e7e72f622170a9a77b6fc88fdb70e",
+        "bytes": 8706,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -95,35 +94,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-female-a.glb",
       "kind": "model",
-      "sha256": "8cfcff43460da8b421f2a7fdfb43ec177321cad2746db9497cbf128d5806e2a8",
-      "bytes": 273448,
-      "triangles": 876,
+      "sha256": "10e4f70e4279913b4f78134c9eeb699a11091cd4b452ecccf9d2b27b32206320",
+      "bytes": 269200,
+      "triangles": 924,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-a.glb",
-        "gitBlobSha1": "eaeabab02de3f428d82fa84562a70f3776e71d58"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-female-a.glb",
-        "result": "different",
-        "sha256": "10e4f70e4279913b4f78134c9eeb699a11091cd4b452ecccf9d2b27b32206320",
-        "bytes": 269200
+        "pathInZip": "Models/GLB format/character-female-a.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-a.glb",
+        "gitBlobSha1": "eaeabab02de3f428d82fa84562a70f3776e71d58",
+        "sha256": "8cfcff43460da8b421f2a7fdfb43ec177321cad2746db9497cbf128d5806e2a8",
+        "bytes": 273448,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -131,35 +126,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-female-b.glb",
       "kind": "model",
-      "sha256": "2288438e7baf9acc91a870c82dc00d66710bb486592cfc3474ef8ed93a03863a",
-      "bytes": 252140,
-      "triangles": 742,
+      "sha256": "3a0e6c3e431ae9d2016c2c9a91ec3abe8bb45243016a5cae80cbde0b61f8f2a9",
+      "bytes": 249988,
+      "triangles": 790,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-b.glb",
-        "gitBlobSha1": "9df43f7eba2f2d244d8051baf868de065621547e"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-female-b.glb",
-        "result": "different",
-        "sha256": "3a0e6c3e431ae9d2016c2c9a91ec3abe8bb45243016a5cae80cbde0b61f8f2a9",
-        "bytes": 249988
+        "pathInZip": "Models/GLB format/character-female-b.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-b.glb",
+        "gitBlobSha1": "9df43f7eba2f2d244d8051baf868de065621547e",
+        "sha256": "2288438e7baf9acc91a870c82dc00d66710bb486592cfc3474ef8ed93a03863a",
+        "bytes": 252140,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -167,35 +158,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-female-c.glb",
       "kind": "model",
-      "sha256": "3cd9e1b5d6409fce0ba1af617d9e008c3069493185a4c100f49fb99a2626a055",
-      "bytes": 252040,
-      "triangles": 732,
+      "sha256": "163ed5cb5b130177a64724efd9cf4f681fd73d7072f4f9b83ed584307dad870a",
+      "bytes": 249904,
+      "triangles": 780,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-c.glb",
-        "gitBlobSha1": "b1f470d2887100f4e25619a61e427be1bd18fb0d"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-female-c.glb",
-        "result": "different",
-        "sha256": "163ed5cb5b130177a64724efd9cf4f681fd73d7072f4f9b83ed584307dad870a",
-        "bytes": 249904
+        "pathInZip": "Models/GLB format/character-female-c.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-c.glb",
+        "gitBlobSha1": "b1f470d2887100f4e25619a61e427be1bd18fb0d",
+        "sha256": "3cd9e1b5d6409fce0ba1af617d9e008c3069493185a4c100f49fb99a2626a055",
+        "bytes": 252040,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -203,35 +190,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-female-d.glb",
       "kind": "model",
-      "sha256": "67f61708743bd34f91a4c2ba8160b61bf2e7d4ec2ca6647dfe99873422561410",
-      "bytes": 258760,
-      "triangles": 797,
+      "sha256": "788767a12ed89cea1c6b2617be1a9b7ddd999e9ed283baaac7cddfbe69720ccf",
+      "bytes": 255988,
+      "triangles": 845,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-d.glb",
-        "gitBlobSha1": "31bdbf94f5a0dcdfcba8c48a26353b962d1f7914"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-female-d.glb",
-        "result": "different",
-        "sha256": "788767a12ed89cea1c6b2617be1a9b7ddd999e9ed283baaac7cddfbe69720ccf",
-        "bytes": 255988
+        "pathInZip": "Models/GLB format/character-female-d.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-d.glb",
+        "gitBlobSha1": "31bdbf94f5a0dcdfcba8c48a26353b962d1f7914",
+        "sha256": "67f61708743bd34f91a4c2ba8160b61bf2e7d4ec2ca6647dfe99873422561410",
+        "bytes": 258760,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -239,35 +222,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-male-a.glb",
       "kind": "model",
-      "sha256": "77572792bfe2773b715b8cd8e18644b52b3e1f155fe10450254b50f9c364382a",
-      "bytes": 246916,
-      "triangles": 723,
+      "sha256": "c1cba637e1d946822df07385fabf9d1bc55255ce19e0e8f7124d767e03987126",
+      "bytes": 245232,
+      "triangles": 771,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-a.glb",
-        "gitBlobSha1": "18ff63f798686ed629654a7d13cc793f1da5db98"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-male-a.glb",
-        "result": "different",
-        "sha256": "c1cba637e1d946822df07385fabf9d1bc55255ce19e0e8f7124d767e03987126",
-        "bytes": 245232
+        "pathInZip": "Models/GLB format/character-male-a.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-a.glb",
+        "gitBlobSha1": "18ff63f798686ed629654a7d13cc793f1da5db98",
+        "sha256": "77572792bfe2773b715b8cd8e18644b52b3e1f155fe10450254b50f9c364382a",
+        "bytes": 246916,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -275,35 +254,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-male-b.glb",
       "kind": "model",
-      "sha256": "791fc0c203924c175c0a3d5b60d030daf36797b039506689cf7cd01ef5253b3c",
-      "bytes": 247332,
-      "triangles": 690,
+      "sha256": "81464391ab3291bc78d23c33d5a5313cfab43469285a8e1f02b974aecbd4f943",
+      "bytes": 238300,
+      "triangles": 686,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-b.glb",
-        "gitBlobSha1": "149f8fe42c5eeb3d150df29857821c80f97d774d"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-male-b.glb",
-        "result": "different",
-        "sha256": "81464391ab3291bc78d23c33d5a5313cfab43469285a8e1f02b974aecbd4f943",
-        "bytes": 238300
+        "pathInZip": "Models/GLB format/character-male-b.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-b.glb",
+        "gitBlobSha1": "149f8fe42c5eeb3d150df29857821c80f97d774d",
+        "sha256": "791fc0c203924c175c0a3d5b60d030daf36797b039506689cf7cd01ef5253b3c",
+        "bytes": 247332,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -311,35 +286,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-male-c.glb",
       "kind": "model",
-      "sha256": "672a6506f7475bbd655da1d7ff712c1729a430f134c62385a4e5d3c1378acb40",
-      "bytes": 263104,
-      "triangles": 793,
+      "sha256": "6bb3b1ac8b196fd005dd5cb73621cd88d8a44d1f0f92fcf0c03f3b47ac9b9a74",
+      "bytes": 259876,
+      "triangles": 837,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-c.glb",
-        "gitBlobSha1": "04ee661709c4ecb8e2999e5505297237550a1b12"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-male-c.glb",
-        "result": "different",
-        "sha256": "6bb3b1ac8b196fd005dd5cb73621cd88d8a44d1f0f92fcf0c03f3b47ac9b9a74",
-        "bytes": 259876
+        "pathInZip": "Models/GLB format/character-male-c.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-c.glb",
+        "gitBlobSha1": "04ee661709c4ecb8e2999e5505297237550a1b12",
+        "sha256": "672a6506f7475bbd655da1d7ff712c1729a430f134c62385a4e5d3c1378acb40",
+        "bytes": 263104,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -347,35 +318,31 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "characters/character-male-d.glb",
       "kind": "model",
-      "sha256": "dd12b2e75ffb1cdb45aaec3916c3d6e732929ccb4a8b89b946f69baaabfa64da",
-      "bytes": 245184,
-      "triangles": 711,
+      "sha256": "bded80fb516310186bf151b040696295395043b520a77d09533e20445dd4c02a",
+      "bytes": 243700,
+      "triangles": 759,
       "pack": "Mini Characters",
       "author": "Kenney",
       "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "mirror",
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-d.glb",
-        "gitBlobSha1": "4d7b98064920aeb3869b3765e0594e1a43892b29"
-      },
-      "officialComparison": {
+      "provenance": "official",
+      "official": {
         "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/character-male-d.glb",
-        "result": "different",
-        "sha256": "bded80fb516310186bf151b040696295395043b520a77d09533e20445dd4c02a",
-        "bytes": 243700
+        "pathInZip": "Models/GLB format/character-male-d.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-d.glb",
+        "gitBlobSha1": "4d7b98064920aeb3869b3765e0594e1a43892b29",
+        "sha256": "dd12b2e75ffb1cdb45aaec3916c3d6e732929ccb4a8b89b946f69baaabfa64da",
+        "bytes": 245184,
+        "replacedAt": "2026-12-18"
       },
       "license": "CC0-1.0",
       "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -383,12 +350,9 @@
       "checkedAt": "2026-12-18",
       "evidence": [
         "kenney-mini-characters-page",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
+        "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page. File taken from the GitHub mirror (byte-identical to it). The official zip downloaded on 2026-12-18 (pack version 2.0) has a different file at officialComparison.pathInZip, so this stays a mirror copy; whether to switch to the official file is decided by the planner (block B9)."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
       "file": "furniture/bear.glb",
@@ -1054,6 +1018,54 @@
     },
     "desk.duck.yellow": {
       "kind": "procedural"
+    },
+    "furniture.bear.default": {
+      "kind": "file",
+      "file": "furniture/bear.glb"
+    },
+    "furniture.books.default": {
+      "kind": "file",
+      "file": "furniture/books.glb"
+    },
+    "furniture.coat-rack-standing.default": {
+      "kind": "file",
+      "file": "furniture/coatRackStanding.glb"
+    },
+    "furniture.kitchen-bar.default": {
+      "kind": "file",
+      "file": "furniture/kitchenBar.glb"
+    },
+    "furniture.lamp-round-floor.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundFloor.glb"
+    },
+    "furniture.lamp-round-table.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundTable.glb"
+    },
+    "furniture.laptop.default": {
+      "kind": "file",
+      "file": "furniture/laptop.glb"
+    },
+    "furniture.plant-small-2.default": {
+      "kind": "file",
+      "file": "furniture/plantSmall2.glb"
+    },
+    "furniture.rug-rounded.default": {
+      "kind": "file",
+      "file": "furniture/rugRounded.glb"
+    },
+    "furniture.speaker.default": {
+      "kind": "file",
+      "file": "furniture/speaker.glb"
+    },
+    "furniture.television-modern.default": {
+      "kind": "file",
+      "file": "furniture/televisionModern.glb"
+    },
+    "furniture.trashcan.default": {
+      "kind": "file",
+      "file": "furniture/trashcan.glb"
     }
   }
 }

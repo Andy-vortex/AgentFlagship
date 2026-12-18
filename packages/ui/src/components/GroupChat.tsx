@@ -39,7 +39,7 @@ const EmptyState: React.FC = () => {
   const session = useOfficeStore((s) => s.activeSession);
   const { members, leader } = useTeam();
   const world = useShownWorldName(WELCOME_FALLBACK);
-  const ready =members.filter((m) => m.presence.tone !== 'absent');
+  const ready = members.filter((m) => m.presence.tone !== 'absent');
   if (ready.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12">

@@ -28,10 +28,11 @@ export const FIXTURE_CATALOG: WorldCatalog = {
   version: 'fixture.1',
   currency: { name: '金币' },
   items: [
+    // assetKey as ruling 22 has it (`character.<name>.default`), the keys the 3D look registry draws.
     ...['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d'].map(
       (v): WorldCatalogItem => ({
         id: 'character.' + v, category: 'character', name: '人物 ' + v.toUpperCase(), price: 0, payer: 'free',
-        stackable: false, assetKey: 'kenney.character.' + v,
+        stackable: false, assetKey: 'character.' + v + '.default',
       }),
     ),
     { id: 'apparel.top.hoodie-blue', category: 'apparel', name: '蓝色卫衣', price: 200, payer: 'member', slot: 'top', stackable: false, assetKey: 'top.hoodie.blue' },

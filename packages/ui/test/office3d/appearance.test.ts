@@ -11,6 +11,7 @@ import {
   type LookPlace, type LookProfile,
 } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logic/profile.ts';
+import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
 
 const TEAM = ['claude', 'codex', 'gemini', 'qwen', 'cursor', 'kimi', 'copilot', 'opencode', 'aider', 'goose', 'grok', 'codebuddy'];
@@ -198,6 +199,27 @@ function readBody(file: string) {
   };
 }
 
+test('every character model has the clips the scene plays and the bones the wearables and outfits use', () => {
+  // scene/Person.tsx plays CLIPS (idle, walk, sit); design 4.4 keeps these others for later blocks.
+  const clips = ['idle', 'walk', 'sit', 'emote-yes', 'emote-no', 'interact-right', 'pick-up', 'holding-right', 'sprint', 'jump'];
+  const joints = ['root', 'leg-left', 'leg-right', 'torso', 'arm-left', 'arm-right', 'head'];
+  for (const model of CHARACTER_MODELS) {
+    const buf = readFileSync(join(charactersDir, model.slice(model.lastIndexOf('/') + 1)));
+    const json = JSON.parse(buf.toString('utf8', 20, 20 + buf.readUInt32LE(12)));
+    const names: string[] = json.animations.map((a: { name: string }) => a.name);
+    assert.equal(names.length, 32, model);
+    for (const clip of clips) assert.ok(names.includes(clip), `${model}: no ${clip} clip`);
+    const meshes = new Map<string, string[]>();
+    for (const node of json.nodes) {
+      if (node.skin !== undefined) meshes.set(node.name, json.skins[node.skin].joints.map((j: number) => json.nodes[j].name));
+    }
+    // Accessories.tsx hangs wearables on the bone named head of the skinned mesh named *head*; palette.ts
+    // finds the body by name and its torso, arm and leg bones.
+    assert.deepEqual([...meshes.keys()].sort(), ['body-mesh', 'head-mesh'], model);
+    for (const bones of meshes.values()) assert.deepEqual(bones, joints, model);
+  }
+});
+
 test('every model has a top and a bottom region on the right bones, and shoes keep their colour', () => {
   for (const model of CHARACTER_MODELS) {
     const { attrs, bones } = readBody(model.slice(model.lastIndexOf('/') + 1));
@@ -229,10 +251,15 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
   assert.ok(shoes >= 40, `shoe vertices left alone: ${shoes}`);
 });
 
-test('the registry and the asset manifest list exactly the same keys: characters are files on disk, the rest is drawn by code', () => {
+test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest is drawn by code', () => {
   const modelsDir = join(charactersDir, '..');
   const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
-  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), Object.keys(APPEARANCE_REGISTRY).sort());
+  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY)].sort());
+  // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file.
+  for (const [key, model] of Object.entries(FURNITURE_BY_ASSET_KEY)) {
+    assert.deepEqual(manifest.assetKeys[key], { kind: 'file', file: model.slice('/models/'.length) }, key);
+    assert.ok(existsSync(join(modelsDir, manifest.assetKeys[key].file ?? '')), key);
+  }
   for (const [key, entry] of Object.entries(APPEARANCE_REGISTRY)) {
     const listed = manifest.assetKeys[key];
     if (entry.kind === 'model') {

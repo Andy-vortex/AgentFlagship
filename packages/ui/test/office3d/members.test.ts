@@ -288,3 +288,24 @@ test('the screen reader hears arrivals and departures; absent members are not in
   // A change that came back within the same window says nothing.
   assert.equal(describeChanges(before, statusSnapshot([member('a', 'working'), member('b', 'resting')])), '');
 });
+
+test('screen colour: six tones while connected, always dark while offline or absent', () => {
+  // One online state per tone; the same state once disconnected (offline) or gone (absent).
+  const online: Array<[Activity, Phase | undefined, string]> = [
+    ['working', undefined, 'brand'],
+    ['waitingColleague', undefined, 'dim'],
+    ['working', 'reviewing', 'blue'],
+    ['working', 'reworking', 'amber'],
+    ['waitingUser', 'failed', 'red'],
+    ['resting', undefined, 'off'],
+  ];
+  assert.equal(new Set(online.map(r => r[2])).size, 6, 'all six tones are covered');
+  for (const [activity, phase, tone] of online) {
+    assert.equal(screenToneFor({ activity, phase }), tone, `${activity}/${phase}`);
+    for (const gone of ['offline', 'absent'] as const) {
+      assert.equal(screenToneFor({ activity: gone, phase }), 'off', `${gone}/${phase} (was ${tone})`);
+      // The name tag still says where they stopped.
+      if (phase) assert.equal(memberStatus({ activity: gone, phase }).label, PHASE_LABEL[phase], `${gone}/${phase} label`);
+    }
+  }
+});

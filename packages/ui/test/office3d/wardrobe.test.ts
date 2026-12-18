@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
-import { characterChoices, choiceLabel, toggleStep, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+import { choiceLabel, toggleStep, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
 
 const catalog: Pick<WorldCatalog, 'items'> = { items: [
   { id: 'character.male-a', category: 'character', name: '男生 A', price: 0, payer: 'free', stackable: false, assetKey: 'character.male-a.default' },
@@ -44,12 +44,6 @@ test('clicking an owned item equips it; clicking the one worn takes it off', () 
   assert.deepEqual(toggleStep('head', null, 'own_1'), { kind: 'equip', slot: 'head', ownedId: 'own_1' });
   assert.deepEqual(toggleStep('head', worn, 'own_2'), { kind: 'equip', slot: 'head', ownedId: 'own_2' });
   assert.deepEqual(toggleStep('head', worn, 'own_1'), { kind: 'unequip', slot: 'head' });
-});
-
-test('characters: the free ones that are not retired, the current one marked', () => {
-  const list = characterChoices({ members: { a: member({ characterKey: 'character.male-a' }) }, inventory: [], catalog }, 'a');
-  assert.deepEqual(list.map(c => [c.itemId, c.equipped]), [['character.male-a', true]]);
-  assert.equal(characterChoices({ members: {}, inventory: [], catalog }, 'nobody')[0].equipped, false);
 });
 
 test('labels say the state in words, and warn when an item has no look yet', () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, payerFor, payerKindText,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, payerFor, payerKindText,
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,
 } from '../src/components/world/shopModel.ts';
 
@@ -92,11 +92,16 @@ test('words: state text, the confirmation line, never ¥ or $', () => {
   assert.equal(statusText({ kind: 'equipped' }, '金币'), '已拥有 · 正穿着');
   assert.equal(
     confirmText(item('apparel.head.cap-blue'), { kind: 'member', agentId: 'a' }, '小林', 230, '金币'),
-    '用 小林 的钱包买『蓝色棒球帽』，120 金币。买后余额 110。',
+    '用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。',
   );
-  assert.equal(confirmText(item('room.open-plan'), { kind: 'treasury' }, '公司金库', 12400, '金币'), '用公司金库买『大开间』，2,000 金币。买后余额 10,400。');
+  assert.equal(confirmText(item('room.open-plan'), { kind: 'treasury' }, '公司金库', 12400, '金币'), '用公司金库买『大开间』，2,000 金币。买后大约剩 10,400（以内核的结果为准）。');
   assert.match(confirmText(item('room.open-plan'), { kind: 'treasury' }, '公司金库', 500, '金币'), /还差 1,500；确认后以内核的结果为准/);
   for (const t of SHOP_TABS) assert.doesNotMatch(t.note, /[¥$]/);
+  // After buying: the kernel's balance, not an estimate; nothing for a duplicate answer.
+  const balances = { treasury: 9000, members: { a: 77 } };
+  assert.equal(balanceAfterText({ balances, duplicate: false }, { kind: 'member', agentId: 'a' }, '小林', '金币'), '小林的钱包现在 77 金币。');
+  assert.equal(balanceAfterText({ balances, duplicate: false }, { kind: 'treasury' }, '公司金库', '金币'), '公司金库现在 9,000 金币。');
+  assert.equal(balanceAfterText({ balances, duplicate: true }, { kind: 'treasury' }, '公司金库', '金币'), null);
 });
 
 test('catalog version changed: the snapshot names another version than the catalog on screen', () => {
@@ -109,5 +114,5 @@ test('catalog version changed: the snapshot names another version than the catal
 test('members to buy for: current members and known profiles by name; uninstalled ones left out', () => {
   const members = { a: member('a', { displayName: '小林' }), gone: member('gone', { known: false }), z: member('z') };
   const list = shopMembers(members, [{ id: 'a', displayName: 'Claude' }, { id: 'b', displayName: 'Codex' }, { id: 'c', displayName: 'Aider', installed: false }]);
-  assert.deepEqual(list, [{ agentId: 'b', name: 'Codex' }, { agentId: 'z', name: 'z' }, { agentId: 'a', name: '小林' }]);
+  assert.deepEqual(list, [{ agentId: 'b', name: 'Codex' }, { agentId: 'z', name: 'z' }, { agentId: 'a', name: '小林（Claude）' }]);
 });

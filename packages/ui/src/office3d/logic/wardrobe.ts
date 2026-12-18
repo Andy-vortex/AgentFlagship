@@ -77,14 +77,6 @@ function choice(item: WorldCatalogItem, place: LookPlace, equipped: boolean, own
   };
 }
 
-/** The free characters of the catalog, with the member's current choice marked. */
-export function characterChoices(data: WardrobeData, agentId: string): WardrobeChoice[] {
-  const current = data.members[agentId]?.characterKey ?? null;
-  return (data.catalog?.items ?? [])
-    .filter(i => i.category === 'character' && !i.retired)
-    .map(i => choice(i, 'character', i.id === current));
-}
-
 export type EquipStep = { kind: 'equip'; slot: ApparelSlot; ownedId: string } | { kind: 'unequip'; slot: ApparelSlot };
 
 /** Clicking an owned item: put it on, or take it off when it is the one worn (back to the default). */

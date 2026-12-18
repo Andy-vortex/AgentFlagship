@@ -68,10 +68,14 @@ export function useProfileEntry(agentId: string): {
   }, [editable, agentId]);
 }
 
-/** For the 3D card: the editor while the world is loaded, else undefined (the card hides the button). */
-export function useProfileEditor(): ((memberId: string) => void) | undefined {
-  const ready = useWorldStore((s) => s.status === 'ready');
-  return ready ? editFromCard : undefined;
+/**
+ * For the 3D card of `memberId`: the editor when that member's profile can be edited (world loaded and the
+ * member has a profile in it, the same rule as the roster and the rail), else undefined (the card hides the
+ * button). The 3D view's stand-in team has no profiles, so its cards get none.
+ */
+export function useProfileEditor(memberId: string | undefined): ((memberId: string) => void) | undefined {
+  const editable = useWorldStore((s) => memberId !== undefined && canEditProfile(s.status, s.members[memberId]));
+  return editable ? editFromCard : undefined;
 }
 
 function editFromCard(memberId: string): void {

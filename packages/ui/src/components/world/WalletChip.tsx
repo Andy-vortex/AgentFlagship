@@ -11,6 +11,8 @@ import { COUNT_UP_MS, currencyName, formatCoins, tweenCoins } from './walletForm
 import { walletMemberRows, walletVisible, type LedgerFilter } from './walletModel.ts';
 import { memberLabel } from './ledgerText.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
+import { HANDLES_ESCAPE_ATTR } from './dialogKeys.ts';
+import { retryWorld } from './walletActions.ts';
 import { LedgerDrawer } from './LedgerDrawer';
 import { goToShop } from './shopEntry.ts';
 
@@ -50,7 +52,7 @@ export const WalletChip: React.FC = () => {
   const label = ready ? `公司金库余额 ${treasury} ${currency}，打开钱包` : '公司金库余额暂时读不到，打开钱包';
 
   return (
-    <div className="ao-no-drag relative shrink-0" data-testid="wallet-chip-root">
+    <div className="ao-no-drag relative shrink-0" data-testid="wallet-chip-root" {...(open ? { [HANDLES_ESCAPE_ATTR]: '' } : {})}>
       <button
         ref={triggerRef}
         type="button"
@@ -137,7 +139,7 @@ const WalletPopover: React.FC<{
           <button
             type="button"
             data-autofocus
-            onClick={() => void useWorldStore.getState().load()}
+            onClick={() => void retryWorld()}
             className="mt-2 h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer"
           >
             重试

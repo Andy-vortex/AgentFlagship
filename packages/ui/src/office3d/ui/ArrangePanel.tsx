@@ -12,7 +12,6 @@ import {
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
 import { useEscape } from './useEscape';
-import { useFocusRescue } from '../../components/world/useFocusRescue.ts';
 
 const LIGHTING: Array<{ id: Office3DLightingMode; label: string }> = [
   { id: 'auto', label: '跟着时间' },
@@ -33,12 +32,15 @@ interface ArrangePanelProps {
 export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
   const { pieces, config, setPiece, setLighting, saveFailed } = arrangement;
   useEscape(onClose);
-  // 摆上 and 收起 replace each other: focus stays on the same piece's row (else on the panel), never on the page.
+  // 摆上 and 收起 replace each other: after either, focus goes to the same piece's row (else the panel),
+  // never to the page body, where the next Esc would close the whole workspace instead of this panel.
   const ref = useRef<HTMLDivElement>(null);
-  const lastPiece = useRef<string | null>(null);
-  const rescueTarget = useCallback(() => (lastPiece.current
-    ? ref.current?.querySelector<HTMLElement>(`[data-owned-id="${lastPiece.current}"] .o3d-btn:not([disabled])`) ?? null : null), []);
-  useFocusRescue(ref, rescueTarget);
+  const keepFocus = useCallback((ownedId: string) => requestAnimationFrame(() => {
+    const panel = ref.current;
+    const active = document.activeElement;
+    if (!panel || (active && active !== document.body && active.isConnected)) return;
+    (panel.querySelector<HTMLElement>(`[data-owned-id="${ownedId}"] .o3d-btn:not([disabled])`) ?? panel).focus({ preventScroll: true });
+  }), []);
   return (
     <div
       ref={ref}
@@ -54,7 +56,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <X size={14} aria-hidden="true" />
         </button>
       </div>
-      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} onOpenShop={onOpenShop} onTouch={id => { lastPiece.current = id; }} />}
+      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} onOpenShop={onOpenShop} onTouch={keepFocus} />}
       <div className="o3d-panel__title">自带小物件</div>
       <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
       {OPTIONAL_PIECES.map(piece => {

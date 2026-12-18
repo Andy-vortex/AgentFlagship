@@ -16,6 +16,7 @@ import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useMemberProfiles } from './hooks/useMemberProfile';
+import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
 import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
 import type { DeskView } from './scene/Room';
@@ -34,9 +35,9 @@ import { WardrobePanel } from './ui/WardrobePanel';
 import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { useWorldStore } from '../world/store.ts';
-import { useWorldLooks } from './hooks/useWorldLooks';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useWidth } from './hooks/useWidth';
+import { useIdleMotion } from './hooks/useIdleMotion';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
@@ -70,6 +71,8 @@ export interface Office3DViewProps {
 }
 
 export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
+  // Looks (character, clothes, headwear, glasses, desk ornament) follow the world profiles (B12b).
+  useWorldLooks();
   const data = useOfficeData();
   const { signals, connected, impacted } = data;
   // Test-only: a stand-in team of another size, set by the screenshot driver before the view opens.
@@ -82,7 +85,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const ids = useMemo(() => members.map(m => m.id), [members]);
   // World display names on the name tags, card and lists (design 6.1); the editor behind 「改资料」 (B12).
   const profiles = useWorldMemberNames(useMemberProfiles(ids, demoNames));
-  const editProfile = useProfileEditor();
   const arrangement = useArrangement();
   const minutes = useLocalMinutes();
   const reducedMotion = useReducedMotion();
@@ -99,7 +101,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [resetToken, setResetToken] = useState(0);
   const [pokes, setPokes] = useState(0);
   // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
-  useWorldLooks();
   const worldReady = useWorldStore(s => s.status === 'ready');
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
   const shopSeq = useShopEntry(s => s.seq);
@@ -123,6 +124,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     const spot = layout.spots.get(m.id);
     return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
   }), [shown, profiles, layout]);
+
+  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  const scenePeople = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -149,6 +153,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // A member that left the office closes its card.
   const selected = selectedId ? members.find(m => m.id === selectedId) : undefined;
+  // 「改资料」 only for a member with a world profile (not the stand-in team), like the roster and the rail.
+  const editProfile = useProfileEditor(selected?.id);
   const openId = selected ? selected.id : null;
 
   const openCard = useCallback((id: string, opener?: HTMLElement) => {
@@ -308,7 +314,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
           <Suspense fallback={null}>
             <OfficeCanvas
-              people={people}
+              people={scenePeople}
               plan={layout.plan}
               desks={desks}
               pieces={pieces}

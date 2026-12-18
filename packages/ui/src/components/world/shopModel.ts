@@ -3,10 +3,10 @@
 // Money is never decided here: prices and balances come from the kernel (the world store), the state is
 // only a hint for the button, and whether a purchase goes through is the kernel's answer
 // (data draft 4.6 item 7, ruling 24). "还差 N" subtracts the kernel's price and balance, for display only.
-import type { ApparelSlot, CatalogCategory, OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { ApparelSlot, CatalogCategory, OwnedItem, PurchaseResponse, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
-import { selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
+import { memberNameText, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
 import type { PurchasePayer } from '../../world/store.ts';
 import { formatCoinAmount, formatCoins } from './walletFormat.ts';
 
@@ -134,12 +134,22 @@ export function statusText(status: ShopItemStatus, currency: string): string {
   }
 }
 
-/** 「用 小林 的钱包买『蓝色棒球帽』，120 金币。买后余额 110。」 The balance after is for display only. */
+/** 「用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。」 An estimate, for display only. */
 export function confirmText(item: Pick<WorldCatalogItem, 'name' | 'price'>, payer: PurchasePayer, payerName: string, balance: number, currency: string): string {
-  const who = payer.kind === 'treasury' ? '用公司金库' : `用 ${payerName} 的钱包`;
+  const who = payer.kind === 'treasury' ? '用公司金库' : `用${payerName}的钱包`;
   const head = `${who}买『${item.name}』，${formatCoinAmount(item.price, currency)}。`;
   if (balance < item.price) return head + `现在余额 ${formatCoins(balance)}，按这个数还差 ${formatCoins(shortfall(item.price, balance))}；确认后以内核的结果为准。`;
-  return head + `买后余额 ${formatCoins(balance - item.price)}。`;
+  return head + `买后大约剩 ${formatCoins(balance - item.price)}（以内核的结果为准）。`;
+}
+
+/**
+ * After a purchase: the balance the kernel answered with, never one computed here. null for a duplicate
+ * answer (its balances are those of the first purchase, PurchaseResponse.duplicate).
+ */
+export function balanceAfterText(response: Pick<PurchaseResponse, 'balances' | 'duplicate'>, payer: PurchasePayer, payerName: string, currency: string): string | null {
+  if (response.duplicate) return null;
+  const value = payer.kind === 'member' ? response.balances.members[payer.agentId] ?? 0 : response.balances.treasury;
+  return `${payer.kind === 'member' ? payerName + '的钱包' : '公司金库'}现在 ${formatCoinAmount(value, currency)}。`;
 }
 
 export interface PurchaseFailureText extends UiError {
@@ -178,16 +188,18 @@ export function catalogOutdated(data: Pick<WorldData, 'catalogVersion' | 'catalo
 export const CATALOG_OUTDATED_TEXT = '商店目录刚更新了，正在读取新目录；价格和商品以新目录为准。';
 
 /**
- * Members the shop can buy for, by name: members the world knows as current, and tools installed on this
- * computer. Uninstalled members and tools that are not installed are left out.
+ * Members the shop can buy for: members the world knows as current, and tools installed on this computer
+ * (uninstalled members and tools that are not installed are left out), named the way the office names
+ * them everywhere (world/model.ts selectMemberName + memberNameText: 「小林（Claude Code）」), sorted by that.
  */
 export function shopMembers(
-  members: Record<string, Pick<WorldMemberProfile, 'agentId' | 'known' | 'displayName'>>,
+  members: Record<string, WorldMemberProfile>,
   agents: readonly { id: string; displayName?: string; installed?: boolean }[],
 ): Array<{ agentId: string; name: string }> {
   const ids = new Set<string>(agents.filter(a => a.installed !== false).map(a => a.id));
   for (const m of Object.values(members)) if (m.known) ids.add(m.agentId);
+  const named = agents.map(a => ({ id: a.id, displayName: a.displayName ?? '' }));
   return [...ids]
-    .map(agentId => ({ agentId, name: members[agentId]?.displayName || agents.find(a => a.id === agentId)?.displayName || agentId }))
+    .map(agentId => ({ agentId, name: memberNameText(selectMemberName({ members }, agentId, named)) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.agentId < b.agentId ? -1 : 1));
 }

@@ -148,6 +148,9 @@ export function memberZoneOf(m: Pick<OfficeMember, 'activity' | 'phase'>): ZoneI
 export type ScreenTone = 'off' | 'brand' | 'dim' | 'blue' | 'amber' | 'red';
 
 export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): ScreenTone {
+  // Disconnected or gone: the screen is dark whatever step the member stopped at (the name tag still
+  // says 验收中 / 返工中 / 出错了).
+  if (m.activity === 'offline' || m.activity === 'absent') return 'off';
   if (m.phase === 'failed') return 'red';
   if (m.phase === 'reviewing') return 'blue';
   if (m.phase === 'reworking') return 'amber';

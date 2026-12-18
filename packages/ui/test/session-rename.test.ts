@@ -6,6 +6,7 @@ import {
   SESSION_TITLE_MAX,
   checkSessionTitle,
   createSessionRenameSlice,
+  renameOutlives,
   type RenameApi,
   type RenameHost,
 } from '../src/store/sessionRename.ts';
@@ -299,4 +300,49 @@ test('rename + pending delete: a push absorbed while the rename is in flight sti
   hide(store, 'b');
   // useOfficeStore absorbs first, then stores the result on the pending copy
   assert.equal(store.getState().absorbSessionUpdate(session('b', '另一段', { progress: 50 })).title, '新标题');
+});
+
+// ── P1: the list fetched again (start-up, the bootstrap after a reconnect) ──
+
+test('rename + whole list fetched again: the session being saved keeps its new title, the others take the kernel\'s', async () => {
+  const kernel = fakeKernel();
+  const store = makeStore(kernel.api);
+  const done = store.getState().renameSession('a', '新标题');
+  // The bootstrap after a reconnect brings every session, still with the old title for 'a'.
+  const list = store.getState().absorbSessionList([session('a', '旧标题', { progress: 40 }), session('b', '别处改过')]);
+  assert.equal(list[0].title, '新标题');
+  assert.equal(list[0].progress, 40);
+  assert.equal(list[1].title, '别处改过');
+  kernel.calls[0].resolve(session('a', '新标题'));
+  assert.equal(await done, true);
+  assert.equal(titleOf(store, 'a'), '新标题');
+});
+
+test('rename + whole list fetched again, then the rename fails: back to the title the list carried', async () => {
+  const kernel = fakeKernel();
+  const store = makeStore(kernel.api);
+  const done = store.getState().renameSession('a', '新标题');
+  store.getState().absorbSessionList([session('a', '别的窗口改的'), session('b', '另一段')]);
+  kernel.calls[0].reject(invalidSession());
+  assert.equal(await done, false);
+  assert.equal(titleOf(store, 'a'), '别的窗口改的');
+});
+
+test('rename + whole list fetched again: with nothing in flight the list is passed through as it is', () => {
+  const store = makeStore(fakeKernel().api);
+  const list = [session('a', '旧标题'), session('b', '另一段')];
+  assert.equal(store.getState().absorbSessionList(list), list);
+  assert.deepEqual(store.getState().renamePending, {});
+});
+
+// ── P1: an editor that went away without blur ──
+
+test('rename record: dropped when its surface closes or its session leaves the list, kept otherwise', () => {
+  const drawer = { sessionId: 'a', surface: 'drawer' as const };
+  assert.equal(renameOutlives(drawer, 'drawer', true, ['a', 'b']), false);
+  assert.equal(renameOutlives(drawer, 'drawer', false, ['a', 'b']), true); // the drawer closed
+  assert.equal(renameOutlives(drawer, 'drawer', true, ['b']), true); // deleted, or waiting to be deleted
+  // Another surface's record is not this surface's to drop.
+  assert.equal(renameOutlives({ sessionId: 'a', surface: 'header' }, 'drawer', false, []), false);
+  assert.equal(renameOutlives(null, 'drawer', false, []), false);
 });

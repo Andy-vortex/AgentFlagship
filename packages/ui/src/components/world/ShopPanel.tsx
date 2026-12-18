@@ -12,12 +12,11 @@ import { purchaseIntentKey, useWorldStore, type PurchasePayer } from '../../worl
 import { describeWorldFailure } from '../../world/api.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
   type ShopTab,
 } from './shopModel.ts';
 import { useShopEntry } from './shopEntry.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
-import { useFocusRescue } from './useFocusRescue.ts';
 import ShopItemRow, { type PurchaseFlow } from './ShopItemRow';
 
 export interface ShopPanelProps {
@@ -60,13 +59,20 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const stableClose = useCallback(() => closeRef.current(), []);
   useDialogFocus(panelRef, true, stableClose, returnTo);
-  // 买 turns into the confirmation, buttons wait while a request runs: focus follows (to the confirmation, the
-  // result, or back to the item's 买), so Esc keeps closing the shop and nothing else.
+  // 买 turns into the confirmation and back: focus follows each step of the flow (the confirmation, the
+  // result or the failure, then the item's 买 again). Focus that falls to nowhere in between is taken back
+  // to the panel by useDialogFocus, so Esc keeps closing the shop and nothing else.
   const lastItem = useRef<string | null>(null);
-  const rescueTarget = useCallback(() => panelRef.current?.querySelector<HTMLElement>('[data-flow-focus]')
-    ?? (lastItem.current ? panelRef.current?.querySelector<HTMLElement>(`[data-item-id="${lastItem.current}"] [data-testid=shop-buy]:not([disabled])`) : null)
-    ?? null, []);
-  useFocusRescue(panelRef, rescueTarget);
+  const flowKey = flow ? flow.itemId + ':' + flow.stage : null;
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== panel && !panel.contains(active)) return;
+    const target = panel.querySelector<HTMLElement>('[data-flow-focus]')
+      ?? (lastItem.current ? panel.querySelector<HTMLElement>(`[data-item-id="${lastItem.current}"] [data-testid=shop-buy]:not([disabled])`) : null);
+    if (target && target !== active) target.focus({ preventScroll: true });
+  }, [flowKey]);
 
   const busy = flow?.stage === 'busy';
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
@@ -107,7 +113,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     const outcome = await useWorldStore.getState().purchase(item.id, payer);
     if (!alive.current) return;
     if (outcome.ok) {
-      setFlow({ itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle' });
+      setFlow({
+        itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle',
+        balanceText: balanceAfterText(outcome.response, payer, nameFor(payer), currency),
+      });
       return;
     }
     const failure = purchaseFailure(outcome.error, { item, data: useWorldStore.getState(), payer, currency });
@@ -127,7 +136,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   };
 
   const header = tab === 'apparel'
-    ? (memberId ? `${memberName} 的钱包：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
+    ? (memberId ? `${memberName}的钱包：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
     : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
 
   return (

@@ -11,7 +11,7 @@ import { canStartPurchase, payerKindText, slotLabel, statusText, type PurchaseFa
 export type PurchaseFlow =
   | { itemId: string; stage: 'confirm'; text: string }
   | { itemId: string; stage: 'busy'; text: string }
-  | { itemId: string; stage: 'done'; ownedId: string; duplicate: boolean; equip: 'idle' | 'busy' | 'done' | { failed: string } }
+  | { itemId: string; stage: 'done'; ownedId: string; duplicate: boolean; balanceText: string | null; equip: 'idle' | 'busy' | 'done' | { failed: string } }
   | { itemId: string; stage: 'failed'; failure: PurchaseFailureText; retryable: boolean; text: string };
 
 /** Dark or light ink for an icon on a coloured tile, whichever stands out more. */
@@ -130,6 +130,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
   return (
     <div className="o3d-shop-flow o3d-shop-flow--done" role="status" data-testid="shop-result">
       <p className="o3d-shop-flow__head">{flow.duplicate ? `『${item.name}』之前已经买到了，这次没有再扣钱。` : `已买到『${item.name}』。`}</p>
+      {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
       {item.category === 'apparel' && onEquip && (
         equip === 'done' ? <p className="o3d-shop-flow__text">已经穿上了。</p>
           : typeof equip === 'object' ? <p className="o3d-shop-flow__text">{equip.failed}</p>

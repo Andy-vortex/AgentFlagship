@@ -1,0 +1,238 @@
+import React, { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { MOTION_BASE } from '../utils/motion';
+import { FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, pickReturnTarget, tabWrapTarget } from './dialogLogic.ts';
+
+export type DialogPlacement = 'center' | 'top' | 'left' | 'right';
+
+export interface DialogProps {
+  open: boolean;
+  /** Called for Escape, a click on the backdrop (unless closeOnBackdrop is false) and nothing else. */
+  onClose: () => void;
+  /** The dialog's name for screen readers, when there is no visible heading to point at. */
+  title?: string;
+  /** id of the visible heading that names the dialog (wins over `title`). */
+  labelledBy?: string;
+  describedBy?: string;
+  /** Where focus goes when it opens; else the element marked data-autofocus, else the first control. */
+  initialFocus?: RefObject<HTMLElement | null>;
+  /** Default true. */
+  closeOnBackdrop?: boolean;
+  placement?: DialogPlacement;
+  as?: 'div' | 'aside';
+  /** The panel's own look (size, background, border, shadow, layout). */
+  className?: string;
+  /** Extra classes for the full-screen layer (z-index, an offset from the top). Default z-50. */
+  layerClassName?: string;
+  /** The dimmed backdrop's colour. Default ao-frost-scrim. */
+  backdropClassName?: string;
+  testId?: string;
+  children: ReactNode;
+}
+
+/** Where focus went back from each dialog's panel; lets a dialog opened from a closing one inherit it. */
+const chains = new WeakMap<HTMLElement, HTMLElement[]>();
+
+/** Where focus goes when nothing that opened the dialog is left: the message box, when there is one. */
+function fallbackTarget(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-testid="composer-textarea"]');
+}
+
+function usable(el: HTMLElement): boolean {
+  return el.isConnected && el !== document.body && el.getClientRects().length > 0 && !el.closest('[inert], [aria-hidden="true"]');
+}
+
+function focusables(panel: HTMLElement): HTMLElement[] {
+  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
+}
+
+/** What had focus when the dialog opened, followed by where the dialog it sat in would have sent focus back. */
+function openerChain(): HTMLElement[] {
+  const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  if (!active) return [];
+  const host = active.closest<HTMLElement>('[data-dialog-panel]');
+  return [active, ...((host && chains.get(host)) ?? [])];
+}
+
+/**
+ * Where focus would go back if the dialog holding `from` closed now: for handing on to a panel that
+ * replaces it (the command palette opening a member's profile passes this as the profile's opener).
+ */
+export function dialogReturnTarget(from: Element | null): HTMLElement | null {
+  const host = from?.closest<HTMLElement>('[data-dialog-panel]') ?? null;
+  return pickReturnTarget(host ? (chains.get(host) ?? []) : [], usable, fallbackTarget());
+}
+
+const REDUCE_QUERY = '(prefers-reduced-motion: reduce)';
+
+function subscribeReducedMotion(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  const media = window.matchMedia(REDUCE_QUERY);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+/** The system's "reduce motion" setting, read live (it can change while the app is open). */
+function useReducedMotionSetting(): boolean {
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(REDUCE_QUERY).matches,
+    () => false,
+  );
+}
+
+const MOTION: Record<DialogPlacement, { from: Record<string, number>; to: Record<string, number> }> = {
+  center: { from: { opacity: 0, scale: 0.98 }, to: { opacity: 1, scale: 1 } },
+  top: { from: { opacity: 0, y: -8 }, to: { opacity: 1, y: 0 } },
+  left: { from: { opacity: 0.6, x: -320 }, to: { opacity: 1, x: 0 } },
+  right: { from: { opacity: 0.6, x: 320 }, to: { opacity: 1, x: 0 } },
+};
+
+const LAYOUT: Record<DialogPlacement, string> = {
+  center: 'items-center justify-center p-4 sm:p-5',
+  top: 'items-start justify-center pt-[12vh] px-4',
+  left: 'items-stretch justify-start',
+  right: 'items-stretch justify-end',
+};
+
+/**
+ * The shared dialog and drawer shell: role=dialog with aria-modal and a name; focus moves in when it
+ * opens, Tab and Shift+Tab stay inside, Escape closes only the dialog on top (and goes no further, so
+ * the floating workspace or side panel underneath stays), and on close focus goes back to the control
+ * that opened it (or, when that is gone, to where the dialog it came from would have sent it, then the
+ * message box). A click on the backdrop closes unless closeOnBackdrop is false. With reduced motion it
+ * appears and goes without sliding or scaling.
+ */
+export const Dialog: React.FC<DialogProps> = ({
+  open,
+  onClose,
+  title,
+  labelledBy,
+  describedBy,
+  initialFocus,
+  closeOnBackdrop = true,
+  placement = 'center',
+  as = 'div',
+  className = '',
+  layerClassName = 'z-50',
+  backdropClassName = 'ao-frost-scrim',
+  testId,
+  children,
+}) => {
+  const id = useId();
+  const panelRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
+  const reduced = useReducedMotionSetting();
+
+  useEffect(() => {
+    if (!open) return;
+    const panel = panelRef.current;
+    const chain = openerChain();
+    if (panel) chains.set(panel, chain);
+    dialogStack.open(id);
+    if (panel) {
+      const first = initialFocus?.current ?? panel.querySelector<HTMLElement>('[data-autofocus]') ?? focusables(panel)[0] ?? panel;
+      first.focus({ preventScroll: true });
+    }
+    // Escape with focus on nothing (the page body): the dialog on top still takes it.
+    const onLooseEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !dialogStack.isTop(id)) return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onLooseEscape);
+    return () => {
+      window.removeEventListener('keydown', onLooseEscape);
+      dialogStack.close(id);
+      // Next frame: the click or key that closed it may still be moving focus. Focus is only taken back
+      // when it was left nowhere (the page body, or still inside this dialog); a click on another control,
+      // or a dialog opened from this one, keeps its focus.
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        const lost = !active || active === document.body || !active.isConnected || (panel?.contains(active) ?? false);
+        if (!lost) return;
+        pickReturnTarget(chain, usable, fallbackTarget())?.focus({ preventScroll: true });
+      });
+    };
+    // The latest onClose is read through closeRef; the rest is stable for the dialog's life.
+  }, [open, id, initialFocus]);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (e.key === 'Escape') {
+      if (e.nativeEvent.isComposing || escapeBelongsToInner(target, panel) || !dialogStack.isTop(id)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeRef.current();
+      return;
+    }
+    if (e.key !== 'Tab' || e.defaultPrevented) return;
+    // A dialog nested inside keeps Tab to itself.
+    const inner = target?.closest('[role="dialog"], [role="alertdialog"]');
+    if (inner && inner !== panel) return;
+    const items = focusables(panel);
+    if (!items.length) {
+      e.preventDefault();
+      panel.focus();
+      return;
+    }
+    const next = tabWrapTarget(items.length, items.indexOf(document.activeElement as HTMLElement), e.shiftKey);
+    if (next === null) return;
+    e.preventDefault();
+    items[next].focus();
+  };
+
+  const motionSpec = MOTION[placement];
+  const from = reduced ? { opacity: 0 } : motionSpec.from;
+  const to = reduced ? { opacity: 1 } : motionSpec.to;
+  const transition = reduced ? { duration: 0 } : MOTION_BASE;
+  const Panel = as === 'aside' ? motion.aside : motion.div;
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div key="dialog-layer" data-handles-escape="" className={`fixed inset-0 flex ${LAYOUT[placement]} ${layerClassName}`}>
+          <motion.div
+            aria-hidden="true"
+            data-testid={testId ? `${testId}-backdrop` : undefined}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={transition}
+            onClick={closeOnBackdrop ? () => closeRef.current() : undefined}
+            className={`absolute inset-0 ${backdropClassName}`}
+          />
+          <Panel
+            ref={(el: HTMLElement | null) => {
+              panelRef.current = el;
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={labelledBy ? undefined : title}
+            aria-labelledby={labelledBy}
+            aria-describedby={describedBy}
+            tabIndex={-1}
+            data-dialog-panel=""
+            data-testid={testId}
+            onKeyDown={onKeyDown}
+            initial={from}
+            animate={to}
+            exit={from}
+            transition={transition}
+            className={`relative outline-none ${className}`}
+          >
+            {children}
+          </Panel>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+};
+
+export default Dialog;

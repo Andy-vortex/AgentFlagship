@@ -194,3 +194,12 @@ export type CameraMove =
 
 /** A move with a number that changes every time, so the same move twice is two moves. */
 export interface CameraCommand { seq: number; move: CameraMove }
+
+/**
+ * True when `command` has not been run yet. `lastSeq` is the seq of the last command run, or the seq the
+ * rig found when it was mounted: a rig mounted again (scene rebuilt) does not replay the old command.
+ */
+export function isNewCommand(command: CameraCommand | null | undefined, lastSeq: number): boolean {
+  if (!command || !Number.isFinite(command.seq)) return false;
+  return !Number.isFinite(lastSeq) || command.seq > lastSeq;
+}

@@ -35,7 +35,30 @@ import type { WorldApiError } from './api.ts';
 
 // ---- text rules (data draft 6.3; shared with the fake kernel) ---------------------------------
 
-const FORBIDDEN_TEXT = /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/u;
+// Control, direction-control and zero-width characters. U+200D (zero-width joiner) is left out here and
+// checked on its own (misplacedJoiner): it is allowed between two emoji, so 👨‍💻 can be typed.
+const FORBIDDEN_TEXT = /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u200C\u200E\u200F\uFEFF]/u;
+const ZWJ = 0x200d;
+const VS16 = 0xfe0f;
+
+/** Arrows, symbols and dingbats (U+2190–U+2BFF) and the emoji blocks (U+1F000–U+1FAFF). */
+function isEmojiLike(cp: number | undefined): boolean {
+  return cp !== undefined && ((cp >= 0x2190 && cp <= 0x2bff) || (cp >= 0x1f000 && cp <= 0x1faff));
+}
+
+/**
+ * Whether the text has a U+200D anywhere but between two emoji (ruling on the zero-width joiner): the
+ * character before must be emoji-like or U+FE0F, the one after emoji-like. At the start, at the end or
+ * inside words it is refused.
+ */
+function misplacedJoiner(text: string): boolean {
+  const cps = Array.from(text, (c) => c.codePointAt(0) as number);
+  return cps.some((cp, i) => cp === ZWJ && !((isEmojiLike(cps[i - 1]) || cps[i - 1] === VS16) && isEmojiLike(cps[i + 1])));
+}
+
+function hasForbidden(text: string): boolean {
+  return FORBIDDEN_TEXT.test(text) || misplacedJoiner(text);
+}
 
 /** Length limits of the text fields, counted in Unicode characters after trimming. */
 export const TEXT_LIMITS = {
@@ -48,8 +71,9 @@ export const TEXT_LIMITS = {
 export type TextField = keyof typeof TEXT_LIMITS;
 
 /**
- * The kernel's rule for a text field: trim, then 1..N (or 0..N) Unicode characters with no control,
- * direction-control or zero-width characters (so no line breaks). Returns the trimmed text to send
+ * The kernel's rule for a text field: trim first (JavaScript's trim() set, which includes U+FEFF and
+ * U+3000 and not U+0085), then 1..N (or 0..N) Unicode code points with no control, direction-control or
+ * zero-width characters (so no line breaks); U+200D only between two emoji. Returns the trimmed text to send
  * and store, or null when the kernel would refuse it.
  */
 export function cleanText(value: unknown, field: TextField): string | null {
@@ -57,7 +81,7 @@ export function cleanText(value: unknown, field: TextField): string | null {
   const text = value.trim();
   const length = [...text].length;
   const { min, max } = TEXT_LIMITS[field];
-  if (length < min || length > max || FORBIDDEN_TEXT.test(text)) return null;
+  if (length < min || length > max || hasForbidden(text)) return null;
   return text;
 }
 
@@ -66,7 +90,7 @@ export function textProblem(value: string, field: TextField): string | null {
   if (cleanText(value, field) !== null) return null;
   const text = value.trim();
   const { min, max } = TEXT_LIMITS[field];
-  if (FORBIDDEN_TEXT.test(text)) return '不能包含换行或不可见的控制字符';
+  if (hasForbidden(text)) return '不能包含换行或不可见的控制字符';
   if ([...text].length < min) return '不能为空';
   return `最多 ${max} 个字`;
 }
@@ -89,6 +113,8 @@ export interface LedgerFeed {
   nextBefore: number | null;
   status: LoadState;
   error: WorldApiError | null;
+  /** Which request `error` came from: the first page (a refresh) or an older page. Absent without an error. */
+  errorAt?: 'first' | 'older';
 }
 
 /** The filter part of a ledger query (paging fields excluded). */
@@ -294,10 +320,36 @@ export function selectMemberProfile(data: WorldData, agentId: string): WorldMemb
 }
 
 /** The name to show for a member: the world profile's name, else AgentInfo.displayName, else the id. */
-export function selectMemberDisplayName(data: WorldData, agentId: string, agents: readonly Pick<AgentInfo, 'id' | 'displayName'>[]): string {
+export function selectMemberDisplayName(data: Pick<WorldData, 'members'>, agentId: string, agents: readonly Pick<AgentInfo, 'id' | 'displayName'>[]): string {
   const own = data.members[agentId]?.displayName;
   if (own) return own;
   return agents.find((a) => a.id === agentId)?.displayName || agentId;
+}
+
+/**
+ * A member's name as shown outside the 3D office (left rail, roster, chat, recovery), by the same rule as
+ * the 3D name tags (office3d nameWithTool): the display name, plus the tool's own name when they differ,
+ * so a renamed member can still be told apart. `tool` is null when there is nothing extra to show.
+ */
+export interface MemberName {
+  name: string;
+  tool: string | null;
+}
+
+/** The tool's own name of a member: AgentInfo.displayName, else the id. */
+export function memberToolName(agentId: string, agents: readonly Pick<AgentInfo, 'id' | 'displayName'>[]): string {
+  return agents.find((a) => a.id === agentId)?.displayName || agentId;
+}
+
+export function selectMemberName(data: Pick<WorldData, 'members'>, agentId: string, agents: readonly Pick<AgentInfo, 'id' | 'displayName'>[]): MemberName {
+  const name = selectMemberDisplayName(data, agentId, agents);
+  const tool = memberToolName(agentId, agents);
+  return { name, tool: name === tool ? null : tool };
+}
+
+/** One line of text, the way the 3D lists read it out: 「小林（Claude Code）」, or just the name. */
+export function memberNameText(name: MemberName): string {
+  return name.tool ? `${name.name}（${name.tool}）` : name.name;
 }
 
 /** A member's wallet; members without any ledger entry have 0. */

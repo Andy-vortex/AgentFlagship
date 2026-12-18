@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
-import { defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
+import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
+import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath } from '../../src/office3d/logic/furniture.ts';
 
 /** A copy of the kernel's built-in catalog 2027.1 (crates/kernel/assets/world-catalog.json, block W7). */
@@ -68,4 +69,11 @@ test('wearing an item this build cannot draw falls back to the default look, wit
   const look = resolveAppearance(profile, 'claude', { onUnknown: key => unknown.push(key) });
   assert.deepEqual(look, defaultAppearance('claude'));
   assert.deepEqual(unknown, ['character.robot', 'head.crown.gold']);
+});
+
+test('the asset manifest covers every drawable key of catalog 2027.1; only the 32 placeholders are missing', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
+  const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest, Object.keys(APPEARANCE_REGISTRY));
+  assert.equal(problems.length, 32);
+  for (const key of PLACEHOLDERS) assert.ok(problems.some(p => p.includes(key)), key);
 });
