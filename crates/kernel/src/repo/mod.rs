@@ -12,10 +12,12 @@ use crate::util;
 
 mod memories;
 mod providers;
+mod session_title;
 mod telemetry;
 mod workbench;
 pub use memories::*;
 pub use providers::*;
+pub use session_title::*;
 pub use telemetry::*;
 pub use workbench::*;
 

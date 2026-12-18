@@ -64,6 +64,7 @@ import { SkillManager } from './supervisor/skill-manager.js';
 import { UploadManager } from './uploads/upload-manager.js';
 import { receiveMultipartUploads, UploadRejectedError, type StagedUpload } from './uploads/multipart-stream.js';
 import { appendKernelLog, readRecentKernelLogs } from './utils/logger.js';
+import { sessionTitleOf } from './session-title.js';
 
 interface WsClientContext {
   socket: WebSocket;
@@ -484,7 +485,9 @@ export async function startKernelServer(options?: {
 
   app.post('/api/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CreateSessionRequest;
-    const summary = repo.createSession(body, defaultWorkspacePath, firstInstalledCli);
+    const title = sessionTitleOf(body.title, true);
+    if (!title.ok) return errorJson(c, 400, title.error, 'INVALID_SESSION');
+    const summary = repo.createSession({ ...body, title: title.title }, defaultWorkspacePath, firstInstalledCli);
     const detail = repo.getSessionDetail(summary.id, c.req.query('timeline') === '1' ? {} : undefined);
     if (!detail) {
       return errorJson(c, 500, '创建会话失败');
@@ -524,10 +527,12 @@ export async function startKernelServer(options?: {
   app.patch('/api/sessions/:id', async (c) => {
     const sessionId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as UpdateSessionRequest;
+    const title = sessionTitleOf(body.title, false);
+    if (!title.ok) return errorJson(c, 400, title.error, 'INVALID_SESSION');
     if (body.workspacePath !== undefined && body.workspacePath !== repo.getSessionById(sessionId)?.workspacePath) {
       return errorJson(c, 409, '不可移动原会话，请打开另一个项目或新建会话');
     }
-    const updated = repo.updateSession(sessionId, body);
+    const updated = repo.updateSession(sessionId, { ...body, title: title.title });
     if (!updated) {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
     }

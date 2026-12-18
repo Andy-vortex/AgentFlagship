@@ -501,9 +501,17 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             base,
             level: run.levels.get(&id).copied().unwrap_or(Level::Medium),
         };
+        let tapped = super::worker_tap::Worker {
+            thread_id: tid.clone(),
+            session_id: run.session_id.clone(),
+            agent_id: agent_id.clone(),
+            run_id: run.run_id.clone(),
+        };
         let (state2, run2) = (state.clone(), run_ref.clone());
         let handle = tokio::spawn(async move {
+            super::worker_tap::register(tapped);
             worker::lifecycle(&state2, run2.clone(), job).await;
+            super::worker_tap::unregister(&tid);
             drop(slot);
             if state2.orchestrator.shutting_down() {
                 return;

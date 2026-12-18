@@ -9,8 +9,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::{Value, json};
 
+use super::receipt::ReceiptInput;
 use super::text::{js_len, js_trim, re};
+use crate::worktree::Context;
 
 const NL: &str = r"[^\n\r\x{2028}\x{2029}]";
 
@@ -450,6 +453,72 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         format!("缺少或未通过交付项：{}{tail}", failed.join("、"))
     };
     Outcome { passed, expected, summary }
+}
+
+/// The delivery check of a worker's receipt (`verifyTaskDelivery` on the worker path), as the
+/// `deliveryCheck` object: `passed` and `summary` decide the receipt. For now it holds only the
+/// earlier checks of the Rust kernel (a writing task must leave its target files in the work tree
+/// and change something); the summary is empty when they pass.
+#[allow(unused_variables)]
+pub async fn check_task(input: &ReceiptInput<'_>, files: &[Value], excerpt: &str) -> Value {
+    let checked = match input.ctx {
+        Some(ctx) => earlier_check(input.task, ctx, files),
+        None => Err("缺少执行工作树".into()),
+    };
+    match checked {
+        Ok(()) => json!({"passed": true, "summary": ""}),
+        Err(problem) => json!({"passed": false, "summary": problem}),
+    }
+}
+
+/// The earlier delivery check of the Rust kernel, unchanged: a writing task must leave its target
+/// files in the work tree (the TypeScript `verifyTaskDelivery` also checks links, pictures and
+/// markup).
+fn earlier_check(task: &Value, ctx: &Context, files: &[Value]) -> Result<(), String> {
+    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
+    if read_only {
+        return Ok(());
+    }
+    let missing: Vec<&str> = task["targetFiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|f| std::fs::metadata(ctx.execution_path.join(f)).map(|m| m.len() == 0).unwrap_or(true))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("目标文件未落地：{}", missing.join("、")));
+    }
+    if files.is_empty() && task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) {
+        return Err("未检测到文件变更".into());
+    }
+    Ok(())
+}
+
+/// A failed read-back fails the check (ops-receipts.ts): `强制回读：` and the error become the
+/// summary, and the item `工作树回读` is added.
+pub fn add_readback_failure(check: &mut Value, error: &str) {
+    check["passed"] = json!(false);
+    check["summary"] = json!(format!("强制回读：{error}"));
+    if !check["missingLabels"].is_array() {
+        check["missingLabels"] = json!([]);
+    }
+    if let Some(labels) = check["missingLabels"].as_array_mut() {
+        labels.push(json!("工作树回读"));
+    }
+    if !check["checks"].is_array() {
+        check["checks"] = json!([]);
+    }
+    if let Some(checks) = check["checks"].as_array_mut() {
+        checks.push(json!({"kind": "file", "label": "工作树回读", "required": true, "ok": false, "detail": error}));
+    }
+}
+
+/// The `deliveryCheck` field of the receipt, once the check object carries every key the contract
+/// requires. For now the receipt has no such field.
+#[allow(unused_variables)]
+pub fn receipt_field(check: &Value) -> Option<Value> {
+    None
 }
 
 #[cfg(test)]

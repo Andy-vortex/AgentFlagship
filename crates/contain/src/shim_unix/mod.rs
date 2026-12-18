@@ -1,3 +1,370 @@
-//! The Linux containment shim (`--contain-shim`): child subreaper, connects back to the kernel,
-//! starts the CLI after `go`, kills its subtree on end of file. Owned by K1a (design 2.2, 2.2.1,
-//! 8.2); empty until then. Declared for every Unix target; K1a may narrow it inside this module.
+//! The Linux containment shim (`--contain-shim`, design `stage1-process-containment.md` 2.2,
+//! 2.2.1). Owned by K1a (8.2).
+//!
+//! The kernel starts it through portable-pty, so it is the session leader on the pseudoterminal.
+//! In order it:
+//!
+//! 1. reads [`SHIM_ADDR_ENV`] and [`SHIM_KEY_ENV`] (both are kept out of the CLI's environment);
+//! 2. ignores `SIGHUP`, `SIGTERM`, `SIGINT` and `SIGQUIT` for itself (K1v V12: a Ctrl+C on the
+//!    terminal reaches the whole foreground group, and the shim must survive it);
+//! 3. becomes a child subreaper, so every orphaned descendant of the CLI is re-parented to it;
+//! 4. connects to the kernel (5 s, every 50 ms), sends `hello`, waits for `go` (5 s); any failure
+//!    ends it with exit code 125 and one line on the terminal, and the CLI is never started;
+//! 5. starts the CLI in its own process group (the terminal's foreground group) with those four
+//!    signals reset to their defaults between fork and exec, so the CLI does not inherit "ignored"
+//!    (K1v V12), and with [`TOKEN_ENV`] set;
+//! 6. reaps every child (`waitpid(-1)` is safe here: all its children are the executor's), reports
+//!    the CLI's exit once, keeps running and answers `list`, `signal`, `kill-tree` and `exit`;
+//! 7. on end of file or an error on the connection (the kernel died) kills its subtree, waits until
+//!    it is empty (at most 5 s) and exits with 137.
+//!
+//! macOS has no shim (design 2.3); there [`run`] reports that and exits with 125.
+
+use std::ffi::OsString;
+
+#[cfg(target_os = "linux")]
+use crate::common::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV};
+use crate::common::{SHIM_SETUP_FAILED, ShimArgs};
+
+/// Writes one line for the person looking at the terminal.
+fn say(text: &str) {
+    eprintln!("[agentflagship containment shim] {text}");
+}
+
+/// The shim entry for `main`: `None` when `argv` (arguments without the program name) is not a
+/// shim command line; otherwise runs the shim and returns its exit code.
+pub fn divert(argv: &[OsString]) -> Option<i32> {
+    match ShimArgs::parse(argv)? {
+        Ok(args) => Some(run(args)),
+        Err(reason) => {
+            say(&format!("bad command line: {reason}"));
+            Some(SHIM_SETUP_FAILED)
+        }
+    }
+}
+
+/// Runs the shim for `args` and returns the exit code to leave with.
+#[cfg(target_os = "linux")]
+pub fn run(args: ShimArgs) -> i32 {
+    linux::run(args)
+}
+
+/// No shim on macOS (design 2.3): the kernel starts the CLI directly.
+#[cfg(not(target_os = "linux"))]
+pub fn run(args: ShimArgs) -> i32 {
+    let _ = args;
+    say("the containment shim only exists on Linux");
+    SHIM_SETUP_FAILED
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::{self, Read};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    use super::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV, say};
+    use crate::common::protocol::{KernelMessage, MAX_MESSAGE, ShimMessage, TreeSignal, decode_line, write_message};
+    use crate::common::{
+        Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
+        ShimArgs, ShimKey, descendants,
+    };
+    use crate::linux::control::Address;
+    use crate::posix::{ExitInfo, Signal, process_table, signal_all};
+
+    /// The four signals the shim ignores for itself and resets for the CLI (2.2, K1v V12).
+    const SHIELDED: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
+
+    fn ignore_shielded() {
+        for sig in SHIELDED {
+            // SAFETY: installing SIG_IGN for a catchable signal has no memory effects and is
+            // always valid; no handler function is involved.
+            unsafe { libc::signal(sig, libc::SIG_IGN) };
+        }
+    }
+
+    fn fail(text: &str) -> i32 {
+        say(text);
+        SHIM_SETUP_FAILED
+    }
+
+    pub(super) fn run(args: ShimArgs) -> i32 {
+        let Some(address) = std::env::var_os(SHIM_ADDR_ENV).as_deref().and_then(Address::from_env) else {
+            return fail("no kernel address; not starting the program");
+        };
+        let Some(key) = std::env::var(SHIM_KEY_ENV).ok().as_deref().and_then(ShimKey::parse) else {
+            return fail("no shim key; not starting the program");
+        };
+        ignore_shielded();
+        if let Err(e) = crate::linux::set_child_subreaper() {
+            return fail(&format!("cannot become a child subreaper ({e}); not starting the program"));
+        }
+        let stream = match connect(&address) {
+            Ok(stream) => stream,
+            Err(e) => return fail(&format!("cannot reach the kernel ({e}); not starting the program")),
+        };
+        let mut link = Link::new(stream);
+        if let Err(e) = link.handshake(&key) {
+            return fail(&format!("the kernel did not let the program start ({e})"));
+        }
+
+        let mut cmd = Command::new(&args.program);
+        cmd.args(&args.args).env_remove(SHIM_ADDR_ENV).env_remove(SHIM_KEY_ENV).env(TOKEN_ENV, args.token.to_hex());
+        // SAFETY: the closure runs in the forked child before exec and only calls `signal`, which
+        // is async-signal-safe; it allocates nothing and touches no locks.
+        unsafe {
+            cmd.pre_exec(|| {
+                for sig in SHIELDED {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        let mut shim = Shim { link, cli: None, cli_exit: None };
+        match cmd.spawn() {
+            Ok(child) => {
+                // Reaped below with waitpid(-1); std's `Child` never reaps on drop.
+                shim.cli = Some(child.id());
+            }
+            Err(e) => {
+                say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
+                shim.cli_exit = Some(ExitInfo::exited(127));
+                if shim.link.send(&cli_exited(ExitInfo::exited(127))).is_err() {
+                    return shim.kernel_gone();
+                }
+            }
+        }
+        shim.serve()
+    }
+
+    fn cli_exited(exit: ExitInfo) -> ShimMessage {
+        ShimMessage::Exited { code: exit.code, signal: exit.signal }
+    }
+
+    fn connect(address: &Address) -> io::Result<UnixStream> {
+        let deadline = Instant::now() + SHIM_CONNECT_LIMIT;
+        loop {
+            match address.connect() {
+                Ok(stream) => return Ok(stream),
+                Err(e) if Instant::now() >= deadline => return Err(e),
+                Err(_) => thread::sleep(SHIM_CONNECT_RETRY),
+            }
+        }
+    }
+
+    /// The shim's end of the control connection: non-blocking reads split into lines.
+    struct Link {
+        stream: UnixStream,
+        buf: Vec<u8>,
+        eof: bool,
+    }
+
+    impl Link {
+        fn new(stream: UnixStream) -> Self {
+            Self { stream, buf: Vec::new(), eof: false }
+        }
+
+        fn send(&mut self, message: &ShimMessage) -> io::Result<()> {
+            self.stream.set_nonblocking(false)?;
+            write_message(&mut self.stream, message)
+        }
+
+        fn handshake(&mut self, key: &ShimKey) -> io::Result<()> {
+            self.send(&ShimMessage::Hello { key: key.to_hex(), pid: std::process::id() })?;
+            let deadline = Instant::now() + SHIM_GO_LIMIT;
+            loop {
+                if let Some(message) = self.next_message()? {
+                    return match message {
+                        KernelMessage::Go => Ok(()),
+                        KernelMessage::Refused { reason } => {
+                            Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refused: {reason}")))
+                        }
+                        other => Err(io::Error::new(io::ErrorKind::InvalidData, format!("expected go, got {other:?}"))),
+                    };
+                }
+                if self.eof {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"));
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "no go within 5 s"));
+                }
+                self.wait_readable(left)?;
+            }
+        }
+
+        /// Waits until the socket is readable or `limit` passes.
+        fn wait_readable(&self, limit: Duration) -> io::Result<()> {
+            let ms = u16::try_from(limit.as_millis().max(1)).unwrap_or(u16::MAX);
+            let mut fds = [PollFd::new(self.stream.as_fd(), PollFlags::POLLIN)];
+            match poll(&mut fds, PollTimeout::from(ms)) {
+                Ok(_) | Err(nix::errno::Errno::EINTR) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        }
+
+        /// Reads what is available without blocking and returns one complete message, if any.
+        /// Sets `eof` at end of file.
+        fn next_message(&mut self) -> io::Result<Option<KernelMessage>> {
+            if let Some(line) = self.take_line()? {
+                return decode_line(&line).map(Some);
+            }
+            if self.eof {
+                return Ok(None);
+            }
+            self.stream.set_nonblocking(true)?;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => {
+                        self.eof = true;
+                        break;
+                    }
+                    Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+                if self.buf.len() > MAX_MESSAGE {
+                    break;
+                }
+            }
+            match self.take_line()? {
+                Some(line) => decode_line(&line).map(Some),
+                None if self.eof && !self.buf.is_empty() => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "message cut off")),
+                None => Ok(None),
+            }
+        }
+
+        fn take_line(&mut self) -> io::Result<Option<Vec<u8>>> {
+            match self.buf.iter().position(|&b| b == b'\n') {
+                Some(at) => Ok(Some(self.buf.drain(..=at).collect())),
+                None if self.buf.len() >= MAX_MESSAGE => Err(io::Error::new(io::ErrorKind::InvalidData, "message too long")),
+                None => Ok(None),
+            }
+        }
+    }
+
+    struct Shim {
+        link: Link,
+        cli: Option<Pid>,
+        cli_exit: Option<ExitInfo>,
+    }
+
+    impl Shim {
+        /// The live members of the subtree (the shim itself excluded) and whether the table was
+        /// read completely.
+        fn subtree(&self) -> (Vec<Identity>, bool) {
+            match process_table() {
+                Ok(table) => {
+                    let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
+                    let tree: std::collections::HashSet<Pid> = descendants(std::process::id(), &records).iter().map(|r| r.pid).collect();
+                    let live = table.entries.iter().filter(|e| tree.contains(&e.pid) && !e.zombie).map(|e| e.identity()).collect();
+                    (live, table.unreadable == 0)
+                }
+                Err(_) => (Vec::new(), false),
+            }
+        }
+
+        fn signal_tree(&self, signal: Signal) -> (u32, u32) {
+            signal_all(&self.subtree().0, signal)
+        }
+
+        /// Reaps every exited child. Returns whether the CLI's exit was seen just now.
+        fn reap(&mut self) -> bool {
+            let mut cli_now = false;
+            loop {
+                let mut status = 0;
+                // SAFETY: `status` is a valid, writable int for the duration of the call. Reaping
+                // any child is correct here: every child of the shim belongs to the executor.
+                let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+                if pid <= 0 {
+                    if pid == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return cli_now;
+                }
+                if self.cli == Some(pid as Pid) && self.cli_exit.is_none() {
+                    self.cli_exit = Some(ExitInfo::from_wait_status(status));
+                    cli_now = true;
+                }
+            }
+        }
+
+        /// Kills the subtree and waits until it is empty, at most [`SHIM_DRAIN_LIMIT`].
+        fn drain(&mut self) {
+            let deadline = Instant::now() + SHIM_DRAIN_LIMIT;
+            loop {
+                self.signal_tree(Signal::Kill);
+                self.reap();
+                let (left, complete) = self.subtree();
+                if (left.is_empty() && complete) || Instant::now() >= deadline {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn kernel_gone(&mut self) -> i32 {
+            self.drain();
+            SHIM_KERNEL_GONE
+        }
+
+        fn exit_code(&self) -> i32 {
+            self.cli_exit.map_or(SHIM_KERNEL_GONE, |e| e.conventional_code())
+        }
+
+        fn serve(mut self) -> i32 {
+            loop {
+                if self.reap()
+                    && let Some(exit) = self.cli_exit
+                    && self.link.send(&cli_exited(exit)).is_err()
+                {
+                    return self.kernel_gone();
+                }
+                let message = match self.link.next_message() {
+                    Ok(Some(message)) => message,
+                    Ok(None) if self.link.eof => return self.kernel_gone(),
+                    Ok(None) => {
+                        if self.link.wait_readable(Duration::from_millis(50)).is_err() {
+                            return self.kernel_gone();
+                        }
+                        continue;
+                    }
+                    Err(_) => return self.kernel_gone(),
+                };
+                let answer = match message {
+                    KernelMessage::List => {
+                        let (members, complete) = self.subtree();
+                        ShimMessage::members_capped(members, complete)
+                    }
+                    KernelMessage::Signal { signal } => {
+                        let (signalled, failed) = self.signal_tree(Signal::from(signal));
+                        ShimMessage::Signalled { signalled, failed }
+                    }
+                    KernelMessage::KillTree => {
+                        let (signalled, failed) = self.signal_tree(Signal::from(TreeSignal::Forced));
+                        ShimMessage::Signalled { signalled, failed }
+                    }
+                    KernelMessage::Exit => {
+                        self.drain();
+                        let code = self.exit_code();
+                        let _ = self.link.send(&ShimMessage::Bye { code });
+                        return code;
+                    }
+                    // Not expected after the handshake; ignore rather than die.
+                    KernelMessage::Go | KernelMessage::Refused { .. } => continue,
+                };
+                if self.link.send(&answer).is_err() {
+                    return self.kernel_gone();
+                }
+            }
+        }
+    }
+}
