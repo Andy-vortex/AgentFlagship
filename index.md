@@ -1,8 +1,8 @@
 # UI screenshots
 
 - Source branch: `ui/w-b17-screenshots`
-- Source SHA: `bb4494def111d16c59c1cdc708f3cfd97bebf211`
-- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50403903857/attempts/1
+- Source SHA: `af7411903882e7de0ddcc27e61800782a087f0d9`
+- Run: https://github.com/Andy-vortex/AgentFlagship/actions/runs/50406463296/attempts/1
 - Screenshot job: success (report.json lists each scene and what failed)
 
 ## Files

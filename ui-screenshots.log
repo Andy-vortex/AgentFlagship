@@ -1,21 +1,21 @@
-[   5.53s] kernel ADVICE on http://127.0.0.1:44289/
-[   5.68s] world fixture on http://127.0.0.1:40279
-[ 115.50s] PASS main-and-office3d-20 (33 pictures, 106.1 s)
-[ 118.76s] PASS wallet-popover (4 pictures, 3.3 s)
-[ 122.24s] PASS ledger (4 pictures, 3.5 s)
-[ 126.12s] PASS profile-panel (4 pictures, 3.9 s)
-[ 129.51s] PASS rename-inline (4 pictures, 3.4 s)
-[ 133.62s] PASS command-palette (4 pictures, 4.1 s)
-[ 142.21s] PASS settings (8 pictures, 8.6 s)
-[ 146.38s] PASS roster-tabs (4 pictures, 4.2 s)
-[ 149.88s] PASS floating-view-switch (4 pictures, 3.5 s)
-[ 168.69s] PASS shop (8 pictures, 18.8 s)
-[ 184.53s] PASS wardrobe (4 pictures, 15.8 s)
-[ 201.66s] PASS arrange-panel (4 pictures, 17.1 s)
-[ 216.79s] PASS payroll-toast (4 pictures, 15.1 s)
-[ 235.36s] PASS milestone-banner (4 pictures, 18.6 s)
-[ 265.67s] PASS office3d-empty (4 pictures, 29.6 s)
-[ 274.80s] PASS office3d-fallback (4 pictures, 8.5 s)
-[ 275.99s] kernel STATES on http://127.0.0.1:58565/
-[ 299.35s] PASS office3d-states (8 pictures, 22.7 s)
-[ 299.53s] 109 pictures, 17/17 scenes passed
+[   9.02s] kernel ADVICE on http://127.0.0.1:55765/
+[   9.16s] world fixture on http://127.0.0.1:40539
+[ 113.02s] PASS main-and-office3d-20 (33 pictures, 100.9 s)
+[ 116.32s] PASS wallet-popover (4 pictures, 3.3 s)
+[ 119.79s] PASS ledger (4 pictures, 3.5 s)
+[ 123.71s] PASS profile-panel (4 pictures, 3.9 s)
+[ 127.10s] PASS rename-inline (4 pictures, 3.4 s)
+[ 131.21s] PASS command-palette (4 pictures, 4.1 s)
+[ 139.86s] PASS settings (8 pictures, 8.7 s)
+[ 144.00s] PASS roster-tabs (4 pictures, 4.1 s)
+[ 147.53s] PASS floating-view-switch (4 pictures, 3.5 s)
+[ 165.82s] PASS shop (8 pictures, 18.3 s)
+[ 179.96s] PASS wardrobe (4 pictures, 14.1 s)
+[ 196.53s] PASS arrange-panel (4 pictures, 16.6 s)
+[ 210.44s] PASS payroll-toast (4 pictures, 13.9 s)
+[ 228.34s] PASS milestone-banner (4 pictures, 17.9 s)
+[ 258.71s] PASS office3d-empty (4 pictures, 29.5 s)
+[ 267.85s] PASS office3d-fallback (4 pictures, 8.5 s)
+[ 268.94s] kernel STATES on http://127.0.0.1:54559/
+[ 291.82s] PASS office3d-states (8 pictures, 22.2 s)
+[ 291.93s] 109 pictures, 17/17 scenes passed
