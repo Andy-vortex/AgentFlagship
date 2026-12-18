@@ -1,0 +1,259 @@
+// The small world (stages 2 and 3): world and member profiles, the ledger, the catalog and
+// owned items. Amounts are whole coins (integers). String lengths count Unicode characters.
+// Only the Rust kernel serves these routes and events; see docs/kernel-contract/world-operations.json.
+
+/** World profile. displayName is shown inside the office only; it never renames the window or the product. */
+export interface WorldProfile {
+  /** 1..24 characters. */
+  displayName: string;
+  revision: number;
+  updatedAt: number;
+  /** Payroll starts here; runs merged before this moment are never paid retroactively. */
+  economyStartedAt: number;
+}
+
+export type TonePreset = 'default' | 'warm' | 'concise' | 'humorous' | 'formal' | 'calm' | 'energetic';
+export const TONE_PRESETS: readonly TonePreset[] = ['default', 'warm', 'concise', 'humorous', 'formal', 'calm', 'energetic'];
+
+/**
+ * Equipment slots: top colour, bottom colour, headwear, glasses, desk ornament. The base
+ * character is not a slot; it is WorldMemberProfile.characterKey.
+ */
+export type ApparelSlot = 'top' | 'bottom' | 'head' | 'face' | 'desk';
+export const APPAREL_SLOTS: readonly ApparelSlot[] = ['top', 'bottom', 'head', 'face', 'desk'];
+
+export interface EquippedItem {
+  ownedId: string;
+  itemId: string;
+  /** Appearance key; the UI maps it to a model or colour. The kernel treats it as an opaque string. */
+  assetKey: string;
+}
+
+/**
+ * A member's world profile. Named WorldMemberProfile because insights.ts already exports a
+ * MemberProfile (dispatch statistics) from this package.
+ */
+export interface WorldMemberProfile {
+  agentId: string;
+  /** 1..16 characters; null: use AgentInfo.displayName. */
+  displayName: string | null;
+  /** Id of a catalog item with category = 'character'; null: the UI picks a default from the member id. */
+  characterKey: string | null;
+  tonePreset: TonePreset;
+  /** 0..60 characters, single line. */
+  toneText: string;
+  /** 0..20 characters, single line. */
+  catchphrase: string;
+  /** A missing slot means the default appearance for that slot. */
+  equipment: Partial<Record<ApparelSlot, EquippedItem>>;
+  /** 0 while the profile was never edited. */
+  revision: number;
+  /** null while the profile was never edited. */
+  updatedAt: number | null;
+  /** Whether the member is in the current AgentInfo list; an uninstalled member keeps its profile and wallet with known = false. */
+  known: boolean;
+}
+
+export interface WorldBalances {
+  treasury: number;
+  /** agentId to balance; a member without any ledger entry is absent and counts as 0. */
+  members: Record<string, number>;
+}
+
+export type CatalogCategory = 'character' | 'apparel' | 'furniture' | 'decor' | 'room';
+export type CatalogPayer = 'free' | 'member' | 'treasury';
+
+export interface WorldCatalogItem {
+  /** Never changes once published, e.g. apparel.top.hoodie-blue; only [a-z0-9.-]. */
+  id: string;
+  category: CatalogCategory;
+  name: string;
+  description?: string;
+  /** Integer, 0..100000; 0 when payer = 'free'. */
+  price: number;
+  payer: CatalogPayer;
+  /** Present when category = 'apparel'. */
+  slot?: ApparelSlot;
+  /** Present when category = 'decor' (used from stage 4). */
+  decorSlot?: 'floor' | 'wall' | 'light';
+  /** Present when category = 'furniture': grid cells it takes (used from stage 4). */
+  footprint?: { w: number; d: number };
+  stackable: boolean;
+  maxOwned?: number;
+  /** Item ids the treasury must own first (room expansions unlock in order). */
+  requires?: string[];
+  /** Appearance key `<slot or category>.<item>.<variant>`; a plain string, not a path or URL. */
+  assetKey: string;
+  /** Retired: cannot be bought any more; owned copies still show and can be equipped. */
+  retired?: boolean;
+  tags?: string[];
+}
+
+export interface WorldCatalog {
+  /** Version of the catalog content, e.g. 2027.1; changes whenever the content does. */
+  version: string;
+  /** The currency name ("金币"). */
+  currency: { name: string };
+  items: WorldCatalogItem[];
+}
+
+export interface OwnedItem {
+  /** own_ followed by 16 lowercase hex digits. */
+  id: string;
+  itemId: string;
+  owner: 'treasury' | `member:${string}`;
+  acquiredAt: number;
+  ledgerId: number;
+}
+
+/** Why a salary entry paid what it paid: the base tier from the complexity assessment, less one per rework. */
+export interface SalaryDetail {
+  runId: string;
+  taskId: string;
+  sessionId: string;
+  taskTitle: string;
+  baseTier: 1 | 2 | 3;
+  reworkCount: number;
+  finalTier: 1 | 2 | 3;
+}
+
+export interface PurchaseDetail {
+  itemId: string;
+  ownedId: string;
+  requestId: string;
+}
+
+export interface LedgerEntry {
+  id: number;
+  kind: 'salary' | 'purchase';
+  createdAt: number;
+  /** Salary: the member paid. Purchase: the paying member, or null when the treasury paid. */
+  agentId: string | null;
+  gross: number;
+  memberDelta: number;
+  treasuryDelta: number;
+  salary?: SalaryDetail;
+  purchase?: PurchaseDetail;
+}
+
+export interface LedgerPage {
+  /** Newest first (descending id). */
+  entries: LedgerEntry[];
+  /** Pass as `before` for the next page; null when there are no more entries. */
+  nextBefore: number | null;
+}
+
+/** Query of GET /api/world/ledger. agentId and account are exclusive; neither means every entry. */
+export interface LedgerQuery {
+  agentId?: string;
+  /** Only entries that move the treasury (treasuryDelta != 0). */
+  account?: 'treasury';
+  /** A positive ledger id; entries below it. */
+  before?: number;
+  /** 1..200, default 50. */
+  limit?: number;
+}
+
+/** GET /api/world: fetched when the office opens and after every reconnect; events keep it current in between. */
+export interface WorldSnapshot {
+  world: WorldProfile;
+  /** Every current member, plus uninstalled members that still have a profile or a wallet. */
+  members: WorldMemberProfile[];
+  balances: WorldBalances;
+  inventory: OwnedItem[];
+  catalogVersion: string;
+}
+
+export interface UpdateWorldProfileRequest {
+  displayName: string;
+  /** When present and different from the stored revision: 409 REVISION_CONFLICT. */
+  revision?: number;
+}
+
+export interface WorldProfileResponse {
+  world: WorldProfile;
+}
+
+/** Only the fields present change; displayName or characterKey = null restores the default. */
+export interface UpdateMemberProfileRequest {
+  displayName?: string | null;
+  characterKey?: string | null;
+  tonePreset?: TonePreset;
+  toneText?: string;
+  catchphrase?: string;
+  /** When present and different from the stored revision: 409 REVISION_CONFLICT. */
+  revision?: number;
+}
+
+export interface MemberProfileResponse {
+  member: WorldMemberProfile;
+}
+
+export interface PurchaseRequest {
+  itemId: string;
+  payer: { kind: 'member'; agentId: string } | { kind: 'treasury' };
+  /** Generated by the client, 8..64 of [A-Za-z0-9_-]; unchanged when the same purchase is retried. */
+  requestId: string;
+}
+
+export interface PurchaseResponse {
+  entry: LedgerEntry;
+  owned: OwnedItem;
+  balances: WorldBalances;
+  /** True when this requestId was already applied; nothing was charged again. */
+  duplicate: boolean;
+}
+
+export interface EquipRequest {
+  ownedId: string;
+}
+
+/**
+ * World events on the WebSocket, sent to every connection. They are not part of a session's
+ * resume snapshot: after a reconnect the client fetches GET /api/world again. Clients must
+ * ignore event types they do not know.
+ */
+export type WorldServerEvent =
+  | { type: 'WORLD_PROFILE_UPDATED'; world: WorldProfile }
+  | { type: 'MEMBER_PROFILE_UPDATED'; member: WorldMemberProfile }
+  /** One event per payroll (every salary of a run, with the treasury share) or per purchase; acquired lists items a purchase added. */
+  | { type: 'LEDGER_APPENDED'; entries: LedgerEntry[]; balances: WorldBalances; acquired?: OwnedItem[] };
+
+/** The world routes, with OpenAPI-style path templates. Only the Rust kernel serves them. */
+export const WORLD_ROUTES = {
+  getWorld: { method: 'GET', path: '/api/world' },
+  updateWorldProfile: { method: 'PATCH', path: '/api/world/profile' },
+  getCatalog: { method: 'GET', path: '/api/world/catalog' },
+  updateMemberProfile: { method: 'PATCH', path: '/api/world/members/{agentId}' },
+  equip: { method: 'PUT', path: '/api/world/members/{agentId}/equipment/{slot}' },
+  unequip: { method: 'DELETE', path: '/api/world/members/{agentId}/equipment/{slot}' },
+  getLedger: { method: 'GET', path: '/api/world/ledger' },
+  purchase: { method: 'POST', path: '/api/world/purchases' },
+} as const;
+
+export type WorldRouteName = keyof typeof WORLD_ROUTES;
+
+/** Every `code` a world route can answer with (besides the common 401, 403 and 500). */
+export const WORLD_ERROR_CODES = [
+  'WORLD_LEDGER_CORRUPT',
+  'INVALID_WORLD_PROFILE',
+  'INVALID_MEMBER_PROFILE',
+  'INVALID_EQUIPMENT',
+  'INVALID_LEDGER_QUERY',
+  'INVALID_PURCHASE',
+  'MEMBER_NOT_FOUND',
+  'OWNED_ITEM_NOT_FOUND',
+  'ITEM_NOT_FOUND',
+  'REVISION_CONFLICT',
+  'NOT_OWNER',
+  'SLOT_MISMATCH',
+  'ITEM_RETIRED',
+  'PAYER_MISMATCH',
+  'ITEM_LOCKED',
+  'ALREADY_OWNED',
+  'OWNED_LIMIT',
+  'INSUFFICIENT_FUNDS',
+  'IDEMPOTENCY_KEY_REUSED',
+] as const;
+
+export type WorldErrorCode = (typeof WORLD_ERROR_CODES)[number];

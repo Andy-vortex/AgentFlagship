@@ -7,8 +7,11 @@ import type { Activity } from './members.ts';
 
 export interface Vec2 { x: number; z: number }
 
-/** At most this many people are drawn: three rows of four desks. Everyone beyond is listed but not drawn. */
-export const MAX_ON_SCREEN = 12;
+/**
+ * At most this many people are drawn: up to twelve in three rows of four desks, then four rows of five
+ * (a stop-gap so 20 people fit until the zoned office plan replaces this). Everyone beyond is listed but not drawn.
+ */
+export const MAX_ON_SCREEN = 20;
 
 /** Fixed measures of the plan, in room units from the centre lines of the back and the left wall. */
 export const PLAN = {
@@ -105,12 +108,13 @@ function round(v: number): number {
   return Math.round(v * 1000) / 1000;
 }
 
-/** Desk columns and rows for `count` desks: one row of two, then two rows, then three rows of four. */
+/** Desk columns and rows for `count` desks: one row of two, then two rows, then three rows of four, then four rows of five. */
 export function deskShape(count: number): { cols: number; rows: number } {
   const n = Math.max(0, Math.min(MAX_ON_SCREEN, Math.floor(count)));
   if (n <= 2) return { cols: 2, rows: 1 };
   if (n <= 8) return { cols: Math.ceil(n / 2), rows: 2 };
-  return { cols: 4, rows: 3 };
+  if (n <= 12) return { cols: 4, rows: 3 };
+  return { cols: 5, rows: 4 };
 }
 
 /**

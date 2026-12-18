@@ -147,9 +147,10 @@ test('the stand-in team for screenshots is read only from a whole number on the 
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: '8' }), null, 'a string is not taken');
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 2.5 }), null);
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: -1 }), null);
-  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 13 }), null);
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 21 }), null);
   assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 8 }), 8);
-  for (const n of [0, 2, 8, 12]) {
+  assert.equal(teamOverride({ __AO_OFFICE3D_TEAM__: 20 }), 20, 'the 20 people the performance budget is measured at');
+  for (const n of [0, 2, 8, 12, 20]) {
     const team = demoTeam(n);
     assert.equal(team.length, n);
     assert.equal(new Set(team.map(m => m.id)).size, n);
