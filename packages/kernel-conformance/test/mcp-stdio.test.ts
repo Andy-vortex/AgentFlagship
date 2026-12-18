@@ -14,9 +14,9 @@ it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-mcp-')));
   // After hooks run in the order they were added, so this one ends the kernel itself before the
   // folder goes: on Windows a running kernel's folder cannot be removed.
-  let running: ChildProcess | undefined;
+  const started: { kernel?: ChildProcess } = {};
   t.after(async () => {
-    const kernel = running;
+    const kernel = started.kernel;
     if (kernel && kernel.exitCode === null && kernel.signalCode === null) {
       const exited = new Promise(resolve => kernel.once('exit', resolve));
       kernel.kill();
@@ -36,7 +36,7 @@ it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 
     env: { PATH, HOME: home, USERPROFILE: home, AGENT_OFFICE_WORKSPACE: workspace, SYSTEMROOT: process.env.SYSTEMROOT, TEMP: process.env.TEMP, TMP: process.env.TMP },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  running = child;
+  started.kernel = child;
   let stderr = '';
   child.stderr.on('data', b => { stderr += b; });
   let buffer = '';
