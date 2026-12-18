@@ -36,10 +36,55 @@ pub fn check_session_title(raw: &str) -> Result<String, String> {
     Ok(title.to_string())
 }
 
+/// The title the kernel gives a session created without one: `工作区 · <last folder name>`
+/// (`默认会话` without a folder name), held to the same rule as a typed title. A control
+/// character in the folder name becomes a space, the result is cut to [`SESSION_TITLE_MAX`]
+/// code points (a cut never splits a code point) and trimmed again, so it always passes
+/// [`check_session_title`].
+pub fn default_session_title(workspace: &str) -> String {
+    let segment = workspace.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or_default();
+    let cleaned: String = segment.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let name = match trim_session_title(&cleaned) {
+        "" => "默认会话",
+        name => name,
+    };
+    let full = format!("工作区 · {name}");
+    let cut: String = full.chars().take(SESSION_TITLE_MAX).collect();
+    trim_session_title(&cut).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn default_titles_follow_the_rule() {
+        let long_ascii = "a".repeat(300);
+        let long_cjk = "项".repeat(200);
+        let emoji = "😀".repeat(150);
+        // The cut lands on a space right after the prefix "工作区 · " (6 code points).
+        let space_at_cut = format!("{} {}", "b".repeat(93), "c".repeat(50));
+        let cases: Vec<(String, String)> = vec![
+            ("/home/me/project".into(), "工作区 · project".into()),
+            ("D:\\work\\项目\\".into(), "工作区 · 项目".into()),
+            ("".into(), "工作区 · 默认会话".into()),
+            ("///".into(), "工作区 · 默认会话".into()),
+            ("/tmp/ \t\n".into(), "工作区 · 默认会话".into()),
+            ("/tmp/a\nb\u{7f}c\u{85}".into(), "工作区 · a b c".into()),
+            (format!("/x/{long_ascii}"), format!("工作区 · {}", "a".repeat(94))),
+            (format!("/x/{long_cjk}"), format!("工作区 · {}", "项".repeat(94))),
+            (format!("/x/{emoji}"), format!("工作区 · {}", "😀".repeat(94))),
+            (format!("/x/{space_at_cut}"), format!("工作区 · {}", "b".repeat(93))),
+            (format!("/x/{}  y", "d".repeat(93)), format!("工作区 · {}", "d".repeat(93))),
+        ];
+        for (workspace, expected) in cases {
+            let title = default_session_title(&workspace);
+            assert_eq!(title, expected, "{workspace:?}");
+            assert_eq!(check_session_title(&title), Ok(title.clone()), "{workspace:?}");
+            assert!(title.chars().count() <= SESSION_TITLE_MAX);
+        }
+    }
 
     #[test]
     fn titles_follow_the_shared_cases() {

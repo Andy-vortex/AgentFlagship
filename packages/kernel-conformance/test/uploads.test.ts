@@ -6,8 +6,9 @@ import { before, describe, it } from 'node:test';
 import { suiteKernel, type Kernel } from '../src/kernel.js';
 
 // Upload limits, through HTTP only (moved from the TypeScript kernel's upload-limits unit tests):
-// uploads keep their bytes and metadata in owner-only files, an oversized file, too many files, a
-// declared length over the limit, a cut-short body and a body that is not a form are refused, and a
+// uploads keep their bytes and metadata in owner-only files, an oversized file, too many files, files
+// over 50MB together (with 413, not a dropped connection), a declared length over the limit, a
+// cut-short body and a body that is not a form are refused, and a
 // refused upload leaves nothing in the session's upload folder.
 
 // New black-box cases are required of the Rust kernel only. They run against the kernel AO_KERNEL_CMD
@@ -115,5 +116,57 @@ describe('upload limits', { skip }, () => {
     const urlencoded = await raw(id, 'a=b', 'application/x-www-form-urlencoded');
     assert.equal(urlencoded.status, 400);
     assert.deepEqual(leftovers(id), [], 'staged parts are removed on every refusal');
+  });
+
+  it('files that together go over 50MB are refused with 413 UPLOAD_TOO_LARGE, not a dropped connection, and leave nothing behind', { timeout: 120_000 }, async () => {
+    const id = await freshSession();
+    // Each file is within its own limit and the declared length is within the body limit, so the
+    // total is only found to be over while the body arrives.
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array(MAX_FILE_BYTES)], 'a.bin'));
+    form.append('file', new File([new Uint8Array(MAX_FILE_BYTES)], 'b.bin'));
+    form.append('file', new File([new Uint8Array(64 * 1024)], 'c.bin'));
+    const over = await upload(id, form);
+    assert.equal(over.status, 413);
+    assert.equal(over.body.code, 'UPLOAD_TOO_LARGE');
+    assert.match(over.body.error, /合计不能超过 50MB/);
+    assert.deepEqual(leftovers(id), []);
+
+    // Three files of 20MB: the declared length is over the body limit, so the kernel answers before
+    // it reads the files, and the client that sends them all still gets the 413.
+    const sixty = new FormData();
+    for (const name of ['a.bin', 'b.bin', 'c.bin']) sixty.append('file', new File([new Uint8Array(20 * MB)], name));
+    const declared = await upload(id, sixty);
+    assert.equal(declared.status, 413);
+    assert.equal(declared.body.code, 'UPLOAD_TOO_LARGE');
+    assert.deepEqual(leftovers(id), []);
+
+    // The same without a declared length (chunked): the body is read only up to the limit.
+    const boundary = 'XyZchunked';
+    const head = (name: string) => `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`;
+    const chunked = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: kernel.port, method: 'POST', path: `/api/sessions/${encodeURIComponent(id)}/uploads`,
+        headers: { Authorization: 'Bearer ' + kernel.token, 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Transfer-Encoding': 'chunked' },
+      }, res => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { text += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : null }));
+      });
+      req.on('error', reject);
+      const part = new Uint8Array(20 * MB);
+      for (const name of ['a.bin', 'b.bin', 'c.bin']) {
+        req.write(head(name));
+        req.write(part);
+        req.write('\r\n');
+      }
+      req.end(`--${boundary}--\r\n`);
+    });
+    assert.equal(chunked.status, 413);
+    assert.equal(chunked.body.code, 'UPLOAD_TOO_LARGE');
+    assert.deepEqual(leftovers(id), []);
+    const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id } });
+    assert.deepEqual(detail.body.session.messages, []);
   });
 });
