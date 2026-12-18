@@ -3,7 +3,7 @@
 //! and `validQuality` of quality.ts. Everything here reads a managed-run snapshot (the JSON kept in
 //! `orchestration_run:<id>`) and never changes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -187,6 +187,10 @@ pub fn project(run: &Value) -> Value {
     let quality = &run["quality"];
     if same(quality) && !active && !cancelled && (quality["state"] != "passed" || merged || pending) {
         out.insert("quality".into(), quality.clone());
+    }
+    // `usage`: the tally of the run's calls, when it has any.
+    if let Some(calls) = run["calls"].as_array().filter(|c| !c.is_empty()) {
+        out.insert("usage".into(), super::insights::tally(calls));
     }
     if let Some(c) = &candidate {
         // `baseline` comes first in the TypeScript object; keep both when known.
@@ -497,71 +501,9 @@ pub fn valid_quality(run: &Value, required: &[String]) -> bool {
     })
 }
 
-/// `projectInsights` without the per-member quality and cost columns (usage accounting is not
-/// ported to the Rust kernel).
+/// `projectInsights` (see `insights.rs`).
 pub fn insights(workspace: &str, sessions: &[Value], runs: &[Value]) -> Value {
-    let allowed: HashSet<&str> =
-        sessions.iter().filter(|x| !workspace.is_empty() && x["workspacePath"] == workspace).filter_map(|x| x["id"].as_str()).collect();
-    let mut latest: Vec<&Value> = Vec::new();
-    for r in runs {
-        let key = r["workspaceKey"].as_str().or(r["workspace"].as_str()).unwrap_or_default();
-        if r["runId"].as_str().is_none_or(str::is_empty) || !allowed.contains(s(r, "sessionId")) || key != workspace {
-            continue;
-        }
-        match latest.iter().position(|p| p["runId"] == r["runId"]) {
-            Some(i) if r["revision"].as_i64().unwrap_or(0) > latest[i]["revision"].as_i64().unwrap_or(0) => latest[i] = r,
-            Some(_) => {}
-            None => latest.push(r),
-        }
-    }
-    let mut decisions: HashMap<&str, i64> = HashMap::new();
-    let mut excluded: HashMap<&str, i64> = HashMap::new();
-    for run in &latest {
-        let mut seen = HashSet::new();
-        for d in arr(&run["dispatchDecisions"]) {
-            let task = s(d, "taskId");
-            if task.is_empty() || !seen.insert(task.to_string()) {
-                continue;
-            }
-            match s(d, "action") {
-                "decline" => *decisions.entry("declined").or_default() += 1,
-                a @ ("accept" | "change") if d["member"].as_str().is_some_and(|m| !m.is_empty()) => {
-                    *decisions.entry(if a == "accept" { "accepted" } else { "changed" }).or_default() += 1;
-                    let last = attempts_of(run, task).last().copied();
-                    match last {
-                        Some(l)
-                            if l["agentId"].as_str().is_some_and(|x| !x.is_empty())
-                                && l["invalidated"] != true
-                                && l["threadId"] == run["taskThreads"][task] =>
-                        {
-                            *decisions.entry(if l["agentId"] == d["member"] { "followed" } else { "diverged" }).or_default() += 1
-                        }
-                        _ => *decisions.entry("pending").or_default() += 1,
-                    }
-                }
-                _ => {}
-            }
-        }
-        // Finished runs are not counted as observations in this port; they are listed as unfinished
-        // or incomplete only. A fuller port of inspectRun belongs with usage accounting.
-        let finished = run["cancelled"] != true
-            && run["settled"] == true
-            && ["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&s(run, "phase"));
-        *excluded.entry(if finished { "incomplete" } else { "unfinished" }).or_default() += 1;
-    }
-    let d = |k: &str| decisions.get(k).copied().unwrap_or(0);
-    let e = |k: &str| excluded.get(k).copied().unwrap_or(0);
-    let counts = json!({ "runs": 0, "passed": 0, "merged": 0, "retried": 0, "medianMs": null, "timed": 0 });
-    json!({
-        "schema": "project-observations-v1",
-        "decisions": { "accepted": d("accepted"), "declined": d("declined"), "changed": d("changed"), "followed": d("followed"), "diverged": d("diverged"), "pending": d("pending") },
-        "excluded": { "unfinished": e("unfinished"), "incomplete": e("incomplete"), "handoff": 0 },
-        "single": counts,
-        "team": counts,
-        "profiles": [],
-        "matched": [],
-        "recent": [],
-    })
+    super::insights::project_insights(workspace, sessions, runs)
 }
 
 #[cfg(test)]
