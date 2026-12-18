@@ -1,0 +1,83 @@
+# One-off K1v probes (design stage1-process-containment.md 9.1). Lives only on the throwaway
+# branch probe/stage6-k1v-ci, which is never merged. Runs the contain crate's probe tests and the
+# observation examples on the three runners and prints their raw output. No secrets are used.
+name: K1v probes
+
+on:
+  push:
+    branches: ['probe/stage6-k1v-ci']
+
+permissions:
+  contents: read
+
+jobs:
+  probes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Toolchain and environment
+        run: |
+          rustup toolchain install
+          rustc --version
+          node --version
+          uname -a
+          echo "TERM=${TERM:-unset}"
+      - name: Build the probe tests and examples
+        run: cargo build --locked -p contain --tests --examples
+      - name: Probe tests (cargo test -p contain)
+        run: cargo test --locked -p contain --no-fail-fast -- --nocapture --test-threads 1
+      - name: V13 runner job
+        if: always()
+        run: timeout 120 cargo run --locked -q -p contain --example v13_runner_job
+      - name: V14 cgroup
+        if: always()
+        run: timeout 120 cargo run --locked -q -p contain --example v14_cgroup
+      - name: V4 node detached
+        if: always()
+        run: timeout 120 cargo run --locked -q -p contain --example v4_node_detached
+      - name: V2 and V12 stand-in through the prototype shim
+        if: always()
+        run: |
+          S=crates/contain/examples/support/standin_tui.cjs
+          P=target/debug/examples/pty_probe
+          STEPS="--step wait:READY --step resize:100x40 --step sleep:1000 --step ctrlc --timeout-ms 10000"
+          run() {
+            name=$1; shift
+            echo "::group::$name"
+            timeout 60 $P --set TERM=xterm-256color "$@" || echo "probe exit status $?"
+            echo "::endgroup::"
+          }
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            run direct-cooked $STEPS -- node $S
+            run direct-cooked-reset-ctrl --reset-ctrl $STEPS -- node $S
+            run direct-raw $STEPS -- node $S --raw
+            run shim-null-cooked --shim "--ctrl null" $STEPS -- node $S
+            run shim-handler-cooked --shim "--ctrl handler" $STEPS -- node $S
+            run shim-reset-cooked --shim "--ctrl reset" $STEPS -- node $S
+            run shim-null-raw --shim "--ctrl null" $STEPS -- node $S --raw
+            run shim-reset-raw --shim "--ctrl reset" $STEPS -- node $S --raw
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            run direct-cooked $STEPS -- node $S
+            run direct-raw $STEPS -- node $S --raw
+            run shim-design-cooked --shim "--sig design" $STEPS -- node $S
+            run shim-design-raw --shim "--sig design" $STEPS -- node $S --raw
+            run shim-fixed-cooked --shim "--sig fixed" $STEPS -- node $S
+            run shim-fixed-raw --shim "--sig fixed" $STEPS -- node $S --raw
+          else
+            $P -- node $S
+          fi
