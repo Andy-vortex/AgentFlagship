@@ -113,6 +113,8 @@ export interface LedgerFeed {
   nextBefore: number | null;
   status: LoadState;
   error: WorldApiError | null;
+  /** Which request `error` came from: the first page (a refresh) or an older page. Absent without an error. */
+  errorAt?: 'first' | 'older';
 }
 
 /** The filter part of a ledger query (paging fields excluded). */

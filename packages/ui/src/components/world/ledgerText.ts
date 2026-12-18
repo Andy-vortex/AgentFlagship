@@ -65,8 +65,8 @@ export function itemName(item: WorldCatalogItem | null, catalogLoaded: boolean):
 export function ledgerDelta(entry: Pick<LedgerEntry, 'kind' | 'gross' | 'memberDelta' | 'treasuryDelta'>, view: LedgerView): number {
   if (view === 'member') return entry.memberDelta;
   if (view === 'treasury') return entry.treasuryDelta;
-  // Everything: a salary brings in its gross (member + treasury); a purchase spends its price.
-  return entry.kind === 'purchase' ? -Math.abs(entry.gross) : entry.memberDelta + entry.treasuryDelta;
+  // Everything: the kernel's gross as it is (the UI never adds amounts up); a purchase is money going out.
+  return entry.kind === 'purchase' ? -entry.gross : entry.gross;
 }
 
 /** The salary sentence (also for the payroll toast): "小林 完成了《修登录页》，得 300 金币；其中金库 30". */
@@ -97,7 +97,7 @@ export function describeLedgerEntry(entry: LedgerEntry, ctx: LedgerTextContext):
     if (itemId) idParts.push(`商品 ${itemId}`);
     const name = itemName(itemId ? ctx.itemOf(itemId) : null, ctx.catalogLoaded);
     return {
-      title: `${who} 买了 ${name}，花 ${formatCoinAmount(Math.abs(entry.gross), currency)}`,
+      title: `${who} 买了 ${name}，花 ${formatCoinAmount(entry.gross, currency)}`,
       detail: entry.agentId === null ? '金库付款' : '个人钱包付款',
       kind: '购买',
       ids: idParts.join(' · '),
