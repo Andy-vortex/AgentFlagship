@@ -78,12 +78,20 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 
 /// `executeCliWorker`: runs the CLI in a terminal until it exits, times out or is stopped.
 /// What the prompt of one attempt is built from.
-struct PromptInput {
-    blocks: super::worker_prompt::Blocks,
-    revision: bool,
+pub struct PromptInput {
+    pub blocks: super::worker_prompt::Blocks,
+    pub revision: bool,
+    /// For the dispatch transcript (`usage::dispatched`).
+    #[allow(dead_code)]
+    pub workspace: String,
+    #[allow(dead_code)]
+    pub prerequisites_disabled: bool,
 }
 
 async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, dir: &str, timeout_s: i64, input: &PromptInput) -> Exit {
+    if let Some(exit) = super::api_worker::execute(state, rt, job, thread, dir, timeout_s, input).await {
+        return exit;
+    }
     let agent = &job.agent;
     let display = s(agent, "displayName");
     let Some(exe) = agent["executablePath"].as_str().filter(|p| !p.is_empty() && agent["installed"] == true) else {
@@ -104,6 +112,8 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
         .as_str()
         .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
         .map(str::to_string);
+    super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
+    super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
     let (args, mut env) = cli_args(id, &text, dir, job.level, model.as_deref());
     let level = job.level;
     let preview = match id {
@@ -349,8 +359,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
         let record = json!({"id": attempt_id, "threadId": tid, "taskId": task_id, "agentId": s(&job.agent, "id"), "input": job.base,
             "dependencies": deps, "path": dir, "branch": ctx.branch_name, "startedAt": util::now_ms()});
         run.attempts_mut().push(record);
-        let call = json!({"id": attempt_id, "role": "worker", "attempt": attempt_no, "task": task_id, "channel": s(&job.agent, "kind"),
+        let mut call = json!({"id": attempt_id, "role": "worker", "attempt": attempt_no, "task": task_id, "channel": s(&job.agent, "kind"),
             "model": model, "source": "unknown", "status": "pending"});
+        super::usage::call_started(&mut call, state, job, thread);
         let calls = run.evidence.entry("calls").or_insert_with(|| json!([]));
         if let Some(list) = calls.as_array_mut() {
             list.push(call);
@@ -373,7 +384,8 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
         super::worker_prompt::Inputs { thread, level: job.level, workspace: &workspace, goal: &goal, prerequisites_disabled },
     )
     .await;
-    let exit = execute(state, rt, job, thread, &dir, timeout_s, &PromptInput { blocks, revision }).await;
+    let prompt_input = PromptInput { blocks, revision, workspace: workspace.clone(), prerequisites_disabled };
+    let exit = execute(state, rt, job, thread, &dir, timeout_s, &prompt_input).await;
     let aborted = rt.aborted_by_user.load(Ordering::SeqCst);
     // onClosed: the attempt's exit is recorded even while the kernel shuts down.
     {
@@ -397,11 +409,13 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
             } else {
                 "failed"
             });
+            super::usage::call_finished(c, state, job, &exit, aborted);
         }
         if !feedback && !finalizing {
             persist_logged(state, &run, "RUNNING").await;
         }
     }
+    super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
     if state.orchestrator.shutting_down() {
         return Ok(None);
     }
@@ -424,6 +438,8 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     let checkpoint = crashed && plan_id.is_some_and(|p| p.as_str().is_some_and(|p| !p.is_empty()));
     let log = rt.log();
     let current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
+    let prior = super::readback::prior_files(&*run_ref.lock().await, &task_id);
+    let assistant = super::live::assistant_text(tid);
     let input = ReceiptInput {
         thread: &current,
         task: &job.task,
@@ -434,6 +450,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
         checkpoint,
         started_at,
         agent: s(&job.agent, "id"),
+        goal: &goal,
+        prior: &prior,
+        assistant: &assistant,
     };
     let mut rec = receipt(input, &worktrees).await;
     if state.orchestrator.shutting_down() {
@@ -471,7 +490,8 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     if status == "PASSED" && !aborted {
         let scope: Option<Vec<String>> =
             job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
-        let staged = integration.stage(&ctx, &job.base, scope.as_deref()).await.map_err(|e| e.to_string())?;
+        let staged =
+            integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await.map_err(|e| e.to_string())?;
         {
             let mut run = run_ref.lock().await;
             if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {

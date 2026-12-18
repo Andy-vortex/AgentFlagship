@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::Mutex;
 
+use super::readback::Blobs;
 use crate::util;
 use crate::worktree::{self, Context};
 
@@ -488,9 +489,9 @@ impl RunIntegration {
         Ok(sha)
     }
 
-    /// `stage`: commit what the task's work tree holds and merge it into the candidate. The
-    /// read-back blob comparison of the TypeScript kernel is not ported.
-    pub async fn stage(&self, ctx: &Context, expected_base: &str, write_scope: Option<&[String]>) -> R<Staged> {
+    /// `stage`: commit what the task's work tree holds and merge it into the candidate. With
+    /// `blobs` (`readbackBlobs`), the commit must hold exactly the files that were read back.
+    pub async fn stage(&self, ctx: &Context, expected_base: &str, write_scope: Option<&[String]>, blobs: Option<Blobs>) -> R<Staged> {
         let mut state = self.state.lock().await;
         let branch = ctx.branch_name.clone().unwrap_or_default();
         if !ctx.is_git_worktree || branch.is_empty() {
@@ -537,6 +538,10 @@ impl RunIntegration {
         let snapshot = self.child_head(ctx, &cwd).await?;
         assert_ancestor(&cwd, &child, &snapshot).await?;
         assert_history_scope(&cwd, &child, &snapshot, scope).await?;
+        // Compare the immutable commit, not another read of a mutable working tree.
+        if let Some(blobs) = &blobs {
+            super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
+        }
         let previous = state.integrated.clone();
         if git(&cwd, &["diff", "--name-only", "-z", expected_base, &snapshot, "--"]).await?.is_empty() {
             return Ok(Staged { sha: previous.clone(), before: previous, files: vec![] });
