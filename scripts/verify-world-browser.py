@@ -363,6 +363,33 @@ def check_palette_world_names(browser, url, tmp, out):
         page.close()
 
 
+def check_shop_entries_hidden(page):
+    """B15, shop and wardrobe: this fixture kernel has no world routes, so the 3D toolbar has no 商店 or 换装 button,
+    neither panel opens, the command palette has no 打开商店, 「布置办公室」 has no grid section for company furniture (the built-in pieces and the lamps stay),
+    and there is no wallet to reach the shop from. Runs last, on the page check_profile_entries_hidden left in the 3D view."""
+    view = page.get_by_test_id('office3d')
+    expect(view).to_be_visible()
+    for test_id in ('office3d-shop-btn', 'office3d-wardrobe-btn', 'shop-panel', 'wardrobe-panel', 'wallet-open-shop'):
+        expect(page.get_by_test_id(test_id)).to_have_count(0)
+    arrange = page.get_by_test_id('office3d-arrange-btn')
+    if arrange.count():
+        arrange.click()
+        panel = page.get_by_test_id('office3d-arrange')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_test_id('office3d-arrange-grid')).to_have_count(0)
+        expect(panel.locator('input[type=checkbox]')).to_have_count(6)
+        panel.get_by_role('button', name='关闭布置').click(); expect(panel).to_have_count(0)
+    expect(page.get_by_role('dialog', name='商店')).to_have_count(0)
+    # The command palette has no 打开商店 either.
+    page.keyboard.press('Control+K')
+    page.get_by_test_id('command-palette-input').fill('商店')
+    page.wait_for_timeout(200)
+    expect(page.get_by_test_id('command-item-open-shop')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(page.get_by_test_id('command-palette-input')).to_have_count(0)
+    print('PASS shop: no 商店 / 换装 entry and no grid furniture without world routes', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -650,6 +677,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_wallet_hidden(browser, url, tmp)
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
+        check_shop_entries_hidden(page)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

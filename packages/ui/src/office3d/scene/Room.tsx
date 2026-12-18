@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
 import type { LightState } from '../logic/lighting.ts';
 import { BoardSigns, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
+import { DeskOrnaments } from './DeskOrnaments';
 import { C, SLAB_T, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 
 export type { ScreenState } from './instancing.ts';
@@ -118,6 +119,7 @@ export function Room({ plan, desks, light, waitingCount, pieces }: RoomProps) {
       <WindowGlass plan={plan} light={light} />
       <BoardSigns plan={plan} waitingCount={waitingCount} />
       <InstancedFurniture plan={plan} desks={desks} screens={screens} pieces={pieces} lamps={light.lamps} />
+      <DeskOrnaments desks={desks} />
     </group>
   );
 }

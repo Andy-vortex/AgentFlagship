@@ -69,7 +69,8 @@
 .o3d-btn--primary { border-color: var(--ao-border-accent); color: var(--ao-accent); font-weight: 600; }
 .o3d :focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
 /* The card itself takes focus only to receive keys; its buttons show the ring. */
-.o3d .o3d-card:focus-visible { outline: none; }
+.o3d .o3d-card:focus-visible,
+.o3d .o3d-panel:focus-visible { outline: none; }
 
 /* ---------- toolbar (clear glass) ---------- */
 .o3d-toolbar {
@@ -365,3 +366,84 @@
 @media (prefers-reduced-motion: reduce) {
   .o3d-btn, .o3d-tag { transition: none; }
 }
+
+/* ---------- shop and wardrobe (block B15): side panels, 360 wide; an overlay in a narrow view ---------- */
+.o3d-panel--wide { width: min(360px, calc(100% - 24px)); }
+.o3d-wardrobe { width: min(360px, calc(100% - 24px)); }
+.o3d-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--o3d-space-2);
+  border-radius: 6px;
+  border: 1px solid var(--ao-border-strong);
+  background: var(--ao-bg-surface);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-body);
+}
+.o3d-btn--quiet { border-style: dashed; color: var(--ao-text-secondary); }
+.o3d-shop-tabs { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
+.o3d-shop-tabs [role='tab'][aria-selected='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
+.o3d-shop-body { display: flex; flex-direction: column; gap: var(--o3d-space-2); }
+.o3d-shop-list, .o3d-grid-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--o3d-space-2); }
+.o3d-shop-item, .o3d-grid-item {
+  padding: var(--o3d-space-2);
+  border-radius: 8px;
+  border: 1px solid var(--ao-border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-2);
+}
+.o3d-shop-item__main { display: flex; align-items: flex-start; gap: var(--o3d-space-2); }
+.o3d-shop-item__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.o3d-shop-item__name { font-size: var(--ao-fs-body); font-weight: 600; }
+.o3d-shop-item__kind { font-weight: 400; color: var(--ao-text-muted); font-size: var(--ao-fs-caption); }
+.o3d-shop-item__state { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-shop-item__state--locked,
+.o3d-shop-item__state--insufficient { color: var(--o3d-wait); }
+.o3d-shop-item__state--retired { color: var(--ao-text-muted); }
+.o3d-shop-item__badge { display: inline-flex; align-items: center; gap: 2px; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; padding-top: 4px; }
+.o3d-shop-art {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ao-bg-subtle);
+  border: 1px solid var(--ao-border-hairline);
+  color: var(--ao-text-secondary);
+}
+.o3d-shop-art--placeholder { border-style: dashed; border-color: var(--ao-border-strong); color: var(--ao-text-muted); background: transparent; }
+.o3d-shop-flow {
+  padding: var(--o3d-space-2);
+  border-radius: 6px;
+  background: var(--ao-bg-subtle);
+  border: 1px solid var(--ao-border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-1);
+}
+.o3d-shop-flow--failed { border-color: var(--o3d-wait); }
+.o3d-shop-flow--done { border-color: var(--ao-border-accent); }
+.o3d-shop-flow__head { margin: 0; font-size: var(--ao-fs-body); font-weight: 600; color: var(--ao-text-primary); }
+.o3d-shop-flow__text { margin: 0; font-size: var(--ao-fs-body); color: var(--ao-text-secondary); line-height: 1.5; }
+.o3d-wardrobe__place { display: flex; flex-direction: column; gap: var(--o3d-space-1); }
+.o3d-wardrobe__choices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--o3d-space-1); }
+.o3d-linkish {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-body);
+  cursor: pointer;
+}
+.o3d-linkish:disabled { cursor: default; }
+.o3d-linkish[aria-pressed='true'] { font-weight: 600; text-decoration: underline; }
+.o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 2px; border-radius: 4px; background: var(--ao-border-hairline); }
+.o3d-grid-map__cell { width: 8px; height: 8px; background: var(--ao-bg-surface); }
+.o3d-grid-map__cell--blocked { background: var(--ao-bg-subtle); }
+.o3d-grid-map__cell--piece { background: var(--ao-text-muted); }
+.o3d-grid-map__cell--active { background: var(--ao-accent); }

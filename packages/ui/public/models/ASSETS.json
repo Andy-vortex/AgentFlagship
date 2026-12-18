@@ -1018,6 +1018,54 @@
     },
     "desk.duck.yellow": {
       "kind": "procedural"
+    },
+    "furniture.bear.default": {
+      "kind": "file",
+      "file": "furniture/bear.glb"
+    },
+    "furniture.books.default": {
+      "kind": "file",
+      "file": "furniture/books.glb"
+    },
+    "furniture.coat-rack-standing.default": {
+      "kind": "file",
+      "file": "furniture/coatRackStanding.glb"
+    },
+    "furniture.kitchen-bar.default": {
+      "kind": "file",
+      "file": "furniture/kitchenBar.glb"
+    },
+    "furniture.lamp-round-floor.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundFloor.glb"
+    },
+    "furniture.lamp-round-table.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundTable.glb"
+    },
+    "furniture.laptop.default": {
+      "kind": "file",
+      "file": "furniture/laptop.glb"
+    },
+    "furniture.plant-small-2.default": {
+      "kind": "file",
+      "file": "furniture/plantSmall2.glb"
+    },
+    "furniture.rug-rounded.default": {
+      "kind": "file",
+      "file": "furniture/rugRounded.glb"
+    },
+    "furniture.speaker.default": {
+      "kind": "file",
+      "file": "furniture/speaker.glb"
+    },
+    "furniture.television-modern.default": {
+      "kind": "file",
+      "file": "furniture/televisionModern.glb"
+    },
+    "furniture.trashcan.default": {
+      "kind": "file",
+      "file": "furniture/trashcan.glb"
     }
   }
 }

@@ -11,6 +11,7 @@ import {
   type LookPlace, type LookProfile,
 } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logic/profile.ts';
+import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
 
 const TEAM = ['claude', 'codex', 'gemini', 'qwen', 'cursor', 'kimi', 'copilot', 'opencode', 'aider', 'goose', 'grok', 'codebuddy'];
@@ -250,10 +251,15 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
   assert.ok(shoes >= 40, `shoe vertices left alone: ${shoes}`);
 });
 
-test('the registry and the asset manifest list exactly the same keys: characters are files on disk, the rest is drawn by code', () => {
+test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest is drawn by code', () => {
   const modelsDir = join(charactersDir, '..');
   const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
-  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), Object.keys(APPEARANCE_REGISTRY).sort());
+  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY)].sort());
+  // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file.
+  for (const [key, model] of Object.entries(FURNITURE_BY_ASSET_KEY)) {
+    assert.deepEqual(manifest.assetKeys[key], { kind: 'file', file: model.slice('/models/'.length) }, key);
+    assert.ok(existsSync(join(modelsDir, manifest.assetKeys[key].file ?? '')), key);
+  }
   for (const [key, entry] of Object.entries(APPEARANCE_REGISTRY)) {
     const listed = manifest.assetKeys[key];
     if (entry.kind === 'model') {

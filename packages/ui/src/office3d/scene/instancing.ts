@@ -490,7 +490,7 @@ class Batch implements InstanceBatch {
 /**
  * Instances of a loaded model: one InstancedMesh per primitive, sharing the cached geometry and
  * material (the model cache frees those). Each primitive keeps its place inside the model, and the
- * model is moved so its footprint is centred and it stands on the floor, as `<Model>` did.
+ * model is moved so its footprint is centred and it stands on the floor.
  */
 export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
   scene.updateMatrixWorld(true);
