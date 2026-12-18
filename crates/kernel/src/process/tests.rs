@@ -626,9 +626,10 @@ async fn an_exact_environment_is_exactly_the_list() {
         run_in(node("process.stdout.write(JSON.stringify(Object.keys(process.env)))", &[]).env(Env::Exact(exact)), &registry()).await;
     let mut seen: Vec<String> =
         serde_json::from_str::<Vec<String>>(&finished.stdout).unwrap().into_iter().map(|k| k.to_ascii_uppercase()).collect();
-    // Windows adds a few per-process variables of its own to every process (for example the
-    // `=C:` drive entries are hidden from node, `SYSTEMROOT` is kept); none of the kernel's.
-    seen.retain(|k| !k.starts_with('='));
+    // The system itself adds a few names to every new process, whatever its parent passes: on
+    // Windows the hidden `=C:` drive entries, on macOS CoreFoundation's
+    // `__CF_USER_TEXT_ENCODING` (seen on macos-15-intel). None of them comes from the kernel.
+    seen.retain(|k| !k.starts_with('=') && k != "__CF_USER_TEXT_ENCODING");
     seen.sort();
     expected.sort();
     assert_eq!(seen, expected);
