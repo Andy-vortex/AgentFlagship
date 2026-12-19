@@ -163,7 +163,7 @@ export const PayrollToasts: React.FC = () => {
         <div
           ref={stackRef}
           data-testid="payroll-toasts"
-          style={{ right: place.right, bottom: place.bottom }}
+          style={{ right: place.right, bottom: place.bottom, ...(place.width ? { width: place.width } : {}) }}
           className="fixed z-[60] w-[min(400px,calc(100vw-32px))] flex flex-col-reverse gap-2 pointer-events-none"
         >
           {batches.map((b) => (

@@ -3,9 +3,11 @@
 // never covered; other controls as little as possible. Re-measured a few times a second (panels open and
 // close, the window is resized); the stack only moves when that covers strictly less (toastPlacement.ts).
 import { useEffect, useState, type RefObject } from 'react';
-import { DEFAULT_TOAST_PLACE, nextToastPlace, type Box, type ToastPlace } from '../../utils/toastPlacement.ts';
+import { DEFAULT_TOAST_PLACE, nextToastPlace, samePlace, type Box, type ToastPlace } from '../../utils/toastPlacement.ts';
 
-const HARD = '.o3d-panel, [data-dialog-panel]';
+// Never covered: open dialogs; in the 3D view its side panels, name tags, coins, toolbar buttons and the
+// 「等你处理」 bar (P3a: the stage must stay readable while a toast shows).
+const HARD = '.o3d-panel, [data-dialog-panel], [data-testid="desk-tag"], [data-testid="coin-float"], [data-testid="desk-inbox"], .o3d-btn';
 const CONTROLS = 'button, a[href], input, select, textarea, [role="tab"], [role="button"]';
 const EVERY_MS = 400;
 
@@ -14,7 +16,7 @@ const boxOf = (el: Element): Box | null => {
   return r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
 };
 
-function measure(stack: HTMLElement) {
+function measure(stack: HTMLElement, narrowed: boolean) {
   const inStack = (el: Element) => stack.contains(el);
   const avoid: Box[] = [];
   for (const el of document.querySelectorAll(HARD)) {
@@ -39,8 +41,10 @@ function measure(stack: HTMLElement) {
     const b = boxOf(el);
     if (b && b.right > 0 && b.bottom > 0 && b.left < vw && b.top < vh) soft.push(b);
   }
+  // The stack at its usual width: min(400px, 100vw - 32px); a narrowed stack has one more line of text.
   const s = stack.getBoundingClientRect();
-  return { viewport: { width: vw, height: vh }, size: { width: s.width, height: s.height }, avoid, soft };
+  const height = narrowed ? Math.max(0, s.height - 22) : s.height;
+  return { viewport: { width: vw, height: vh }, size: { width: Math.min(400, vw - 32), height }, avoid, soft };
 }
 
 /** The stack's place while `active`; back to the usual spot when it is not. */
@@ -53,12 +57,12 @@ export function useToastPlace(active: boolean, stack: RefObject<HTMLElement | nu
     const tick = () => {
       const el = stack.current;
       if (!el) return;
-      const seen = measure(el);
       const fresh = first;
       first = false;
       setPlace((prev) => {
-        const next = nextToastPlace(fresh ? DEFAULT_TOAST_PLACE : prev, seen);
-        return next.right === prev.right && next.bottom === prev.bottom ? prev : next;
+        const from = fresh ? DEFAULT_TOAST_PLACE : prev;
+        const next = nextToastPlace(from, measure(el, !!from.width));
+        return samePlace(next, prev) ? prev : next;
       });
     };
     const raf = requestAnimationFrame(tick);

@@ -115,6 +115,22 @@ test('toasts: other controls (a 3D toolbar, name tags) are covered as little as 
   assert.ok(toolbar.every((b) => !overlaps(t, b)), JSON.stringify(t));
 });
 
+test('toasts: a stage full of name tags sends the stack to the chat column', () => {
+  // 1024 wide, 3D docked right of a 400 px chat column: tags all over the stage, the message box below.
+  const vp = { width: 1024, height: 768 };
+  const size = { width: 400, height: 46 };
+  const tags: Box[] = [];
+  for (let x = 460; x < 1010; x += 130) for (let y = 100; y < 760; y += 45) tags.push(box(x, y, x + 120, y + 34));
+  const composer = box(76, 640, 428, 750);
+  const rail = box(0, 40, 52, 768);
+  const r = placeToasts({ viewport: vp, size, avoid: [...tags, composer], soft: [rail] });
+  const w = r.width ?? 400;
+  const h = r.width ? 46 + 22 : 46;
+  const t = box(vp.width - r.right - w, vp.height - r.bottom - h, vp.width - r.right, vp.height - r.bottom);
+  assert.ok(t.right <= 460, 'in the chat column, left of the stage: ' + JSON.stringify(t));
+  assert.ok(![...tags, composer].some((b) => overlaps(t, b)), JSON.stringify(t));
+});
+
 test('toasts: the stack stays where it is unless a new place covers strictly less', () => {
   const vp = { width: 1440, height: 900 };
   const size = { width: 400, height: 46 };
@@ -189,4 +205,16 @@ test('process drawer: a dialog (focus in, Esc, focus back) instead of a bare bac
   const app = src('App.tsx');
   assert.ok(!/inspector-drawer-backdrop/.test(app) || /<Dialog[\s\S]*testId="docked-telemetry-inspector"/.test(app));
   assert.match(app, /<Dialog[\s\S]*testId="docked-telemetry-inspector"/);
+});
+
+test('toasts: when the free strip is narrower than the stack, a narrower stack fits', () => {
+  const vp = { width: 1024, height: 768 };
+  const size = { width: 400, height: 46 };
+  // Only a 360 px wide free column (between a rail at 0–52 and a stage from 420).
+  const rail = box(0, 40, 60, 768);
+  const stage = box(420, 40, 1024, 768);
+  const r = placeToasts({ viewport: vp, size, avoid: [rail, stage] });
+  assert.ok(r.width !== undefined && r.width <= 340, JSON.stringify(r));
+  const t = box(vp.width - r.right - r.width, vp.height - r.bottom - 68, vp.width - r.right, vp.height - r.bottom);
+  assert.ok(!overlaps(t, rail) && !overlaps(t, stage), JSON.stringify(t));
 });
