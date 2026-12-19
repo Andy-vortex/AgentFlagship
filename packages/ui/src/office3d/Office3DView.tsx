@@ -13,7 +13,7 @@ import { activePieces } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
-import type { TagInput } from './logic/tags.ts';
+import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useMemberProfiles } from './hooks/useMemberProfile';
 import { useWorldLooks } from './hooks/useWorldLooks';
@@ -213,6 +213,34 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     coinsRef.current?.place(anchors);
   }, []);
 
+  const getTagObstacles = useCallback((): Rect[] => {
+    const root = rootRef.current;
+    if (!root) return [];
+    const box = root.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return [];
+    const out: Rect[] = [];
+    const bar = toolbarRef.current;
+    if (bar) {
+      const r = bar.getBoundingClientRect();
+      if (r.height > 0) {
+        out.push({ left: 0, top: 0, right: Math.ceil(box.width), bottom: Math.ceil(r.bottom - box.top) });
+      }
+    }
+    const inbox = root.querySelector<HTMLElement>('.o3d-inbox');
+    if (inbox) {
+      const r = inbox.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        out.push({
+          left: Math.floor(r.left - box.left),
+          top: Math.floor(r.top - box.top),
+          right: Math.ceil(r.right - box.left),
+          bottom: Math.ceil(r.bottom - box.top),
+        });
+      }
+    }
+    return out;
+  }, []);
+
   const onRenderer = useCallback(({ software }: { software: boolean }) => {
     if (!software) return;
     setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
@@ -365,6 +393,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             selectedId={openId}
             focusedId={focusedId}
             impacted={impacted}
+            getObstacles={getTagObstacles}
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
