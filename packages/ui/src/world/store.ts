@@ -47,7 +47,14 @@ export type ProfileWriteOutcome<D> =
 export type EquipOutcome = { ok: true; member: WorldMemberProfile } | { ok: false; error: WorldApiError };
 
 export type PurchaseOutcome =
-  | { ok: true; response: PurchaseResponse; duplicate: boolean }
+  | {
+      ok: true; response: PurchaseResponse; duplicate: boolean;
+      /**
+       * The answer itself was lost; the ledger (an event, a page, the reread after the loss) shows the entry with
+       * this purchase's request id, so it went through. response.balances are the ones held then, not the kernel's.
+       */
+      confirmedLater?: boolean;
+    }
   | {
       ok: false;
       error: WorldApiError;
@@ -276,6 +283,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       };
     });
     const result = await adapter().getLedger({ ...feedQuery, ...(limit !== undefined ? { limit } : {}) });
+    if (result.ok) notePurchases(result.value.entries, []);
     set((s) => {
       const feed = s.ledgers[key];
       const next = result.ok
@@ -292,6 +300,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const before = feed.nextBefore;
     set((s) => ({ ledgers: { ...s.ledgers, [key]: { ...feed, status: 'loading' } } }));
     const result = await adapter().getLedger({ ...feed.query, before, ...(query.limit !== undefined ? { limit: query.limit } : {}) });
+    if (result.ok) notePurchases(result.value.entries, []);
     set((s) => {
       const current = s.ledgers[key] ?? feed;
       const next = result.ok
@@ -427,8 +436,15 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
           return { purchases };
         });
         saveIntents(get().purchases);
-        // Whether it went through shows in the world: read it again now.
-        if (unknown) void get().load();
+        // The ledger may already show it (the event came before the answer was lost): then it was bought.
+        const seen = unknown ? seenPurchases.get(requestId) : undefined;
+        if (seen) return finish(settleIntent(key, seen.entry, seen.owned, false) ?? { ok: false, error: result.error, requestId, retryable: true, unknown: true });
+        // Whether it went through shows in the world and in the ledger: read both again now (review round 3, N3).
+        if (unknown) {
+          void get().load();
+          void adapter().getLedger(payer.kind === 'member' ? { agentId: payer.agentId, limit: 50 } : { account: 'treasury', limit: 50 })
+            .then((page) => { if (page.ok) notePurchases(page.value.entries, []); });
+        }
         return finish({ ok: false, error: result.error, requestId, retryable: unknown, unknown });
       }
       const response = result.value;
@@ -442,6 +458,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       });
       saveIntents(get().purchases);
       announce([response.entry], [response.owned], 'purchase');
+      notePurchases([response.entry], [response.owned]);
       return finish({ ok: true, response, duplicate: response.duplicate });
     })();
     const tracked = run.finally(() => { purchaseInFlight.delete(key); });
@@ -456,12 +473,14 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     }
     set((st) => receiveWorldEvent(st, event));
     if (event.type === 'MEMBER_PROFILE_UPDATED') reapplyPendingSlots(event.member.agentId);
+    if (event.type === 'LEDGER_APPENDED') notePurchases(event.entries, event.acquired ?? []);
   },
 
   reset() {
     snapshotInFlight = null;
     catalogInFlight = null;
     purchaseInFlight.clear();
+    seenPurchases.clear();
     pendingSlots.clear();
     lastConnection = null;
     everConnected = false;
@@ -480,6 +499,65 @@ function withoutErrorAt(feed: LedgerFeed): LedgerFeed {
   if (feed.errorAt === undefined) return feed;
   const { errorAt: _errorAt, ...rest } = feed;
   return rest;
+}
+
+// ---- Purchases the ledger shows (review round 3, N3) ------------------------------------------
+
+/** Purchase entries seen in events, answers and ledger pages, by request id (the newest few hundred). */
+const seenPurchases = new Map<string, { entry: LedgerEntry; owned: OwnedItem | null }>();
+const SEEN_LIMIT = 500;
+
+/**
+ * Remembers the purchase entries of a ledger event, answer or page, and settles every intent (a purchase
+ * whose answer was lost) whose request id is among them: it went through.
+ */
+function notePurchases(entries: readonly LedgerEntry[], acquired: readonly OwnedItem[]): void {
+  for (const e of entries) {
+    if (e.kind !== 'purchase' || !e.purchase) continue;
+    seenPurchases.set(e.purchase.requestId, { entry: e, owned: acquired.find((o) => o.ledgerId === e.id) ?? null });
+    while (seenPurchases.size > SEEN_LIMIT) seenPurchases.delete(seenPurchases.keys().next().value as string);
+  }
+  const intents = useWorldStore.getState().purchases;
+  for (const [key, intent] of Object.entries(intents)) {
+    if (intent.inFlight) continue;
+    const seen = seenPurchases.get(intent.requestId);
+    if (seen) settleIntent(key, seen.entry, seen.owned, true);
+  }
+}
+
+/**
+ * The intent `key` was bought (its entry is in the ledger): it ends, the item is merged in, the news is
+ * announced once (the payroll layer's first-expansion banner listens there), and when `tell` the shop is
+ * told through lastPurchase. Returns the outcome; null when there was no such intent.
+ */
+function settleIntent(key: string, entry: LedgerEntry, owned: OwnedItem | null, tell: boolean): PurchaseOutcome | null {
+  const { getState, setState } = useWorldStore;
+  const intent = getState().purchases[key];
+  if (!intent || !entry.purchase) return null;
+  const item: OwnedItem = owned ?? {
+    id: entry.purchase.ownedId,
+    itemId: entry.purchase.itemId,
+    owner: intent.payer.kind === 'member' ? `member:${intent.payer.agentId}` : 'treasury',
+    acquiredAt: entry.createdAt,
+    ledgerId: entry.id,
+  };
+  setState((s) => {
+    const purchases = { ...s.purchases };
+    delete purchases[key];
+    // Balances are not taken from here: the event or the snapshot brings the kernel's.
+    return { ...applyLedgerAppended(s, [entry], null, [item]), purchases };
+  });
+  saveIntents(getState().purchases);
+  announce([entry], [item], 'purchase');
+  const outcome: PurchaseOutcome = {
+    ok: true, duplicate: true, confirmedLater: true,
+    response: { entry, owned: item, balances: getState().balances, duplicate: true },
+  };
+  if (tell) {
+    lastPurchaseSeq += 1;
+    setState({ lastPurchase: { seq: lastPurchaseSeq, itemId: intent.itemId, payer: intent.payer, outcome } });
+  }
+  return outcome;
 }
 
 function intentsFromStorage(): Record<string, PurchaseIntent> {

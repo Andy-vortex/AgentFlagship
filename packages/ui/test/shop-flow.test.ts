@@ -95,8 +95,8 @@ test('two clicks while the first is on its way buy once: one request, one entry,
   assert.ok(ledger.ok);
   assert.equal(ledger.value.entries.filter(e => e.kind === 'purchase').length, 1);
   assert.equal(store().inventory.filter(o => o.itemId === 'apparel.face.glasses-round').length, 1);
-  // A network failure keeps the request id: the retry is the same purchase, charged once.
-  fx.failNext('purchase', 'after');
+  // A network failure before the kernel saw it keeps the request id: the retry is the same purchase, charged once.
+  fx.failNext('purchase', 'before');
   const lost = await store().purchase('apparel.top.shirt-red', ME);
   assert.equal(lost.ok, false);
   if (!lost.ok) {
@@ -105,7 +105,8 @@ test('two clicks while the first is on its way buy once: one request, one entry,
   }
   const retry = await store().purchase('apparel.top.shirt-red', ME);
   assert.ok(retry.ok);
-  assert.equal(retry.duplicate, true);
+  const ids = fx.requests.filter(r => r.path === '/api/world/purchases' && (r.body as { itemId: string }).itemId === 'apparel.top.shirt-red').map(r => (r.body as { requestId: string }).requestId);
+  assert.equal(new Set(ids).size, 1, 'one request id for both tries');
   assert.equal(store().inventory.filter(o => o.itemId === 'apparel.top.shirt-red').length, 1);
   assert.equal(store().balances.members.claude, before - 90 - 120);
 });

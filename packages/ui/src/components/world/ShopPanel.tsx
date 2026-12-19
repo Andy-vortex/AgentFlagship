@@ -119,6 +119,13 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
 
   /** What a purchase's outcome looks like in its row. An unknown result is never called a failure. */
   function flowFromOutcome(item: WorldCatalogItem, payer: PurchasePayer, outcome: PurchaseOutcome, text: string): PurchaseFlow {
+    if (outcome.ok && outcome.confirmedLater) {
+      // The answer was lost; the ledger shows this purchase's entry (review round 3, N3).
+      return {
+        itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: false, equip: 'idle', balanceText: null,
+        note: '刚才没收到内核的回答；账本里已经有这一笔，确认买成了，只扣了一次。',
+      };
+    }
     if (outcome.ok) {
       return {
         itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: outcome.duplicate, equip: 'idle',

@@ -18,6 +18,8 @@ export const PURCHASE_INTENTS_KEY = 'ao.world.purchaseIntents.v1';
 /** Kept for a day at most, and at most this many (oldest dropped first). */
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_INTENTS = 50;
+/** Clocks may differ a little between a page and the one after a reload; more than this is not believed. */
+const MAX_SKEW_MS = 5 * 60 * 1000;
 
 const ITEM_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const AGENT_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
@@ -38,7 +40,8 @@ function validIntent(raw: unknown, now: number): StoredIntent | null {
   const r = raw as Record<string, unknown>;
   if (typeof r.itemId !== 'string' || !ITEM_ID.test(r.itemId)) return null;
   if (typeof r.requestId !== 'string' || !REQUEST_ID.test(r.requestId)) return null;
-  if (typeof r.at !== 'number' || !Number.isFinite(r.at) || now - r.at > MAX_AGE_MS) return null;
+  // Too old, or dated in the future beyond a little clock skew (it would otherwise never expire; review round 3, N6).
+  if (typeof r.at !== 'number' || !Number.isFinite(r.at) || now - r.at > MAX_AGE_MS || r.at - now > MAX_SKEW_MS) return null;
   const p = r.payer as Record<string, unknown> | null;
   if (!p || typeof p !== 'object') return null;
   let payer: StoredIntent['payer'];
