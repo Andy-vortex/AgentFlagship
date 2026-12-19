@@ -37,5 +37,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup toolchain install && cargo build --release -p agentflagship-kernel
       - name: world-persona 4 times
+        working-directory: packages/kernel-conformance
         run: |
-          node scripts/kernel-rs.mjs --skip-build --only world-persona.test.ts --repeat 4 2>&1 | grep -E "^(ok|FAIL|not)|PROBE-DIFF|✖ a worker" || true
+          for i in 1 2 3 4; do
+            AO_KERNEL_CMD="[\"$GITHUB_WORKSPACE/target/release/agentflagship-kernel\"]" AO_KERNEL_FEATURES=exit-when-stdin-closes,world node node_modules/tsx/dist/cli.mjs --test test/world-persona.test.ts > /tmp/wp-$i.log 2>&1 || true
+            echo "run $i: $(grep -E "^ℹ (pass|fail) " /tmp/wp-$i.log | tr "\n" " ")"
+            grep -E "PROBE-DIFF" /tmp/wp-$i.log | head -4 || true
+          done
