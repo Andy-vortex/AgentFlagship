@@ -121,6 +121,27 @@ export function canStartPurchase(status: ShopItemStatus): boolean {
   return status.kind === 'buyable' || status.kind === 'insufficient' || status.kind === 'locked';
 }
 
+/** How many copies of an item the relevant owner (treasury or chosen member) currently owns. */
+export function ownedCountForItem(
+  data: Pick<WorldData, 'inventory'>,
+  item: Pick<WorldCatalogItem, 'id' | 'payer'>,
+  memberId: string | null,
+): number {
+  if (item.payer === 'treasury') {
+    return data.inventory.filter((o) => o.owner === 'treasury' && o.itemId === item.id).length;
+  }
+  if (item.payer === 'member' && memberId) {
+    const owner = `member:${memberId}`;
+    return data.inventory.filter((o) => o.owner === owner && o.itemId === item.id).length;
+  }
+  return 0;
+}
+
+/** Owned-quantity label on a shop card: 「已有 N 件」, or null when 0. */
+export function ownedCountText(count: number): string | null {
+  return count > 0 ? `已有 ${count} 件` : null;
+}
+
 /** The state as words (never only a colour). */
 export function statusText(status: ShopItemStatus, currency: string): string {
   switch (status.kind) {

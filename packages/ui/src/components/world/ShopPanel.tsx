@@ -13,7 +13,7 @@ import { describeWorldFailure } from '../../world/api.ts';
 import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, ownedCountForItem, payerFor, purchaseFailure, shopItemStatus, shopMembers,
   type ShopItemStatus,
   type ShopTab,
 } from './shopModel.ts';
@@ -249,6 +249,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                 <ul className="o3d-shop-list" aria-label={`${tabInfo.label}商品`}>
                   {items.map((item) => {
                     const status = shopItemStatus(world, item, memberId);
+                    const ownedCount = ownedCountForItem(world, item, memberId);
                     const own = flow && flow.itemId === item.id ? withOwnership(flow, status, item) : null;
                     const payer = payerFor(item, memberId);
                     const inFlight = payer ? !!world.purchases[purchaseIntentKey(item.id, payer)]?.inFlight : false;
@@ -258,6 +259,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         key={item.id}
                         item={item}
                         status={status}
+                        ownedCount={ownedCount}
                         currency={currency}
                         flow={own}
                         inFlight={inFlight}

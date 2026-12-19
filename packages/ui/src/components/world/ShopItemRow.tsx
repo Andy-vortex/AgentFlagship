@@ -6,7 +6,7 @@ import { Check, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User }
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { formatCoinAmount } from './walletFormat.ts';
-import { canStartPurchase, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
+import { canStartPurchase, ownedCountText, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
 
 export type PurchaseFlow =
   | { itemId: string; stage: 'confirm'; text: string }
@@ -48,6 +48,7 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
 interface RowProps {
   item: WorldCatalogItem;
   status: ShopItemStatus;
+  ownedCount?: number;
   currency: string;
   flow: PurchaseFlow | null;
   /** Another purchase of this item and payer is on its way (e.g. from a second click elsewhere). */
@@ -62,8 +63,9 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, currency, flow, inFlight, waitNoteId, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = statusText(status, currency);
+  const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' ? slotLabel(item.slot) : null;
   const busy = inFlight || flow?.stage === 'busy';
   const startable = canStartPurchase(status) && !busy && !flow && !waitNoteId;
@@ -81,14 +83,19 @@ export function ShopItemRow({ item, status, currency, flow, inFlight, waitNoteId
             {item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
             {placeholder && ' · 外观还在做，先用占位图'}
           </div>
-          <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">{state}</div>
+          <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">
+            {state}
+            {ownedLabel && status.kind !== 'owned' && status.kind !== 'equipped' && (
+              <span data-testid="shop-item-owned"> · {ownedLabel}</span>
+            )}
+          </div>
         </div>
         {(status.kind === 'owned' || status.kind === 'equipped') ? (
-          <span className="o3d-shop-item__badge"><Check size={12} aria-hidden="true" />已拥有</span>
+          <span className="o3d-shop-item__badge"><Check size={12} aria-hidden="true" />{ownedLabel ?? '已拥有'}</span>
         ) : item.payer !== 'free' && (
           <button
             type="button"
-            className="o3d-btn"
+            className="o3d-btn o3d-shop-buy"
             data-testid="shop-buy"
             disabled={!startable}
             aria-describedby={waitNoteId && !busy ? waitNoteId : undefined}

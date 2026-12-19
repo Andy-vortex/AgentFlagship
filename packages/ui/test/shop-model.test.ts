@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, payerFor, payerKindText,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, ownedCountForItem, ownedCountText, payerFor, payerKindText,
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,
 } from '../src/components/world/shopModel.ts';
 
@@ -116,6 +116,27 @@ test('catalog version changed: the snapshot names another version than the catal
   assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.2' }), true);
   assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.2' }), false);
   assert.match(CATALOG_OUTDATED_TEXT, /目录刚更新/);
+});
+
+test('owned count: stackable and member items count copies and format as 「已有 N 件」', () => {
+  const inv = [
+    own('own_1', 'furniture.speaker', 'treasury'),
+    own('own_2', 'furniture.speaker', 'treasury'),
+    own('own_3', 'apparel.head.cap-blue', 'member:a'),
+  ];
+  assert.equal(ownedCountForItem({ inventory: inv }, item('furniture.books'), 'a'), 0);
+  assert.equal(ownedCountForItem({ inventory: inv }, item('furniture.speaker'), 'a'), 2);
+  assert.equal(ownedCountForItem({ inventory: inv }, item('apparel.head.cap-blue'), 'a'), 1);
+  assert.equal(ownedCountForItem({ inventory: inv }, item('apparel.head.cap-blue'), 'b'), 0);
+  assert.equal(ownedCountForItem({ inventory: inv }, item('character.male-a'), 'a'), 0);
+  assert.equal(ownedCountText(0), null);
+  assert.equal(ownedCountText(1), '已有 1 件');
+  assert.equal(ownedCountText(3), '已有 3 件');
+
+  const panel = readFileSync(new URL('../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
+  const row = readFileSync(new URL('../src/components/world/ShopItemRow.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /ownedCountForItem\(/);
+  assert.match(row, /ownedCountText\(/);
 });
 
 test('members to buy for: current members and known profiles by name; uninstalled ones left out', () => {

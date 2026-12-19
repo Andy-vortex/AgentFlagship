@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import type { AgentInfo, ThreadNode } from '@agent-office/shared';
-import { ROSTER_ACTION_BUTTON, ROSTER_ACTION_ROW, rosterTaskLine } from '../src/components/rosterCard.ts';
+import { ROSTER_ACTION_BUTTON, ROSTER_ACTION_ROW, ROSTER_UNINSTALLED_MENTION_HINT, rosterMentionProps, rosterTaskLine } from '../src/components/rosterCard.ts';
 import { presenceBeforeDisconnect, quotedSegments, workLine, type MemberPresence } from '../src/utils/teamVoice.ts';
 import { shortcutLabel } from '../src/utils/shortcutLabel.ts';
 import { resolveMemberId } from '../src/utils/memberRef.ts';
@@ -26,6 +26,20 @@ test('roster card: a button never wraps inside its label; the row wraps whole bu
   const buttons = footer.match(/className=\{`\$\{ROSTER_ACTION_BUTTON\}/g) ?? [];
   assert.ok(buttons.length >= 4, 'footer buttons use ROSTER_ACTION_BUTTON: ' + buttons.length);
   assert.ok(!/className="h-6 px-2 rounded-md[^"]*"/.test(footer), 'no footer button keeps its own wrapping classes');
+});
+
+test('roster card: uninstalled member @ mention button is disabled with aria-disabled and hover/focus hint', () => {
+  assert.deepEqual(rosterMentionProps(true), { disabled: false, ariaDisabled: undefined, hint: undefined });
+  assert.deepEqual(rosterMentionProps(false), {
+    disabled: true,
+    ariaDisabled: 'true',
+    hint: '还没安装，先到设置里安装',
+  });
+  assert.equal(ROSTER_UNINSTALLED_MENTION_HINT, '还没安装，先到设置里安装');
+  const view = src('components/OfficeDirectoryView.tsx');
+  assert.match(view, /rosterMentionProps\(agent\.installed\)/);
+  assert.match(view, /disabled=\{mention\.disabled\}/);
+  assert.match(view, /aria-disabled=\{mention\.ariaDisabled\}/);
 });
 
 // ── 2. Roster card task line agrees with the state chip ─────────────────────────────────────────────
@@ -129,6 +143,32 @@ test('toasts: a stage full of name tags sends the stack to the chat column', () 
   const t = box(vp.width - r.right - w, vp.height - r.bottom - h, vp.width - r.right, vp.height - r.bottom);
   assert.ok(t.right <= 460, 'in the chat column, left of the stage: ' + JSON.stringify(t));
   assert.ok(![...tags, composer].some((b) => overlaps(t, b)), JSON.stringify(t));
+});
+
+// ── 12. U-P4c2 item 16: settings nav clipping, install URL wrapping, inline rename spacing ──────────
+test('settings nav: scroll container reserves right padding so active focus ring is not clipped', () => {
+  const modal = src('components/SettingsModal.tsx');
+  const navDiv = modal.match(/<nav aria-label="设置分类"[^>]*>\s*<div className="([^"]+)"/)?.[1];
+  assert.ok(navDiv, 'settings nav inner scroll container');
+  assert.match(navDiv, /\b(sm:pr-|pr-|px-)[1-9]/, 'settings nav scroll container has right padding');
+});
+
+test('install command line: scrolls horizontally instead of breaking URLs mid-word with break-all', () => {
+  const cmd = src('components/CliCommandLine.tsx');
+  const code = cmd.match(/<code className="([^"]+)"/)?.[1];
+  assert.ok(code, 'CliCommandLine code element');
+  assert.doesNotMatch(code, /\bbreak-all\b/, 'must not hard-break URLs mid-word');
+  assert.match(code, /\bwhitespace-nowrap\b/, 'keeps command on one line');
+  assert.match(code, /\boverflow-x-auto\b/, 'allows horizontal scrolling for long commands');
+});
+
+test('inline rename in header: reserves vertical padding and gap so input does not touch dividers or hint', () => {
+  const hdr = src('components/ConversationHeader.tsx');
+  assert.match(hdr, /data-testid="conversation-header"[\s\S]{0,200}\bmin-h-12\b/, 'header can grow slightly during inline rename');
+  const editorWrap = hdr.match(/session && editing \? \(\s*<div className="([^"]+)"/)?.[1];
+  assert.ok(editorWrap, 'header inline rename wrapper');
+  assert.match(editorWrap, /\bpy-1\.5\b|\bpy-2\b/, 'vertical padding around inline rename editor');
+  assert.match(editorWrap, /\bgap-1\b|\bgap-0\.5\b/, 'vertical gap between input and hint');
 });
 
 test('toasts: the stack stays where it is unless a new place covers strictly less', () => {
