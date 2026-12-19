@@ -165,7 +165,15 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
         super::dispatch::schedule(state);
     }
     if action == "resume" || action == "prepare" {
-        resume(state, session_id, run_id, &run, preview, integration.clone()).await.map_err(conflict)?;
+        // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
+        match s(&run["preflight"], "lockHash") {
+            lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
+            _ => super::preflight::clear_prepare_lock(run_id),
+        }
+        if let Err(e) = resume(state, session_id, run_id, &run, preview, integration.clone()).await {
+            super::preflight::clear_prepare_lock(run_id);
+            return Err(conflict(e));
+        }
     }
     if action == "publish" {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };

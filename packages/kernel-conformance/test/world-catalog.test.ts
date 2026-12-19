@@ -1,14 +1,163 @@
-import { it } from 'node:test';
+import assert from 'node:assert/strict';
+import { describe, it, type TestContext } from 'node:test';
+import { startKernel, type Kernel } from '../src/kernel.js';
 
-// Catalog (stage 3): the catalog matches its schema, item ids are unique and the eight free
-// character items are present.
+// Catalog (stage 3): GET /api/world/catalog answers the built-in catalog as the contract says, with
+// the item counts, prices, payers, slots and unlock order of the design, the eight free characters,
+// and the version GET /api/world reports.
 //
-// Shell: block W10 writes these cases against docs/kernel-contract/world-operations.json and
-// the world events in ws/server-events.schema.json. The world routes exist in the Rust kernel only;
-// a kernel that has them is announced by listing `world` in AO_KERNEL_FEATURES, otherwise the file
-// is skipped. Until the cases are written the file is always skipped, which keeps it not-yet in
-// docs/kernel-contract/rust-kernel-progress.json.
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
-const supported = features.includes('world');
+// Sources: docs/kernel-contract/world-operations.json and packages/shared/src/world.ts
+// (WorldCatalog, WorldCatalogItem, ApparelSlot); design/stage2-3-world-data.md 4.6 point 3 (the
+// eight characters), 6.2 (id and price rules, requires) and 8.3 (block W7: the counts);
+// world-rulings.md 2 (price ranges), 11 (currency name), 21 (slots) and 22 (asset keys
+// `<slot or category>.<item>.<variant>`), and its B8 ruling (character keys).
+//
+// The world routes exist in the Rust kernel only; a kernel that has them lists `world` in
+// AO_KERNEL_FEATURES, otherwise the file is skipped.
 
-it('world-catalog: cases not written yet', { skip: supported ? 'cases come with block W10' : 'AO_KERNEL_FEATURES does not list world' }, () => {});
+const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
+
+type Category = 'character' | 'apparel' | 'furniture' | 'decor' | 'room';
+interface CatalogItem {
+  id: string; category: Category; name: string; description?: string; price: number; payer: 'free' | 'member' | 'treasury';
+  slot?: string; decorSlot?: string; footprint?: { w: number; d: number }; stackable: boolean; maxOwned?: number;
+  requires?: string[]; assetKey: string; retired?: boolean; tags?: string[];
+}
+interface Catalog { version: string; currency: { name: string }; items: CatalogItem[] }
+
+/** Items per category: design/stage2-3-world-data.md 8.3, block W7 (8 characters, 20 apparel, 30 furniture, 10 decor, 4 rooms). */
+const COUNTS: Record<Category, number> = { character: 8, apparel: 20, furniture: 30, decor: 10, room: 4 };
+/** Who pays: design 3.4 point 2 (apparel the member; furniture, decor and rooms the treasury) and 4.6 point 3 (characters are free). */
+const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury' };
+/** Price ranges of world-rulings.md 2; characters cost nothing. */
+const PRICE: Record<Category, [number, number]> = { character: [0, 0], apparel: [60, 400], furniture: [100, 1500], decor: [300, 2000], room: [2000, 10000] };
+/** ApparelSlot of packages/shared/src/world.ts (world-rulings.md 21). */
+const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
+const DECOR_SLOTS = ['floor', 'wall', 'light'];
+/** The eight character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
+const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d'];
+/** Design 6.2: ids and asset keys. */
+const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
+const ASSET_KEY = /^([a-z0-9-]+)\.[a-z0-9-]+\.[a-z0-9-]+$/;
+
+async function catalogOf(t: TestContext): Promise<{ kernel: Kernel; catalog: Catalog }> {
+  const kernel = await startKernel(t);
+  const answer = await kernel.api<Catalog>('GET /api/world/catalog');
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  return { kernel, catalog: answer.body };
+}
+
+describe('GET /api/world/catalog', { skip }, () => {
+  it('answers the catalog the contract describes, priced in 金币, with a version', async t => {
+    const { catalog } = await catalogOf(t);
+    assert.equal(catalog.currency.name, '金币');
+    assert.equal(typeof catalog.version, 'string');
+    assert.ok(catalog.version.trim().length > 0, 'a version');
+    assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
+  });
+
+  it('holds 8 characters, 20 apparel items, 30 furniture items, 10 decor items and 4 rooms', async t => {
+    const { catalog } = await catalogOf(t);
+    const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
+    assert.deepEqual(counts, COUNTS);
+    assert.equal(catalog.items.length, 72);
+  });
+
+  it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {
+    const { catalog } = await catalogOf(t);
+    const ids = catalog.items.map(i => i.id);
+    assert.equal(new Set(ids).size, ids.length, 'unique ids');
+    const keys = catalog.items.map(i => i.assetKey);
+    assert.equal(new Set(keys).size, keys.length, 'unique asset keys');
+    for (const item of catalog.items) {
+      assert.match(item.id, ID, 'id ' + item.id);
+      const key = ASSET_KEY.exec(item.assetKey);
+      assert.ok(key, 'asset key ' + item.assetKey + ' of ' + item.id);
+      assert.ok([item.category, item.slot, item.decorSlot].includes(key[1]), `asset key ${item.assetKey} of ${item.id} starts with its slot or category`);
+    }
+  });
+
+  it('the eight characters are free: character.<model> with asset key character.<model>.default', async t => {
+    const { catalog } = await catalogOf(t);
+    const characters = catalog.items.filter(i => i.category === 'character');
+    assert.deepEqual(characters.map(i => i.id).sort(), CHARACTERS.map(c => 'character.' + c).sort());
+    for (const item of characters) {
+      assert.equal(item.assetKey, item.id + '.default');
+      assert.deepEqual({ price: item.price, payer: item.payer }, { price: 0, payer: 'free' }, item.id);
+    }
+  });
+
+  it('only apparel has a slot, one of top, bottom, head, face, desk; only decor a decor slot; only furniture a footprint', async t => {
+    const { catalog } = await catalogOf(t);
+    for (const item of catalog.items) {
+      if (item.category === 'apparel') assert.ok(SLOTS.includes(item.slot!), `slot ${item.slot} of ${item.id}`);
+      else assert.equal(item.slot, undefined, item.id + ' has no slot');
+      if (item.category === 'decor') assert.ok(DECOR_SLOTS.includes(item.decorSlot!), `decor slot ${item.decorSlot} of ${item.id}`);
+      else assert.equal(item.decorSlot, undefined, item.id + ' has no decor slot');
+      if (item.category === 'furniture') {
+        assert.ok(item.footprint && [item.footprint.w, item.footprint.d].every(n => Number.isInteger(n) && n > 0), 'footprint of ' + item.id);
+      } else assert.equal(item.footprint, undefined, item.id + ' has no footprint');
+    }
+    const slots = new Set(catalog.items.filter(i => i.category === 'apparel').map(i => i.slot));
+    assert.deepEqual([...slots].sort(), [...SLOTS].sort(), 'something to wear in every slot');
+  });
+
+  it('prices: whole coins in the range of the category, multiples of 10, paid by the member for apparel and by the treasury for the rest', async t => {
+    const { catalog } = await catalogOf(t);
+    for (const item of catalog.items) {
+      const [low, high] = PRICE[item.category];
+      assert.ok(Number.isInteger(item.price) && item.price >= low && item.price <= high, `price ${item.price} of ${item.id} within ${low}..${high}`);
+      assert.equal(item.payer, PAYER[item.category], 'payer of ' + item.id);
+      if (item.payer !== 'free') assert.equal(item.price % 10, 0, 'price of ' + item.id + ' is a multiple of 10');
+      assert.equal(typeof item.stackable, 'boolean');
+      if (item.maxOwned !== undefined) assert.ok(Number.isInteger(item.maxOwned) && item.maxOwned >= 1, 'maxOwned of ' + item.id);
+    }
+  });
+
+  it('requires names existing items the treasury pays for, without cycles; the rooms unlock one after another', async t => {
+    const { catalog } = await catalogOf(t);
+    const byId = new Map(catalog.items.map(i => [i.id, i]));
+    for (const item of catalog.items) {
+      for (const need of item.requires ?? []) {
+        assert.ok(byId.has(need), `${item.id} requires ${need}, which is not in the catalog`);
+        assert.notEqual(need, item.id, item.id + ' requires itself');
+        assert.equal(byId.get(need)!.payer, 'treasury', `${item.id} requires ${need}, which the treasury does not buy`);
+      }
+    }
+    // Depth-first search for a cycle through requires.
+    const state = new Map<string, 'open' | 'done'>();
+    const visit = (id: string, trail: string[]) => {
+      if (state.get(id) === 'done') return;
+      assert.notEqual(state.get(id), 'open', 'requires cycle: ' + [...trail, id].join(' → '));
+      state.set(id, 'open');
+      for (const need of byId.get(id)?.requires ?? []) visit(need, [...trail, id]);
+      state.set(id, 'done');
+    };
+    for (const item of catalog.items) visit(item.id, []);
+    // Rooms: one needs no other room; each other needs exactly one room, and they form one chain.
+    const rooms = catalog.items.filter(i => i.category === 'room');
+    const roomNeeds = new Map(rooms.map(r => [r.id, (r.requires ?? []).filter(n => byId.get(n)?.category === 'room')]));
+    const firsts = rooms.filter(r => roomNeeds.get(r.id)!.length === 0);
+    assert.equal(firsts.length, 1, 'one room needs no other: ' + JSON.stringify(Object.fromEntries(roomNeeds)));
+    const chain = [firsts[0].id];
+    for (;;) {
+      const next = rooms.filter(r => roomNeeds.get(r.id)!.length === 1 && roomNeeds.get(r.id)![0] === chain.at(-1));
+      if (!next.length) break;
+      assert.equal(next.length, 1, 'one room follows ' + chain.at(-1));
+      chain.push(next[0].id);
+    }
+    assert.equal(chain.length, rooms.length, 'the rooms unlock in one order: ' + chain.join(' → '));
+  });
+
+  it('the version is the catalogVersion of GET /api/world; two requests, and a restart, answer the same catalog', async t => {
+    const { kernel, catalog } = await catalogOf(t);
+    const world = await kernel.api<{ catalogVersion: string }>('GET /api/world');
+    assert.equal(world.status, 200);
+    assert.equal(world.body.catalogVersion, catalog.version);
+    assert.deepEqual((await kernel.api('GET /api/world/catalog')).body, catalog);
+    await kernel.stop();
+    const again = await startKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    assert.deepEqual((await again.api('GET /api/world/catalog')).body, catalog);
+  });
+});
