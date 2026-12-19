@@ -15,8 +15,8 @@
     "workspace.test.ts": { "status": "pass" },
     "consent.test.ts": { "status": "pass" },
     "consent-runs.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
-    "mcp-stdio.test.ts": { "status": "pass" },
-    "flow-answers.test.ts": { "status": "not-yet" },
+    "flow-answers.test.ts": { "status": "pass" },
+    "mcp-stdio.test.ts": { "status": "pass", "note": "dispatch_worker: the cases of the workspace-command gate and of the end after stdin are required of the Rust kernel only (the TypeScript kernel of this line predates the gate, fork PR #9); the others run against both kernels" },
     "flow-api-worker.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-approval.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-delivery.test.ts": { "status": "not-yet" },
@@ -32,8 +32,7 @@
     "world-catalog.test.ts": { "status": "pass", "note": "small world: catalog cases (block W10) against the catalog of block W7" },
     "world-economy.test.ts": { "status": "pass", "note": "small world: purchase and equipment cases (block W10) against block W9" },
     "world-migration.test.ts": { "status": "pass" },
-    "world-pending.test.ts": { "status": "not-yet", "note": "small world: planner rulings 7 (U+200D between emoji) and 11 (a newer database is refused without a -wal or -shm) the kernel does not follow yet; move each case to its file when it passes" },
-    "world-persona.test.ts": { "status": "not-yet", "note": "small world: cases written (W6); pass once the tone block (W4) is in" },
+    "world-persona.test.ts": { "status": "pass" },
     "world-profile.test.ts": { "status": "pass" },
     "world-salary.test.ts": { "status": "not-yet", "note": "small world: salary cases (block W10) against the payroll of block W8; 12 of 13 pass, the delivery-check case is left for the planner to rule on (see the W8 report)" }
   }
