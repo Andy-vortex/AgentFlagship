@@ -173,10 +173,10 @@ pub fn prefix_hash(prefix: &str) -> String {
 }
 
 /// The stable prefix of a worker prompt (`[staticPrefix, '---', dynamicSuffix]`): it ends with
-/// the blueprint block, else the prerequisite hint, when there is one.
+/// the persona block, else the blueprint block, else the prerequisite hint, when there is one.
 fn worker_static_prefix<'a>(prompt: &'a str, input: &PromptInput) -> &'a str {
     const SEPARATOR: &str = "\n\n---\n\n";
-    let tail = [&input.blocks.blueprint, &input.blocks.prerequisite_hint].into_iter().find(|b| !b.is_empty());
+    let tail = [&input.blocks.persona, &input.blocks.blueprint, &input.blocks.prerequisite_hint].into_iter().find(|b| !b.is_empty());
     if let Some(tail) = tail
         && let Some(i) = prompt.find(tail.as_str())
         && prompt[i + tail.len()..].starts_with(SEPARATOR)
@@ -642,6 +642,7 @@ mod tests {
             memory: String::new(),
             context: String::new(),
             attachments: String::new(),
+            persona: String::new(),
         };
         PromptInput { blocks, revision: false, workspace: String::new(), prerequisites_disabled: false }
     }
