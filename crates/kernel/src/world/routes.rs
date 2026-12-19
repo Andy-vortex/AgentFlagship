@@ -175,6 +175,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
     async fn every_world_route_is_served() {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
         let data = util::test_dir("world-routes");
         let hub = Arc::new(server::Hub::default());
         let state = Arc::new(server::AppState {
@@ -403,6 +404,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the other corrupt-flag users out
     async fn the_ledger_route_pages_checks_its_query_and_stops_on_a_corrupt_ledger() {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
         let data = util::test_dir("world-routes-ledger");
         let state = profile_state(&data, vec![cli("codex", true)]);
         let app = routes(Router::new()).with_state(state.clone());
@@ -520,6 +522,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
     async fn purchases_and_equipment_answer_over_http() {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
         let data = util::test_dir("world-routes-purchase");
         let state = profile_state(&data, vec![cli("codex", true), cli("claude", true)]);
         state
@@ -576,6 +579,34 @@ mod tests {
         let body = format!(r#"{{"ownedId":"{owned}"}}"#);
         let (answer, event) = change_equipment(&state, "codex".into(), "top".into(), Some(body.as_bytes())).await.unwrap();
         assert_eq!(event, Some(json!({ "type": "MEMBER_PROFILE_UPDATED", "member": answer["member"] })));
+
+        // Fail closed: a start-up check that cannot run (another connection holds the write lock)
+        // shuts purchases until a check succeeds; equipment, which moves no money, keeps working.
+        let holder = db::open_database(&data).unwrap().conn;
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let failed = state
+            .db
+            .call(|conn| {
+                conn.busy_timeout(std::time::Duration::from_millis(50))?;
+                let result = super::super::startup(conn).map(|_| ());
+                conn.busy_timeout(std::time::Duration::from_secs(5))?;
+                Ok(result)
+            })
+            .await
+            .unwrap();
+        assert!(failed.is_err());
+        let before = state.db.call(|conn| Ok((super::super::ledger::balances(conn)?, super::super::ledger::head(conn)?))).await.unwrap();
+        let other = r#"{"itemId":"apparel.desk.duck-yellow","payer":{"kind":"member","agentId":"codex"},"requestId":"req-http-0002"}"#;
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body(other)).await;
+        assert_eq!((status, answer["code"].as_str()), (503, Some("WORLD_LEDGER_CORRUPT")));
+        holder.execute_batch("ROLLBACK").unwrap();
+        let (status, _) = send(client.delete(format!("{base}/api/world/members/codex/equipment/top"))).await;
+        assert_eq!(status, 200, "equipment is not shut");
+        let after = state.db.call(|conn| Ok((super::super::ledger::balances(conn)?, super::super::ledger::head(conn)?))).await.unwrap();
+        assert_eq!(after, before, "nothing was charged");
+        state.db.call(|conn| super::super::startup(conn).map(|_| ())).await.unwrap();
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body(other)).await;
+        assert_eq!((status, answer["duplicate"].clone()), (200, json!(false)), "open again after a check succeeded");
         server.abort();
         state.db.close();
     }

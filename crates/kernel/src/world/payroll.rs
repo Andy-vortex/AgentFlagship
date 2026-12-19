@@ -333,6 +333,7 @@ mod tests {
     /// lock so the start-up test cannot flip the flag in between.
     fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
         runs::save_run(conn, run_id, run).unwrap()
     }
 
@@ -539,6 +540,7 @@ mod tests {
         let run = with_session(one_task(MEDIUM, &["passed"], "codex"), &session);
         {
             let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            super::super::open_money_for_test();
             runs::save_run(&conn, "run_c", &run).unwrap();
         }
         // Undo the payment the healthy save made, so that the run is merged and unpaid again
