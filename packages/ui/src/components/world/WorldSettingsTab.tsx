@@ -32,7 +32,7 @@ export const WorldSettingsTab: React.FC = () => {
   const load = useWorldStore((s) => s.load);
 
   if (status === 'unavailable') {
-    return <p className="text-ao-body text-ao-muted">当前内核没有小世界功能，这一页暂时用不了。</p>;
+    return <p className="text-ao-body text-ao-muted">当前本地服务没有小世界功能，这一页暂时用不了。</p>;
   }
   if (!world && (status === 'error' || (error && !syncing))) {
     const copy = error ? describeWorldFailure('loadWorld', error) : null;
@@ -200,7 +200,7 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
           <span className="min-w-0 max-w-[14rem] truncate text-ao-body font-medium text-ao-secondary">{preview}</span>
         </div>
         <p className="mt-1 text-ao-caption text-ao-muted">
-          空对话的欢迎语也会用这个名字。窗口标题和产品名仍是 {WORLD_NAME_FALLBACK}。
+          新对话的欢迎语也会用这个名字。窗口标题和产品名仍是 {WORLD_NAME_FALLBACK}。
         </p>
       </div>
     </form>

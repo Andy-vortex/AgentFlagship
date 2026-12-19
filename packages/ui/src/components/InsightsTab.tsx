@@ -129,7 +129,7 @@ function SessionReport({id,workspace}:{id:string;workspace:string}) {
       <button className={action} disabled={!data || !data.profiles.length} onClick={()=>data && save(data)}><Download size={13}/>导出实绩摘要</button>
     </div></div>
     <ProjectLesson workspace={workspace}/>
-    {error ? <p role="alert">无法读取当前项目，请确认内核已更新并刷新。</p> : data ? <Report data={data}/> : <p role="status">正在汇总交付回执…</p>}
+    {error ? <p role="alert">无法读取当前项目，请确认本地服务已更新并刷新。</p> : data ? <Report data={data}/> : <p role="status">正在汇总交付回执…</p>}
   </section>;
 }
 export default function InsightsTab() {

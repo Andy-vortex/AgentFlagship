@@ -7,7 +7,7 @@ export function setKernelSession(value: string) {
 
 export function kernelFetch(path: string, init: RequestInit = {}): Promise<Response> {
   if (!session || !path.startsWith('/api/') || path.includes('\\')) {
-    return Promise.reject(new Error('仅可访问已连接的本机内核'));
+    return Promise.reject(new Error('仅可访问已连接的本地服务'));
   }
   const headers = new Headers(init.headers);
   headers.set('Authorization', 'Bearer ' + session);
@@ -15,6 +15,6 @@ export function kernelFetch(path: string, init: RequestInit = {}): Promise<Respo
 }
 
 export function connectKernelSocket(url: string) {
-  if (!session) throw new Error('内核尚未连接');
+  if (!session) throw new Error('本地服务尚未连接');
   return new WebSocket(url, ['agentflagship.v1', 'auth.' + session]);
 }

@@ -209,7 +209,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
       <div className="o3d-panel__title">公司的家具</div>
       <div className="o3d-panel__note">
         金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。
-        选中一件后，也可以聚焦格子图，用方向键选位置，回车或空格摆过去。
+        选中一件后，也可以点一下格子图，用方向键选位置，回车或空格摆过去。
       </div>
       <GridMap plan={plan} blocked={blocked} rows={rows} activeId={activeId} cursor={cursor}
         onCursor={setCursor} onPick={(row, at) => {
@@ -222,7 +222,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
         }} />
       {rows.length === 0 ? (
         <div className="o3d-row">
-          <span className="o3d-panel__note o3d-row__label">仓库里还没有家具。去商店的「家具」里买，买来就能摆。</span>
+          <span className="o3d-panel__note o3d-row__label">仓库里还没有家具，去商店买一件就能摆放。</span>
           {onOpenShop && <button type="button" className="o3d-btn" onClick={onOpenShop}>去商店</button>}
         </div>
       ) : (

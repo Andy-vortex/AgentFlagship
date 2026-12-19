@@ -7,7 +7,7 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { useReducedMotion } from '../../office3d/hooks/useEnvironment';
-import { COUNT_UP_MS, currencyName, formatCoins, tweenCoins } from './walletFormat.ts';
+import { COUNT_UP_MS, currencyName, formatCoinAmount, formatCoins, tweenCoins } from './walletFormat.ts';
 import { walletMemberRows, walletVisible, type LedgerFilter } from './walletModel.ts';
 import { memberLabel } from './ledgerText.ts';
 import { Dialog } from '../Dialog';
@@ -169,7 +169,7 @@ const WalletPopover: React.FC<{
                       className="w-full h-7 px-2 rounded-md flex items-center gap-2 text-ao-body hover:bg-ao-hover cursor-pointer"
                     >
                       <span className={`min-w-0 flex-1 truncate text-left ${row.uninstalled ? 'text-ao-secondary' : 'text-ao-primary'}`}>{name}</span>
-                      <span className="font-mono-tabular text-ao-secondary">{formatCoins(row.balance)}</span>
+                      <span className="font-mono-tabular text-ao-secondary">{formatCoinAmount(row.balance, currency)}</span>
                     </button>
                   </li>
                 );
@@ -184,14 +184,14 @@ const WalletPopover: React.FC<{
               onClick={() => onOpenLedger({ kind: 'all' })}
               className="h-7 px-2 rounded-md ao-btn text-ao-body text-ao-primary cursor-pointer"
             >
-              查看流水
+              全部流水
             </button>
             <button
               type="button"
               onClick={() => onOpenLedger({ kind: 'treasury' })}
               className="h-7 px-2 rounded-md ao-btn-quiet text-ao-body text-ao-secondary hover:text-ao-primary cursor-pointer"
             >
-              金库的进出
+              金库收支
             </button>
             <button
               type="button"

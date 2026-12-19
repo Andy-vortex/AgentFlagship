@@ -71,7 +71,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
-  INTERNAL_ERROR: { reason: '内核处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
+  INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
@@ -100,21 +100,21 @@ const INPUT_COPY: ErrorCopy = { hint: '检查填写的内容后再试。' };
 
 const STATUS_COPY: Readonly<Record<number, ErrorCopy>> = {
   400: { reason: '请求内容无效', hint: '检查填写的内容后再试。' },
-  401: { reason: '本机会话已失效', hint: '刷新页面或重新打开应用，重新连接本机内核。' },
+  401: { reason: '本机会话已失效', hint: '刷新页面或重新打开应用，重新连接本地服务。' },
   403: { reason: '没有权限执行这个操作', hint: '确认操作的是当前项目里的内容。' },
   404: { reason: '要操作的内容不存在', hint: '刷新页面后再试。' },
-  408: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+  408: { reason: '本地服务太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
   409: { reason: '内容已经变化，和这次操作冲突', hint: '刷新后再试。' },
   413: { reason: '内容太大', hint: '减小内容后再试。' },
-  504: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+  504: { reason: '本地服务太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
 };
-const SERVER_ERROR_COPY: ErrorCopy = { reason: '内核出错了', hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' };
+const SERVER_ERROR_COPY: ErrorCopy = { reason: '本地服务出错了', hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' };
 
 const KIND_COPY: Readonly<Record<Exclude<KernelErrorKind, 'http'>, Required<Pick<ErrorCopy, 'reason' | 'hint'>>>> = {
-  network: { reason: '连不上本机内核', hint: '内核可能已退出或正在重启。稍后再试；桌面版可以重新打开应用。' },
-  timeout: { reason: '内核太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
+  network: { reason: '连不上本地服务', hint: '本地服务可能已退出或正在重启。稍后再试；桌面版可以重新打开应用。' },
+  timeout: { reason: '本地服务太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
   aborted: { reason: '操作已取消', hint: '需要的话再操作一次。' },
-  'not-connected': { reason: '还没有连上本机内核', hint: '等连接恢复后再试。' },
+  'not-connected': { reason: '还没有连上本地服务', hint: '等连接恢复后再试。' },
 };
 
 const UNKNOWN_HINT = '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。';
@@ -147,7 +147,7 @@ export function explain(init: KernelErrorInit): Explained {
     return { reason, hint: byCode.hint, raw, known: true };
   }
   // No code, or one this screen does not know yet: the kernel's Chinese text is the most specific reason we have.
-  const reason = server ?? byStatus?.reason ?? `内核返回了错误（状态 ${status || '未知'}）`;
+  const reason = server ?? byStatus?.reason ?? `本地服务返回了错误（状态 ${status || '未知'}）`;
   return { reason, hint: byStatus?.hint ?? UNKNOWN_HINT, raw, known: false };
 }
 
@@ -182,11 +182,11 @@ export function kernelTransportError(err: unknown): KernelError {
 }
 
 /** The exact text kernelFetch rejects with before a session exists (api/session.ts). */
-export const NOT_CONNECTED = '仅可访问已连接的本机内核';
+export const NOT_CONNECTED = '仅可访问已连接的本地服务';
 
 /** What the user was doing. Names follow the words already on screen. */
 export const ACTION_LABELS = {
-  bootstrap: '连接本机内核',
+  bootstrap: '连接本地服务',
   createSession: '新建对话',
   switchSession: '打开对话',
   turnPage: '加载历史消息',

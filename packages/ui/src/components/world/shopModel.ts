@@ -17,7 +17,7 @@ export type ShopTab = CatalogCategory;
 export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string }> = [
   { id: 'character', label: '人物', note: '人物都是免费的，在换装里直接选用。' },
   { id: 'apparel', label: '服装', note: '服装、头饰、眼镜和工位摆件由成员自己的钱包付，买了只归这个成员。' },
-  { id: 'furniture', label: '家具', note: '家具由公司金库付，买来先进仓库，在「布置办公室」里按格子摆。' },
+  { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
   { id: 'decor', label: '装修', note: '装修由公司金库付。' },
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },
 ];
@@ -138,9 +138,9 @@ export function statusText(status: ShopItemStatus, currency: string): string {
 /** 「用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。」（拉丁名如「用 Claude Code 的钱包」） An estimate, for display only. */
 export function confirmText(item: Pick<WorldCatalogItem, 'name' | 'price'>, payer: PurchasePayer, payerName: string, balance: number, currency: string): string {
   const who = payer.kind === 'treasury' ? '用公司金库' : joinWithName(['用', payerName, '的钱包']);
-  const head = `${who}买『${item.name}』，${formatCoinAmount(item.price, currency)}。`;
-  if (balance < item.price) return head + `现在余额 ${formatCoins(balance)}，按这个数还差 ${formatCoins(shortfall(item.price, balance))}；确认后以内核的结果为准。`;
-  return head + `买后大约剩 ${formatCoins(balance - item.price)}（以内核的结果为准）。`;
+  const head = `${who}买「${item.name}」，${formatCoinAmount(item.price, currency)}。`;
+  if (balance < item.price) return head + `现在余额 ${formatCoins(balance)}，按这个数还差 ${formatCoins(shortfall(item.price, balance))}；确认后以实际结算为准。`;
+  return head + `买后大约剩 ${formatCoins(balance - item.price)}（以实际结算为准）。`;
 }
 
 /**
@@ -172,8 +172,8 @@ export function purchaseFailure(
   if (context.unknown) {
     const why = describeWorldFailure('purchaseItem', error);
     return {
-      headline: `不确定『${context.item.name}』有没有买成`,
-      hint: '刚才没收到内核明确的回答，正在重新读取办公室和账本；账本里一出现这一笔，就说明买成了，这里会马上告诉你。',
+      headline: `不确定「${context.item.name}」有没有买成`,
+      hint: '刚才没收到本地服务明确的回答，正在重新读取办公室和账本；账本里一出现这一笔，就说明买成了，这里会马上告诉你。',
       raw: why.raw,
       known: why.known,
       detail: '点「再试一次」会沿用这一笔请求，不会重复扣钱。',

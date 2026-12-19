@@ -211,10 +211,10 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
       {slots.some(s => s.tryOn.some(c => !lookupAsset(c.assetKey, s.slot))) && (
         <p className="o3d-panel__note" id={noLookId} style={{ margin: 0 }}>标「暂无外观」的还画不出来，试穿看不出变化；买了以后先显示默认样子。</p>
       )}
-      {!connected && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>和内核断开了，暂时不能试穿；连上后再试。</p>}
+      {!connected && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>和本地服务断开了，暂时不能试穿；连上后再试。</p>}
       {trying && (
         <div className="o3d-shop-flow" role="status" data-testid="wardrobe-trying">
-          <p className="o3d-shop-flow__text">正在试穿『{triedItem?.name ?? trying.assetKey}』：没买，不会保存。</p>
+          <p className="o3d-shop-flow__text">正在试穿「{triedItem?.name ?? trying.assetKey}」：没买，不会保存。</p>
           <div className="o3d-row">
             {onOpenShop && <button type="button" className="o3d-btn o3d-btn--primary" onClick={() => onOpenShop(memberId)}>去买这件</button>}
             <button type="button" className="o3d-btn" onClick={() => setTrying(null)}>不试了</button>

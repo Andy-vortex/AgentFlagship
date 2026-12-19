@@ -99,7 +99,7 @@ export const RouteStageBadge: React.FC<RouteStageBadgeProps> = ({
   const tooltipLines = [
     `${meta.label}${modelId ? ` · ${modelId}` : ''}`,
     reason || meta.description,
-    ...(fallbackTrail && fallbackTrail.length > 0 ? [`链路: ${fallbackTrail.join(' → ')}`] : []),
+    ...(fallbackTrail && fallbackTrail.length > 0 ? [`链路：${fallbackTrail.join(' → ')}`] : []),
   ];
 
   return (

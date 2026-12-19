@@ -112,7 +112,7 @@ function CapabilityMatrix() {
 }
 
 function describeSaveFailure(err: unknown): string {
-  const reason = err instanceof Error && err.message ? err.message : '内核没有响应';
+  const reason = err instanceof Error && err.message ? err.message : '本地服务没有响应';
   return `未保存，仍按上次的设置运行：${reason}`;
 }
 
@@ -539,7 +539,7 @@ export const RoutingPolicyTab: React.FC = () => {
           <SettingToggleRow
             testId="routing-worker-cli-only-checkbox"
             title="子任务仅使用本机 CLI"
-            description="限制子 Agent 仅调用已安装的本机 CLI 工具，不自动消耗第三方付费 API"
+            description="限制成员仅调用已安装的本地工具，不自动消耗第三方付费接口"
             checked={workerCliOnly}
             onChange={setWorkerCliOnly}
           />
@@ -623,7 +623,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 }}
                 className={inputClass}
               >
-                <option value="cli">本地 CLI 工具</option>
+                <option value="cli">本地工具</option>
                 <option value="api">第三方 API 服务商</option>
               </select>
             </div>
@@ -645,7 +645,7 @@ export const RoutingPolicyTab: React.FC = () => {
                   className={inputClass}
                 >
                   {providers.length === 0 ? (
-                    <option value="">请先在「模型与 API」添加</option>
+                    <option value="">请先在「在线模型」添加</option>
                   ) : (
                     providers.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -657,7 +657,7 @@ export const RoutingPolicyTab: React.FC = () => {
               </div>
             ) : (
               <div>
-                <label className="block text-ao-caption text-ao-secondary mb-1">指定 CLI 工具</label>
+                <label className="block text-ao-caption text-ao-secondary mb-1">指定本地工具</label>
                 <select
                   data-testid="fallback-cli-select"
                   value={fbAgentId}
@@ -666,7 +666,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 >
                   {cliAgents.map((cli) => (
                     <option key={cli.id} value={cli.id}>
-                      {cli.displayName} {cli.installed ? '(已就绪)' : '(未安装)'}
+                      {cli.displayName} {cli.installed ? '(可用)' : '(未安装)'}
                     </option>
                   ))}
                 </select>
@@ -793,7 +793,7 @@ export const RoutingPolicyTab: React.FC = () => {
 
                 <div>
                   <label className="block text-ao-caption text-ao-secondary mb-1">
-                    单模型 Token 切流上限 (0=无限)
+                    单模型用量切流上限（0 = 无限）
                   </label>
                   <input
                     type="number"

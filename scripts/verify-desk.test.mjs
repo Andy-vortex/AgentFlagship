@@ -88,7 +88,7 @@ test('voice: the leader speaks about planning and waiting on you',()=>{
   assert.equal(lead('PLANNING').sentence,'我在想怎么拆这件事');
   assert.equal(lead('AWAITING_PLAN_APPROVAL').sentence,'方案写好了，等你点头');
   assert.equal(lead('IDLE').sentence,'活分下去了，我在等大家交差');
-  assert.equal(lead('IDLE').role,'带队拆任务');
+  assert.equal(lead('IDLE').role,'主控');
 });
 test('voice: roles are plain words from the plan, never a marketing tag',()=>{
   const plan={status:'APPROVED',proposedTasks:[{agentId:'codex',role:'implement'},{agentId:'codex',role:'verify'},{agentId:'gemini',role:'design'}],team:{reviewer:'gemini'}};

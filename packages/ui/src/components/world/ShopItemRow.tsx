@@ -33,7 +33,7 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const art = catalogArt(item);
   const icon = { size: 14, 'aria-hidden': true } as const;
   if (art.kind === 'placeholder') {
-    return <span className="o3d-shop-art o3d-shop-art--placeholder" title="这件还没有画好，先用占位图"><ImageOff {...icon} /></span>;
+    return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
   const Icon = art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
     : art.place === 'face' ? Glasses : art.place === 'desk' ? Sprout : HardHat;
@@ -79,7 +79,7 @@ export function ShopItemRow({ item, status, currency, flow, inFlight, waitNoteId
           </div>
           <div className="o3d-panel__note">
             {item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
-            {placeholder && ' · 外观还在做，先用占位图'}
+            {placeholder && ' · 外观制作中，暂以默认样式摆放'}
           </div>
           <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">{state}</div>
         </div>
@@ -140,7 +140,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
   const equip = flow.equip;
   return (
     <div className="o3d-shop-flow o3d-shop-flow--done" role="status" data-testid="shop-result">
-      <p className="o3d-shop-flow__head">{flow.duplicate ? `『${item.name}』之前已经买到了，这次没有再扣钱。` : `已买到『${item.name}』。`}</p>
+      <p className="o3d-shop-flow__head">{flow.duplicate ? `「${item.name}」之前已经买到了，这次没有再扣钱。` : `已买到「${item.name}」。`}</p>
       {flow.note && <p className="o3d-shop-flow__text">{flow.note}</p>}
       {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
       {item.category === 'apparel' && onEquip && flow.ownedId && (

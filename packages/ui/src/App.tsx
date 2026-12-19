@@ -287,7 +287,7 @@ export const App: React.FC = () => {
         <div className="flex-1 flex items-center justify-center ao-canvas">
           <div role="status" className="flex items-center gap-2 text-ao-body text-ao-muted">
             <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            <span>正在连上本机内核，马上就好</span>
+            <span>正在连上本地服务，马上就好</span>
           </div>
         </div>
       ) : (

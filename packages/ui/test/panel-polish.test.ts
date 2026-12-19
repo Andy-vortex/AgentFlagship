@@ -164,10 +164,10 @@ test('member names: the running line names people by display name', () => {
   assert.equal(two?.who, '小林、Cursor CLI 在同时做 2 件事');
 });
 
-test('tokens: written as 「Token」, not 「tok」', () => {
-  assert.equal(formatUsedTokensLabel(0), '0 Token');
-  assert.equal(formatUsedTokensLabel(12_400), '12.4k Token');
-  assert.equal(formatUsedTokensLabel(undefined), '0 Token');
+test('tokens: written as 「词元」, not 「tok」', () => {
+  assert.equal(formatUsedTokensLabel(0), '0 词元');
+  assert.equal(formatUsedTokensLabel(12_400), '12.4k 词元');
+  assert.equal(formatUsedTokensLabel(undefined), '0 词元');
   assert.ok(!/累计含估算/.test(src('components/Flow2DView.tsx')));
 });
 

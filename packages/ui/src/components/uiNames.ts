@@ -17,6 +17,30 @@ export const VIEW_HINTS: Readonly<Record<ViewMode, string>> = {
 /** The views in the order every switch shows them. */
 export const VIEW_ORDER: readonly ViewMode[] = ['2d', '3d', 'list', 'split'];
 
+/** Unified Chinese names for concepts shared across the left rail, roster, settings, and inspector. */
+export const UI_TERMS = Object.freeze({
+  /** Ready/installed member state (was variously 「可用」「在岗」「已就绪」). */
+  memberReady: '可用',
+  /** Team lead role (was variously 「带队拆任务」「主控」). */
+  leaderRole: '主控',
+  /** Right inspector drawer title (opened by the 「过程」 button; was 「实时终端与代码工作树」). */
+  processDrawerTitle: '执行过程与代码改动',
+  /** Inspector tab labels (was 「实时终端」「代码工作树」「任务指令」). */
+  processTabTerminal: '实时输出',
+  processTabFiles: '代码改动',
+  processTabSpec: '任务说明',
+  /** The center conversation area (was 「主聊天窗」). */
+  conversationArea: '对话区',
+  /** Settings tabs (was 「CLI 工具」「模型与 API」「Skill / MCP」). */
+  settingsCli: '本地工具',
+  settingsProviders: '在线模型',
+  settingsSkills: '技能与扩展',
+  /** Fallback display name when a model id is empty or an internal placeholder like `default-model`. */
+  defaultModel: '默认模型',
+  /** Chinese unit for token usage (was 「Token」). */
+  usageUnit: '词元',
+});
+
 /**
  * The active-thread badge on the workspace title bar (DockedWorkspacePanel and FloatingWorkspaceWindow).
  * Hidden when 0; live green while connected; muted secondary text saying "before disconnect" otherwise.

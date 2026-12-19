@@ -32,4 +32,4 @@ export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'title'> | un
 }
 
 /** Shown over the roster while the kernel connection is down. */
-export const ROSTER_OFFLINE_NOTE = '已和本机内核断开：下面是断开前的状态，不是现在的。';
+export const ROSTER_OFFLINE_NOTE = '已和本地服务断开：下面是断开前的状态，不是现在的。';

@@ -77,7 +77,7 @@ test('an equip the kernel refuses rolls the look back', async () => {
   const outcome = await pending;
   assert.equal(outcome.ok, false);
   assert.equal(resolveAppearance(store().members.claude, 'claude').head, null);
-  if (!outcome.ok) assert.match(describeWorldFailure('equipItem', outcome.error).headline, /^换装失败：连不上本机内核/);
+  if (!outcome.ok) assert.match(describeWorldFailure('equipItem', outcome.error).headline, /^换装失败：连不上本地服务/);
 });
 
 test('two clicks while the first is on its way buy once: one request, one entry, one charge', async () => {

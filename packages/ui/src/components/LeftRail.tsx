@@ -94,7 +94,7 @@ const MoreMenu: React.FC<{ placement: 'above' | 'right' }> = ({ placement }) => 
               <span className="flex-1">本机中转</span>
             </button>
             <div className="my-1 h-px bg-ao-hairline" />
-            <button type="button" role="menuitem" aria-label="重新扫描本地 CLI 智能体" disabled={scanning} onClick={run(() => void scanAgents())} className={item}>
+            <button type="button" role="menuitem" aria-label="重新扫描本地编程工具" disabled={scanning} onClick={run(() => void scanAgents())} className={item}>
               <RefreshCw className={`w-3.5 h-3.5 text-ao-muted ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span className="flex-1">{scanning ? '正在找…' : '重新找一遍本机工具'}</span>
             </button>

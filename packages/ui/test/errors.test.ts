@@ -50,10 +50,10 @@ test('errors: specific kernel copy', () => {
   assert.equal(big.headline, '上传附件失败：单个文件不能超过 20MB');
   // An English internal error never becomes the headline; it stays in the detail.
   const internal = describeFailure('sendMessage', kernelHttpError(500, { error: 'SQLITE_BUSY: database is locked', code: 'INTERNAL_ERROR' }, ''));
-  assert.equal(internal.headline, '发送消息失败：内核处理时出错了');
+  assert.equal(internal.headline, '发送消息失败：本地服务处理时出错了');
   assert.match(internal.raw, /SQLITE_BUSY/);
   const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
-  assert.equal(internalZh.headline, '发送消息失败：内核处理时出错了：数据库写入失败');
+  assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
   assert.ok(Object.keys(ERROR_COPY).length >= 20);
 });
 
@@ -68,10 +68,10 @@ test('errors: an unknown code falls back to copy by status and keeps the origina
   assert.equal(zh.headline, '发送消息失败：本项目未启用该技能，请在 Skill / MCP 核对授权。');
   // No JSON at all, an odd status.
   const odd = describeFailure('stopAll', kernelHttpError(418, undefined, '<html>teapot</html>'));
-  assert.equal(odd.headline, '停止全部任务失败：内核返回了错误（状态 418）');
+  assert.equal(odd.headline, '停止全部任务失败：本地服务返回了错误（状态 418）');
   assert.match(odd.raw, /HTTP 418 · <html>teapot<\/html>/);
   const server = describeFailure('stopAll', kernelHttpError(502, undefined, ''));
-  assert.equal(server.headline, '停止全部任务失败：内核出错了');
+  assert.equal(server.headline, '停止全部任务失败：本地服务出错了');
   // Status-only copy for every status the kernel uses without a code.
   for (const status of [400, 401, 403, 404, 409, 500]) {
     const ui = describeFailure('createSession', kernelHttpError(status, { error: 'x' }, ''));
@@ -87,24 +87,24 @@ test('errors: network failure (kernel offline) is Chinese and names the action',
   const err = kernelTransportError(new TypeError('Failed to fetch'));
   assert.equal(err.kind, 'network');
   const ui = describeFailure('deleteSession', err);
-  assert.equal(ui.headline, '删除对话失败：连不上本机内核');
+  assert.equal(ui.headline, '删除对话失败：连不上本地服务');
   assert.match(ui.hint, /稍后再试/);
   assert.equal(ui.raw, 'TypeError · Failed to fetch');
   // A raw TypeError that never went through the client is still treated as a network failure.
-  assert.equal(describeFailure('sendMessage', new TypeError('NetworkError when attempting to fetch resource.')).headline, '发送消息失败：连不上本机内核');
+  assert.equal(describeFailure('sendMessage', new TypeError('NetworkError when attempting to fetch resource.')).headline, '发送消息失败：连不上本地服务');
 });
 
 test('errors: timeout, cancellation and 「not connected yet」', () => {
   const timeout = kernelTransportError(new DOMException('signal timed out', 'TimeoutError'));
   assert.equal(timeout.kind, 'timeout');
-  assert.equal(describeFailure('deleteSession', timeout).headline, '删除对话失败：内核太久没有响应');
-  assert.equal(describeFailure('deleteSession', kernelHttpError(504, undefined, '')).headline, '删除对话失败：内核太久没有响应');
+  assert.equal(describeFailure('deleteSession', timeout).headline, '删除对话失败：本地服务太久没有响应');
+  assert.equal(describeFailure('deleteSession', kernelHttpError(504, undefined, '')).headline, '删除对话失败：本地服务太久没有响应');
   const aborted = kernelTransportError(new DOMException('aborted', 'AbortError'));
   assert.equal(aborted.kind, 'aborted');
   assert.equal(describeFailure('upload', aborted).headline, '上传附件失败：操作已取消');
   const offline = kernelTransportError(new Error(NOT_CONNECTED));
   assert.equal(offline.kind, 'not-connected');
-  assert.equal(describeFailure('bootstrap', offline).headline, '连接本机内核失败：还没有连上本机内核');
+  assert.equal(describeFailure('bootstrap', offline).headline, '连接本地服务失败：还没有连上本地服务');
   assert.equal(kernelTransportError(offline), offline);
 });
 

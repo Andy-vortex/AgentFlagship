@@ -58,7 +58,7 @@ export function worldKernelError(error: WorldApiError): KernelError {
     case 'http':
       return kernelHttpError(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) }, '');
     case 'unavailable':
-      return kernelHttpError(error.status, { error: '当前内核没有小世界功能' }, '');
+      return kernelHttpError(error.status, { error: '当前本地服务没有小世界功能' }, '');
     default:
       return kernelTransportError(new Error(error.message));
   }
@@ -137,7 +137,7 @@ export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): Wor
     try {
       return { ok: true, value: (await res.json()) as T };
     } catch {
-      return { ok: false, error: { kind: 'http', status: res.status, message: '内核返回的内容无法解析' } };
+      return { ok: false, error: { kind: 'http', status: res.status, message: '本地服务返回的内容无法解析' } };
     }
   }
   const R = WORLD_ROUTES;

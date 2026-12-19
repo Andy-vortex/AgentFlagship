@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         proc.kill(); proc.wait(timeout=10)
         banner = page.get_by_test_id('error-banner')
         expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
-        expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本机内核')
+        expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本地服务')
         expect(page.get_by_test_id('error-banner-hint')).to_contain_text('没能确认是否已经删除')
         expect(row('断网时删的对话')).to_have_count(1)
         banner.get_by_test_id('error-banner-toggle').click()
