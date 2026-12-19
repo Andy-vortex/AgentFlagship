@@ -178,6 +178,14 @@ describe('team templates on a pending plan', { skip }, () => {
     assert.equal((await approve({ planId: warm.message.planPayload.planId, messageId: warm.message.id })).status, 200);
     await until(async () => (await deliveries()).find(d => d.runId === 'run_' + warm.message.planPayload.planId && d.reason === 'CHECK_PERMISSION'),
       'warm-up run at the command gate', 90_000);
+    // The receipt shows the gate before the run is settled (its worktree is closed and its feedback
+    // written first). The preview's stamp covers the project's member profiles, which count settled
+    // runs only, so it would change under the preview: wait until the project history shows the
+    // warm-up run as a finished observation.
+    await until(async () => {
+      const insights = (await kernel.api<any>('GET /api/sessions/{id}/project-insights', { params: { id: sessionId } })).body;
+      return insights.single.runs === 1 && insights.excluded.unfinished === 0;
+    }, 'warm-up run settled in the project history', 60_000);
     const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
     const pending = commands.body.requests.find((r: { status: string }) => r.status === 'pending');
     assert.deepEqual(pending.commands, [{ name: 'test', command: 'node -e "process.exit(0)"' }, { name: 'build', command: BUILD_SCRIPT }]);

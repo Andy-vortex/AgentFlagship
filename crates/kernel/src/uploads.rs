@@ -359,10 +359,69 @@ fn boundary_ok(headers: &HeaderMap) -> bool {
     !boundary.is_empty() && boundary.len() <= 200
 }
 
+/// After a refusal, at most this much more of the request body is read and thrown away …
+const DRAIN_BYTES: u64 = 64 * 1024 * 1024;
+/// … for at most this long, before the connection is closed.
+const DRAIN_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The request body behind a shared slot: multipart parsing reads it through this stream, and
+/// after a refusal what is left of it is taken out and drained ([`SharedBody::drain_later`]).
+#[derive(Clone)]
+struct SharedBody(std::sync::Arc<std::sync::Mutex<Option<axum::body::BodyDataStream>>>);
+
+impl SharedBody {
+    fn new(body: axum::body::Body) -> SharedBody {
+        SharedBody(std::sync::Arc::new(std::sync::Mutex::new(Some(body.into_data_stream()))))
+    }
+
+    /// A refused upload is answered at once while the rest of the body is read and discarded in
+    /// the background, up to [`DRAIN_BYTES`] and [`DRAIN_TIME`] (a lingering close, as web servers
+    /// do). A client that is still sending then reads the 413 instead of a reset connection: a
+    /// socket closed with unread data sends a reset, and the client may lose the answer with it.
+    /// The kernel never reads a body without bound for this: past either limit the connection is
+    /// closed.
+    fn drain_later(&self) {
+        let Some(mut rest) = self.0.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+        tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let _ = tokio::time::timeout(DRAIN_TIME, async {
+                let mut left = DRAIN_BYTES;
+                while let Some(Ok(chunk)) = rest.next().await {
+                    let Some(after) = left.checked_sub(chunk.len() as u64) else { break };
+                    left = after;
+                }
+            })
+            .await;
+        });
+    }
+}
+
+impl futures_util::Stream for SharedBody {
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        use futures_util::StreamExt;
+        match self.0.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            Some(stream) => stream.poll_next_unpin(cx),
+            None => std::task::Poll::Ready(None),
+        }
+    }
+}
+
 /// Streams every file part to a private temporary file inside the session folder, enforcing the
 /// limits while the body arrives. Plain fields are skipped. On failure nothing is left behind
-/// (the [`Staged`] guards remove their files).
+/// (the [`Staged`] guards remove their files) and the answer does not wait for the rest of the body.
 async fn receive(request: Request, dir: &Path) -> ApiResult<Vec<Staged>> {
+    let (parts, body) = request.into_parts();
+    let body = SharedBody::new(body);
+    let result = receive_parts(Request::from_parts(parts, axum::body::Body::from_stream(body.clone())), dir).await;
+    if result.is_err() {
+        body.drain_later();
+    }
+    result
+}
+
+async fn receive_parts(request: Request, dir: &Path) -> ApiResult<Vec<Staged>> {
     if !boundary_ok(request.headers()) {
         return Err(invalid_form());
     }

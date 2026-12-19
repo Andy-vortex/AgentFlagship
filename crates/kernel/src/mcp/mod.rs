@@ -8,13 +8,15 @@
 //! - a line that is not JSON or not a JSON-RPC message is dropped without an answer, as the SDK
 //!   does; nothing in a frame can make the process panic or exit;
 //! - `tools/call` runs concurrently with later frames; answers are written whole, one per line;
-//! - end of stdin ends the process once the calls in flight have answered (at most 30 s);
-//!   SIGINT/SIGTERM end it at once, and so does the death of the parent process (POSIX: the
-//!   parent process id changes; a parent that dies closes stdin as well unless another process
-//!   holds the pipe, which this covers; Windows relies on the end of stdin).
+//! - end of stdin ends the process once the calls in flight have answered (at most 30 s) and the
+//!   runs `dispatch_worker` started have nothing left in progress; SIGINT/SIGTERM end it at once
+//!   (runs aborted and workers stopped as in `main`), and so does the death of the parent process
+//!   (POSIX: the parent process id changes; a parent that dies closes stdin as well unless
+//!   another process holds the pipe, which this covers; Windows relies on the end of stdin).
 //!
 //! This process shares the database with a running kernel, so it marks no runs and starts no
-//! background work of its own.
+//! background work of its own; the only work it starts is the run of a `dispatch_worker` call,
+//! whose events reach no socket (the app reads its state from the database).
 
 mod schema;
 mod tools;
@@ -187,6 +189,50 @@ async fn parent_gone() {
     std::future::pending::<()>().await
 }
 
+/// How long the process must have been idle, after the end of stdin, before it ends.
+const IDLE_BEFORE_EXIT: Duration = Duration::from_secs(3);
+/// Upper bound for stopping the child process groups on exit (as `main`).
+const CHILD_STOP_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Whether work this process started is still going: a worker's lifecycle, a child process (git,
+/// an approved check) or a step of a run that holds the run (scheduling, the finish).
+fn busy(state: &server::Shared) -> bool {
+    let registry = state.orchestrator.registry();
+    !registry.runtimes().is_empty()
+        || crate::process::Registry::global().count() > 0
+        || registry.all().iter().any(|(run, _)| run.try_lock().is_err())
+}
+
+/// Resolves once the runs `dispatch_worker` started have nothing left in progress for
+/// `IDLE_BEFORE_EXIT`. A run that waits for a member that is not available does not keep the
+/// process, as in the TypeScript kernel, where only running work keeps Node alive.
+async fn settle_runs(state: &server::Shared) {
+    let mut idle_since = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    loop {
+        tick.tick().await;
+        if busy(state) {
+            idle_since = tokio::time::Instant::now();
+        } else if idle_since.elapsed() >= IDLE_BEFORE_EXIT {
+            return;
+        }
+    }
+}
+
+/// The orchestrator part of `main`'s shutdown: runs are aborted, workers and child processes
+/// stopped, and exits recorded before the database closes. Nothing to do when no run was started.
+async fn stop_runs(state: &server::Shared) {
+    if state.orchestrator.registry().all().is_empty() {
+        return;
+    }
+    state.orchestrator.shut_down();
+    let lifecycles = orchestrator::control::shut_down(state).await;
+    tokio::join!(state.pty.stop_all(CHILD_STOP_DEADLINE), crate::process::Registry::global().stop_all(CHILD_STOP_DEADLINE));
+    orchestrator::control::settle(lifecycles).await;
+    orchestrator::exit_confirm::abandon_all(state).await;
+    orchestrator::usage::flush_on_exit(state).await;
+}
+
 /// Opens the shared database and serves MCP until stdin ends, a signal arrives or the parent
 /// process ends.
 /// `ensureSupervisorMcpConfigFile`: the MCP configuration the supervisor's CLI mounts, which
@@ -231,7 +277,8 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
         access: access::Access::new(0, false),
         db: database,
         secrets: Arc::new(secret::SecretBox::new(data_dir.join("secret.key"))),
-        pty: pty::PtyManager::new(server::pty_events(hub.clone())),
+        // Workers `dispatch_worker` starts are metered and parsed as in HTTP mode.
+        pty: pty::PtyManager::new(orchestrator::worker_tap::wrap(server::pty_events(hub.clone()))),
         hub,
         installs: install::Installs::default(),
         home,
@@ -246,6 +293,7 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    orchestrator::worker_tap::bind(&state);
     logging::info("MCP", "MCP stdio 服务已启动", json!({}));
 
     let (line_sender, mut lines) = mpsc::unbounded_channel();
@@ -296,14 +344,25 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
         };
         let _ = frames.send(answer);
     };
+    let mut by_signal = by_signal;
     if !by_signal {
         // Calls in flight still answer; a stuck one cannot hold the exit past the deadline.
         let _ = tokio::time::timeout(DRAIN_DEADLINE, async { while calls.join_next().await.is_some() {} }).await;
+        // Work `dispatch_worker` started goes on to its end, as the TypeScript process lives on
+        // while its workers and checks run; a signal or the parent's death still ends it at once.
+        if !state.orchestrator.registry().all().is_empty() {
+            by_signal = tokio::select! {
+                _ = &mut signal => true,
+                _ = &mut orphaned => true,
+                _ = settle_runs(&state) => false,
+            };
+        }
     }
     state.code_index.cancel();
     calls.abort_all();
     drop(frames);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    stop_runs(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     logging::info("MCP", "MCP stdio 服务已退出", json!({ "signal": by_signal }));

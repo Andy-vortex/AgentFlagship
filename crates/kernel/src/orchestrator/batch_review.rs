@@ -49,6 +49,10 @@ pub(super) fn review_event(state: &Shared, run: &Run, status: &str, reason: Opti
     state.hub.broadcast(&event);
 }
 
+/// `COMMAND_APPROVAL_MEANING` of workspace-commands.ts: what allowing a command lets run.
+pub const COMMAND_APPROVAL_MEANING: &str =
+    "确认的只是这一行命令文字没变：允许后，每次验收都会用它运行执行成员这一轮改过的候选代码（命令调用的文件可能已被改写），运行时不断网。";
+
 /// `describeBlockedCommands`.
 pub fn describe_blocked(request: &Value) -> String {
     let one_line = |t: &str, max: usize| {
@@ -61,13 +65,15 @@ pub fn describe_blocked(request: &Value) -> String {
         .flatten()
         .map(|c| format!("- `{}`：`{}`", one_line(s(c, "name"), 40), one_line(s(c, "command"), 300)))
         .collect();
-    let head = if request["status"] == "refused" {
+    let refused = request["status"] == "refused";
+    let head = if refused {
         "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。"
     } else {
         "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。"
     };
+    let meaning = if refused { String::new() } else { format!("\n\n{COMMAND_APPROVAL_MEANING}") };
     format!(
-        "{head}\n\n来自 {}：\n{}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
+        "{head}\n\n来自 {}：\n{}{meaning}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
         s(request, "origin"),
         lines.join("\n")
     )
@@ -137,7 +143,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         origin: consent::PACKAGE_SCRIPTS_ORIGIN.into(),
         commands: commands.clone(),
     });
-    let request = match set.clone() {
+    // A set with a hidden character is neither recorded nor run; its reason is the run's result.
+    let unsafe_commands = set.as_ref().and_then(|set| consent::unsafe_reason(&set.source, &set.commands));
+    let request = match set.clone().filter(|_| unsafe_commands.is_none()) {
         Some(set) => Some(state.db.call(move |conn| consent::check_commands(conn, &set)).await.map_err(|e| e.message)?),
         None => None,
     };
@@ -195,6 +203,11 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             "候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。"
         };
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
+    }
+    if let Some(reason) = unsafe_commands {
+        run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
+        let result = format!("候选已保留；{reason}本轮没有执行，也没有合入。");
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     if let Some(request) = request.as_ref().filter(|r| r["status"] != "approved") {
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
@@ -508,4 +521,25 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         ));
     }
     Ok(Outcome::Done { phase, result, reviewed, keep })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_run_names_the_commands_and_what_allowing_them_means() {
+        let request = |status: &str| json!({"status": status, "origin": "package.json 里的 scripts", "commands": [{"name": "test", "command": "node a.js\nnode `b`.js"}]});
+        assert_eq!(
+            describe_blocked(&request("pending")),
+            format!(
+                "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n{COMMAND_APPROVAL_MEANING}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+            )
+        );
+        // A refusal says nothing about what allowing would mean.
+        assert_eq!(
+            describe_blocked(&request("refused")),
+            "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+        );
+    }
 }
