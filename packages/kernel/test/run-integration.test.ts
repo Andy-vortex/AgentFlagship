@@ -268,6 +268,20 @@ test('does not run ambient setup commands or link workspace dependencies for an 
   await manager.cleanupWorktree(ctx);
 });
 
+test('a setup command with its own double quotes runs as written', async (t) => {
+  const { workspace } = fixture(t);
+  // The shape a user writes in .agentoffice.json; on Windows cmd.exe must get the quotes as they are.
+  writeFileSync(path.join(workspace, '.agentoffice.json'), JSON.stringify({
+    worktree: { setupCommands: [`node -e "require('fs').writeFileSync('setup-ran.txt','x')"`] },
+  }));
+  git(workspace, 'add', '--', '.agentoffice.json');
+  git(workspace, 'commit', '-m', 'setup');
+  const manager = new WorktreeManager();
+  const ctx = await manager.prepareWorktree(workspace, 'test-session', 'quoted-setup');
+  assert.ok(existsSync(path.join(ctx.executionPath, 'setup-ran.txt')), JSON.stringify(ctx.setupNotes));
+  await manager.cleanupWorktree(ctx);
+});
+
 test('does not fall back to running in the original workspace when an explicit base cannot be used', async (t) => {
   const { workspace, scratch, initial } = fixture(t);
   const manager = new WorktreeManager();

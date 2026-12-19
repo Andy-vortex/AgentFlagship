@@ -318,6 +318,7 @@ function runProcess(
     try { command = bin === 'npm' ? npmCommand(args) : { file: bin, args }; } catch { return resolve(noResult); }
     const child = spawn(command.file, command.args, {
       cwd, env, shell: false, detached: group, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: command.windowsVerbatimArguments,
+      windowsHide: true,
     });
     const buffer = Buffer.alloc(MAX_CHECK_OUTPUT_BYTES);
     let used = 0;

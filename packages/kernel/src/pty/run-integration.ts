@@ -55,6 +55,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
     cwd,
     timeout: 30_000,
     maxBuffer: 10 * 1024 * 1024,
+    windowsHide: true,
   }));
   return stdout;
 }
@@ -163,7 +164,7 @@ async function attemptPreview(cwd: string, base: string, untracked: string[]): P
   try {
     const { stdout } = await execFileAsync('git', [
       '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', base, '--',
-    ], { cwd, timeout: 30_000, maxBuffer: limit });
+    ], { cwd, timeout: 30_000, maxBuffer: limit, windowsHide: true });
     const preview = stdout + untracked.map((file) => `?? ${JSON.stringify(file)}\n`).join('');
     return Buffer.byteLength(preview) > limit ? tooLarge : preview;
   } catch (error) {
