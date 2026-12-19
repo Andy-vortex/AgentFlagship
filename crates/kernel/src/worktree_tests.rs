@@ -272,7 +272,13 @@ async fn a_hidden_character_in_setup_commands_keeps_its_reason() {
     let (db, _db_dir) = db("wt-hidden-db");
     let refused = worktrees.prepare(&db, &ws, "s1", "t1", None).await;
     let Err(WorktreeError::CommandCheck(reason)) = &refused else { panic!("{refused:?}") };
-    assert!(reason.contains("不可见") && reason.contains("\\u200B"), "{reason}");
+    // Word for word the refusal of consent.rs (TS `UnsafeWorkspaceCommandsError`).
+    let commands = [Command { name: "setup 1".into(), command: "npm\u{200b} ci".into() }];
+    assert_eq!(Some(reason.clone()), consent::unsafe_reason(".agentoffice.json", &commands));
+    assert_eq!(
+        *reason,
+        ".agentoffice.json 里的命令“setup 1”含有看不见的字符（\\u200B），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。"
+    );
     assert_eq!(refused.as_ref().unwrap_err().to_string(), *reason, "the reason is what the user sees");
     assert!(!worktrees.base().join("s1").join("t1").exists(), "removed again");
     assert!(!branch_exists(&ws, "agentoffice/t1").await);

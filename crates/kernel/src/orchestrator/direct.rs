@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::budget::Limits;
-use super::claude_stream::ClaudeStreamParser;
+use super::parse::Stream;
 use super::planner::{MAX_PLANNER_STDOUT_BYTES, find_agent};
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of, streaming, terminal};
 use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
@@ -180,13 +180,14 @@ fn persona(policy: &Value) -> &str {
 async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<String> {
     let supervisor = find_agent(ask.agents, ask.supervisor)?.clone();
     let persona = persona(ask.policy);
+    let tone = crate::world::persona::for_agent(state, ask.supervisor).await;
     if supervisor["kind"] == "api" {
         let secrets = state.secrets.clone();
         let sup = supervisor.clone();
         let target = state.db.call(move |conn| super::api_model::planner_target(conn, &secrets, None, Some(&sup))).await.ok().flatten();
         if let Some(target) = target {
             let base = target.system.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| persona.to_string());
-            let system = format!("{base}\n\n{MEMORY_RULE}");
+            let system = if tone.is_empty() { format!("{base}\n\n{MEMORY_RULE}") } else { format!("{base}\n\n{MEMORY_RULE}\n\n{tone}") };
             let current = format!("[指挥官当前消息]\n{}", ask.goal);
             let user: Vec<&str> = [ask.session_memory, &current, if ask.status_inquiry { STATUS_RULE } else { "" }]
                 .into_iter()
@@ -210,6 +211,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     }
     let prompt = [
         format!("[皇冠主控管理者人设]\n{persona}\n{MEMORY_RULE}"),
+        tone,
         ask.session_memory.to_string(),
         format!("[用户指令]\n请用自然、准确、简洁的中文 Markdown 直接回答以下问题（无需修改代码或输出 JSON 方案书）：\n{}", ask.goal),
     ]
@@ -276,9 +278,11 @@ pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path
     Some(args)
 }
 
-/// Runs the supervisor CLI and streams its output; `None` on failure, time out or no text. The
-/// Claude CLI's stream is parsed live; other CLIs' output shows in the terminal and is read at
-/// the end (the TypeScript kernel also parses some of them live).
+/// Runs the supervisor CLI and streams its output; `None` on failure, time out or no text. Each
+/// CLI's output is parsed live by the parser `tryRunCliPlanner` picks (`parse::Stream`): the
+/// structured CLIs' terminal text and answer deltas, Codex's raw output and the deltas of its
+/// answer section. The answer is the parser's final text (for Codex, the raw output when its
+/// answer section is empty).
 pub(super) async fn run_cli(
     state: &Shared,
     id: &str,
@@ -302,7 +306,7 @@ pub(super) async fn run_cli(
         .time_limit(limit)
         .output(Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
     let running = process::spawn(spec).ok()?;
-    let mut parser = (id == "claude").then(ClaudeStreamParser::default);
+    let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
     let (mut out_open, mut err_open) = (true, true);
     while out_open || err_open {
@@ -317,7 +321,8 @@ pub(super) async fn run_cli(
                     match parser.as_mut() {
                         Some(parser) => {
                             let feed = parser.feed(&chunk);
-                            live.terminal(&feed.terminal);
+                            // Codex's terminal text is the raw chunk, shown with CRLF line ends.
+                            live.terminal(&if parser.structured() { feed.terminal } else { feed.terminal.replace('\n', "\r\n") });
                             live.push(&feed.delta).await;
                         }
                         None => live.terminal(&chunk.replace('\n', "\r\n")),
@@ -343,10 +348,15 @@ pub(super) async fn run_cli(
             let feed = parser.flush();
             live.terminal(&feed.terminal);
             live.push(&feed.delta).await;
-            if let Some(tokens) = parser.tokens() {
-                state.quotas.reconcile(id, &format!("{id}-default"), Some(tokens.input as u64), Some(tokens.output as u64), 0);
+            // `effectiveModel`: the model the supervisor's quota shows, not a made-up name.
+            let model = state.quotas.model(id).unwrap_or_else(|| format!("{id}-default"));
+            if let Some(tokens) = parser.aggregated() {
+                state.quotas.reconcile(id, &model, tokens.input.map(|t| t as u64), tokens.output.map(|t| t as u64), 0);
             }
-            parser.final_text()
+            match parser.final_text() {
+                text if text.is_empty() && !parser.structured() => strip_model_thinking_tags(&raw),
+                text => text,
+            }
         }
         None => strip_model_thinking_tags(&raw),
     };

@@ -190,10 +190,22 @@ describe('database version 7', { skip }, () => {
       return true;
     });
     assert.equal(sha256(dbFile(first.home)), before, 'history.db is byte for byte as it was');
-    // That no other file appears either (no -wal, no -shm: the version is read without opening the
-    // database for writing, ruling 11) is checked in world-pending.test.ts until the kernel does so.
+    // That no other file appears either (no -wal, no -shm) is the next case (ruling 11).
     assert.equal(userVersion(dbFile(first.home)), 8);
     assert.deepEqual(backups(first.home), [], 'no backup of a database it does not upgrade');
     assert.ok(!existsSync(dbFile(first.home) + '.schema-v8.bak'));
+  });
+
+  it('a database above version 7 is refused without opening it for writing: no file appears in the data folder (ruling 11)', async t => {
+    const first = await startKernel(t);
+    await first.stop();
+    const db = new DatabaseSync(dbPath(first.home));
+    try { db.exec('PRAGMA user_version = 8'); } finally { db.close(); }
+    const folder = path.dirname(dbPath(first.home));
+    const before = readdirSync(folder).sort();
+    await assert.rejects(startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } }), /kernel exited before it was ready/);
+    const after = readdirSync(folder).sort();
+    // The log folder exists from the first start; its files may grow, but no new entry may appear.
+    assert.deepEqual(after.filter(f => !before.includes(f)), [], 'no new file next to history.db');
   });
 });
