@@ -50,9 +50,36 @@ fn is_placeholder(key: &str) -> bool {
     key.is_empty() || key.contains("****")
 }
 
-/// A saved key is reused only for the address it was saved with; `stored` is the saved
-/// provider's (base URL, plaintext key) when the request names one.
-pub fn plan_test(base_url: &str, typed_key: Option<&str>, stored: Option<(String, String)>) -> TestPlan {
+/// The saved provider a connectivity test names.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoredProvider {
+    pub base_url: String,
+    /// The stored column holds a value. Whether a key is saved is read from there, not from what
+    /// opens now (stage 1 ruling on XA, first item).
+    pub saved: bool,
+    /// The opened key; empty when none is saved or the saved one cannot be opened now (key file
+    /// missing or replaced, value damaged).
+    pub key: String,
+}
+
+/// The provider `id` as the connectivity test needs it.
+pub fn stored_provider(
+    conn: &rusqlite::Connection,
+    secrets: &crate::secret::SecretBox,
+    id: &str,
+) -> rusqlite::Result<Option<StoredProvider>> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row("SELECT base_url, api_key FROM providers WHERE id = ?", [id], |row| {
+            Ok((row.get::<_, Option<String>>(0)?.unwrap_or_default(), row.get::<_, Option<String>>(1)?.unwrap_or_default()))
+        })
+        .optional()?;
+    Ok(row.map(|(base_url, stored)| StoredProvider { base_url, saved: !stored.is_empty(), key: secrets.open_or_empty(id, &stored) }))
+}
+
+/// A saved key is reused only for the address it was saved with; `stored` is the saved provider
+/// when the request names one. A saved key that cannot be opened is `API_KEY_REQUIRED` too.
+pub fn plan_test(base_url: &str, typed_key: Option<&str>, stored: Option<StoredProvider>) -> TestPlan {
     if let Err(reason) = net::check_address(base_url) {
         return TestPlan::Answer(json!({ "ok": false, "message": reason, "error": "BASE_URL_NOT_ALLOWED" }));
     }
@@ -61,12 +88,15 @@ pub fn plan_test(base_url: &str, typed_key: Option<&str>, stored: Option<(String
         return TestPlan::Run { api_key: typed.to_string() };
     }
     match stored {
-        Some((_, key)) if key.is_empty() => TestPlan::Run { api_key: String::new() },
-        None => TestPlan::Run { api_key: String::new() },
-        Some((saved_url, key)) => {
+        None | Some(StoredProvider { saved: false, .. }) => TestPlan::Run { api_key: String::new() },
+        Some(StoredProvider { base_url: saved_url, key, .. }) => {
             if crate::repo::normalize_endpoint(&saved_url) != crate::repo::normalize_endpoint(base_url) {
                 TestPlan::Answer(
                     json!({ "ok": false, "message": "Base URL 已更改，请重新填写 API Key 后再测试", "error": "API_KEY_REQUIRED" }),
+                )
+            } else if key.is_empty() {
+                TestPlan::Answer(
+                    json!({ "ok": false, "message": "已保存的 API Key 无法解密，请重新填写 API Key 后再测试", "error": "API_KEY_REQUIRED" }),
                 )
             } else {
                 TestPlan::Run { api_key: key }
@@ -211,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_saved_key_is_reused_only_for_its_own_address() {
-        let saved = || Some(("https://api.example.com/v1".to_string(), "sk-saved".to_string()));
+        let saved = || Some(StoredProvider { base_url: "https://api.example.com/v1".into(), saved: true, key: "sk-saved".into() });
         assert_eq!(plan_test("https://api.example.com/v1/", Some("****"), saved()), TestPlan::Run { api_key: "sk-saved".into() });
         assert_eq!(plan_test("https://api.example.com/v1", Some("sk-typed"), saved()), TestPlan::Run { api_key: "sk-typed".into() });
         let TestPlan::Answer(moved) = plan_test("https://other.example.com/v1", None, saved()) else { panic!() };
