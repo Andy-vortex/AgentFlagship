@@ -29,11 +29,11 @@
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
     "parity.test.ts": { "status": "pass" },
-    "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
-    "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-catalog.test.ts": { "status": "pass", "note": "small world: catalog cases (block W10) against the catalog of block W7" },
+    "world-economy.test.ts": { "status": "pass", "note": "small world: purchase and equipment cases (block W10) against block W9" },
     "world-migration.test.ts": { "status": "pass" },
     "world-persona.test.ts": { "status": "pass" },
     "world-profile.test.ts": { "status": "pass" },
-    "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
+    "world-salary.test.ts": { "status": "pass", "note": "small world: salary cases (block W10) against the payroll of block W8" }
   }
 }
