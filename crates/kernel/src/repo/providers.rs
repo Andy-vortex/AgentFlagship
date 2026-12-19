@@ -285,6 +285,16 @@ pub fn upsert_custom_agent(conn: &Connection, input: CustomAgentInput) -> ApiRes
         Some(id) => get_custom_agent(conn, id)?,
         None => None,
     };
+    // A new member's id must be one the small world can address (it is used as the wallet
+    // and in the world routes). The interface never sends an id when creating, so the generated
+    // one always qualifies; members stored before this rule can still be updated. The TypeScript
+    // kernel does not check this (a recorded difference).
+    if existing.is_none()
+        && let Some(id) = &input.id
+        && !crate::world::validate::is_agent_id(id)
+    {
+        return Err(ApiError::bad_request("成员 id 只能由字母、数字和 . _ : @ - 组成，最多 128 位", "INVALID_CUSTOM_AGENT"));
+    }
     let id = match (&existing, &input.id) {
         (Some(e), _) => e["id"].as_str().unwrap_or_default().to_string(),
         (None, Some(id)) => id.clone(),
@@ -533,5 +543,34 @@ mod tests {
         assert!(truncate_wal(&conn));
         let wal = PathBuf::from(format!("{}-wal", conn.path().unwrap()));
         assert_eq!(fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn a_new_custom_agent_takes_only_an_id_the_world_can_address() {
+        let conn = crate::util::test_conn("custom-agent-id");
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        let agent = |id: Option<&str>| CustomAgentInput {
+            id: id.map(str::to_string),
+            name: "n".into(),
+            display_name: "N".into(),
+            provider_id: "p".into(),
+            model_id: "m".into(),
+            system_prompt: None,
+            role_tag: None,
+        };
+        let generated = upsert_custom_agent(&conn, agent(None)).unwrap();
+        assert!(crate::world::validate::is_agent_id(generated["id"].as_str().unwrap()), "{generated}");
+        assert_eq!(upsert_custom_agent(&conn, agent(Some("my-agent.v2"))).unwrap()["id"], "my-agent.v2");
+        for bad in ["my agent/代码", "", "a/b", &"x".repeat(129)] {
+            let error = upsert_custom_agent(&conn, agent(Some(bad))).unwrap_err();
+            assert_eq!((error.status.as_u16(), error.code), (400, Some("INVALID_CUSTOM_AGENT")), "{bad:?}");
+        }
+        // A member stored before this rule keeps working: it can still be updated.
+        conn.execute(
+            "INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('old one', 'o', 'O', 'p', 'm', 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(upsert_custom_agent(&conn, agent(Some("old one"))).unwrap()["id"], "old one");
     }
 }

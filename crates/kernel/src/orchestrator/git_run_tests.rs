@@ -104,3 +104,48 @@ async fn a_moved_candidate_branch_is_not_deleted() {
     assert!(!config.contains("[branch"), "{config}");
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+/// Ported from run-integration.test.ts: what was read back is what is staged, or nothing is.
+#[tokio::test]
+async fn a_delivery_changed_after_its_read_back_is_not_staged() {
+    let ws = repo().await;
+    let run = RunIntegration::open(&ws, "run_rb").await.unwrap();
+    let base = run.source_ref().await;
+    let data = util::test_dir("git-run-readback");
+    let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+    let trees = worktree::Worktrees::new(&data);
+
+    // The content changed between the read-back and the commit.
+    let child = trees.prepare(&db, &ws, "s1", "t1", Some(&base)).await.unwrap();
+    let file = child.execution_path.join("report.txt");
+    std::fs::write(&file, "original content").unwrap();
+    let read = git(&child.execution_path, &["hash-object", "report.txt"]).await.unwrap();
+    let blobs: Blobs = [("report.txt".to_string(), read.trim().to_string())].into();
+    std::fs::write(&file, "changed content").unwrap();
+    let err = run.stage(&child, &base, None, Some(blobs.clone())).await.unwrap_err();
+    assert_eq!(err, GitError::DeliveryChanged(vec!["report.txt".into()]));
+    assert_eq!(err.to_string(), "Delivered files changed in a subsequent Git integration");
+    assert_eq!(run.source_ref().await, base);
+    assert_eq!(head(&ws).await.unwrap(), base);
+
+    // A file deleted after the read-back.
+    let other = trees.prepare(&db, &ws, "s1", "t2", Some(&base)).await.unwrap();
+    std::fs::remove_file(other.execution_path.join("a.txt")).unwrap();
+    let err = run.stage(&other, &base, None, Some(Blobs::new())).await.unwrap_err();
+    assert_eq!(err, GitError::DeliveryChanged(vec!["a.txt".into()]));
+    assert_eq!(run.source_ref().await, base);
+
+    // The same content, a recorded deletion: staged.
+    let good = trees.prepare(&db, &ws, "s1", "t3", Some(&base)).await.unwrap();
+    std::fs::write(good.execution_path.join("report.txt"), "original content").unwrap();
+    std::fs::remove_file(good.execution_path.join("a.txt")).unwrap();
+    let blobs: Blobs = [("report.txt".to_string(), read.trim().to_string()), ("a.txt".to_string(), "deleted".to_string())].into();
+    let staged = run.stage(&good, &base, None, Some(blobs)).await.unwrap();
+    let mut files = staged.files.clone();
+    files.sort();
+    assert_eq!(files, ["a.txt", "report.txt"]);
+    run.close(false).await.unwrap();
+    db.close();
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&data);
+}
