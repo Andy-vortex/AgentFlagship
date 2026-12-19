@@ -230,6 +230,7 @@ fn due(attempt: &mut Attempt) -> bool {
 /// the attempt's estimates in the quota (`reconcileApiTelemetry`).
 #[allow(dead_code)] // Called by the stream parsers of block G3.
 pub fn parsed_output(state: &Shared, worker: &Worker, terminal: &str, tokens: Option<ParsedTokens>, aggregate: bool) {
+    let mut reconcile = None;
     let broadcast = {
         let mut all = attempts();
         let Some(attempt) = all.get_mut(&worker.thread_id) else { return };
@@ -244,13 +245,13 @@ pub fn parsed_output(state: &Shared, worker: &Worker, terminal: &str, tokens: Op
                 total_tokens: tokens.total.map(|n| n.max(0) as u64),
                 ..Telemetry::default()
             };
-            state.quotas.reconcile_telemetry(
-                &attempt.agent_id,
-                model.unwrap_or(&fallback),
-                &telemetry,
+            reconcile = Some((
+                attempt.agent_id.clone(),
+                model.unwrap_or(&fallback).to_string(),
+                telemetry,
                 attempt.prompt_est,
                 attempt.est_completion,
-            );
+            ));
             true
         } else {
             let mut changed = false;
@@ -281,6 +282,9 @@ pub fn parsed_output(state: &Shared, worker: &Worker, terminal: &str, tokens: Op
             changed && due(attempt)
         }
     };
+    if let Some((agent_id, model, telemetry, prompt_est, est_completion)) = reconcile {
+        state.quotas.reconcile_telemetry(&agent_id, &model, &telemetry, prompt_est, est_completion);
+    }
     if broadcast {
         let (state, session) = (state.clone(), worker.session_id.clone());
         super::worker_tap::spawn(async move { agents_updated(&state, &session).await });
@@ -434,9 +438,9 @@ const EXIT_EVENT_WAIT: Duration = Duration::from_secs(3);
 /// the totals it read reach the quota; the call entry then takes them (`measure` with
 /// `cliFinalAggTokens`), as before the telemetry row is written.
 async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, aborted: bool) {
-    if exit.started {
+    if exit.started && !aborted && !exit.timed_out && !state.orchestrator.shutting_down() {
         let deadline = Instant::now() + EXIT_EVENT_WAIT;
-        while !super::live::exit_seen(&job.thread_id) && Instant::now() < deadline {
+        while !super::live::exit_seen(&job.thread_id) && !state.orchestrator.shutting_down() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -454,6 +458,9 @@ async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, 
     if let Some(call) = call {
         let source = if agg.input.is_some() && agg.output.is_some() { "cli" } else { "mixed" };
         accounting::measure(call, &Counts { prompt_tokens: agg.input, completion_tokens: agg.output, measurement: None }, source);
+        if !run.feedback_emitted && !run.finalizing {
+            super::managed::persist_logged(state, &run, "RUNNING").await;
+        }
     }
 }
 
@@ -504,7 +511,7 @@ pub fn api_started(state: &Shared, job: &Job, provider_id: &str, model: &str) {
 /// The provider answered an API worker (`onTelemetry`): the quota, the call entry and the
 /// thread's usage take the provider's figures, and the attempt's telemetry row is written.
 pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Telemetry) {
-    let row = {
+    let (reconcile, row) = {
         let mut all = attempts();
         let Some(attempt) = all.get_mut(&job.thread_id) else { return };
         attempt.reconciled = true;
@@ -516,7 +523,7 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
             measurement: usage.measurement.clone(),
         };
         attempt.stream = Some((counts, "estimated"));
-        state.quotas.reconcile_telemetry(&attempt.agent_id, &attempt.model, usage, est_p, est_c);
+        let reconcile = (attempt.agent_id.clone(), attempt.model.clone(), est_p, est_c);
         let prompt = usage.prompt_tokens.unwrap_or(est_p);
         let completion = usage.completion_tokens.unwrap_or(est_c);
         let total = usage.total_tokens.unwrap_or(prompt + completion);
@@ -535,7 +542,7 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
                 source: if before.used > 0 && before.source != reported { "mixed" } else { reported },
             }
         });
-        TelemetryRow {
+        let row = TelemetryRow {
             session_id: s(thread, "sessionId").to_string(),
             thread_id: Some(job.thread_id.clone()),
             agent_id: attempt.agent_id.clone(),
@@ -550,8 +557,10 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
             context_pack_tokens: attempt.context_pack_tokens as f64,
             prefix_hash: attempt.prefix_hash.clone(),
             ..TelemetryRow::default()
-        }
+        };
+        (reconcile, row)
     };
+    state.quotas.reconcile_telemetry(&reconcile.0, &reconcile.1, usage, reconcile.2, reconcile.3);
     if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
     }
@@ -561,22 +570,23 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
 /// An API worker's call failed, timed out or was stopped before any answer (`catch` of
 /// `executeApiWorker`): the prompt estimate is taken back from the quota and the thread's usage.
 pub async fn api_failed(state: &Shared, job: &Job, thread: &Value) {
-    {
+    let (agent_id, model, est) = {
         let all = attempts();
         let Some(attempt) = all.get(&job.thread_id) else { return };
         if attempt.reconciled || attempt.est_completion > 0 || attempt.prompt_est == 0 {
             return;
         }
-        let zero = Telemetry { prompt_tokens: Some(0), completion_tokens: Some(0), total_tokens: Some(0), ..Telemetry::default() };
-        state.quotas.reconcile_telemetry(&attempt.agent_id, &attempt.model, &zero, attempt.prompt_est, 0);
-        let (est, before) = (attempt.prompt_est, if attempt.before.source.is_empty() { "estimated" } else { attempt.before.source });
+        let (est, before) = (attempt.prompt_est, attempt.before.source);
         update_thread_usage(&job.thread_id, |cur| ThreadUsage {
             prompt: cur.prompt.saturating_sub(est),
             completion: cur.completion,
             used: cur.used.saturating_sub(est),
             source: before,
         });
-    }
+        (attempt.agent_id.clone(), attempt.model.clone(), est)
+    };
+    let zero = Telemetry { prompt_tokens: Some(0), completion_tokens: Some(0), total_tokens: Some(0), ..Telemetry::default() };
+    state.quotas.reconcile_telemetry(&agent_id, &model, &zero, est, 0);
     agents_updated(state, s(thread, "sessionId")).await;
 }
 
@@ -717,5 +727,83 @@ mod tests {
         for id in ["codex", "aider", "goose"] {
             assert!(!structured_cli(id), "{id}");
         }
+    }
+
+    fn test_state(tag: &str) -> Shared {
+        let dir = util::test_dir(tag);
+        let opened = crate::db::open_database(&dir).unwrap();
+        let hub = std::sync::Arc::new(crate::server::Hub::default());
+        std::sync::Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db: crate::db::Db::start(opened.conn),
+            secrets: std::sync::Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
+            hub: hub.clone(),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub)),
+            installs: crate::install::Installs::default(),
+            home: dir.clone(),
+            data_dir: dir.clone(),
+            workspace: dir.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(&dir),
+            skills: crate::skills::Library::open(&dir),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        })
+    }
+
+    fn dummy_job(thread_id: &str, agent_id: &str) -> Job {
+        Job {
+            thread_id: thread_id.into(),
+            task: json!({"id": "t1", "title": "task"}),
+            agent: json!({"id": agent_id, "displayName": agent_id, "kind": "cli", "modelId": "stub-model"}),
+            route: json!({"modelId": "stub-model"}),
+            base: String::new(),
+            level: Level::Medium,
+        }
+    }
+
+    #[tokio::test]
+    async fn end_of_stream_does_not_wait_when_aborted_timed_out_or_shutting_down() {
+        let state = test_state("usage-eos-fast");
+        for (idx, (aborted, timed_out, shutdown)) in
+            [(true, false, false), (false, true, false), (false, false, true)].into_iter().enumerate()
+        {
+            let tid = format!("usage-eos-t-{idx}");
+            let worker = Worker { thread_id: tid.clone(), session_id: "s".into(), agent_id: "grok".into(), run_id: "r".into() };
+            super::super::live::on_worker_chunk(&state, &worker, "{\"type\":\"text\",\"data\":\"hi\"}\n");
+            assert!(!super::super::live::exit_seen(&tid));
+            if shutdown {
+                state.orchestrator.shut_down();
+            }
+            let job = dummy_job(&tid, "grok");
+            let exit = Exit { code: Some(1), timed_out, started: true };
+            let start = Instant::now();
+            end_of_stream(&state, &job, 1, &exit, aborted).await;
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "case {idx} waited {:?} (aborted={aborted}, timed_out={timed_out}, shutdown={shutdown})",
+                start.elapsed()
+            );
+            super::super::live::released(&state, &worker);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_failed_restores_empty_source_when_there_was_no_prior_usage() {
+        let state = test_state("usage-api-failed-source");
+        let tid = "usage-api-failed-empty-source";
+        let job = dummy_job(tid, "api_empty_src");
+        let thread = json!({"id": tid, "sessionId": "s1"});
+        worker_prompt(&state, &job, &thread, "hello world prompt text", Some("stub-model")).await;
+        assert_eq!(thread_usage(tid).unwrap().source, "estimated");
+        assert!(thread_usage(tid).unwrap().used > 0);
+        api_failed(&state, &job, &thread).await;
+        let after = thread_usage(tid).unwrap();
+        assert_eq!((after.prompt, after.completion, after.used, after.source), (0, 0, 0, ""));
+        assert_eq!(state.quotas.quota("api_empty_src").unwrap()["usedTokens"], 0);
+        attempts().remove(tid);
     }
 }

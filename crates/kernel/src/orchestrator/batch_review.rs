@@ -354,7 +354,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         if used.called {
             if let Some(m) = list.iter_mut().find(|c| c["id"] == meter["id"]) {
                 m["input"] = json!(used.input);
-                if let Some(counts) = &used.counts {
+                if !aborted && let Some(counts) = &used.counts {
                     crate::accounting::measure(m, counts, "estimated");
                 }
                 let completed = used.output.is_some() && !aborted;

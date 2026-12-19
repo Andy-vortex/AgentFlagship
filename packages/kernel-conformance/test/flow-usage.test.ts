@@ -272,6 +272,46 @@ describe('usage: a member whose usage is exhausted is not started', () => {
     assert.equal(ended.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
     assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 0, 'no worker was started');
   });
+
+  it('the route lands on an exhausted member: its dependent task ends unstarted and the run finishes', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, {
+      prepare({ home }) {
+        mkdirSync(path.join(home, '.agenthub'), { recursive: true });
+        writeFileSync(path.join(home, '.agenthub', 'quota-usage.json'), JSON.stringify({
+          codex: { modelId: 'o4-mini', usedTokens: 5000, promptTokens: 4000, completionTokens: 1000, source: 'pty-parsed', updatedAt: 1 },
+        }));
+      },
+    });
+    const events = await kernel.ws<any>();
+    const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 1000 } })).status, 200);
+    kernel.setScript({
+      plan: {
+        tasks: [
+          task('spent_a', 'src/spent-a.ts'),
+          task('spent_b', 'src/spent-b.ts', { dependsOn: ['spent_a'] }),
+        ],
+      },
+      workers: [{ write: { 'src/spent-a.ts': 'a\n', 'src/spent-b.ts': 'b\n' } }],
+    });
+    const card = await requestPlan(kernel, events, sessionId);
+    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const failedA = await events.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/spent-a.ts' && e.thread.status === 'FAILED',
+      60_000,
+    );
+    const failedB = await events.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/spent-b.ts' && e.thread.status === 'FAILED',
+      60_000,
+    );
+    assert.equal(failedA.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
+    assert.equal(failedB.thread.latestLine, '前置任务未交付，本任务未派发');
+    await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' && e.message.sessionId === sessionId, 60_000);
+    assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 0, 'no worker was started');
+  });
 });
 
 // New black-box cases are required of the Rust kernel only (they run against the kernel

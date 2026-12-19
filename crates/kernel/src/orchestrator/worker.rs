@@ -60,6 +60,19 @@ impl Runtime {
         self.aborted_by_user.store(true, Ordering::SeqCst);
         let _ = self.abort.send(true);
     }
+
+    #[cfg(test)]
+    pub(super) fn test_runtime(thread_id: &str, session_id: &str) -> Runtime {
+        let (abort, _) = watch::channel(false);
+        Runtime {
+            thread_id: thread_id.into(),
+            session_id: session_id.into(),
+            aborted_by_user: AtomicBool::new(false),
+            abort,
+            paused: AtomicBool::new(false),
+            log: StdMutex::new(String::new()),
+        }
+    }
 }
 
 /// What the scheduler hands a worker.

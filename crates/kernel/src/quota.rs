@@ -255,7 +255,13 @@ impl Inner {
         if let Some(dir) = self.path.parent() {
             let _ = crate::fsutil::ensure_private_dir(dir);
         }
-        let _ = std::fs::write(&self.path, text);
+        let mut temp = self.path.as_os_str().to_owned();
+        temp.push(format!(".{}.tmp", util::hex(&util::random_bytes::<6>())));
+        let temp = PathBuf::from(temp);
+        let result = crate::fsutil::write_new_private_file(&temp, text.as_bytes()).and_then(|_| std::fs::rename(&temp, &self.path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
     }
 }
 
@@ -828,5 +834,28 @@ mod tests {
         let empty = util::test_dir("quota-read-only-empty");
         Tracker::read_only(&empty).record_prompt("claude", "hello", None);
         assert!(!empty.join("quota-usage.json").exists());
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_files_and_reloads() {
+        let dir = util::test_dir("quota-atomic");
+        let tracker = Tracker::load(&dir);
+        let est = tracker.record_prompt("claude", "first prompt", Some("claude-sonnet-4"));
+        tracker.reconcile_telemetry(
+            "claude",
+            "claude-sonnet-4",
+            &Telemetry { prompt_tokens: Some(42), completion_tokens: Some(18), total_tokens: Some(60), ..Telemetry::default() },
+            est,
+            0,
+        );
+        let files: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(files, vec!["quota-usage.json".to_string()], "no temporary files left behind");
+        let reloaded = Tracker::load(&dir);
+        let q = reloaded.quota("claude").unwrap();
+        assert_eq!(
+            (q["modelId"].as_str(), q["promptTokens"].as_u64(), q["completionTokens"].as_u64(), q["usedTokens"].as_u64()),
+            (Some("claude-sonnet-4"), Some(42), Some(18), Some(60))
+        );
     }
 }

@@ -197,6 +197,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
             let estimate = state.quotas.record_prompt(&target.agent_id, &format!("{system}\n{user}"), Some(&target.model));
             let reply = super::api_model::generate_with_usage(&target, &target.model, &system, &user, API_LIMIT).await.ok()?;
             state.quotas.reconcile_telemetry(&target.agent_id, &target.model, &reply.usage, estimate, 0);
+            agents_updated(state, ask.supervisor).await;
             let reply = reply.text;
             terminal(state, ask.session_id, &reply.replace('\n', "\r\n"), false);
             let clean = js_trim(&strip_model_thinking_tags(&reply)).to_string();

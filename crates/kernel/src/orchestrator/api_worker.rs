@@ -215,6 +215,7 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
         rt.append(state, &switch_line(level, &target.model, &model));
     }
     if rt.aborted_by_user.load(Ordering::SeqCst) {
+        super::usage::api_failed(state, job, thread).await;
         return Exit { code: Some(1), timed_out: false, started: false };
     }
     let limit = if timeout_s > 0 { Duration::from_secs(timeout_s as u64) } else { DEFAULT_LIMIT };
@@ -444,5 +445,65 @@ mod tests {
         assert!(matches!(call(&target(&slow.base), "m", "s", "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
         assert!(started.elapsed() < Duration::from_secs(4), "stopping ends the call");
         assert!(matches!(call(&target(&slow.base), "m", "s", "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
+    }
+
+    #[tokio::test]
+    async fn stopping_before_the_request_rolls_back_the_prompt_estimate() {
+        let dir = util::test_dir("api-worker-abort-before-call");
+        let opened = crate::db::open_database(&dir).unwrap();
+        let hub = std::sync::Arc::new(crate::server::Hub::default());
+        let state = std::sync::Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db: crate::db::Db::start(opened.conn),
+            secrets: std::sync::Arc::new(SecretBox::new(dir.join("secret.key"))),
+            hub: hub.clone(),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub)),
+            installs: crate::install::Installs::default(),
+            home: dir.clone(),
+            data_dir: dir.clone(),
+            workspace: dir.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(&dir),
+            skills: crate::skills::Library::open(&dir),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        });
+        let secrets = state.secrets.clone();
+        let agent = state
+            .db
+            .call(move |conn| {
+                let pid = provider(conn, &secrets, "sk-worker-abort-0001", true);
+                Ok(custom(conn, &pid, "stub-model"))
+            })
+            .await
+            .unwrap();
+        let agent_id = agent["id"].as_str().unwrap().to_string();
+        let tid = "api-worker-pre-abort-thread";
+        let job = Job {
+            thread_id: tid.into(),
+            task: json!({"id": "t1", "title": "审阅", "role": "design", "executionSpec": "请审阅项目结构。"}),
+            agent: agent.clone(),
+            route: json!({"modelId": "stub-model", "stage": "worker-default"}),
+            base: String::new(),
+            level: Level::Medium,
+        };
+        let thread = json!({"id": tid, "sessionId": "s-abort", "title": "审阅"});
+        let rt = std::sync::Arc::new(Runtime::test_runtime(tid, "s-abort"));
+        rt.aborted_by_user.store(true, Ordering::SeqCst);
+        let input = PromptInput {
+            blocks: crate::orchestrator::worker_prompt::Blocks::default(),
+            revision: false,
+            workspace: dir.to_string_lossy().into_owned(),
+            prerequisites_disabled: true,
+        };
+        let exit = execute(&state, &rt, &job, &thread, "", 30, &input).await.unwrap();
+        assert_eq!((exit.code, exit.timed_out, exit.started), (Some(1), false, false));
+        let quota = state.quotas.quota(&agent_id).unwrap();
+        assert_eq!((quota["usedTokens"].as_u64(), quota["promptTokens"].as_u64().unwrap_or(0)), (Some(0), 0), "{quota}");
+        let used = super::super::usage::thread_usage(tid).unwrap();
+        assert_eq!((used.prompt, used.completion, used.used, used.source), (0, 0, 0, ""));
     }
 }
