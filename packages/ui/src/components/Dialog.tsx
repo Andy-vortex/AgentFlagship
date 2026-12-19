@@ -161,6 +161,8 @@ export const Dialog: React.FC<DialogProps> = ({
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
+    // Reopened while the last close was still fading out: the same panel comes back, usable again.
+    if (panel) panel.inert = false;
     const openers = openerChain();
     const backTo = () => returnChain(resolveReturnTargets(returnFocusRef.current), openers);
     if (panel) chains.set(panel, backTo());
@@ -204,6 +206,8 @@ export const Dialog: React.FC<DialogProps> = ({
       guard?.disconnect();
       panel?.removeEventListener('focusout', onFocusOut);
       dialogStack.close(id);
+      // A closing panel stays on the page while it fades out: no focus, no clicks, not read out any more.
+      if (panel?.isConnected) panel.inert = true;
       // Next frame: the click or key that closed it may still be moving focus. Focus is only taken back
       // when it was left nowhere (the page body, or still inside this dialog); a click on another control,
       // or a dialog opened from this one, keeps its focus.

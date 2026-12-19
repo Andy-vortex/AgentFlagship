@@ -4,9 +4,13 @@ import { dialogKeyPlan, escapeFocusPlace, escapeReachesPanel, sidePanelYields, t
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
-/** Another modal layer is open: an aria-modal element that is neither this panel nor around or inside it. */
+/**
+ * Another modal layer is open: an aria-modal element that is neither this panel nor around or inside it. The
+ * shared Dialog's panels are left out: the stack already says whether one is open, and a closing one stays in
+ * the page (marked inert) while it fades out.
+ */
 function otherModalOpen(root: HTMLElement): boolean {
-  return [...document.querySelectorAll('[aria-modal="true"]')].some((el) => el !== root && !el.contains(root) && !root.contains(el));
+  return [...document.querySelectorAll('[aria-modal="true"]:not([data-dialog-panel])')].some((el) => el !== root && !el.contains(root) && !root.contains(el));
 }
 
 /** Elements that handle Esc themselves: dialogs, menus, open lists and comboboxes, the title being edited. */
