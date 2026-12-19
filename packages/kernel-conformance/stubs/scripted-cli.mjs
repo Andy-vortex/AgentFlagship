@@ -201,6 +201,43 @@ async function supervisorCli(script) {
   process.exitCode = given.exit ?? 0;
 }
 
+// Answers in sequence, opt-in (added by block W10 for the salary tests; without these fields the
+// script is used exactly as before). The stub is a new process on every call, so it counts its own
+// earlier calls in AF_STUB_LOG:
+//   "review":  { "verdicts": ["NEEDS_REWORK", "PASS"] }  The n-th batch review of the kernel answers
+//              verdicts[n] (n counts the review lines already logged); past the end the last verdict
+//              repeats. Takes the place of review.verdict. Logs { event: "verdict", index, verdict }.
+//   worker rule { "match": "...", ..., "attempts": [{ "write": {} }, {}] }  The n-th call this rule
+//              answers runs the rule with attempts[n] laid over it (match stays); past the end the rule
+//              as written. Calls are counted per rule `match` (a rule without match counts as one rule), so a
+//              later script reuses a match only for the same task. Logs { event: "attempt", match, index }.
+function loggedCalls(test) {
+  if (!process.env.AF_STUB_LOG || !existsSync(process.env.AF_STUB_LOG)) return 0;
+  return readFileSync(process.env.AF_STUB_LOG, 'utf8').split('\n').filter(Boolean)
+    .map((line) => { try { return JSON.parse(line); } catch { return {}; } }).filter(test).length;
+}
+
+function applySequences(script) {
+  const verdicts = script.review?.verdicts;
+  if (role === 'supervisor' && name === 'claude' && flag('--tools') && flag('--system-prompt') && Array.isArray(verdicts) && verdicts.length) {
+    const index = loggedCalls((l) => l.event === 'review');
+    const verdict = verdicts[Math.min(index, verdicts.length - 1)];
+    script.review = { ...script.review, verdict };
+    log({ event: 'verdict', index, verdict });
+  }
+  if (role === 'worker' && Array.isArray(script.workers)) {
+    const prompt = args.join(' ');
+    const at = script.workers.findIndex((w) => !w.match || prompt.includes(w.match));
+    const rule = script.workers[at];
+    if (rule && Array.isArray(rule.attempts) && rule.attempts.length) {
+      const match = rule.match ?? null;
+      const index = loggedCalls((l) => l.event === 'attempt' && l.match === match);
+      if (index < rule.attempts.length) script.workers[at] = { ...rule, ...rule.attempts[index], match: rule.match };
+      log({ event: 'attempt', match, index });
+    }
+  }
+}
+
 // Full prompts, opt-in: with AF_STUB_PROMPT_LOG set to a file, every call appends one line with its
 // whole argv, and a call that reads stdin (a plan or review prompt) one more line with that text;
 // lines of one call share its pid. AF_STUB_LOG keeps only the first 80 characters of each argument.
@@ -214,6 +251,7 @@ if (flag('--version') || flag('-v')) {
   process.stdout.write('stub-cli 1.0.0\n');
 } else {
   const script = readScript();
+  applySequences(script);
   log({ event: 'call', args: args.map((a) => (a.length > 80 ? a.slice(0, 80) + '…' : a)), model: value('--model') });
   if (role === 'supervisor' && name === 'claude') await supervisor(script);
   else if (role === 'worker') await worker(script);

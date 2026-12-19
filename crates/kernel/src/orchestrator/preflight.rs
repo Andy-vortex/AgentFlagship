@@ -1,2 +1,485 @@
 //! The lock-file preflight of a review and the prepared offline checks (`preflight`,
-//! `preparedChecks` of preflight.ts). Filled in by stage 1 gaps, block G1.
+//! `preparedChecks` of preflight.ts), and the in-memory `prepareLock` of a run that the user let
+//! prepare (the TypeScript kernel keeps it on the run's batch and never stores it either).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::review::{self, Check};
+use crate::consent::Command;
+use crate::process::{self, Env, Output, Spec};
+use crate::util;
+
+/// Lock file → package manager (`managers`), in the TypeScript kernel's key order.
+const MANAGERS: [(&str, &str); 6] = [
+    ("package-lock.json", "npm"),
+    ("npm-shrinkwrap.json", "npm"),
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lock", "bun"),
+    ("bun.lockb", "bun"),
+];
+const GIT_LIMIT: Duration = Duration::from_secs(8);
+/// `maxBuffer: 2**21`.
+const GIT_BYTES: usize = 1 << 21;
+/// Each step of the prepared checks (`timeout: 90000`).
+const STEP_LIMIT: Duration = Duration::from_secs(90);
+
+pub const NOTE_UNPREPARED: &str = "离线准备未完成，请核对 npm 缓存、锁文件与候选后再确认";
+
+fn manager_of(file: &str) -> Option<&'static str> {
+    MANAGERS.iter().find(|(f, _)| *f == file).map(|(_, m)| *m)
+}
+
+/// JavaScript's `String(value)` for what JSON can hold.
+fn js_string(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e21 => format!("{}", f as i64),
+            _ => n.to_string(),
+        },
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".into(),
+    }
+}
+
+/// JavaScript truthiness of a JSON value (`undefined` is `Value::Null` here).
+fn js_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
+async fn git(cwd: &Path, args: &[&str]) -> Option<String> {
+    let out = crate::worktree::git_limited(cwd, args, GIT_LIMIT).await;
+    (out.ok && out.stdout.len() <= GIT_BYTES).then_some(out.stdout)
+}
+
+/// `preflight`: whether the candidate can be checked after an offline `npm ci`. Only a single
+/// npm package with one `package-lock.json` v3, no workspaces, no `.npmrc` or `node_modules`,
+/// a manifest and lock unchanged between base and candidate, and every package from the npm
+/// registry with a sha512 integrity is eligible. A failure leaves the plan as far as it got.
+pub async fn preflight(cwd: &Path, base: &str, sha: &str) -> Value {
+    let mut plan =
+        json!({"sha": sha, "manager": "未知", "scripts": [], "locks": [], "eligible": false, "note": "缺少可核对的可信清单，需人工准备"});
+    let _ = fill(cwd, base, sha, &mut plan).await;
+    plan
+}
+
+async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Option<()> {
+    let listing = git(cwd, &["ls-tree", "-z", "--name-only", base]).await?;
+    let files: Vec<&str> = listing.split('\0').collect();
+    let locks: Vec<&str> = files.iter().copied().filter(|f| manager_of(f).is_some()).collect();
+    plan["locks"] = json!(locks);
+    let manifest: Value = serde_json::from_str(&git(cwd, &["show", &format!("{base}:package.json")]).await?).ok()?;
+    // `manifest.packageManager` of `null` throws in the TypeScript kernel.
+    if manifest.is_null() {
+        return None;
+    }
+    // `String(manifest.packageManager ?? '').split('@')[0]`.
+    let declared_raw = manifest.get("packageManager").filter(|v| !v.is_null()).map(js_string).unwrap_or_default();
+    let declared = declared_raw.split('@').next().unwrap_or("");
+    let mut names: Vec<&str> = Vec::new();
+    for name in locks.iter().filter_map(|f| manager_of(f)).chain((!declared.is_empty()).then_some(declared)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let manager = match names.as_slice() {
+        [one] if MANAGERS.iter().any(|(_, m)| m == one) => one.to_string(),
+        _ => "未知或冲突".into(),
+    };
+    plan["manager"] = json!(manager);
+    let scripts: Vec<&str> = ["test", "typecheck", "build"]
+        .into_iter()
+        .filter(|k| manifest["scripts"][*k].as_str().is_some_and(|s| !js_trim(s).is_empty()))
+        .collect();
+    plan["scripts"] = json!(scripts);
+    plan["note"] = json!("仅支持单包 npm、唯一 package-lock v3，其他项目需人工准备");
+    if manager != "npm"
+        || locks != ["package-lock.json"]
+        || js_truthy(manifest.get("workspaces").unwrap_or(&Value::Null))
+        || files.iter().any(|f| *f == ".npmrc" || *f == "node_modules")
+    {
+        return None;
+    }
+    let lock = git(cwd, &["show", &format!("{base}:package-lock.json")]).await?;
+    plan["lockHash"] = json!(util::hex(&Sha256::digest(lock.as_bytes())));
+    plan["note"] = json!("清单、锁或安装配置变化，需重新确认基线");
+    let mut diff = vec!["diff", "--name-only", base, sha, "--", "package.json"];
+    diff.extend(MANAGERS.iter().map(|(f, _)| *f));
+    diff.extend([".npmrc", "node_modules"]);
+    if !git(cwd, &diff).await?.is_empty() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&lock).ok()?;
+    if parsed.is_null() {
+        return None;
+    }
+    let packages = parsed.get("packages").unwrap_or(&Value::Null);
+    if parsed.get("lockfileVersion").and_then(Value::as_f64) != Some(3.0)
+        || !js_truthy(packages.get("").unwrap_or(&Value::Null))
+        || js_truthy(parsed.get("dependencies").unwrap_or(&Value::Null))
+    {
+        return None;
+    }
+    let name_ok = regex::Regex::new(r"^node_modules/(?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*$").expect("valid pattern");
+    let registry = regex::Regex::new(r"^https://registry\.npmjs\.org/").expect("valid pattern");
+    let integrity = regex::Regex::new(r"^sha512-[a-zA-Z0-9+/]{86}==$").expect("valid pattern");
+    for (name, entry) in packages.as_object()? {
+        if name.is_empty() {
+            continue;
+        }
+        // `entry.link` of `null` throws in the TypeScript kernel, which also leaves the plan ineligible.
+        if entry.is_null()
+            || !name_ok.is_match(name)
+            || js_truthy(entry.get("link").unwrap_or(&Value::Null))
+            || !registry.is_match(&field(entry, "resolved"))
+            || !integrity.is_match(&field(entry, "integrity"))
+        {
+            return None;
+        }
+    }
+    plan["eligible"] = json!(true);
+    plan["note"] = json!("可批准离线准备，需本机 npm 已缓存锁定包");
+    Some(())
+}
+
+/// `String(entry[key])`, with a missing key as `"undefined"`.
+fn field(entry: &Value, key: &str) -> String {
+    entry.get(key).map_or_else(|| "undefined".into(), js_string)
+}
+
+/// The environment of the prepared steps: nothing of the user's setup but `PATH`, and the
+/// kernel user's own npm cache (`<home>/.npm`), where the locked packages must already be.
+fn prepare_env(home: &Path) -> Vec<(String, String)> {
+    let windows = cfg!(windows);
+    let base = process::env::from_kernel(&Vec::new());
+    let text = home.to_string_lossy().to_string();
+    let mut env: Vec<(String, String)> = Vec::new();
+    // PATHEXT is not in the TypeScript kernel's list; without it npm.cmd is not found on Windows.
+    for key in ["PATH", "SYSTEMROOT", "PATHEXT"] {
+        if let Some(value) = process::env::lookup(&base, key, windows) {
+            env.push((key.into(), value.to_string_lossy().to_string()));
+        }
+    }
+    for (key, value) in [
+        ("HOME", text.as_str()),
+        ("USERPROFILE", text.as_str()),
+        ("TMPDIR", text.as_str()),
+        ("CI", "1"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("npm_config_update_notifier", "false"),
+    ] {
+        env.push((key.into(), value.into()));
+    }
+    if windows {
+        // Node's temp folder on Windows is TEMP or TMP; keep it inside the scratch home too.
+        env.push(("TEMP".into(), text.clone()));
+        env.push(("TMP".into(), text));
+    }
+    env.push(("npm_config_cache".into(), crate::fsutil::home_dir().join(".npm").to_string_lossy().to_string()));
+    env
+}
+
+async fn step(program: &str, args: &[&str], cwd: &Path, env: &[(String, String)]) -> Result<(), String> {
+    let spec = Spec::new(program, args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        .cwd(cwd)
+        .env(Env::Exact(env.to_vec()))
+        .time_limit(STEP_LIMIT)
+        .output(Output::Capture(64 * 1024));
+    match process::run(spec).await {
+        Ok(done) if done.success() => Ok(()),
+        Ok(done) => Err(format!("{program} {}: {}", args.first().unwrap_or(&""), done.stderr.trim())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `preparedChecks`: installs the locked packages offline in a fresh clone of the candidate, outside
+/// every existing work tree, and runs the trusted checks there. The clone is removed afterwards.
+/// `Err` is the TypeScript kernel's thrown error.
+pub async fn prepared_checks(
+    cwd: &Path,
+    candidate: &str,
+    base: &str,
+    names: &[String],
+    approved: impl Fn(&[Command]) -> bool,
+    limit: Duration,
+    lock_hash: &str,
+) -> Result<Vec<Check>, String> {
+    let home: PathBuf = std::env::temp_dir().join(format!("af-prepare-{}", util::uuid_prefix(12)));
+    std::fs::create_dir(&home).map_err(|e| e.to_string())?;
+    let result = async {
+        let home = super::git_run::realpath(&home).map_err(|e| e.to_string())?;
+        let copy = home.join("copy");
+        let env = prepare_env(&home);
+        let source = cwd.to_string_lossy().to_string();
+        let target = copy.to_string_lossy().to_string();
+        step("git", &["clone", "--no-local", "--no-checkout", "--", &source, &target], &home, &env).await?;
+        step("git", &["checkout", "--detach", candidate], &copy, &env).await?;
+        let plan = preflight(&copy, base, candidate).await;
+        if plan["eligible"] != true || plan["lockHash"] != lock_hash {
+            return Err("清单或锁已变化".to_string());
+        }
+        let exclude = copy.join(".git").join("info");
+        std::fs::create_dir_all(&exclude).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(exclude.join("exclude"))
+            .and_then(|mut f| f.write_all(b"\n/node_modules/\n"))
+            .map_err(|e| e.to_string())?;
+        step("npm", &["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-workspaces"], &copy, &env).await?;
+        Ok(review::run_trusted_checks(&copy, candidate, base, names, names, approved, limit).await)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&home);
+    result
+}
+
+/// Run id → the lock hash the user approved an offline preparation for (`prepareLock`).
+static PREPARE_LOCKS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+/// The `prepare` recovery: the run's next review prepares the locked packages first.
+pub fn set_prepare_lock(run_id: &str, lock_hash: &str) {
+    PREPARE_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.into(), lock_hash.into());
+}
+
+/// Any other dispatch of the run reviews without preparing.
+pub fn clear_prepare_lock(run_id: &str) {
+    PREPARE_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(run_id);
+}
+
+/// The lock of the run's prepared review, taken once by that review.
+pub fn take_prepare_lock(run_id: &str) -> Option<String> {
+    PREPARE_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(run_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path) -> String {
+        git(dir, &["add", "-A"]);
+        git(dir, &["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "t"]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    const INTEGRITY: &str = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+
+    fn lock(packages: Value) -> String {
+        let mut all = json!({"": {"name": "x"}});
+        for (k, v) in packages.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        json!({"lockfileVersion": 3, "packages": all}).to_string()
+    }
+
+    /// A repository with `files` at the base and the same files at the candidate plus one change.
+    async fn plan_of(label: &str, files: &[(&str, String)]) -> Value {
+        let dir = util::test_dir(label);
+        git(&dir, &["init", "-q"]);
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let base = commit(&dir);
+        std::fs::write(dir.join("src.txt"), "changed").unwrap();
+        let sha = commit(&dir);
+        preflight(&dir, &base, &sha).await
+    }
+
+    fn manifest() -> String {
+        json!({"name": "x", "scripts": {"test": "node t", "build": "  ", "typecheck": 1}}).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_single_npm_package_with_a_registry_lock_is_eligible() {
+        let text = lock(
+            json!({"node_modules/@scope/a.b": {"resolved": "https://registry.npmjs.org/@scope/a.b/-/a.b-1.0.0.tgz", "integrity": INTEGRITY}}),
+        );
+        let plan = plan_of("preflight-ok", &[("package.json", manifest()), ("package-lock.json", text.clone())]).await;
+        assert_eq!(plan["eligible"], true, "{plan}");
+        assert_eq!(plan["manager"], "npm");
+        assert_eq!(plan["locks"], json!(["package-lock.json"]));
+        assert_eq!(plan["scripts"], json!(["test"]));
+        assert_eq!(plan["note"], "可批准离线准备，需本机 npm 已缓存锁定包");
+        assert_eq!(plan["lockHash"], json!(util::hex(&Sha256::digest(text.as_bytes()))));
+        // The acceptance fixture: a lock with only the root package.
+        let bare = plan_of(
+            "preflight-bare",
+            &[
+                ("package.json", r#"{"scripts":{"test":"node test"}}"#.into()),
+                ("package-lock.json", r#"{"lockfileVersion":3,"packages":{"":{}}}"#.into()),
+            ],
+        )
+        .await;
+        assert_eq!(bare["eligible"], true, "{bare}");
+    }
+
+    /// A label, the files of the base commit and the manager the plan names.
+    type Case = (&'static str, Vec<(&'static str, String)>, &'static str);
+
+    #[tokio::test]
+    async fn other_managers_workspaces_and_foreign_packages_are_not_eligible() {
+        let good = |name: &str| json!({name: {"resolved": "https://registry.npmjs.org/a/-/a-1.tgz", "integrity": INTEGRITY}});
+        let cases: Vec<Case> = vec![
+            ("pnpm", vec![("package.json", manifest()), ("pnpm-lock.yaml", "lockfileVersion: 9\n".into())], "pnpm"),
+            (
+                "two-locks",
+                vec![("package.json", manifest()), ("package-lock.json", lock(json!({}))), ("yarn.lock", "\n".into())],
+                "未知或冲突",
+            ),
+            (
+                "declared",
+                vec![("package.json", json!({"packageManager": "pnpm@9.0.0"}).to_string()), ("package-lock.json", lock(json!({})))],
+                "未知或冲突",
+            ),
+            ("workspaces", vec![("package.json", json!({"workspaces": []}).to_string()), ("package-lock.json", lock(json!({})))], "npm"),
+            ("npmrc", vec![("package.json", manifest()), ("package-lock.json", lock(json!({}))), (".npmrc", "x=1\n".into())], "npm"),
+            (
+                "v2",
+                vec![("package.json", manifest()), ("package-lock.json", json!({"lockfileVersion": 2, "packages": {"": {}}}).to_string())],
+                "npm",
+            ),
+            (
+                "legacy",
+                vec![
+                    ("package.json", manifest()),
+                    ("package-lock.json", json!({"lockfileVersion": 3, "packages": {"": {}}, "dependencies": {}}).to_string()),
+                ],
+                "npm",
+            ),
+            (
+                "foreign",
+                vec![
+                    ("package.json", manifest()),
+                    (
+                        "package-lock.json",
+                        lock(json!({"node_modules/a": {"resolved": "https://example.test/a.tgz", "integrity": INTEGRITY}})),
+                    ),
+                ],
+                "npm",
+            ),
+            (
+                "sha1",
+                vec![
+                    ("package.json", manifest()),
+                    (
+                        "package-lock.json",
+                        lock(json!({"node_modules/a": {"resolved": "https://registry.npmjs.org/a/-/a-1.tgz", "integrity": "sha1-abc="}})),
+                    ),
+                ],
+                "npm",
+            ),
+            (
+                "link",
+                vec![
+                    ("package.json", manifest()),
+                    (
+                        "package-lock.json",
+                        lock(
+                            json!({"node_modules/a": {"link": true, "resolved": "https://registry.npmjs.org/a/-/a-1.tgz", "integrity": INTEGRITY}}),
+                        ),
+                    ),
+                ],
+                "npm",
+            ),
+            ("nested-path", vec![("package.json", manifest()), ("package-lock.json", lock(good("packages/a")))], "npm"),
+            ("broken-json", vec![("package.json", manifest()), ("package-lock.json", "{".into())], "npm"),
+        ];
+        // Each case is its own repository; they run side by side.
+        let runs: Vec<_> = cases
+            .into_iter()
+            .map(|(label, files, manager)| {
+                let files: Vec<(&'static str, String)> = files;
+                tokio::spawn(async move { (label, manager, plan_of(&format!("preflight-{label}"), &files).await) })
+            })
+            .collect();
+        for run in runs {
+            let (label, manager, plan) = run.await.unwrap();
+            assert_eq!(plan["eligible"], false, "{label}: {plan}");
+            assert_eq!(plan["manager"], manager, "{label}");
+        }
+        let unicode =
+            plan_of("preflight-unicode", &[("package.json", manifest()), ("package-lock.json", lock(good("node_modules/é")))]).await;
+        assert_eq!(unicode["eligible"], false, "\\w is ASCII only");
+    }
+
+    #[tokio::test]
+    async fn a_changed_manifest_or_lock_needs_a_new_baseline() {
+        let dir = util::test_dir("preflight-drift");
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("package.json"), manifest()).unwrap();
+        std::fs::write(dir.join("package-lock.json"), lock(json!({}))).unwrap();
+        let base = commit(&dir);
+        std::fs::write(dir.join("package-lock.json"), "{}").unwrap();
+        let sha = commit(&dir);
+        let plan = preflight(&dir, &base, &sha).await;
+        assert_eq!((plan["eligible"].clone(), plan["note"].clone()), (json!(false), json!("清单、锁或安装配置变化，需重新确认基线")));
+        assert!(plan["lockHash"].is_string(), "the hash of the base lock is kept");
+        let missing = preflight(&dir, &"0".repeat(40), &sha).await;
+        assert_eq!(missing["note"], "缺少可核对的可信清单，需人工准备", "a failing git leaves the default plan");
+    }
+
+    #[test]
+    fn javascript_string_and_truthiness_of_json() {
+        assert_eq!(js_string(&json!(["https://registry.npmjs.org/a", null])), "https://registry.npmjs.org/a,");
+        assert_eq!(
+            (js_string(&json!(3)), js_string(&json!({"a": 1})), js_string(&json!(true))),
+            ("3".into(), "[object Object]".into(), "true".into())
+        );
+        assert!(js_truthy(&json!([])) && js_truthy(&json!({})) && !js_truthy(&json!("")) && !js_truthy(&json!(0)));
+    }
+
+    #[test]
+    fn a_prepare_lock_is_taken_once_and_cleared_by_any_other_dispatch() {
+        set_prepare_lock("run_a", "h1");
+        assert_eq!(take_prepare_lock("run_a").as_deref(), Some("h1"));
+        assert_eq!(take_prepare_lock("run_a"), None);
+        set_prepare_lock("run_b", "h2");
+        clear_prepare_lock("run_b");
+        assert_eq!(take_prepare_lock("run_b"), None);
+    }
+
+    #[tokio::test]
+    async fn a_changed_lock_stops_the_prepared_checks_before_installing() {
+        let dir = util::test_dir("prepared-drift");
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("package.json"), manifest()).unwrap();
+        std::fs::write(dir.join("package-lock.json"), lock(json!({}))).unwrap();
+        let base = commit(&dir);
+        std::fs::write(dir.join("src.txt"), "changed").unwrap();
+        let sha = commit(&dir);
+        let plan = preflight(&dir, &base, &sha).await;
+        assert_eq!(plan["eligible"], true, "{plan}");
+        let names = vec!["test".to_string()];
+        let wrong = prepared_checks(&dir, &sha, &base, &names, |_| true, Duration::from_secs(10), "0").await;
+        assert_eq!(wrong.unwrap_err(), "清单或锁已变化");
+        let bad = prepared_checks(&dir, &"0".repeat(40), &base, &names, |_| true, Duration::from_secs(10), "0").await;
+        assert!(bad.is_err(), "an unknown candidate cannot be checked out");
+    }
+}

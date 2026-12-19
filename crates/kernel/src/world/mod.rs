@@ -39,12 +39,27 @@ pub mod routes;
 #[allow(dead_code)]
 pub mod validate;
 
-/// Set at start-up when the ledger sums to a negative balance (someone edited the file): the
-/// world routes answer 503 `WORLD_LEDGER_CORRUPT` and the rest of the kernel works as usual.
-static LEDGER_CORRUPT: AtomicBool = AtomicBool::new(false);
+/// Whether money must not move: true until a start-up check (`startup`) has run to the end and
+/// found the ledger sound, and again whenever a check finds it corrupt (a negative sum, purchases
+/// and owned items that do not match) or cannot run at all (fail closed). While set, the money
+/// routes answer 503 `WORLD_LEDGER_CORRUPT` and payroll waits for a healthy check; everything
+/// else, the world routes that move no money included, works as usual.
+static LEDGER_CORRUPT: AtomicBool = AtomicBool::new(true);
 
 pub fn ledger_corrupt() -> bool {
     LEDGER_CORRUPT.load(Ordering::SeqCst)
+}
+
+/// Held by the test that sets the corrupt flag and by tests whose outcome reads it (payroll
+/// through `save_run`, the world routes), so they never see each other's flag.
+#[cfg(test)]
+pub static CORRUPT_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// For tests holding `CORRUPT_FLAG_TEST_LOCK` that need money open without running `startup`
+/// (the flag starts closed in every process).
+#[cfg(test)]
+pub fn open_money_for_test() {
+    LEDGER_CORRUPT.store(false, Ordering::SeqCst);
 }
 
 /// The answer of every world route while the ledger is corrupt.
@@ -60,24 +75,41 @@ pub fn ensure_ledger_ok() -> ApiResult<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Startup {
     pub balances: ledger::Reconciled,
+    /// Mismatches between purchases and owned items (`ledger::check_inventory`); any makes the
+    /// ledger corrupt, since neither side can be rebuilt from the other.
+    pub inventory: Vec<String>,
     /// Salary entries written for merged runs that were missed (see `payroll::back_pay`).
     pub back_paid: usize,
 }
 
-/// Start-up step, run once after `runs::recover` and before anyone connects, in one IMMEDIATE
+/// Start-up step (and the way to check again without a restart: it can be called any time on the
+/// database thread), run once after `runs::recover` and before anyone connects, in one IMMEDIATE
 /// transaction: the balances are checked against the ledger (and rebuilt from it when they
-/// differ), then salaries that a failed write left out are paid. With a corrupt ledger nothing
-/// is changed or paid and the world routes answer 503.
+/// differ), purchases are checked against the owned items, then salaries that a failed write
+/// left out are paid. With a corrupt ledger (a negative sum, or purchases and owned items that do
+/// not match) nothing is changed or paid and the money routes answer 503.
 pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
+    LEDGER_CORRUPT.store(true, Ordering::SeqCst);
+    let result = check_and_back_pay(conn);
+    if let Err(error) = &result {
+        logging::error("WORLD", "小世界启动核对没能完成，涉及金钱的接口暂停，重新核对成功后恢复", json!({ "error": error.message }));
+    }
+    result
+}
+
+/// `startup` without its fail-closed frame: the flag is cleared only at the end, and only when
+/// nothing was found wrong.
+fn check_and_back_pay(conn: &mut Connection) -> ApiResult<Startup> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let balances = ledger::reconcile(&tx)?;
-    let corrupt = matches!(balances, ledger::Reconciled::Corrupt { .. });
-    LEDGER_CORRUPT.store(corrupt, Ordering::SeqCst);
+    let inventory = ledger::check_inventory(&tx)?;
+    let corrupt = matches!(balances, ledger::Reconciled::Corrupt { .. }) || !inventory.is_empty();
     let back_paid = match (corrupt, economy_started_at(&tx)?) {
         (false, Some(started)) => payroll::back_pay(&tx, started)?,
         _ => 0,
     };
     tx.commit()?;
+    LEDGER_CORRUPT.store(corrupt, Ordering::SeqCst);
     match &balances {
         ledger::Reconciled::Consistent => {}
         ledger::Reconciled::Rebuilt { accounts } => {
@@ -87,10 +119,13 @@ pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
             logging::error("WORLD", "账本算出负余额，小世界接口暂停服务", json!({ "accounts": accounts }))
         }
     }
+    if !inventory.is_empty() {
+        logging::error("WORLD", "购买记录与库存对不上，小世界接口暂停服务", json!({ "problems": inventory }));
+    }
     if back_paid > 0 {
         logging::info("WORLD", "已补记漏发的薪水", json!({ "count": back_paid }));
     }
-    Ok(Startup { balances, back_paid })
+    Ok(Startup { balances, inventory, back_paid })
 }
 
 /// When salaries started (the moment of the upgrade to version 7); runs merged earlier are never
@@ -107,10 +142,11 @@ mod tests {
     /// The only test that touches the process-wide corrupt flag.
     #[test]
     fn startup_checks_balances_and_flags_a_corrupt_ledger() {
+        let _flag = CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let mut conn = util::test_conn("world-startup");
         let started = economy_started_at(&conn).unwrap().unwrap();
         assert!(started > 0);
-        assert_eq!(startup(&mut conn).unwrap(), Startup { balances: ledger::Reconciled::Consistent, back_paid: 0 });
+        assert_eq!(startup(&mut conn).unwrap(), Startup { balances: ledger::Reconciled::Consistent, inventory: vec![], back_paid: 0 });
         assert!(!ledger_corrupt() && ensure_ledger_ok().is_ok());
         assert!(conn.is_autocommit(), "the transaction is closed");
 
@@ -135,6 +171,7 @@ mod tests {
         .unwrap();
         let corrupt = startup(&mut conn).unwrap();
         assert_eq!(corrupt.balances, ledger::Reconciled::Corrupt { accounts: vec!["member:codex".into()] });
+        assert_eq!(corrupt.inventory, vec!["purchase 2 has 0 owned items".to_string()]);
         assert!(ledger_corrupt());
         let error = ensure_ledger_ok().unwrap_err();
         assert_eq!((error.status, error.code), (StatusCode::SERVICE_UNAVAILABLE, Some("WORLD_LEDGER_CORRUPT")));
@@ -143,5 +180,49 @@ mod tests {
         let mut healthy = util::test_conn("world-startup-healthy");
         startup(&mut healthy).unwrap();
         assert!(!ledger_corrupt(), "a later healthy start clears the flag");
+
+        // Balances that add up but an owned item nobody paid for: corrupt as well.
+        healthy.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        healthy
+            .execute("INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES ('own_00000000000000ff', 'furniture.books', 'treasury', 99, 1)", [])
+            .unwrap();
+        let orphan = startup(&mut healthy).unwrap();
+        assert_eq!(orphan.balances, ledger::Reconciled::Consistent);
+        assert_eq!(orphan.inventory, vec!["owned item own_00000000000000ff has no purchase entry".to_string()]);
+        assert!(ledger_corrupt());
+        let mut fresh = util::test_conn("world-startup-fresh");
+        startup(&mut fresh).unwrap();
+        assert!(!ledger_corrupt());
+    }
+
+    /// Fail closed: a start-up check that cannot run (here another connection holds the write
+    /// lock) leaves the money routes shut; a later check that succeeds opens them again.
+    #[test]
+    fn a_start_up_check_that_fails_keeps_money_shut_until_a_check_succeeds() {
+        let _flag = CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut healthy = util::test_conn("world-startup-before-lock");
+        startup(&mut healthy).unwrap();
+        assert!(!ledger_corrupt(), "a healthy start opens the money routes");
+
+        let dir = util::test_dir("world-startup-locked");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+             VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+            [],
+        )
+        .unwrap();
+        let holder = crate::db::open_database(&dir).unwrap().conn;
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        conn.busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+        assert!(startup(&mut conn).is_err(), "the check cannot take the write lock");
+        assert!(ledger_corrupt(), "a check that did not run leaves money shut");
+        assert_eq!(ensure_ledger_ok().unwrap_err().code, Some("WORLD_LEDGER_CORRUPT"));
+        holder.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30, "members": { "codex": 270 } }), "nothing moved");
+
+        // Checking again without a restart: it succeeds and opens the routes.
+        assert_eq!(startup(&mut conn).unwrap().balances, ledger::Reconciled::Consistent);
+        assert!(!ledger_corrupt() && ensure_ledger_ok().is_ok());
     }
 }
