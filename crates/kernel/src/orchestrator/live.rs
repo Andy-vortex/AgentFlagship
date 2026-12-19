@@ -223,6 +223,12 @@ pub fn on_worker_exit(state: &Shared, worker: &Worker, _exit: &PtyExit) {
     }
 }
 
+/// Whether the terminal's exit event of the thread's attempt has been handled (or nothing is
+/// parsed for it): all its output has then passed through [`on_worker_chunk`].
+pub fn exit_seen(thread_id: &str) -> bool {
+    lock(&ATTEMPTS).get(thread_id).is_none_or(|a| a.exited || a.finished)
+}
+
 /// Ends the attempt's stream now (`finalizeCliOutputs` in `onExit`), before its exit is metered:
 /// the totals the stream read reach the usage meter first. The answer stays for
 /// [`assistant_text`]; the exit event that follows finds the stream ended and does nothing.

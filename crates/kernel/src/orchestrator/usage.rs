@@ -401,9 +401,7 @@ pub fn call_started(_call: &mut Value, _state: &Shared, _job: &Job, _thread: &Va
 
 /// The call entry once the attempt's process exited: input, output, source and model. Runs while
 /// the run is locked.
-pub fn call_finished(call: &mut Value, state: &Shared, job: &Job, exit: &Exit, aborted: bool) {
-    // The stream ends before the exit is metered (`finalizeCliOutputs` runs first in `onExit`).
-    super::live::end_stream(state, &job.thread_id);
+pub fn call_finished(call: &mut Value, _state: &Shared, job: &Job, exit: &Exit, aborted: bool) {
     let all = attempts();
     let Some(attempt) = all.get(&job.thread_id) else { return };
     if attempt.prompt_recorded {
@@ -428,10 +426,41 @@ pub fn call_finished(call: &mut Value, state: &Shared, job: &Job, exit: &Exit, a
     }
 }
 
+/// How long the end of an attempt waits for the terminal's exit event, which comes after its last
+/// output (the process may be seen to exit before the terminal's reader has passed everything on).
+const EXIT_EVENT_WAIT: Duration = Duration::from_secs(3);
+
+/// `finalizeCliOutputs` of `onExit`: once the terminal's output is all through, the stream ends and
+/// the totals it read reach the quota; the call entry then takes them (`measure` with
+/// `cliFinalAggTokens`), as before the telemetry row is written.
+async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, aborted: bool) {
+    if exit.started {
+        let deadline = Instant::now() + EXIT_EVENT_WAIT;
+        while !super::live::exit_seen(&job.thread_id) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    super::live::end_stream(state, &job.thread_id);
+    if aborted || exit.timed_out || !exit.started {
+        return;
+    }
+    let Some(agg) = attempts().get(&job.thread_id).and_then(|a| a.aggregate) else { return };
+    let Some((run, _)) = state.orchestrator.registry().run_of_thread(&job.thread_id) else { return };
+    let mut run = run.lock().await;
+    let task = s(&job.task, "id").to_string();
+    let call = run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|calls| {
+        calls.iter_mut().rev().find(|c| c["role"] == "worker" && c["task"] == task.as_str() && c["attempt"] == attempt_no)
+    });
+    if let Some(call) = call {
+        let source = if agg.input.is_some() && agg.output.is_some() { "cli" } else { "mixed" };
+        accounting::measure(call, &Counts { prompt_tokens: agg.input, completion_tokens: agg.output, measurement: None }, source);
+    }
+}
+
 /// One attempt ended: the telemetry row of phase `worker` or `rework` (not for an attempt that was
 /// stopped, timed out or never started, as in the TypeScript kernel).
 pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt_no: i64, exit: &Exit, aborted: bool) {
-    super::live::end_stream(state, &job.thread_id);
+    end_of_stream(state, job, attempt_no, exit, aborted).await;
     let Some(attempt) = attempts().remove(&job.thread_id) else { return };
     // An API worker's row is written when its provider answers (`onTelemetry`), never at exit.
     if aborted || exit.timed_out || !exit.started || !attempt.prompt_recorded || attempt.api {
