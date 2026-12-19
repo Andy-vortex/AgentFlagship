@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::profile;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
@@ -45,23 +45,14 @@ fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
     let tx = conn.transaction()?;
     let world = profile::world_profile(&tx)?;
     let members = profile::member_profiles(&tx, known)?;
-    let (balances, inventory, ledger_head) = snapshot_ledger(&tx)?;
+    // `balances`, `inventory`, `catalogVersion`, `ledgerHead`, in this order.
+    let ledger = super::ledger::snapshot_fields(&tx)?;
     tx.commit()?;
-    Ok(json!({
-        "world": world,
-        "members": members,
-        "balances": balances,
-        "inventory": inventory,
-        "catalogVersion": super::catalog::catalog()["version"],
-        "ledgerHead": ledger_head,
-    }))
-}
-
-/// The ledger part of the snapshot: `balances`, `inventory` and `ledgerHead`. Owned by the ledger
-/// block, which replaces this function; until then the balances are the stored ones and the other
-/// two are those of an empty ledger (nothing writes ledger entries or owned items yet).
-fn snapshot_ledger(conn: &Connection) -> ApiResult<(Value, Value, i64)> {
-    Ok((super::ledger::balances(conn)?, json!([]), 0))
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("world".into(), world);
+    snapshot.insert("members".into(), Value::Array(members));
+    snapshot.extend(ledger);
+    Ok(Value::Object(snapshot))
 }
 
 /// Route 2: `PATCH /api/world/profile` (`UpdateWorldProfileRequest`) → `{ world }`, `WORLD_PROFILE_UPDATED`.
@@ -117,28 +108,60 @@ async fn equip(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
-    let _ = (state, agent_id, slot, headers, body);
-    Err(ApiError::not_implemented())
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let (answer, event) = change_equipment(&state, agent_id, slot, Some(&bytes)).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(StatusCode::OK, answer))
+}
+
+/// Routes 5 (`body` present) and 6 without the socket side: the answer, and the event to send
+/// after a real change (the transaction is committed by then). Equipment moves no money, so it
+/// keeps working while the ledger is marked corrupt.
+async fn change_equipment(state: &Shared, agent_id: String, slot: String, body: Option<&[u8]>) -> ApiResult<(Value, Option<Value>)> {
+    let request: Option<Value> = body.map(|bytes| parse_json(bytes, "装备参数无效", "INVALID_EQUIPMENT")).transpose()?;
+    let known = known_agents(state).await?.contains(&agent_id);
+    let (member, changed) = state
+        .db
+        .call(move |conn| match &request {
+            Some(request) => super::equip::equip(conn, &agent_id, &slot, request, known),
+            None => super::equip::unequip(conn, &agent_id, &slot, known),
+        })
+        .await?;
+    let event = changed.then(|| profile::member_event(&member));
+    Ok((json!({ "member": member }), event))
 }
 
 /// Route 6: `DELETE /api/world/members/{agentId}/equipment/{slot}` → `{ member }`,
 /// `MEMBER_PROFILE_UPDATED` when something changed.
 async fn unequip(State(state): State<Shared>, Path((agent_id, slot)): Path<(String, String)>) -> ApiResult<Response> {
-    let _ = (state, agent_id, slot);
-    Err(ApiError::not_implemented())
+    let (answer, event) = change_equipment(&state, agent_id, slot, None).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(StatusCode::OK, answer))
 }
 
 /// Route 7: `GET /api/world/ledger?agentId=&account=&before=&limit=` → `LedgerPage`.
 async fn ledger(State(state): State<Shared>, Query(query): Query<HashMap<String, String>>) -> ApiResult<Response> {
-    let _ = (state, query);
-    Err(ApiError::not_implemented())
+    super::ensure_ledger_ok()?;
+    let query = super::ledger::LedgerQuery::parse(&query)?;
+    let page = state.db.call(move |conn| super::ledger::page(conn, &query)).await?;
+    Ok(crate::server::json_response(axum::http::StatusCode::OK, page))
 }
 
 /// Route 8: `POST /api/world/purchases` (`PurchaseRequest`) → `PurchaseResponse`, `LEDGER_APPENDED`
 /// unless it repeats an earlier request.
+/// 503 `WORLD_LEDGER_CORRUPT` while the ledger is: no money moves then. `LEDGER_APPENDED` (with
+/// the item as `acquired`) is sent by the event forwarder once the purchase is committed.
 async fn purchase(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
-    let _ = (state, headers, body);
-    Err(ApiError::not_implemented())
+    super::ensure_ledger_ok()?;
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let request: Value = parse_json(&bytes, "购买参数无效", "INVALID_PURCHASE")?;
+    let known = known_agents(&state).await?;
+    let answer = state.db.call(move |conn| super::purchase::purchase(conn, &request, &known)).await?;
+    Ok(json_response(StatusCode::OK, answer))
 }
 
 #[cfg(test)]
@@ -149,7 +172,10 @@ mod tests {
     use crate::{code_index, db, install, orchestrator, pty, quota, relays, secret, server, skills, util};
 
     #[tokio::test]
-    async fn every_world_route_answers_not_implemented_for_now() {
+    #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
+    async fn every_world_route_is_served() {
+        let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
         let data = util::test_dir("world-routes");
         let hub = Arc::new(server::Hub::default());
         let state = Arc::new(server::AppState {
@@ -177,18 +203,18 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let body = || r#"{"x":1}"#;
+        // No route answers 501 any more: a request without the fields each needs is refused by the route itself.
         let calls = [
-            client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()),
-            client.delete(format!("{base}/api/world/members/codex/equipment/top")),
-            client.get(format!("{base}/api/world/ledger?limit=5")),
-            client.post(format!("{base}/api/world/purchases")).body(body()),
+            (client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()), 400, "INVALID_EQUIPMENT"),
+            (client.delete(format!("{base}/api/world/members/codex/equipment/top")), 404, "MEMBER_NOT_FOUND"),
+            (client.post(format!("{base}/api/world/purchases")).body(body()), 400, "INVALID_PURCHASE"),
         ];
-        for call in calls {
+        for (call, status, code) in calls {
             let response = call.header("content-type", "application/json").send().await.unwrap();
             let url = response.url().to_string();
-            assert_eq!(response.status().as_u16(), 501, "{url}");
+            assert_eq!(response.status().as_u16(), status, "{url}");
             let answer: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-            assert_eq!(answer["code"], "NOT_IMPLEMENTED", "{url}");
+            assert_eq!(answer["code"], code, "{url}");
         }
         // Route 3 (W7): the built-in catalog.
         let response = client.get(format!("{base}/api/world/catalog")).send().await.unwrap();
@@ -255,8 +281,8 @@ mod tests {
         };
 
         // GET /api/world is read through its own function: the handler adds only the corrupt-ledger
-        // gate, a process-wide flag that the start-up test turns on for a moment while tests run in
-        // parallel.
+        // gate, a process-wide flag; the handler itself, with that gate, is exercised under
+        // `CORRUPT_FLAG_TEST_LOCK` by the ledger route test below. This test reads no flag.
         let snapshot = read_snapshot(&state).await;
         assert_eq!(snapshot["world"]["displayName"], "我的办公室");
         assert_eq!(snapshot["world"]["revision"], 1);
@@ -369,6 +395,219 @@ mod tests {
         assert_eq!((answer["member"]["known"].as_bool(), answer["member"]["revision"].as_i64()), (Some(false), Some(2)));
         assert!(event.is_some());
         assert_eq!(code(edit_member(&state, "claude".into(), r#"{"catchphrase":"x"}"#.as_bytes()).await), (404, "MEMBER_NOT_FOUND"));
+        state.db.close();
+    }
+
+    /// Routes 1 and 7 over HTTP through their handlers: the snapshot's ledger part, pages, query
+    /// errors, and 503 while the ledger is corrupt (the profile routes keep working).
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the other corrupt-flag users out
+    async fn the_ledger_route_pages_checks_its_query_and_stops_on_a_corrupt_ledger() {
+        let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
+        let data = util::test_dir("world-routes-ledger");
+        let state = profile_state(&data, vec![cli("codex", true)]);
+        let app = routes(Router::new()).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fetch = |path: String| {
+            let request = client.get(format!("{base}{path}"));
+            async move {
+                let response = request.send().await.unwrap();
+                let status = response.status().as_u16();
+                (status, serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap())
+            }
+        };
+        let get = |query: &str| fetch(format!("/api/world/ledger{query}"));
+
+        assert_eq!(get("").await, (200, json!({ "entries": [], "nextBefore": null })));
+        state
+            .db
+            .call(|conn| {
+                for (i, agent) in ["codex", "claude", "codex"].into_iter().enumerate() {
+                    conn.execute(
+                        "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+                         VALUES (?, 'salary', ?, 100, 90, 10, 'r', 't', 1, 0, 1, 1)",
+                        rusqlite::params![format!("salary:r:{i}"), agent],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (status, page) = get("?limit=2").await;
+        assert_eq!((status, page["nextBefore"].clone()), (200, json!(2)));
+        assert_eq!(page["entries"].as_array().unwrap().iter().map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![3, 2]);
+        let (_, page) = get("?limit=2&before=2").await;
+        assert_eq!((page["entries"][0]["id"].as_i64(), page["nextBefore"].clone()), (Some(1), Value::Null));
+        let (_, page) = get("?agentId=claude").await;
+        assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(page["entries"][0]["salary"]["runId"], "r");
+        let (_, page) = get("?account=treasury&limit=200").await;
+        assert_eq!(page["entries"].as_array().unwrap().len(), 3);
+        for bad in [
+            "?before=x",
+            "?before=0",
+            "?limit=0",
+            "?limit=201",
+            "?limit=1.5",
+            "?agentId=a%20b",
+            "?account=codex",
+            "?agentId=codex&account=treasury",
+        ] {
+            let (status, answer) = get(bad).await;
+            assert_eq!((status, answer["code"].as_str()), (400, Some("INVALID_LEDGER_QUERY")), "{bad}");
+        }
+
+        // The snapshot through its handler: the ledger part follows the profile part.
+        let (status, snapshot) = fetch("/api/world".into()).await;
+        assert_eq!(status, 200, "{snapshot}");
+        let keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead"]);
+        assert_eq!(snapshot["balances"], json!({ "treasury": 30, "members": { "codex": 180, "claude": 90 } }));
+        assert_eq!((snapshot["inventory"].clone(), snapshot["ledgerHead"].clone()), (json!([]), json!(3)));
+        assert_eq!(snapshot["catalogVersion"], super::super::catalog::catalog()["version"]);
+
+        // A hand-edited ledger that sums below zero: routes 1 and 7 answer 503 after start-up.
+        let startup = state
+            .db
+            .call(|conn| {
+                conn.execute_batch(
+                    "DROP TRIGGER world_ledger_post;
+                     INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+                     VALUES ('purchase:x', 'purchase', NULL, 500, 0, -500, 'i', '{}', 1);",
+                )?;
+                super::super::startup(conn)
+            })
+            .await
+            .unwrap();
+        assert!(matches!(startup.balances, super::super::ledger::Reconciled::Corrupt { .. }));
+        for path in ["/api/world/ledger", "/api/world"] {
+            let (status, answer) = fetch(path.into()).await;
+            assert_eq!((status, answer["code"].as_str()), (503, Some("WORLD_LEDGER_CORRUPT")), "{path}");
+        }
+        // The profile routes and the catalog keep working (only GET /api/world declares 503).
+        let response =
+            client.patch(format!("{base}/api/world/profile")).header("content-type", "application/json").body(r#"{"displayName":"还在"}"#);
+        assert_eq!(response.send().await.unwrap().status().as_u16(), 200);
+        let response = client
+            .patch(format!("{base}/api/world/members/codex"))
+            .header("content-type", "application/json")
+            .body(r#"{"catchphrase":"在"}"#);
+        assert_eq!(response.send().await.unwrap().status().as_u16(), 200);
+        assert_eq!(fetch("/api/world/catalog".into()).await.0, 200);
+        // No money moves while the ledger is corrupt; equipment (no money) still answers.
+        let response = client
+            .post(format!("{base}/api/world/purchases"))
+            .header("content-type", "application/json")
+            .body(r#"{"itemId":"apparel.desk.duck-yellow","payer":{"kind":"member","agentId":"codex"},"requestId":"req-corrupt-1"}"#);
+        let response = response.send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 503);
+        let answer: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(answer["code"], "WORLD_LEDGER_CORRUPT");
+        let response = client.delete(format!("{base}/api/world/members/codex/equipment/top")).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+
+        let mut healthy = util::test_conn("world-routes-ledger-healthy");
+        super::super::startup(&mut healthy).unwrap();
+        assert!(!super::super::ledger_corrupt());
+        server.abort();
+        state.db.close();
+    }
+
+    /// Routes 8, 5 and 6 over HTTP: a purchase, its replay, equipping it, the snapshot.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a single-threaded test runtime; the lock only keeps the corrupt-flag test out
+    async fn purchases_and_equipment_answer_over_http() {
+        let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        super::super::open_money_for_test();
+        let data = util::test_dir("world-routes-purchase");
+        let state = profile_state(&data, vec![cli("codex", true), cli("claude", true)]);
+        state
+            .db
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
+                     VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let app = routes(Router::new()).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send = |request: reqwest::RequestBuilder| async move {
+            let response = request.header("content-type", "application/json").send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap())
+        };
+        let buy = r#"{"itemId":"apparel.top.shirt-red","payer":{"kind":"member","agentId":"codex"},"requestId":"req-http-0001"}"#;
+        let (status, first) = send(client.post(format!("{base}/api/world/purchases")).body(buy)).await;
+        assert_eq!(status, 200, "{first}");
+        assert_eq!(
+            (first["duplicate"].clone(), first["balances"].clone()),
+            (json!(false), json!({ "treasury": 30, "members": { "codex": 150 } }))
+        );
+        let (status, replay) = send(client.post(format!("{base}/api/world/purchases")).body(buy)).await;
+        assert_eq!((status, replay["duplicate"].clone(), replay["entry"].clone()), (200, json!(true), first["entry"].clone()));
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body("{not json")).await;
+        assert_eq!((status, answer["code"].as_str()), (400, Some("INVALID_PURCHASE")));
+
+        let owned = first["owned"]["id"].as_str().unwrap();
+        let (status, put) =
+            send(client.put(format!("{base}/api/world/members/codex/equipment/top")).body(format!(r#"{{"ownedId":"{owned}"}}"#))).await;
+        assert_eq!((status, put["member"]["equipment"]["top"]["ownedId"].as_str()), (200, Some(owned)));
+        let (status, answer) = send(client.put(format!("{base}/api/world/members/codex/equipment/top")).body("{not json")).await;
+        assert_eq!((status, answer["code"].as_str()), (400, Some("INVALID_EQUIPMENT")));
+        let (status, snapshot) = send(client.get(format!("{base}/api/world"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(snapshot["members"][0]["equipment"], put["member"]["equipment"]);
+        assert_eq!(snapshot["inventory"], json!([first["owned"]]));
+        assert_eq!(snapshot["ledgerHead"], first["entry"]["id"]);
+        let (status, emptied) = send(client.delete(format!("{base}/api/world/members/codex/equipment/top"))).await;
+        assert_eq!((status, emptied["member"]["equipment"].clone()), (200, json!({})));
+
+        // The events the routes hand back are sent only for real changes.
+        let (_, event) = change_equipment(&state, "codex".into(), "top".into(), None).await.unwrap();
+        assert!(event.is_none(), "emptying an empty slot sends nothing");
+        let body = format!(r#"{{"ownedId":"{owned}"}}"#);
+        let (answer, event) = change_equipment(&state, "codex".into(), "top".into(), Some(body.as_bytes())).await.unwrap();
+        assert_eq!(event, Some(json!({ "type": "MEMBER_PROFILE_UPDATED", "member": answer["member"] })));
+
+        // Fail closed: a start-up check that cannot run (another connection holds the write lock)
+        // shuts purchases until a check succeeds; equipment, which moves no money, keeps working.
+        let holder = db::open_database(&data).unwrap().conn;
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let failed = state
+            .db
+            .call(|conn| {
+                conn.busy_timeout(std::time::Duration::from_millis(50))?;
+                let result = super::super::startup(conn).map(|_| ());
+                conn.busy_timeout(std::time::Duration::from_secs(5))?;
+                Ok(result)
+            })
+            .await
+            .unwrap();
+        assert!(failed.is_err());
+        let before = state.db.call(|conn| Ok((super::super::ledger::balances(conn)?, super::super::ledger::head(conn)?))).await.unwrap();
+        let other = r#"{"itemId":"apparel.desk.duck-yellow","payer":{"kind":"member","agentId":"codex"},"requestId":"req-http-0002"}"#;
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body(other)).await;
+        assert_eq!((status, answer["code"].as_str()), (503, Some("WORLD_LEDGER_CORRUPT")));
+        holder.execute_batch("ROLLBACK").unwrap();
+        let (status, _) = send(client.delete(format!("{base}/api/world/members/codex/equipment/top"))).await;
+        assert_eq!(status, 200, "equipment is not shut");
+        let after = state.db.call(|conn| Ok((super::super::ledger::balances(conn)?, super::super::ledger::head(conn)?))).await.unwrap();
+        assert_eq!(after, before, "nothing was charged");
+        state.db.call(|conn| super::super::startup(conn).map(|_| ())).await.unwrap();
+        let (status, answer) = send(client.post(format!("{base}/api/world/purchases")).body(other)).await;
+        assert_eq!((status, answer["duplicate"].clone()), (200, json!(false)), "open again after a check succeeded");
+        server.abort();
         state.db.close();
     }
 }
