@@ -124,7 +124,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   return (
     <div
       ref={panelRef}
-      className="o3d-panel o3d-wardrobe"
+      className="o3d-panel o3d-wardrobe ao-panel-scroll"
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}

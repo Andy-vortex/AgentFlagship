@@ -70,7 +70,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
     <div
       ref={ref}
       tabIndex={-1}
-      className="o3d-panel"
+      className="o3d-panel ao-panel-scroll"
       role="dialog"
       aria-label="布置办公室"
       data-testid="office3d-arrange"

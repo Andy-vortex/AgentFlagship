@@ -182,7 +182,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   return (
     <div
       ref={panelRef}
-      className="o3d-panel o3d-panel--wide o3d-shop"
+      className="o3d-panel o3d-panel--wide o3d-shop ao-panel-scroll"
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}

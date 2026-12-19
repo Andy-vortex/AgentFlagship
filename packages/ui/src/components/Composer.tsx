@@ -336,7 +336,7 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
           className="block w-full min-h-[64px] max-h-[220px] bg-transparent px-4 pt-3 pb-1 text-ao-title leading-relaxed text-ao-primary placeholder:text-ao-muted outline-none resize-none overflow-y-auto"
         />
 
-        <div className="h-12 pl-2 pr-2 flex items-center gap-2">
+        <div className="min-h-12 py-1.5 pl-2 pr-2 flex items-center gap-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -360,7 +360,7 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
             }}
             preview={complexity}
           />
-          <p id="composer-hint" className="flex-1 min-w-0 truncate text-ao-caption text-ao-muted">
+          <p id="composer-hint" className="flex-1 min-w-0 line-clamp-2 leading-snug text-ao-caption text-ao-muted">
             {notes.join(' · ')}
           </p>
           <button
@@ -369,7 +369,7 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
             disabled={!canSend}
             onClick={() => void send()}
             title={`发送 (${keyLabel('Mod+Enter')})`}
-            className="h-8 pl-3 pr-2 rounded-lg flex items-center gap-2 text-ao-body font-medium ao-btn-primary ao-btn-send cursor-pointer disabled:cursor-not-allowed transition-[background-color,color,border-color] duration-ao-fast"
+            className="h-8 pl-3 pr-2 rounded-lg shrink-0 flex items-center gap-2 text-ao-body font-medium ao-btn-primary ao-btn-send cursor-pointer disabled:cursor-not-allowed transition-[background-color,color,border-color] duration-ao-fast"
           >
             <span>{sending ? '发送中' : '发送'}</span>
             <span className="text-ao-caption opacity-60 whitespace-nowrap">{keyLabel('Mod+Enter')}</span>
