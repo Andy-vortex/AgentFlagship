@@ -117,20 +117,12 @@ pub struct NewSession {
     pub require_plan_approval: Option<bool>,
 }
 
-fn last_path_segment(path: &str) -> Option<&str> {
-    path.split(['/', '\\']).rfind(|s| !s.is_empty())
-}
-
 pub fn create_session(conn: &Connection, input: NewSession, default_workspace: &str, default_supervisor: &str) -> ApiResult<Value> {
     let now = util::now_ms();
     let id = format!("sess_{}", util::uuid_prefix(8));
     let workspace =
         input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
-    let title = input
-        .title
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("工作区 · {}", last_path_segment(&workspace).unwrap_or("默认会话")));
+    let title = input.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| default_session_title(&workspace));
     let supervisor =
         input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
     let approval = input.require_plan_approval.unwrap_or(true);

@@ -6,14 +6,16 @@
 use std::path::Path;
 use std::time::Instant;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::code_index::{blueprint, normalize_root, query};
 use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::dispatch::{self, DispatchOptions};
 use crate::orchestrator::plugins::{self, Call};
+use crate::orchestrator::runs;
 use crate::server::Shared;
 use crate::skills::Skill;
-use crate::{history, util};
+use crate::{history, repo, util};
 
 /// A tool's MCP result: one text item.
 fn text(body: String) -> Value {
@@ -132,9 +134,49 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
             let force = args["force"] == json!(true);
             Ok(text(pretty(&blueprint::get_or_build(state, &root, force).await?)))
         }
-        // Planning and dispatch from inside the MCP process are not ported (open-questions.md).
+        "dispatch_worker" => dispatch_worker(state, args, session).await,
+        // Planning from inside the MCP process is not ported (open-questions.md).
         _ => Err(ApiError::conflict("Rust 内核暂不支持此 MCP 工具，请使用 TypeScript 内核", None)),
     }
+}
+
+/// `dispatchWorker` of ops-receipts.ts: one task, locked to the member named, dispatched as a run
+/// of its own that never publishes by itself (`allowAutoPublish: false`). The run is the
+/// orchestrator's ordinary one, in this process as in the TypeScript kernel's MCP process, so it
+/// is held by the same gates as any other run: an approved check runs only once the user approved
+/// the exact text of the workspace command behind it (consent.rs, batch_review.rs), and a managed
+/// work tree never runs the project's setup commands (worktree.rs).
+async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResult<Value> {
+    let sid = session.to_string();
+    let found = state.db.call(move |conn| repo::get_session(conn, &sid)).await?;
+    let Some(found) = found else { return Err(ApiError::not_found("会话不存在", None)) };
+    if found["requirePlanApproval"] != false {
+        return Err(ApiError::conflict("当前会话要求先提出方案并由用户确认", None));
+    }
+    let agent = s(args, "agent_id").unwrap_or_default();
+    let title = s(args, "task_title").unwrap_or_default();
+    let task = json!({
+        "id": "task_1", "agentId": agent, "title": title,
+        "executionSpec": s(args, "execution_spec").unwrap_or_default(),
+        "targetFiles": args["target_files"].as_array().cloned().unwrap_or_default(),
+    });
+    let mut locked = Map::new();
+    locked.insert("task_1".into(), json!(agent));
+    let run_id = format!("run_{}", util::uuid_prefix(36));
+    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, ..Default::default() };
+    dispatch::dispatch(state, session, &[task], title, opts).await.map_err(|e| ApiError::conflict(e, None))?;
+    let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());
+    let thread = match thread_id {
+        Some(id) => state.db.call(move |conn| runs::get_thread(conn, &id)).await?,
+        None => None,
+    };
+    let Some(thread) = thread else { return Err(ApiError::internal("派发后未找到子任务线程")) };
+    // `JSON.stringify` leaves out a work tree path that is not set yet.
+    let mut body = json!({"ok": true, "threadId": thread["id"], "status": thread["status"]});
+    if let Some(path) = thread.get("worktreePath").filter(|p| p.is_string()) {
+        body["worktreePath"] = path.clone();
+    }
+    Ok(text(body.to_string()))
 }
 
 /// `matchAndLoadSkill` and the supervisor's prerequisite skills, with the project's grants.

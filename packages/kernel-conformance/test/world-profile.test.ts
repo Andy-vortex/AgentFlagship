@@ -16,7 +16,7 @@ import { dbPath, seedVersion4 } from '../src/world-db.js';
 // revision starts at 1, a member's at 0; 4 text is trimmed first (the JavaScript trim() set: with
 // U+FEFF and U+3000, without U+0085), then checked; 5 a malformed agentId is 400
 // INVALID_MEMBER_PROFILE; 6 PATCH {} on a never edited member writes nothing; 7 U+200D only between
-// emoji (that case is in world-pending.test.ts until the kernel follows the ruling).
+// emoji.
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
@@ -28,9 +28,14 @@ const TONE_PRESETS = ['default', 'warm', 'concise', 'humorous', 'formal', 'calm'
 const MEMBER = 'codex';
 /** Characters the text rules refuse inside a name: control (Cc), bidi controls, zero-width. */
 const FORBIDDEN = {
-  'NUL': '\u0000', 'BEL': '\u0007', 'TAB': '\t', 'LF': '\n', 'CR': '\r', 'ESC': '\u001b', 'DEL': '\u007f', 'NEL (C1)': '\u0085',
-  'LRE U+202A': '\u202a', 'RLO U+202E': '\u202e', 'LRI U+2066': '\u2066', 'PDI U+2069': '\u2069',
-  'ZWSP U+200B': '\u200b', 'ZWJ U+200D': '\u200d', 'RLM U+200F': '\u200f', 'BOM U+FEFF': '\ufeff',
+  'NUL': '\u0000', 'BEL': '\u0007', 'TAB': '\t', 'LF': '\n', 'VT': '\u000b', 'FF': '\f', 'CR': '\r', 'ESC': '\u001b', 'DEL': '\u007f',
+  'NEL U+0085 (C1)': '\u0085', 'APC U+009F (C1)': '\u009f',
+  'LINE SEPARATOR U+2028': '\u2028', 'PARAGRAPH SEPARATOR U+2029': '\u2029',
+  'ALM U+061C': '\u061c', 'LRM U+200E': '\u200e', 'RLM U+200F': '\u200f',
+  'LRE U+202A': '\u202a', 'RLE U+202B': '\u202b', 'PDF U+202C': '\u202c', 'LRO U+202D': '\u202d', 'RLO U+202E': '\u202e',
+  'LRI U+2066': '\u2066', 'RLI U+2067': '\u2067', 'FSI U+2068': '\u2068', 'PDI U+2069': '\u2069',
+  'ZWSP U+200B': '\u200b', 'ZWNJ U+200C': '\u200c', 'ZWJ U+200D between letters': '\u200d', 'WJ U+2060': '\u2060',
+  'MVS U+180E': '\u180e', 'BOM U+FEFF': '\ufeff',
 };
 /** One character outside the Basic Multilingual Plane: one character, two UTF-16 code units. */
 const ASTRAL = '😀';
@@ -364,18 +369,28 @@ describe('world profile', { skip }, () => {
     assert.equal(old.body.session.session.title, '旧版会话');
   });
 
-  it('text is trimmed before it is checked: TAB and line breaks at either end go (ruling 4; U+FEFF and U+0085 are in world-pending.test.ts)', async t => {
+  it('text is trimmed with the trim() set of JavaScript before it is checked: TAB, line breaks, U+FEFF and other spaces at either end go; U+0085, U+180E and hidden characters do not (ruling 4)', async t => {
     const w = await open(t);
-    for (const [label, sent] of [['TAB and LF', '\t名字\n'], ['CR LF', '\r\n名字 '], ['mixed', ' \t\u3000名字\r\n\u3000']] as const) {
+    const ends: Array<[string, string]> = [['TAB and LF', '\t名字\n'], ['CR LF', '\r\n名字 '], ['VT and FF', '\u000b名字\f'], ['U+FEFF', '\ufeff名字\ufeff'],
+      ['U+2028 and U+2029', '\u2028名字\u2029'], ['no-break and other spaces', '\u00a0\u1680\u2000\u200a\u202f\u205f\u3000名字\u3000'],
+      ['mixed', ' \t\u3000\ufeff名字\r\n\u3000']];
+    for (const [label, sent] of ends) {
       const world = await changed(w, () => renameWorld(w.kernel, { displayName: sent }), 'WORLD_PROFILE_UPDATED', 'world name, ' + label);
       assert.equal(world.displayName, '名字', label);
       await changed(w, () => renameWorld(w.kernel, { displayName: '别的名字' }), 'WORLD_PROFILE_UPDATED', 'rename in between');
     }
-    await refused(w, () => renameWorld(w.kernel, { displayName: '\t\u3000\n' }), 400, 'INVALID_WORLD_PROFILE', 'nothing left after trimming');
-    const member = await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '\t小林\n', toneText: '\t语气\r\n', catchphrase: '\n稳了\t' }), 'MEMBER_PROFILE_UPDATED', 'member texts');
+    await refused(w, () => renameWorld(w.kernel, { displayName: '\t\u3000\ufeff\n' }), 400, 'INVALID_WORLD_PROFILE', 'nothing left after trimming');
+    for (const [label, sent] of [['U+0085 at the start', '\u0085名字'], ['U+0085 at the end', '名字\u0085'], ['U+180E at the start', '\u180e名字'],
+      ['a bidi override at the start', '\u202e名字'], ['a zero width space at the end', '名字\u200b']] as const) {
+      await refused(w, () => renameWorld(w.kernel, { displayName: sent }), 400, 'INVALID_WORLD_PROFILE', label + ' is not trimmed');
+    }
+    const member = await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '\t小林\n', toneText: '\ufeff语气\r\n', catchphrase: '\n稳了\ufeff' }), 'MEMBER_PROFILE_UPDATED', 'member texts');
     assert.deepEqual([member.displayName, member.toneText, member.catchphrase], ['小林', '语气', '稳了']);
-    const blank = await changed(w, () => patchMember(w.kernel, MEMBER, { toneText: '\n\t', catchphrase: '\r\n' }), 'MEMBER_PROFILE_UPDATED', 'blank texts');
+    const blank = await changed(w, () => patchMember(w.kernel, MEMBER, { toneText: '\n\t\ufeff', catchphrase: '\r\n' }), 'MEMBER_PROFILE_UPDATED', 'blank texts');
     assert.deepEqual([blank.toneText, blank.catchphrase], ['', '']);
+    for (const field of ['displayName', 'toneText', 'catchphrase']) {
+      await refused(w, () => patchMember(w.kernel, MEMBER, { [field]: '\u0085小林' }), 400, 'INVALID_MEMBER_PROFILE', field + ' starting with U+0085');
+    }
   });
 
   it('PATCH {} on a member never edited answers its default profile and writes nothing: revision 0, updatedAt null, no event, no row (ruling 6)', async t => {
@@ -389,6 +404,37 @@ describe('world profile', { skip }, () => {
     try {
       assert.equal(Number((db.prepare('SELECT count(*) AS n FROM member_profiles').get() as { n: number }).n), 0, 'no profile row was written');
     } finally { db.close(); }
+  });
+
+  it('U+200D joins emoji only: combined emoji are accepted, a joiner elsewhere is refused (ruling 7)', async t => {
+    const w = await open(t);
+    // Allowed when the character before is in U+2190–U+2BFF or U+1F000–U+1FAFF or is U+FE0F, and the
+    // one after is in U+2190–U+2BFF or U+1F000–U+1FAFF.
+    const allowed: Array<[string, string]> = [['technologist', '👨\u200d💻'], ['heart on fire', '\u2764\ufe0f\u200d🔥'], ['family', '👨\u200d👩\u200d👧'],
+      ['between words', '小林👩\u200d🔬在'], ['after a skin tone', '👩🏽\u200d💻'], ['rainbow flag', '🏳\ufe0f\u200d🌈'],
+      ['range ends U+2190 and U+2BFF', '\u2190\u200d\u2bff'], ['range ends U+1F000 and U+1FAFF', '\u{1f000}\u200d\u{1faff}']];
+    for (const [label, text] of allowed) {
+      const member = await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: text }), 'MEMBER_PROFILE_UPDATED', label);
+      assert.equal(member.displayName, text, label);
+      const world = await changed(w, () => renameWorld(w.kernel, { displayName: text }), 'WORLD_PROFILE_UPDATED', 'world ' + label);
+      assert.equal(world.displayName, text);
+    }
+    const tone = await changed(w, () => patchMember(w.kernel, MEMBER, { toneText: '爱用👨\u200d💻', catchphrase: '\u2764\ufe0f\u200d🔥' }), 'MEMBER_PROFILE_UPDATED', 'tone text and catchphrase');
+    assert.deepEqual([tone.toneText, tone.catchphrase], ['爱用👨\u200d💻', '\u2764\ufe0f\u200d🔥']);
+    const refusedJoins: Array<[string, string]> = [['between letters', '小\u200d林'], ['alone', '\u200d'], ['at the start', '\u200d小林'], ['at the end', '小林\u200d'],
+      ['after an emoji at the end', '👨\u200d'], ['before an emoji at the start', '\u200d👨'], ['letter then emoji', '林\u200d👨'], ['emoji then letter', '👨\u200d林'],
+      ['two joiners', '👨\u200d\u200d💻'], ['after U+218F, below the range', '\u218f\u200d💻'], ['before U+2C00, above the range', '👨\u200d\u2c00'],
+      ['before U+1FB00, above the range', '👨\u200d\u{1fb00}'], ['before U+FE0F', '👨\u200d\ufe0f'], ['before a space trimmed away', '👨\u200d ']];
+    for (const [label, text] of refusedJoins) {
+      await refused(w, () => patchMember(w.kernel, MEMBER, { displayName: text }), 400, 'INVALID_MEMBER_PROFILE', 'member ' + label);
+      await refused(w, () => renameWorld(w.kernel, { displayName: text }), 400, 'INVALID_WORLD_PROFILE', 'world ' + label);
+    }
+  });
+
+  it('markup is plain text: stored and answered as sent', async t => {
+    const w = await open(t);
+    const member = await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '<b>小林</b>', catchphrase: '<b>&amp;</b>', toneText: '<script>alert(1)</script> &lt;' }), 'MEMBER_PROFILE_UPDATED', 'markup');
+    assert.deepEqual([member.displayName, member.catchphrase, member.toneText], ['<b>小林</b>', '<b>&amp;</b>', '<script>alert(1)</script> &lt;']);
   });
 
   it('no world event on the socket broke the schema', async t => {
