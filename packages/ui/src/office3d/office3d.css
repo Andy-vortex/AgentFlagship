@@ -142,14 +142,26 @@
   background: var(--ao-border-strong);
   pointer-events: none;
 }
-.o3d-tag:disabled { cursor: default; }
+/* Offline (the kernel is away): not clickable, but as readable as ever (the app dims disabled buttons to 50%,
+   which put grey text on grey); a dashed edge and the state word 离线 say it. */
+.o3d-tag:disabled { cursor: default; opacity: 1; border-style: dashed; border-color: var(--ao-border-strong); }
 .o3d-tag[data-selected] { border-color: var(--ao-accent); box-shadow: 0 0 0 2px var(--ao-focus-ring); }
 .o3d-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
 .o3d-tag[data-impacted] { border-color: #d97706; }
 .o3d-tag[data-hidden] { visibility: hidden; }
 .o3d-tag__text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .o3d-tag__name { font-size: var(--ao-fs-body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o3d-tag__row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .o3d-tag__line { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The tool after the name: secondary, not muted, so it stays 4.5:1 on the frosted tag over a bright room. */
+.o3d-tag .o3d-card__tool { color: var(--ao-text-secondary); }
+/* Short form in a crowd (logic/tags.ts): one line, the name (cut with … when long) and the state's icon; the
+   tool, the state word and the line go (the card, the keyboard list and the roster still say them). */
+.o3d-tag[data-compact] { max-width: 160px; }
+.o3d-tag[data-compact] .o3d-tag__text { flex-direction: row; align-items: center; gap: 4px; }
+.o3d-tag[data-compact] .o3d-tag__line,
+.o3d-tag[data-compact] .o3d-card__tool { display: none; }
+.o3d-tag[data-compact] .o3d-status-word { display: none; }
 .o3d-tag__line[data-wait] { color: var(--o3d-wait); font-weight: 600; }
 .o3d-avatar {
   flex: none;
@@ -165,7 +177,10 @@
 /* ---------- member card (solid surface) ---------- */
 .o3d-card {
   position: absolute;
-  top: 56px;
+  /* Below the toolbar however many rows it has (--o3d-top, set by Office3DView), so no button is half covered. */
+  top: var(--o3d-top, 56px);
+  max-height: calc(100% - var(--o3d-top, 56px) - var(--o3d-space-3));
+  overflow: auto;
   right: var(--o3d-space-3);
   z-index: 20;
   width: min(300px, calc(100% - 24px));
@@ -208,11 +223,11 @@
 /* ---------- arrange panel and fallback list (solid surfaces) ---------- */
 .o3d-panel {
   position: absolute;
-  top: 56px;
+  top: var(--o3d-top, 56px);
   right: var(--o3d-space-3);
   z-index: 20;
   width: min(300px, calc(100% - 24px));
-  max-height: calc(100% - 72px);
+  max-height: calc(100% - var(--o3d-top, 56px) - var(--o3d-space-3));
   overflow: auto;
   padding: var(--o3d-space-4);
   border-radius: var(--o3d-radius);
@@ -268,9 +283,8 @@
   bottom: var(--o3d-space-3);
   z-index: 10;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--o3d-space-2);
-  overflow-x: auto;
   padding: var(--o3d-space-1) var(--o3d-space-2);
   border-radius: var(--o3d-radius);
   background: var(--ao-bg-surface);
@@ -279,7 +293,12 @@
   font-size: var(--ao-fs-body);
   white-space: nowrap;
 }
-.o3d-inbox__title { padding: 0 var(--o3d-space-1); font-weight: 600; }
+.o3d-inbox__title { flex: none; padding: 0 var(--o3d-space-1); font-weight: 600; line-height: 28px; }
+/* One row of items; the ones that wrap below it are hidden (ui/DeskInbox.tsx marks them) until 「还有 N 项」 unfolds it. */
+.o3d-inbox__items { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); max-height: 28px; overflow: hidden; }
+.o3d-inbox[data-expanded] .o3d-inbox__items { max-height: none; }
+.o3d-inbox__items > [data-overflow] { visibility: hidden; }
+.o3d-inbox__more { flex: none; font-weight: 600; }
 .o3d-inbox__label { color: var(--o3d-wait); font-weight: 600; }
 .o3d-inbox__detail { max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--ao-text-secondary); }
 
@@ -442,13 +461,18 @@
 }
 .o3d-linkish:disabled { cursor: default; }
 .o3d-linkish[aria-pressed='true'] { font-weight: 600; text-decoration: underline; }
-.o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 2px; border-radius: 4px; background: var(--ao-border-hairline); }
-.o3d-grid-map__cell { width: 8px; height: 8px; background: var(--ao-bg-surface); }
-.o3d-grid-map__cell--blocked { background: var(--ao-bg-subtle); }
-.o3d-grid-map__cell--piece { background: var(--ao-text-muted); }
-.o3d-grid-map__cell--active { background: var(--ao-accent); }
+/* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
+   cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
+.o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 1px; border-radius: 4px; background: var(--ao-border-strong); }
+.o3d-grid-map__cell { width: 12px; height: 12px; background: var(--ao-bg-surface); }
+.o3d-grid-map__cell--blocked { background: repeating-linear-gradient(45deg, var(--ao-text-muted) 0 1.5px, var(--ao-bg-surface) 1.5px 4px); }
+.o3d-grid-map__cell--piece { background: var(--ao-text-secondary); }
+.o3d-grid-map__cell--active { background: radial-gradient(circle, var(--ao-bg-surface) 0 2px, transparent 2.5px), var(--ao-accent); }
 /* While a piece is selected the map is a button: the arrow keys move a cursor, Enter/Space puts the piece
    there (ui/ArrangePanel.tsx). The cells it would cover are outlined, so the target is not colour alone. */
 .o3d-grid-map--pick { border: 0; margin: 4px 0; cursor: pointer; font: inherit; color: inherit; }
 .o3d-grid-map--pick:focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
-.o3d-grid-map__cell--target { box-shadow: inset 0 0 0 1.5px var(--ao-text-primary); }
+.o3d-grid-map__cell--target { box-shadow: inset 0 0 0 2px var(--ao-accent), inset 0 0 0 3.5px var(--ao-bg-surface); }
+.o3d-grid-legend { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1) var(--o3d-space-3); margin: 0; padding: 0; list-style: none; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-grid-legend li { display: inline-flex; align-items: center; gap: var(--o3d-space-1); }
+.o3d-grid-legend .o3d-grid-map__cell { outline: 1px solid var(--ao-border-strong); }

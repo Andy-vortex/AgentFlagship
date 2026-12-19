@@ -8,10 +8,11 @@ import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import { cellText, type FurnitureRow } from '../logic/companyFurniture.ts';
 import {
-  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, cellsOf, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
+  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
 import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
+import { GRID_LEGEND, gridCellKinds } from '../logic/gridMap.ts';
 import { useEscape } from './useEscape';
 
 const LIGHTING: Array<{ id: Office3DLightingMode; label: string }> = [
@@ -31,7 +32,7 @@ interface ArrangePanelProps {
 }
 
 export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
-  const { pieces, config, setPiece, setLighting, saveFailed, phase, retry } = arrangement;
+  const { pieces, config, setPiece, setLighting, saveFailed, phase, retry, retrying, retrySave, notStored } = arrangement;
   // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
   // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
   const locked = phase !== 'ready';
@@ -80,6 +81,20 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <X size={14} aria-hidden="true" />
         </button>
       </div>
+      {notStored.length > 0 && (
+        // A change accepted here and then refused when saved (another tab filled the stored list): never silent.
+        <p className="o3d-shop-flow__head" role="alert" data-testid="office3d-arrange-not-stored" style={{ margin: 0 }}>
+          {notStored.map(n => `「${n.what}」没存上：${n.reason}`).join('；')}
+        </p>
+      )}
+      {saveFailed && (
+        <div className="o3d-row" role="status" data-testid="office3d-arrange-unsaved">
+          <span className="o3d-panel__note o3d-row__label">
+            还有改动没存上，只留在这一页，刷新就会丢。{retrying ? '过一会儿会自动再试。' : '自动重试也没成功。'}
+          </span>
+          <button type="button" className="o3d-btn" onClick={retrySave}>再试一次</button>
+        </div>
+      )}
       {phase === 'loading' && (
         <p className="o3d-panel__note o3d-row" role="status" data-testid="office3d-arrange-loading" style={{ margin: 0 }}>
           <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取布置…读到之前不能改，免得把已经摆好的覆盖掉。
@@ -137,7 +152,6 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           </button>
         ))}
       </div>
-      {saveFailed && <div className="o3d-panel__note">没存上，连上内核后再改一次就会保存。</div>}
     </div>
   );
 }
@@ -283,26 +297,27 @@ function GridMap({ plan, blocked, rows, activeId, cursor, onCursor, onPick }: {
     ? (cursor && cursor.ownedId === active.ownedId ? cursor : { col: active.placement.col, row: active.placement.row })
     : null;
   const target = new Set(active?.placement && at ? cursorCells(at, active.footprint, active.placement.turns, plan.gridCols, plan.gridRows) : []);
-  const cells = useMemo(() => {
-    const out = new Array<string>(plan.gridCols * plan.gridRows).fill('');
-    for (let i = 0; i < out.length; i++) out[i] = blocked[i] ? 'blocked' : '';
-    for (const r of rows) {
-      if (!r.placement || r.problem || !r.model) continue;
-      const size = cellsOf(r.footprint, r.placement.turns);
-      for (let y = r.placement.row; y < r.placement.row + size.d; y++) {
-        for (let x = r.placement.col; x < r.placement.col + size.w; x++) out[y * plan.gridCols + x] = r.ownedId === activeId ? 'active' : 'piece';
-      }
-    }
-    return out;
-  }, [plan, blocked, rows, activeId]);
-  const style = { gridTemplateColumns: `repeat(${plan.gridCols}, 8px)` };
+  const cells = useMemo(() => gridCellKinds(plan.gridCols, plan.gridRows, blocked,
+    rows.flatMap(r => (r.placement && !r.problem && r.model ? [{ ownedId: r.ownedId, placement: r.placement, footprint: r.footprint }] : [])),
+    activeId), [plan, blocked, rows, activeId]);
+  const style = { gridTemplateColumns: `repeat(${plan.gridCols}, 12px)` };
   const cellNodes = cells.map((c, i) => (
-    <span key={i} className={[
-      'o3d-grid-map__cell', c && `o3d-grid-map__cell--${c}`, target.has(i) && 'o3d-grid-map__cell--target',
+    <span key={i} data-cell={c} className={[
+      'o3d-grid-map__cell', c !== 'free' && `o3d-grid-map__cell--${c}`, target.has(i) && 'o3d-grid-map__cell--target',
     ].filter(Boolean).join(' ')} />
   ));
+  // What the cells mean, drawn with the same cells (texture and symbol, not colour alone).
+  const legend = (
+    <ul className="o3d-grid-legend" aria-hidden="true" data-testid="office3d-arrange-legend">
+      {GRID_LEGEND.filter(l => l.kind !== 'target' || (active && at)).map(l => (
+        <li key={l.kind}>
+          <span className={`o3d-grid-map__cell${l.kind === 'free' ? '' : l.kind === 'target' ? ' o3d-grid-map__cell--target' : ` o3d-grid-map__cell--${l.kind}`}`} />{l.text}
+        </li>
+      ))}
+    </ul>
+  );
   if (!active || !at) {
-    return <div className="o3d-grid-map" aria-hidden="true" style={style}>{cellNodes}</div>;
+    return <><div className="o3d-grid-map" aria-hidden="true" style={style}>{cellNodes}</div>{legend}</>;
   }
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     const next = moveCursor(at, e.key, e.shiftKey, plan.gridCols, plan.gridRows);
@@ -326,6 +341,7 @@ function GridMap({ plan, blocked, rows, activeId, cursor, onCursor, onPick }: {
       >
         {cellNodes}
       </button>
+      {legend}
       <span id={hintId} className="sr-only" aria-live="polite">
         {`光标在${cellText(at)}。方向键挪光标，按住 Shift 一次挪四格；回车或空格把${active.item.name}摆到这里。`}
       </span>

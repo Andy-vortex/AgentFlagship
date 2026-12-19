@@ -4,9 +4,10 @@ import type { AgentInfo, ChatMessage, DeliveryReceipt, ThreadNode } from '@agent
 import { deskSignals } from '../../src/utils/deskSignals.ts';
 import { readFileSync } from 'node:fs';
 import {
-  ACTIVITY_LABEL, PHASE_LABEL, STATUS_ICON, deriveMembers, describeChanges, describeRoom, memberStatus, screenToneFor, statusSnapshot, zoneFor,
+  ACTIVITY_LABEL, PHASE_LABEL, STATUS_ICON, deriveMembers, lineBesideStatus, describeChanges, describeRoom, memberStatus, screenToneFor, statusSnapshot, zoneFor,
   type Activity, type MemberInput, type OfficeMember, type Phase,
 } from '../../src/office3d/logic/members.ts';
+import { memberPresence } from '../../src/utils/teamVoice.ts';
 
 const S = 'session-1';
 
@@ -38,7 +39,7 @@ function input(over: Partial<MemberInput> & { messages?: ChatMessage[]; deliveri
 
 test('an installed member without work rests; a member with nothing installed and no work is not in the office', () => {
   const members = deriveMembers(input({ agents: [agent('codex'), agent('aider', { installed: false })] }));
-  assert.deepEqual(members.map(m => [m.id, m.activity, m.line]), [['codex', 'resting', '歇着']]);
+  assert.deepEqual(members.map(m => [m.id, m.activity, m.line]), [['codex', 'resting', null]]);
 });
 
 test('a running thread puts its member at the desk working, saying the title of the step', () => {
@@ -113,7 +114,7 @@ test('the supervisor thinks while planning and waits for colleagues while the pl
 
 test('finished work rests and says so', () => {
   const [m] = deriveMembers(input({ agents: [agent('gemini')], threads: [thread('g', 'gemini', 'DONE')] }));
-  assert.deepEqual([m.activity, m.line], ['resting', '做完了，歇着']);
+  assert.deepEqual([m.activity, m.line], ['resting', '做完了']);
 });
 
 test('a member whose tool is unavailable is absent even with threads; offline shows an old snapshot without lines', () => {
@@ -308,4 +309,38 @@ test('screen colour: six tones while connected, always dark while offline or abs
       if (phase) assert.equal(memberStatus({ activity: gone, phase }).label, PHASE_LABEL[phase], `${gone}/${phase} label`);
     }
   }
+});
+
+// ---- P3a: the state word once, and the same state as the roster ----
+
+test('the line beside the state word never repeats it', () => {
+  assert.equal(lineBesideStatus({ activity: 'resting', line: '歇着' }), null);
+  assert.equal(lineBesideStatus({ activity: 'resting', line: '做完了，歇着' }), '做完了');
+  assert.equal(lineBesideStatus({ activity: 'resting', line: '歇着，喝口水' }), '喝口水');
+  assert.equal(lineBesideStatus({ activity: 'working', line: '实现预约接口' }), '实现预约接口');
+  assert.equal(lineBesideStatus({ activity: 'working', phase: 'reviewing', line: '验收中' }), null);
+  assert.equal(lineBesideStatus({ activity: 'resting', line: '  ' }), null);
+  // Every line deriveMembers makes, beside its own state word: the word is not said twice.
+  const threads = [thread('a', 'codex', 'DONE'), thread('b', 'gemini', 'PENDING'), thread('c', 'qwen', 'RUNNING')];
+  const all = deriveMembers(input({ agents: [agent('claude'), agent('codex'), agent('gemini'), agent('qwen'), agent('kimi')], supervisorAgentId: 'claude', threads }));
+  for (const m of all) {
+    const line = lineBesideStatus(m);
+    assert.ok(!line || !line.includes(memberStatus(m).label), m.id + ': ' + line);
+  }
+});
+
+test('the supervisor waits for the team whenever others still have work and it has none, as the roster says', () => {
+  // The screenshot run's STATES office: no plan in the session (plan status IDLE), the others busy or queued.
+  const agents = [agent('claude'), agent('codex'), agent('gemini')];
+  const threads = [thread('w', 'codex', 'RUNNING'), thread('q', 'gemini', 'PENDING')];
+  const [lead] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'IDLE', threads }));
+  assert.equal(lead.id, 'claude');
+  assert.deepEqual([lead.activity, lead.line], ['waitingColleague', '等大家做完']);
+  const roster = memberPresence({ agent: agents[0], isLeader: true, latestThreads: threads });
+  assert.equal(roster.sentence, '活分下去了，我在等大家交差');
+  // Everyone done: both say the supervisor is free.
+  const done = [thread('d', 'codex', 'DONE')];
+  const [free] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'EXECUTING', threads: done }));
+  assert.equal(free.activity, 'resting');
+  assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done }).sentence, '活分下去了，我在等大家交差');
 });

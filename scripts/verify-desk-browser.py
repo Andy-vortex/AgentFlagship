@@ -162,11 +162,11 @@ with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
     # case, the inbox label (deskSignals), and the member whose name tag carries it with the line the new office
     # says over that person (office3d/README.md): 「方案等你确认」 for the supervisor's plan, 「……，等你看看」 for a failed
-    # thread, 「……，等你处理」 for a receipt, 「做完了，歇着」 once the batch is merged and nothing waits.
+    # thread, 「……，等你处理」 for a receipt, 「做完了」 (beside the state word 歇着) once the batch is merged and nothing waits.
     for case,label,member,line in [('TARGET_CHANGED','待合入','codex','待合入，等你处理'),('ADVICE','待审批','claude','方案等你确认'),
                        ('DESK_FAILURE','执行异常','gemini','执行异常，等你看看'),('CHECK_PERMISSION','待授权验证','codex','待授权验证，等你处理'),
                        ('MISSING_DEPENDENCY','缺少依赖','codex','缺少依赖，等你处理'),('AWAITING_MERGE','待合入','codex','待合入，等你处理'),
-                       ('INCOMPLETE_DIFF','差异不完整','codex','差异不完整，等你处理'),('MERGED','已合入','codex','做完了，歇着'),
+                       ('INCOMPLETE_DIFF','差异不完整','codex','差异不完整，等你处理'),('MERGED','已合入','codex','做完了'),
                        ('REVIEWING',None,'codex','检查重复预约'),('REWORKING',None,'codex','检查重复预约')]:
         with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
             with socket.socket() as sock:
