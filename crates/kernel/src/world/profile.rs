@@ -144,11 +144,13 @@ pub fn member_profile(conn: &Connection, agent_id: &str, known: bool) -> ApiResu
 
 /// Every current member (`known_agents`, in that order, each with a default profile when it has no
 /// row) plus uninstalled members that still have a profile or a wallet (`known: false`, by id), as
-/// `WorldMemberProfile[]`.
+/// `WorldMemberProfile[]`. Members whose id breaks `validate::is_agent_id` are left out.
 pub fn member_profiles(conn: &Connection, known_agents: &[String]) -> ApiResult<Vec<Value>> {
     let mut members = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for agent_id in known_agents {
+    // Ids outside the world's rule (a custom member may carry any id) cannot be addressed by any
+    // world route, so they are not listed; payroll never pays them either.
+    for agent_id in known_agents.iter().filter(|id| validate::is_agent_id(id)) {
         if seen.insert(agent_id.as_str()) {
             let fields = stored_member(conn, agent_id)?.unwrap_or_default();
             members.push(member_json(conn, agent_id, &fields, true)?);
@@ -160,7 +162,7 @@ pub fn member_profiles(conn: &Connection, known_agents: &[String]) -> ApiResult<
          ORDER BY 1",
     )?;
     let others: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    for agent_id in others.iter().filter(|id| !seen.contains(id.as_str())) {
+    for agent_id in others.iter().filter(|id| !seen.contains(id.as_str()) && validate::is_agent_id(id)) {
         let fields = stored_member(conn, agent_id)?.unwrap_or_default();
         members.push(member_json(conn, agent_id, &fields, false)?);
     }
@@ -676,6 +678,16 @@ mod tests {
         assert_eq!(members[3]["displayName"], "走了");
         assert_eq!(member_profile(&conn, "alpha-paid", false).unwrap().unwrap(), members[2]);
         assert_eq!(member_profile(&conn, "zeta-removed", false).unwrap().unwrap(), members[3]);
+    }
+
+    #[test]
+    fn members_whose_id_breaks_the_world_rule_are_not_listed() {
+        let conn = util::test_conn("member-profile-bad-id");
+        // A wallet row for such an id can only come from an older build or a hand edit.
+        conn.execute("INSERT INTO world_balances (account, balance) VALUES ('member:my agent/代码', 90)", []).unwrap();
+        let members = member_profiles(&conn, &["codex".to_string(), "my agent/代码".to_string()]).unwrap();
+        let ids: Vec<&str> = members.iter().map(|m| m["agentId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["codex"]);
     }
 
     #[test]

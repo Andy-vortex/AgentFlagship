@@ -139,10 +139,22 @@ async fn confirm_recovery(
     body: Body,
 ) -> ApiResult<Response> {
     let body = body_json(&headers, body).await?;
-    if body.is_null() {
+    if missing_recovery(&body) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "缺少恢复操作", None));
     }
     ok(recovery_ops::confirm(&state, &id, &run_id, &body).await?)
+}
+
+/// `if (!body)` of the TypeScript route: malformed JSON (read as `null`) and every falsy JSON value
+/// (`false`, `0`, `""`) are a missing request (400); anything else is checked as a request (409).
+fn missing_recovery(body: &Value) -> bool {
+    match body {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::Number(n) => n.as_f64().is_none_or(|f| f == 0.0),
+        Value::String(s) => s.is_empty(),
+        Value::Array(_) | Value::Object(_) => false,
+    }
 }
 
 async fn check_delivery(
@@ -175,4 +187,20 @@ async fn pending_deliveries(State(state): State<Shared>) -> ApiResult<Response> 
         runs.into_iter().filter(|r| sessions.iter().any(|s| s["id"] == r["sessionId"] && in_workspace(r, &s["workspacePath"]))).collect();
     let receipts: Vec<Value> = delivery::live_all(&mine).await.into_iter().filter(|d| d["attention"] == true).collect();
     no_store(json!(receipts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_malformed_or_falsy_recovery_body_is_a_missing_request() {
+        let read = |raw: &str| serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
+        for raw in ["", "{", "not json", "null", "false", "0", "-0", "0.0", "\"\""] {
+            assert!(missing_recovery(&read(raw)), "{raw:?}");
+        }
+        for raw in ["{}", "[]", "true", "1", "\"end\"", r#"{"action":"end"}"#] {
+            assert!(!missing_recovery(&read(raw)), "{raw:?}");
+        }
+    }
 }

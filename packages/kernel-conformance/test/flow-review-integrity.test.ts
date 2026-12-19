@@ -150,6 +150,22 @@ describe('AF_SHADOW_DIFF=0: an unreadable diff gets no blocks', () => {
     assert.equal(receipt.preflight?.manager, '未知或冲突');
     assert.equal(receipt.preflight?.eligible, false);
   });
+
+  it('a recovery request that is malformed JSON or a falsy value is 400; any other value is checked (409)', async () => {
+    const sessionId = await session(kernel);
+    const view = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+    const runId: string = view.body.deliveries[0].runId;
+    const post = (rawBody: string) => kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', {
+      params: { id: sessionId, runId }, rawBody, headers: { 'Content-Type': 'application/json' } });
+    for (const raw of ['not json', 'null', 'false', '0', '""']) {
+      const res = await post(raw);
+      assert.equal(res.status, 400, raw + ': ' + JSON.stringify(res.body));
+    }
+    for (const raw of ['{}', '{"action":"end"}']) {
+      const res = await post(raw);
+      assert.equal(res.status, 409, raw + ': ' + JSON.stringify(res.body));
+    }
+  });
 });
 
 /** npm's own entry script next to this Node, so it runs as `node npm-cli.js` on every system. */

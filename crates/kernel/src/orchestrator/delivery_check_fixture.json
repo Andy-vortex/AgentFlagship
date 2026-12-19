@@ -1,167 +1,555 @@
-[
- {
-  "goal": "你好",
-  "answer": "你好！有什么可以帮你？",
-  "passed": true,
-  "expected": [
-   "text"
-  ],
-  "summary": "文本回答 ✓"
- },
- {
-  "goal": "你好",
-  "answer": "好",
-  "passed": false,
-  "expected": [
-   "text"
-  ],
-  "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
- },
- {
-  "goal": "",
-  "answer": "",
-  "passed": false,
-  "expected": [
-   "text"
-  ],
-  "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
- },
- {
-  "goal": "帮我画一张猫的图片",
-  "answer": "好的，这是一只猫。",
-  "passed": false,
-  "expected": [
-   "text",
-   "image"
-  ],
-  "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
- },
- {
-  "goal": "帮我画一张猫的图片",
-  "answer": "已生成到 out/pic.png ，请查看。",
-  "passed": true,
-  "expected": [
-   "text",
-   "image"
-  ],
-  "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
- },
- {
-  "goal": "帮我画一张猫的图片",
-  "answer": "![猫](out/missing.png) 已经画好了",
-  "passed": false,
-  "expected": [
-   "text",
-   "image"
-  ],
-  "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
- },
- {
-  "goal": "给我官网链接",
-  "answer": "官网是 https://www.rust-lang.org/ 。",
-  "passed": true,
-  "expected": [
-   "text",
-   "link"
-  ],
-  "summary": "文本回答 ✓ · 链接(1) ✓"
- },
- {
-  "goal": "给我官网链接",
-  "answer": "请访问 https://example.com/x 或 https://foo...bar",
-  "passed": false,
-  "expected": [
-   "text",
-   "link"
-  ],
-  "summary": "缺少或未通过交付项：链接（文本回答 ✓ · 链接 ✕）"
- },
- {
-  "goal": "做一个 html 页面",
-  "answer": "<!doctype html><html><body>hi</body></html>",
-  "passed": true,
-  "expected": [
-   "text",
-   "html_svg"
-  ],
-  "summary": "文本回答 ✓ · HTML / SVG(1) ✓"
- },
- {
-  "goal": "做一个 svg 动画展示",
-  "answer": "<svg viewBox=\"0 0 1 1\"><circle/>",
-  "passed": false,
-  "expected": [
-   "text",
-   "html_svg"
-  ],
-  "summary": "缺少或未通过交付项：HTML / SVG（文本回答 ✓ · HTML / SVG ✕）"
- },
- {
-  "goal": "创建一个脚本 run.sh",
-  "answer": "已创建文件 run.sh",
-  "passed": false,
-  "expected": [
-   "text",
-   "file"
-  ],
-  "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
- },
- {
-  "goal": "写一个脚本",
-  "answer": "已写入 page.html 和 empty.ts，见 a.json 与 page.html",
-  "passed": true,
-  "expected": [
-   "text",
-   "file"
-  ],
-  "summary": "文本回答 ✓ · HTML / SVG(1) ✓ · 文件落地(1) ✓"
- },
- {
-  "goal": "看看 .env",
-  "answer": "内容见 .env 和 out/pic.png。",
-  "passed": true,
-  "expected": [
-   "text"
-  ],
-  "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
- },
- {
-  "goal": "please provide links to docs",
-  "answer": "See http://localhost:3000/a and https://docs.rs).",
-  "passed": true,
-  "expected": [
-   "text",
-   "link"
-  ],
-  "summary": "文本回答 ✓ · 链接(2) ✓"
- },
- {
-  "goal": "[当前会话任务台账]\n- 生成图片\n[用户目标]\n解释一下",
-  "answer": "这是解释内容，比较长。",
-  "passed": true,
-  "expected": [
-   "text"
-  ],
-  "summary": "文本回答 ✓"
- },
- {
-  "goal": "写一个 a.tsx 组件",
-  "answer": "```tsx\nexport const A = () => null;\n```",
-  "passed": false,
-  "expected": [
-   "text",
-   "file"
-  ],
-  "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
- },
- {
-  "goal": "截图",
-  "answer": "![x](https://img.example.org/a.png) <img src=\"data:image/png;base64,AA\">",
-  "passed": true,
-  "expected": [
-   "text",
-   "image"
-  ],
-  "summary": "文本回答 ✓ · 链接(1) ✓ · 图片(2) ✓"
- }
-]
+{
+ "answers": [
+  {
+   "goal": "你好",
+   "answer": "你好！有什么可以帮你？",
+   "passed": true,
+   "expected": [
+    "text"
+   ],
+   "summary": "文本回答 ✓"
+  },
+  {
+   "goal": "你好",
+   "answer": "好",
+   "passed": false,
+   "expected": [
+    "text"
+   ],
+   "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
+  },
+  {
+   "goal": "",
+   "answer": "",
+   "passed": false,
+   "expected": [
+    "text"
+   ],
+   "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）"
+  },
+  {
+   "goal": "帮我画一张猫的图片",
+   "answer": "好的，这是一只猫。",
+   "passed": false,
+   "expected": [
+    "text",
+    "image"
+   ],
+   "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
+  },
+  {
+   "goal": "帮我画一张猫的图片",
+   "answer": "已生成到 out/pic.png ，请查看。",
+   "passed": true,
+   "expected": [
+    "text",
+    "image"
+   ],
+   "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
+  },
+  {
+   "goal": "帮我画一张猫的图片",
+   "answer": "![猫](out/missing.png) 已经画好了",
+   "passed": false,
+   "expected": [
+    "text",
+    "image"
+   ],
+   "summary": "缺少或未通过交付项：图片（文本回答 ✓ · 图片 ✕）"
+  },
+  {
+   "goal": "给我官网链接",
+   "answer": "官网是 https://www.rust-lang.org/ 。",
+   "passed": true,
+   "expected": [
+    "text",
+    "link"
+   ],
+   "summary": "文本回答 ✓ · 链接(1) ✓"
+  },
+  {
+   "goal": "给我官网链接",
+   "answer": "请访问 https://example.com/x 或 https://foo...bar",
+   "passed": false,
+   "expected": [
+    "text",
+    "link"
+   ],
+   "summary": "缺少或未通过交付项：链接（文本回答 ✓ · 链接 ✕）"
+  },
+  {
+   "goal": "做一个 html 页面",
+   "answer": "<!doctype html><html><body>hi</body></html>",
+   "passed": true,
+   "expected": [
+    "text",
+    "html_svg"
+   ],
+   "summary": "文本回答 ✓ · HTML / SVG(1) ✓"
+  },
+  {
+   "goal": "做一个 svg 动画展示",
+   "answer": "<svg viewBox=\"0 0 1 1\"><circle/>",
+   "passed": false,
+   "expected": [
+    "text",
+    "html_svg"
+   ],
+   "summary": "缺少或未通过交付项：HTML / SVG（文本回答 ✓ · HTML / SVG ✕）"
+  },
+  {
+   "goal": "创建一个脚本 run.sh",
+   "answer": "已创建文件 run.sh",
+   "passed": false,
+   "expected": [
+    "text",
+    "file"
+   ],
+   "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
+  },
+  {
+   "goal": "写一个脚本",
+   "answer": "已写入 page.html 和 empty.ts，见 a.json 与 page.html",
+   "passed": true,
+   "expected": [
+    "text",
+    "file"
+   ],
+   "summary": "文本回答 ✓ · HTML / SVG(1) ✓ · 文件落地(1) ✓"
+  },
+  {
+   "goal": "看看 .env",
+   "answer": "内容见 .env 和 out/pic.png。",
+   "passed": true,
+   "expected": [
+    "text"
+   ],
+   "summary": "文本回答 ✓ · 图片(1) ✓ · 文件落地(1) ✓"
+  },
+  {
+   "goal": "please provide links to docs",
+   "answer": "See http://localhost:3000/a and https://docs.rs).",
+   "passed": true,
+   "expected": [
+    "text",
+    "link"
+   ],
+   "summary": "文本回答 ✓ · 链接(2) ✓"
+  },
+  {
+   "goal": "[当前会话任务台账]\n- 生成图片\n[用户目标]\n解释一下",
+   "answer": "这是解释内容，比较长。",
+   "passed": true,
+   "expected": [
+    "text"
+   ],
+   "summary": "文本回答 ✓"
+  },
+  {
+   "goal": "写一个 a.tsx 组件",
+   "answer": "```tsx\nexport const A = () => null;\n```",
+   "passed": false,
+   "expected": [
+    "text",
+    "file"
+   ],
+   "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · 文件落地 ✕）"
+  },
+  {
+   "goal": "截图",
+   "answer": "![x](https://img.example.org/a.png) <img src=\"data:image/png;base64,AA\">",
+   "passed": true,
+   "expected": [
+    "text",
+    "image"
+   ],
+   "summary": "文本回答 ✓ · 链接(1) ✓ · 图片(2) ✓"
+  }
+ ],
+ "tasks": [
+  {
+   "input": {
+    "title": "写入 src/a.ts",
+    "executionSpec": "[执行单] a · implement\n在 src/a.ts 导出 a",
+    "targetFiles": [
+     "src/a.ts"
+    ],
+    "outputExcerpt": "已写入 src/a.ts",
+    "files": [
+     {
+      "path": "src/a.ts",
+      "additions": 1,
+      "deletions": 0,
+      "status": "added",
+      "diff": "+x"
+     }
+    ]
+   },
+   "result": {
+    "passed": true,
+    "expectedKinds": [
+     "text",
+     "file"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": true,
+      "detail": "有效输出 12 字符"
+     },
+     {
+      "kind": "file",
+      "label": "文件落地",
+      "required": true,
+      "ok": true,
+      "count": 1,
+      "detail": "已在磁盘核实 1 个落地文件"
+     }
+    ],
+    "missingLabels": [],
+    "links": [],
+    "landedAssets": [
+     {
+      "path": "src/a.ts",
+      "kind": "file",
+      "sizeBytes": 20
+     }
+    ],
+    "summary": "文本回答 ✓ · 文件落地(1) ✓"
+   }
+  },
+  {
+   "input": {
+    "title": "写入 src/b.ts",
+    "executionSpec": "实现 b",
+    "targetFiles": [
+     "src/b.ts"
+    ],
+    "outputExcerpt": "完成",
+    "files": []
+   },
+   "result": {
+    "passed": false,
+    "expectedKinds": [
+     "text",
+     "file"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": false,
+      "detail": "输出内容过短或仅为空白占位，未形成实质回答"
+     },
+     {
+      "kind": "file",
+      "label": "文件落地",
+      "required": true,
+      "ok": false,
+      "count": 0,
+      "detail": "任务要求创建或修改工作区文件/代码，但未检测到任何磁盘文件改动"
+     }
+    ],
+    "missingLabels": [
+     "文本回答",
+     "文件落地"
+    ],
+    "links": [],
+    "landedAssets": [],
+    "summary": "缺少或未通过交付项：文本回答、文件落地（文本回答 ✕ · 文件落地 ✕）",
+    "reworkReason": "交付落地核验未通过：\n- 【文本回答未落地】输出内容过短或仅为空白占位，未形成实质回答\n- 【文件落地未落地】任务要求创建或修改工作区文件/代码，但未检测到任何磁盘文件改动\n请补齐上述缺失交付项并确保真实写入或完整输出后再结束。"
+   }
+  },
+  {
+   "input": {
+    "title": "生成海报",
+    "executionSpec": "生成一张海报 out/pic.png 并附上参考链接 https://Example.org/x",
+    "targetFiles": [
+     "out/pic.png"
+    ],
+    "outputExcerpt": "已保存到 out/pic.png，参考 https://GitHub.com and https://例子.测试/路径?q=1 。",
+    "files": [
+     {
+      "path": "out/pic.png",
+      "additions": 1,
+      "deletions": 0,
+      "status": "modified",
+      "diff": "+x"
+     },
+     {
+      "path": "gone.txt",
+      "additions": 1,
+      "deletions": 0,
+      "status": "deleted",
+      "diff": "+x"
+     }
+    ]
+   },
+   "result": {
+    "passed": true,
+    "expectedKinds": [
+     "text",
+     "link",
+     "image",
+     "file"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": true,
+      "detail": "有效输出 65 字符"
+     },
+     {
+      "kind": "link",
+      "label": "链接",
+      "required": true,
+      "ok": true,
+      "count": 2,
+      "detail": "已包含 2 个有效 http(s) 链接"
+     },
+     {
+      "kind": "image",
+      "label": "图片",
+      "required": true,
+      "ok": true,
+      "count": 1,
+      "detail": "已核验 1 处可预览图片/SVG 产物"
+     },
+     {
+      "kind": "file",
+      "label": "文件落地",
+      "required": true,
+      "ok": true,
+      "count": 1,
+      "detail": "已在磁盘核实 1 个落地文件"
+     }
+    ],
+    "missingLabels": [],
+    "links": [
+     "https://github.com/",
+     "https://xn--fsqu00a.xn--0zwm56d/%E8%B7%AF%E5%BE%84?q=1"
+    ],
+    "landedAssets": [
+     {
+      "path": "out/pic.png",
+      "kind": "image",
+      "sizeBytes": 2
+     }
+    ],
+    "summary": "文本回答 ✓ · 链接(2) ✓ · 图片(1) ✓ · 文件落地(1) ✓"
+   }
+  },
+  {
+   "input": {
+    "title": "改页面",
+    "executionSpec": "修改 page.html",
+    "targetFiles": [
+     "page.html"
+    ],
+    "outputExcerpt": "已生成到 missing/x.html",
+    "files": [
+     {
+      "path": "page.html",
+      "additions": 1,
+      "deletions": 0,
+      "status": "added",
+      "diff": "+x"
+     }
+    ]
+   },
+   "result": {
+    "passed": false,
+    "expectedKinds": [
+     "text",
+     "html_svg",
+     "file"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": true,
+      "detail": "有效输出 19 字符"
+     },
+     {
+      "kind": "html_svg",
+      "label": "HTML / SVG",
+      "required": true,
+      "ok": true,
+      "count": 1,
+      "detail": "已在工作区落地 1 个 HTML/SVG 文件"
+     },
+     {
+      "kind": "file",
+      "label": "文件落地",
+      "required": true,
+      "ok": false,
+      "count": 1,
+      "detail": "文本声称已保存文件（missing/x.html），但磁盘与 Diff 中均未找到真实文件"
+     }
+    ],
+    "missingLabels": [
+     "文件落地"
+    ],
+    "links": [],
+    "landedAssets": [
+     {
+      "path": "page.html",
+      "kind": "html_svg",
+      "sizeBytes": 13
+     }
+    ],
+    "summary": "缺少或未通过交付项：文件落地（文本回答 ✓ · HTML / SVG(1) ✓ · 文件落地(1) ✕）",
+    "reworkReason": "交付落地核验未通过：\n- 【文件落地未落地】文本声称已保存文件（missing/x.html），但磁盘与 Diff 中均未找到真实文件\n请补齐上述缺失交付项并确保真实写入或完整输出后再结束。"
+   }
+  },
+  {
+   "input": {
+    "title": "只读核验",
+    "executionSpec": "核对",
+    "targetFiles": [],
+    "outputExcerpt": "ok",
+    "files": []
+   },
+   "result": {
+    "passed": false,
+    "expectedKinds": [
+     "text"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": false,
+      "detail": "输出内容过短或仅为空白占位，未形成实质回答"
+     }
+    ],
+    "missingLabels": [
+     "文本回答"
+    ],
+    "links": [],
+    "landedAssets": [],
+    "summary": "缺少或未通过交付项：文本回答（文本回答 ✕）",
+    "reworkReason": "交付落地核验未通过：\n- 【文本回答未落地】输出内容过短或仅为空白占位，未形成实质回答\n请补齐上述缺失交付项并确保真实写入或完整输出后再结束。"
+   }
+  },
+  {
+   "input": {
+    "title": "x",
+    "executionSpec": "y",
+    "userGoal": "请给出官网链接",
+    "targetFiles": [],
+    "outputExcerpt": "这里是答案但没有链接内容",
+    "files": []
+   },
+   "result": {
+    "passed": false,
+    "expectedKinds": [
+     "text",
+     "link"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": true,
+      "detail": "有效输出 12 字符"
+     },
+     {
+      "kind": "link",
+      "label": "链接",
+      "required": true,
+      "ok": false,
+      "count": 0,
+      "detail": "任务要求提供链接/网址，但回复中未检测到任何有效的 http(s):// URL"
+     }
+    ],
+    "missingLabels": [
+     "链接"
+    ],
+    "links": [],
+    "landedAssets": [],
+    "summary": "缺少或未通过交付项：链接（文本回答 ✓ · 链接 ✕）",
+    "reworkReason": "交付落地核验未通过：\n- 【链接未落地】任务要求提供链接/网址，但回复中未检测到任何有效的 http(s):// URL\n请补齐上述缺失交付项并确保真实写入或完整输出后再结束。"
+   }
+  },
+  {
+   "input": {
+    "title": "写 env",
+    "executionSpec": "更新配置",
+    "targetFiles": [],
+    "outputExcerpt": "更新了 .env 与 empty.ts",
+    "files": [
+     {
+      "path": ".env",
+      "additions": 1,
+      "deletions": 0,
+      "status": "added",
+      "diff": "+x"
+     },
+     {
+      "path": "empty.ts",
+      "additions": 0,
+      "deletions": 0,
+      "status": "added",
+      "diff": ""
+     },
+     {
+      "path": "src/new.ts",
+      "additions": 0,
+      "deletions": 0,
+      "status": "added",
+      "diff": ""
+     },
+     {
+      "path": "src/added.ts",
+      "additions": 3,
+      "deletions": 0,
+      "status": "added",
+      "diff": "+x"
+     }
+    ]
+   },
+   "result": {
+    "passed": true,
+    "expectedKinds": [
+     "text"
+    ],
+    "checks": [
+     {
+      "kind": "text",
+      "label": "文本回答",
+      "required": true,
+      "ok": true,
+      "detail": "有效输出 19 字符"
+     },
+     {
+      "kind": "file",
+      "label": "文件落地",
+      "required": false,
+      "ok": true,
+      "count": 4,
+      "detail": "已在磁盘核实 4 个落地文件"
+     }
+    ],
+    "missingLabels": [],
+    "links": [],
+    "landedAssets": [
+     {
+      "path": "src/added.ts",
+      "kind": "file"
+     }
+    ],
+    "summary": "文本回答 ✓ · 文件落地(4) ✓"
+   }
+  }
+ ]
+}

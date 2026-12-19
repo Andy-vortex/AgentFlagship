@@ -19,7 +19,7 @@
     "mcp-stdio.test.ts": { "status": "pass", "note": "dispatch_worker: the cases of the workspace-command gate and of the end after stdin are required of the Rust kernel only (the TypeScript kernel of this line predates the gate, fork PR #9); the others run against both kernels" },
     "flow-api-worker.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-approval.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
-    "flow-delivery.test.ts": { "status": "not-yet" },
+    "flow-delivery.test.ts": { "status": "pass" },
     "flow-insights.test.ts": { "status": "pass" },
     "flow-plan.test.ts": { "status": "pass" },
     "flow-review-integrity.test.ts": { "status": "pass" },
@@ -29,11 +29,11 @@
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
     "parity.test.ts": { "status": "pass" },
-    "world-catalog.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
-    "world-economy.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" },
+    "world-catalog.test.ts": { "status": "pass", "note": "small world: catalog cases (block W10) against the catalog of block W7" },
+    "world-economy.test.ts": { "status": "pass", "note": "small world: purchase and equipment cases (block W10) against block W9" },
     "world-migration.test.ts": { "status": "pass" },
     "world-persona.test.ts": { "status": "pass" },
     "world-profile.test.ts": { "status": "pass" },
-    "world-salary.test.ts": { "status": "not-yet", "note": "small world: shell until block W10 writes the cases" }
+    "world-salary.test.ts": { "status": "pass", "note": "small world: salary cases (block W10) against the payroll of block W8" }
   }
 }
