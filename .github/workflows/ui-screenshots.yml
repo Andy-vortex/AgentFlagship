@@ -4,14 +4,13 @@ name: UI screenshots
 # fixture kernel and the fake world kernel (scripts/ui-screenshots.py lists the scenes, the widths and what each
 # checks before its pictures; any failed check fails the job, the pictures of the other scenes are kept).
 #
-# When: pushes to ui/world and ui/w-b17-screenshots that change the UI, the shared types or the screenshot files.
-# A workflow of its own, so CI's jobs never wait for it. workflow_dispatch is listed too, but GitHub offers manual
-# runs only for workflow files on the default branch, so until this file is there the pushes are what start it.
+# When: pushes to ui/world that change the UI, the shared types or the screenshot files. A workflow of its
+# own, so CI's jobs never wait for it. workflow_dispatch is listed too, but GitHub offers manual runs only for
+# workflow files on the default branch, so until this file is there the pushes are what start it.
 #
-# Output: the artifact ui-screenshots-<run number> (PNGs, report.json, console.log, the run's log), kept 14 days.
-# Then the job `publish`, the only one with write permission and the only one that sees the token, commits the
-# same files to the branch ci/ui-screenshots-world-output: one ordinary commit per run on top of the last, never
-# forced. Each commit replaces the files, so the tip holds the latest run and the history the earlier ones.
+# Output: only the artifact ui-screenshots-<run number> (PNGs, report.json, console.log, the run's log), kept 14
+# days; fetch it with `gh run download <run id> -n ui-screenshots-<run number>`. Nothing is committed or pushed
+# anywhere, and no job in this workflow has write permission.
 on:
   push:
     branches: [ui/world, ui/w-b17-screenshots]
@@ -36,8 +35,6 @@ jobs:
   screenshots:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    outputs:
-      artifact: ${{ steps.names.outputs.artifact }}
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
@@ -89,64 +86,3 @@ jobs:
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
           retention-days: 14
-
-  # Commits the artifact's files to the output branch. No checkout of the repository and no code from it runs here.
-  publish:
-    needs: screenshots
-    if: ${{ always() && github.event_name == 'push' && (needs.screenshots.result == 'success' || needs.screenshots.result == 'failure') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    # One publisher at a time, so two runs never race on the output branch.
-    concurrency:
-      group: ui-screenshots-world-output
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: ${{ needs.screenshots.outputs.artifact }}
-          path: ${{ runner.temp }}/shots
-      - name: Commit to ci/ui-screenshots-world-output
-        shell: bash
-        env:
-          TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-          REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
-          OUTPUT: ci/ui-screenshots-world-output
-          OUTCOME: ${{ needs.screenshots.result }}
-        run: |
-          set -euo pipefail
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::$auth"
-          g() { git -c "http.${REMOTE%%/${GITHUB_REPOSITORY}.git}/.extraheader=$auth" "$@"; }
-          pub="$RUNNER_TEMP/publish"
-          git init -q "$pub"; cd "$pub"
-          git remote add origin "$REMOTE"
-          if g ls-remote --exit-code --heads origin "$OUTPUT" >/dev/null; then
-            g fetch -q --depth=1 origin "refs/heads/$OUTPUT"
-            git checkout -q -b "$OUTPUT" FETCH_HEAD
-            git rm -rq --ignore-unmatch .
-          else
-            git checkout -q --orphan "$OUTPUT"
-          fi
-          (cd "$RUNNER_TEMP/shots" && find . -type f \( -name '*.png' -o -name '*.log' -o -name '*.json' -o -name '*.txt' \) -print0) |
-            while IFS= read -r -d '' f; do mkdir -p "$(dirname "$f")"; cp "$RUNNER_TEMP/shots/$f" "$f"; done
-          {
-            echo "# UI screenshots"
-            echo
-            echo "- Source branch: \`${GITHUB_REF_NAME}\`"
-            echo "- Source SHA: \`${GITHUB_SHA}\`"
-            echo "- Run: ${RUN_URL}"
-            echo "- Screenshot job: ${OUTCOME} (report.json lists each scene and what failed)"
-            echo
-            echo "## Files"
-            echo
-            find . -path ./.git -prune -o -type f -name '*.png' -print | sort | sed 's|^\./||; s/.*/- `&`/'
-          } > index.md
-          git add -A
-          git -c user.name=Claude -c user.email=noreply@anthropic.com commit -q \
-            -m "ui screenshots of ${GITHUB_REF_NAME}@${GITHUB_SHA::7}" -m "Run: ${RUN_URL}" \
-            -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-          g push origin "HEAD:refs/heads/$OUTPUT"
-          echo "published $(git rev-parse HEAD) to $OUTPUT"
