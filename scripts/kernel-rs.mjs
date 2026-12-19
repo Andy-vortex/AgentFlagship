@@ -17,26 +17,28 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Seconds each file took on the windows-2025 runner (the slowest of the three), used only to
 // balance --shard parts. Taken from the "ok / not yet" line times of the pnpm test:kernel-rs step,
-// the larger value of runs 50409594829 (job 155532367302) and 50422660436 (job 155576511845) on
-// Andy-vortex/AgentFlagship. Refresh it when the parts drift apart; a stale value only costs balance.
+// the largest value of runs 50409594829 (job 155532367302), 50404885320 (job 155516454068) and
+// 50423389780 (the four windows-2025 parts) on Andy-vortex/AgentFlagship. Files that are still an
+// empty shell there (flow-delivery, flow-review-integrity, flow-usage, world-salary) carry a guess.
+// Refresh it when the parts drift apart; a stale value only costs balance, never a file.
 export const FILE_SECONDS = {
   'access.test.ts': 8,
   'lifecycle.test.ts': 28,
   'sessions.test.ts': 6,
-  'stdin-exit.test.ts': 20,
+  'stdin-exit.test.ts': 21,
   'cross-kernel-db.test.ts': 53,
   'independence.test.ts': 1,
   'bench.test.ts': 1,
   'settings.test.ts': 10,
-  'uploads.test.ts': 6,
+  'uploads.test.ts': 8,
   'workbench.test.ts': 88,
   'workspace.test.ts': 6,
   'consent.test.ts': 8,
   'consent-runs.test.ts': 83,
-  'flow-answers.test.ts': 30,
-  'mcp-stdio.test.ts': 5,
-  'flow-api-worker.test.ts': 23,
-  'flow-approval.test.ts': 56,
+  'flow-answers.test.ts': 25,
+  'mcp-stdio.test.ts': 58,
+  'flow-api-worker.test.ts': 29,
+  'flow-approval.test.ts': 63,
   'flow-delivery.test.ts': 30,
   'flow-insights.test.ts': 25,
   'flow-plan.test.ts': 6,
@@ -49,9 +51,9 @@ export const FILE_SECONDS = {
   'parity.test.ts': 102,
   'world-catalog.test.ts': 33,
   'world-economy.test.ts': 142,
-  'world-migration.test.ts': 40,
+  'world-migration.test.ts': 43,
   'world-persona.test.ts': 161,
-  'world-profile.test.ts': 82,
+  'world-profile.test.ts': 86,
   'world-salary.test.ts': 60,
 };
 // Weight of a file that FILE_SECONDS does not list yet (a new file); every file runs regardless.
