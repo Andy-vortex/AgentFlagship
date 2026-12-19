@@ -4,12 +4,15 @@ import { deskSignals } from '../../utils/deskSignals';
 import { groupThreadsIntoRuns } from '../../utils/threadBatches';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { deriveMembers, type OfficeMember } from '../logic/members.ts';
+import { batchNames } from '../logic/inbox.ts';
 
 export interface OfficeData {
   members: OfficeMember[];
   signals: ReturnType<typeof deskSignals>;
   connected: boolean;
   impacted: ReadonlySet<string>;
+  /** What each receipt's batch is called on the pending strip (logic/inbox.ts), by run id. */
+  batches: ReadonlyMap<string, string>;
 }
 
 export function useOfficeData(): OfficeData {
@@ -52,5 +55,7 @@ export function useOfficeData(): OfficeData {
     return set;
   }, [impact, members, scopedThreads]);
 
-  return { members, signals, connected, impacted };
+  const batches = useMemo(() => batchNames(sessionId, deliveries, messages, threads), [sessionId, deliveries, messages, threads]);
+
+  return { members, signals, connected, impacted, batches };
 }

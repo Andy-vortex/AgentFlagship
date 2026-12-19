@@ -32,6 +32,14 @@ const LIVE: ReadonlySet<ThreadStatus> = new Set(['PENDING', 'DISPATCHING', 'RUNN
 
 export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
 
+/**
+ * 带队的成员自己手上没有活、活都分给了别人且还没做完：在等大家交差。
+ * 名单（memberPresence）和 3D 办公室（office3d/logic/members.ts）都用这一条，免得一边说在等、一边说歇着。
+ */
+export function leaderAwaitsTeam(leaderId: string, threads: readonly ThreadNode[]): boolean {
+  return threads.some((t) => t.agentId !== leaderId && isLiveThread(t)) && !threads.some((t) => t.agentId === leaderId && isLiveThread(t));
+}
+
 const ROLE_WORDS: Record<string, string> = {
   design: '理思路',
   implement: '写代码',
@@ -155,10 +163,7 @@ export function memberPresence(params: {
   if (isLeader) {
     if (agent.status === 'PLANNING') return say('working', '我在想怎么拆这件事');
     if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
-    const others = latestThreads.filter((t) => t.agentId !== agent.id && isLiveThread(t));
-    if (others.length > 0 && !latestThreads.some((t) => t.agentId === agent.id && isLiveThread(t))) {
-      return say('working', '活分下去了，我在等大家交差');
-    }
+    if (leaderAwaitsTeam(agent.id, latestThreads)) return say('working', '活分下去了，我在等大家交差');
   }
   const own = latestThreads.filter((t) => t.agentId === agent.id);
   const picked = pickThread(own);

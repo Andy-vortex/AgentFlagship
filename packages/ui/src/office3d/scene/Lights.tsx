@@ -32,11 +32,15 @@ export function Lights({ light, shadowMapSize, plan }: { light: LightState; shad
   ];
   // The shadow camera covers the room and a little around it.
   const reach = Math.max(plan.halfW, plan.halfD) + 1.2;
+  // Set on the light from its first frame (not only in the effect below): a sun created without castShadow
+  // made the first frame compile every material once more without shadows, programs nothing used after.
+  const casts = shadowMapSize > 0 && light.sun.intensity > 0.05;
+  const mapSize = shadowMapSize > 0 ? shadowMapSize : 512;
 
   useEffect(() => {
     const s = sun.current;
     if (!s) return;
-    s.castShadow = shadowMapSize > 0 && light.sun.intensity > 0.05;
+    s.castShadow = casts;
     if (shadowMapSize > 0 && s.shadow.mapSize.x !== shadowMapSize) {
       s.shadow.mapSize.set(shadowMapSize, shadowMapSize);
       s.shadow.map?.dispose();
@@ -44,7 +48,7 @@ export function Lights({ light, shadowMapSize, plan }: { light: LightState; shad
     }
     s.shadow.camera.updateProjectionMatrix();
     invalidate();
-  }, [shadowMapSize, light.sun.intensity, reach, invalidate]);
+  }, [shadowMapSize, casts, reach, invalidate]);
 
   return (
     <>
@@ -55,6 +59,9 @@ export function Lights({ light, shadowMapSize, plan }: { light: LightState; shad
         position={position}
         intensity={light.sun.intensity}
         color={light.sun.color}
+        castShadow={casts}
+        shadow-mapSize-width={mapSize}
+        shadow-mapSize-height={mapSize}
         shadow-bias={-0.0004}
         shadow-normalBias={0.02}
         shadow-radius={4}

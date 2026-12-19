@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Office3DDiyConfig, Office3DLightingMode } from '@agent-office/shared';
 import { apiClient } from '../../api/client';
-import { pieceResult, readArrangement, withLighting, withPiece, type PieceState } from '../logic/furniture.ts';
-import { placeGridItem, readGridPlacements, type GridPlacement, type PlaceRefusal } from '../logic/furnitureGrid.ts';
-import { createArrangementSync, type ArrangementPhase, type ArrangementSync } from '../logic/arrangementSync.ts';
+import { OPTIONAL_PIECES, pieceResult, readArrangement, withLighting, type PieceState } from '../logic/furniture.ts';
+import { PLACE_REFUSAL_TEXT, placeGridItem, readGridPlacements, type GridPlacement, type PlaceRefusal, type PlaceResult } from '../logic/furnitureGrid.ts';
+import { createArrangementSync, type ArrangementPhase, type ArrangementSync, type ChangeOutcome } from '../logic/arrangementSync.ts';
+import { useWorldStore } from '../../world/store.ts';
 
 const SAVE_DELAY_MS = 400;
 
@@ -21,6 +22,12 @@ export interface Arrangement {
   phase: ArrangementPhase;
   retry: () => void;
   saveFailed: boolean;
+  /** A failed save will be tried again by itself (false once the automatic tries are used up). */
+  retrying: boolean;
+  /** Saves the waiting changes now (再试一次). */
+  retrySave: () => void;
+  /** Changes the kernel could not take when they were saved (another tab filled the list), with the reason. */
+  notStored: ReadonlyArray<{ what: string; reason: string }>;
   /** written: false when refused (settings not read yet, or a new piece the kernel's 60 items cannot hold). */
   setPiece: (pieceId: string, state: PieceState) => { written: boolean; reason?: PlaceRefusal };
   setLighting: (mode: Office3DLightingMode) => boolean;
@@ -46,8 +53,20 @@ function sharedSync(): ArrangementSync {
   return shared;
 }
 
+/** A grid or piece result as a change the save can report when it is refused on what is stored then. */
+function asChange(result: PlaceResult): ChangeOutcome {
+  return result.written ? { config: result.config, written: true }
+    : { config: result.config, written: false, reason: result.reason ? PLACE_REFUSAL_TEXT[result.reason] : undefined };
+}
+
 export function useArrangement(): Arrangement {
   const sync = sharedSync();
+  // The world the arrangement belongs to (economyStartedAt is set once when a world is created): another one
+  // (a world reset, another kernel) drops what this page could not store for the old one.
+  const world = useWorldStore(s => s.world?.economyStartedAt);
+  useEffect(() => {
+    if (world !== undefined && world !== null) sync.setScope('world:' + world);
+  }, [sync, world]);
   useEffect(() => {
     sync.start();
     // Going away: a change still waiting for its delay is sent now (dispose flushes), not dropped.
@@ -59,7 +78,8 @@ export function useArrangement(): Arrangement {
     if (sync.state().phase !== 'ready') return { written: false };
     const result = pieceResult(sync.state().config, pieceId, piece);
     if (!result.written) return { written: false, reason: result.reason };
-    return { written: sync.commit(c => withPiece(c, pieceId, piece)) };
+    const what = OPTIONAL_PIECES.find(p => p.id === pieceId)?.label ?? '小物件';
+    return { written: sync.commit(c => asChange(pieceResult(c, pieceId, piece)), { what }) };
   }, [sync]);
   const setLighting = useCallback((mode: Office3DLightingMode) => sync.commit(c => withLighting(c, mode)), [sync]);
   const setPlacement = useCallback((ownedId: string, placement: GridPlacement | null, meta: { name: string; model: string }) => {
@@ -68,14 +88,16 @@ export function useArrangement(): Arrangement {
     // saved (another tab may have changed it), so it is a function of the config, not this result.
     const result = placeGridItem(sync.state().config, ownedId, placement, meta);
     if (!result.written) return { written: false, reason: result.reason };
-    return { written: sync.commit(c => placeGridItem(c, ownedId, placement, meta).config) };
+    return { written: sync.commit(c => asChange(placeGridItem(c, ownedId, placement, meta)), { what: meta.name }) };
   }, [sync]);
   const retry = useCallback(() => sync.retry(), [sync]);
+  const retrySave = useCallback(() => sync.retrySave(), [sync]);
   const pieces = useMemo(() => readArrangement(state.config), [state.config]);
   const placements = useMemo(() => readGridPlacements(state.config), [state.config]);
 
   return {
     config: state.config, pieces, loaded: state.phase === 'ready', phase: state.phase, retry, saveFailed: state.saveFailed,
+    retrying: state.retrying, retrySave, notStored: state.notStored,
     setPiece, setLighting, placements, setPlacement,
   };
 }
