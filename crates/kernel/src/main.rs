@@ -346,11 +346,6 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(n) => logging::info("RUN", "已标记中断的运行", json!({ "count": n })),
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     }
-    // Small world: balances are checked against the ledger and missed salaries are paid. A failure
-    // here never stops the kernel; a corrupt ledger only stops the world routes.
-    if let Err(error) = database.call(|conn: &mut rusqlite::Connection| world::startup(conn)).await {
-        logging::warn("WORLD", "小世界启动核对失败", json!({ "error": error.message }));
-    }
     // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
@@ -390,6 +385,10 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     });
     // Salaries written inside other jobs reach sockets as LEDGER_APPENDED once committed.
     world::events::start(&state);
+    // Small world, still before anyone connects: balances are checked against the ledger and
+    // missed salaries are paid; a check that cannot run is retried in the background. Nothing
+    // here stops the kernel; until a check finds the ledger sound only the money routes wait.
+    world::check_at_start(&state).await;
     orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
     // In the background, quarantined work trees are reclaimed first; then leftover work trees of

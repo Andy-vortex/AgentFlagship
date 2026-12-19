@@ -547,4 +547,38 @@ describe('purchases and equipment', { skip }, () => {
       }
     }
   });
+
+  // Last in the file: it runs a plan, which works in the fixture's original workspace (the copied
+  // database still points there).
+  it('a refused request leaves no trace: retried after a salary it is checked again, bought and charged once', { timeout: 600_000 }, async t => {
+    const { kernel, events, sessionId } = await world(t);
+    const before = await snapshot(kernel);
+    // The cheapest treasury item the treasury cannot pay yet, and the high-tier tasks that pay the difference.
+    const item = buyable(catalog, 'treasury').find(i => i.price > before.balances.treasury);
+    assert.ok(item, `a treasury item dearer than ${before.balances.treasury}`);
+    const count = Math.ceil((item.price - before.balances.treasury) / PER_TASK.treasury);
+    assert.ok(count <= RUN_TASKS, `${item.id} (${item.price}) needs ${count} tasks, more than one run plans`);
+    const requestId = newRequestId();
+    const refused = await buy(kernel, item.id, TREASURY, requestId);
+    assert.deepEqual({ status: refused.status, code: refused.body.code }, { status: 409, code: 'INSUFFICIENT_FUNDS' }, JSON.stringify(refused.body));
+    // One more merged run of high-tier tasks pays the treasury its share.
+    const tasks = Array.from({ length: count }, (_, i) => {
+      const id = `more${String(i + 1).padStart(2, '0')}`;
+      return task(id, `more/${id}.txt`, { title: `重构架构，实现并修复 more/${id}.txt`, dependsOn: i > 0 ? [`more${String(i).padStart(2, '0')}`] : [] });
+    });
+    kernel.setScript({ plan: { tasks }, workers: tasks.map(writes) });
+    const runId = await approveNextPlan(kernel, events, sessionId);
+    await waitForDelivery(kernel, sessionId, runId, ['MERGED'], 300_000);
+    const earned = await snapshot(kernel);
+    assert.equal(earned.balances.treasury, before.balances.treasury + count * PER_TASK.treasury, 'the salaries of the run');
+    // The same requestId again: nothing was kept from the refusal, so it is a first purchase now.
+    const retried = await bought(kernel, item.id, TREASURY, requestId);
+    assert.equal(retried.duplicate, false);
+    assert.deepEqual({ itemId: retried.entry.purchase?.itemId, gross: retried.entry.gross, treasury: retried.entry.treasuryDelta }, { itemId: item.id, gross: item.price, treasury: -item.price });
+    const after = await snapshot(kernel);
+    assert.equal(after.balances.treasury, earned.balances.treasury - item.price, 'charged once');
+    assert.equal((await ledger(kernel)).filter(e => e.purchase?.requestId === requestId).length, 1);
+    // And from now on the stored answer.
+    assert.deepEqual(await bought(kernel, item.id, TREASURY, requestId), { ...retried, duplicate: true });
+  });
 });

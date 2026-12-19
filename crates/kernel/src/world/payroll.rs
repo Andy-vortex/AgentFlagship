@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
+use super::MoneyState;
 use super::events::{self, Appended};
 use super::ledger::{self, Detail, NewEntry};
 use crate::error::ApiResult;
@@ -76,12 +77,13 @@ pub fn rework_count(run: &Value, task_id: &str) -> i64 {
 /// saved run's receipt (`delivery::project`) says `MERGED` — on every such save, so it must be
 /// idempotent. Runs inside the caller's transaction (`conn` may be a `Transaction`). Never fails
 /// the save: errors are rolled back to its own savepoint and logged, and `startup` pays later.
-/// While the ledger is marked corrupt nothing is paid; the next healthy start pays it.
+/// Until a start-up check has found the ledger sound (`super::money_state`) nothing is paid; the
+/// check that finds it sound pays it.
 pub fn on_merged(conn: &Connection, run_id: &str, snapshot: &Value, receipt: &Value) {
     if receipt["reason"] != "MERGED" {
         return;
     }
-    pay_merged(conn, run_id, snapshot, super::ledger_corrupt());
+    pay_merged(conn, run_id, snapshot, super::money_state());
 }
 
 /// Why a task of a merged run was not paid.
@@ -111,13 +113,23 @@ pub struct Payroll {
     pub skipped: Vec<(String, SkipReason)>,
 }
 
-/// `on_merged` with the corrupt flag passed in.
-pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corrupt: bool) -> Payroll {
-    if corrupt {
-        if first_corrupt_warning(run_id) {
-            logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
+/// `on_merged` with the money state passed in. Each held-back run and each skipped task is
+/// logged once per process, however often the run is saved or checked again.
+pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, money: MoneyState) -> Payroll {
+    match money {
+        MoneyState::Sound => {}
+        MoneyState::Unchecked => {
+            if first_hold_warning(money, run_id) {
+                logging::info("WORLD", "小世界启动核对尚未完成，本次合入暂不发薪，核对完成后补发", json!({ "runId": run_id }));
+            }
+            return Payroll::default();
         }
-        return Payroll::default();
+        MoneyState::Corrupt => {
+            if first_hold_warning(money, run_id) {
+                logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
+            }
+            return Payroll::default();
+        }
     }
     match pay_in_savepoint(conn, run_id, snapshot) {
         Ok(payroll) => {
@@ -125,7 +137,9 @@ pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corr
                 events::note_appended(entry.id, &entry.entry_key);
             }
             for (task_id, reason) in &payroll.skipped {
-                logging::warn("WORLD", "任务未发薪", json!({ "runId": run_id, "taskId": task_id, "reason": reason.as_str() }));
+                if first_skip_warning(run_id, task_id) {
+                    logging::warn("WORLD", "任务未发薪", json!({ "runId": run_id, "taskId": task_id, "reason": reason.as_str() }));
+                }
             }
             payroll
         }
@@ -136,12 +150,23 @@ pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corr
     }
 }
 
-/// Whether this is the first time this process holds back `run_id`'s pay for a corrupt ledger: a
-/// merged run is saved again and again (settling, stage offers), and one warning per run is
-/// enough. Kept in memory only.
-fn first_corrupt_warning(run_id: &str) -> bool {
-    static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    WARNED.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(run_id.to_string())
+/// Whether `key` is new to `seen` (and remember it). Kept in memory only.
+fn first_time(seen: &Mutex<Option<HashSet<String>>>, key: String) -> bool {
+    seen.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(key)
+}
+
+/// Whether this is the first time this process holds back `run_id`'s pay for this reason: a merged
+/// run is saved again and again (settling, stage offers), and one line per run is enough.
+fn first_hold_warning(money: MoneyState, run_id: &str) -> bool {
+    static HELD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    first_time(&HELD, format!("{money:?}\n{run_id}"))
+}
+
+/// Whether this is the first time this process skips `task_id` of `run_id` (saves of the run and
+/// every start-up back pay meet the same task again).
+fn first_skip_warning(run_id: &str, task_id: &str) -> bool {
+    static SKIPPED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    first_time(&SKIPPED, format!("{run_id}\n{task_id}"))
 }
 
 /// `pay_run` inside `SAVEPOINT world_pay`: on any error everything it wrote is rolled back and the
@@ -263,7 +288,7 @@ pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> 
         if !snapshot.is_object() || delivery::project(&snapshot)["reason"] != "MERGED" {
             continue;
         }
-        count += pay_merged(conn, run_id, &snapshot, false).written.len();
+        count += pay_merged(conn, run_id, &snapshot, MoneyState::Sound).written.len();
     }
     Ok(count)
 }
@@ -486,7 +511,7 @@ mod tests {
         assert_eq!(count(&conn), 1);
         assert_eq!(ledger::balances(&conn).unwrap(), after_first);
         // Calling the payroll directly, as often as anyone likes, changes nothing either.
-        assert!(pay_merged(&conn, "run_x", &last, false).written.is_empty());
+        assert!(pay_merged(&conn, "run_x", &last, MoneyState::Sound).written.is_empty());
         on_merged(&conn, "run_x", &last, &json!({ "reason": "MERGED" }));
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
@@ -560,7 +585,7 @@ mod tests {
         assert_eq!(count(&conn), 1);
         // A merged snapshot without any PUBLISHED event (its session is gone) is not paid either.
         repo::write_setting(&conn, "orchestration_run:run_orphan", &with_session(run.clone(), "gone")).unwrap();
-        assert!(pay_merged(&conn, "run_orphan", &run, false).written.is_empty());
+        assert!(pay_merged(&conn, "run_orphan", &run, MoneyState::Sound).written.is_empty());
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
         assert_eq!(merged_at(&conn, "run_old").unwrap(), Some(started - 1));
@@ -581,11 +606,18 @@ mod tests {
         // (only a test may do this: the ledger refuses DELETE).
         conn.execute_batch("DROP TRIGGER world_ledger_no_delete; DELETE FROM world_ledger; DELETE FROM world_balances;").unwrap();
         let saved = runs::get_run(&conn, "run_c").unwrap().unwrap();
-        assert!(pay_merged(&conn, "run_c", &saved, true).written.is_empty(), "nothing is written while the ledger is corrupt");
-        assert!(pay_merged(&conn, "run_c", &saved, true).written.is_empty());
+        assert!(
+            pay_merged(&conn, "run_c", &saved, MoneyState::Corrupt).written.is_empty(),
+            "nothing is written while the ledger is corrupt"
+        );
+        assert!(pay_merged(&conn, "run_c", &saved, MoneyState::Corrupt).written.is_empty());
+        // Before any check has run to the end the same run is held as well, and said so differently.
+        assert!(pay_merged(&conn, "run_c", &saved, MoneyState::Unchecked).written.is_empty());
+        assert!(!first_hold_warning(MoneyState::Unchecked, "run_c"), "the unchecked hold was logged once");
+        assert_eq!(count(&conn), 0);
         // One warning per run: the two calls above used up run_c's.
-        assert!(!first_corrupt_warning("run_c"));
-        assert!(first_corrupt_warning("run_c_other") && !first_corrupt_warning("run_c_other"));
+        assert!(!first_hold_warning(MoneyState::Corrupt, "run_c"));
+        assert!(first_hold_warning(MoneyState::Corrupt, "run_c_other") && !first_hold_warning(MoneyState::Corrupt, "run_c_other"));
         assert_eq!(count(&conn), 0);
         assert_eq!(back_pay_now(&mut conn), 1, "a healthy start pays what was held back");
         assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
@@ -640,7 +672,9 @@ mod tests {
         );
         // The payroll's own result names the task and why (and so does the log).
         let saved = runs::get_run(&conn, "run_bad").unwrap().unwrap();
-        let again = pay_merged(&conn, "run_bad", &saved, false);
+        let again = pay_merged(&conn, "run_bad", &saved, MoneyState::Sound);
+        assert!(!first_skip_warning("run_bad", "b"), "the skip was logged once already, by the first save");
+        assert!(first_skip_warning("run_bad", "other-task"));
         assert_eq!(again, Payroll { written: vec![], skipped: vec![("b".into(), SkipReason::InvalidMemberId)] });
     }
 
@@ -654,13 +688,13 @@ mod tests {
             vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "", "passed")],
         );
         assert_eq!(delivery::project(&run)["reason"], "MERGED");
-        let written = pay_merged(&conn, "run_nm", &run, false).written;
+        let written = pay_merged(&conn, "run_nm", &run, MoneyState::Sound).written;
         // Without a delivery event the run is not paid at all; record one like save_run does.
         assert!(written.is_empty());
         save(&conn, "run_nm", &run);
         assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_nm:a".to_string()]);
         let saved = runs::get_run(&conn, "run_nm").unwrap().unwrap();
-        assert_eq!(pay_merged(&conn, "run_nm", &saved, false).skipped, vec![("b".to_string(), SkipReason::NoMember)]);
+        assert_eq!(pay_merged(&conn, "run_nm", &saved, MoneyState::Sound).skipped, vec![("b".to_string(), SkipReason::NoMember)]);
     }
 
     #[test]
