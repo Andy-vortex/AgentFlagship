@@ -3,6 +3,7 @@
 // goes out as plain text; React escapes it.
 import type { LedgerEntry, SalaryDetail, WorldCatalogItem } from '@agent-office/shared';
 import { DEFAULT_CURRENCY, formatCoinAmount, formatCoins, formatCoinDelta, speakCoinDelta } from './walletFormat.ts';
+import { joinWithName } from '../uiNames.ts';
 
 /** Which list the entry is shown in: it decides which side of the entry the amount column shows. */
 export type LedgerView = 'all' | 'treasury' | 'member';
@@ -34,6 +35,14 @@ export interface LedgerLine {
   delta: number;
   /** Internal ids, for the hover title only ("收进详情"): never in the visible text. */
   ids: string;
+  /** The row's first line, who and why: "小林完成了《修登录页》", "Claude Code 买了蓝色棒球帽". */
+  headline: string;
+  /** The row's second line, the money in full: "到手 270 · 进金库 30 · 共 300 金币", "花 60 金币". */
+  money: string;
+  /** What the right-hand number is: 到手 (the member's share), 进金库 (the treasury's), 共计 (gross), 花费. */
+  amountLabel: string;
+  /** The whole row for a screen reader, one sentence (the list adds the time). */
+  spoken: string;
 }
 
 /** "小林" or "小林（已卸载）". */
@@ -75,7 +84,32 @@ export function salarySentence(name: string, salary: Pick<SalaryDetail, 'taskTit
   return treasuryShare > 0 ? `${head}；其中金库 ${formatCoins(treasuryShare)}` : head;
 }
 
+/** What the right-hand number of a row is, in the list it is shown in (block P3c). */
+export function ledgerAmountLabel(kind: LedgerEntry['kind'] | string, view: LedgerView, delta: number): string {
+  if (kind === 'purchase') return '花费';
+  if (kind === 'salary') return view === 'member' ? '到手' : view === 'treasury' ? '进金库' : '共计';
+  return delta < 0 ? '支出' : '收入';
+}
+
+/**
+ * The money of a salary as the kernel booked it: memberDelta is what the member got, treasuryDelta the
+ * treasury's share, gross the whole pay. Each is shown as it is; nothing is added up or subtracted here.
+ */
+export function salaryMoney(entry: Pick<LedgerEntry, 'gross' | 'memberDelta' | 'treasuryDelta'>, currency: string = DEFAULT_CURRENCY): string {
+  if (entry.treasuryDelta === 0) return `到手 ${formatCoinAmount(entry.memberDelta, currency)}`;
+  return `到手 ${formatCoins(entry.memberDelta)} · 进金库 ${formatCoins(entry.treasuryDelta)} · 共 ${formatCoinAmount(entry.gross, currency)}`;
+}
+
 export function describeLedgerEntry(entry: LedgerEntry, ctx: LedgerTextContext): LedgerLine {
+  const line = describeLedgerEntryText(entry, ctx);
+  const currency = ctx.currency ?? DEFAULT_CURRENCY;
+  const amountLabel = ledgerAmountLabel(entry.kind, ctx.view, line.delta);
+  const right = `右边一栏是${amountLabel} ${formatCoinAmount(Math.abs(line.delta), currency)}`;
+  const spoken = `${line.headline}，${line.money}。${line.kind}，${line.detail}。${right}`;
+  return { ...line, amountLabel, spoken };
+}
+
+function describeLedgerEntryText(entry: LedgerEntry, ctx: LedgerTextContext): Omit<LedgerLine, 'amountLabel' | 'spoken'> {
   const currency = ctx.currency ?? DEFAULT_CURRENCY;
   const delta = ledgerDelta(entry, ctx.view);
   const who = entry.agentId === null ? '金库' : memberLabel(ctx.nameOf(entry.agentId), ctx.isUninstalled(entry.agentId));
@@ -88,6 +122,8 @@ export function describeLedgerEntry(entry: LedgerEntry, ctx: LedgerTextContext):
       title: salary ? salarySentence(who, salary, entry.gross, entry.treasuryDelta, currency) : `${who} 领到薪水 ${formatCoinAmount(entry.gross, currency)}`,
       detail: salary ? salaryTierText(salary) : '薪水',
       kind: '薪水',
+      headline: salary ? joinWithName([who, '完成了', taskName(salary.taskTitle)]) : joinWithName([who, '领到薪水']),
+      money: salaryMoney(entry, currency),
       ids: idParts.join(' · '),
       ...amount,
     };
@@ -100,12 +136,17 @@ export function describeLedgerEntry(entry: LedgerEntry, ctx: LedgerTextContext):
       title: `${who} 买了 ${name}，花 ${formatCoinAmount(entry.gross, currency)}`,
       detail: entry.agentId === null ? '金库付款' : '个人钱包付款',
       kind: '购买',
+      headline: joinWithName([who, '买了', name]),
+      money: `花 ${formatCoinAmount(entry.gross, currency)}`,
       ids: idParts.join(' · '),
       ...amount,
     };
   }
   // A kind this screen does not know yet (a newer kernel): say what moved, nothing more.
-  return { title: `${who} 的一笔账目`, detail: '其他', kind: '其他', ids: idParts.join(' · '), ...amount };
+  return {
+    title: `${who} 的一笔账目`, detail: '其他', kind: '其他', ids: idParts.join(' · '),
+    headline: joinWithName([who, '的一笔账目']), money: amount.amountSpoken, ...amount,
+  };
 }
 
 // ---- time ----------------------------------------------------------------------------------

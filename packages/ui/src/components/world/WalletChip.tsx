@@ -168,7 +168,7 @@ const WalletPopover: React.FC<{
                       onClick={() => onOpenLedger({ kind: 'member', agentId: row.agentId })}
                       className="w-full h-7 px-2 rounded-md flex items-center gap-2 text-ao-body hover:bg-ao-hover cursor-pointer"
                     >
-                      <span className={`min-w-0 flex-1 truncate text-left ${row.uninstalled ? 'text-ao-muted' : 'text-ao-primary'}`}>{name}</span>
+                      <span className={`min-w-0 flex-1 truncate text-left ${row.uninstalled ? 'text-ao-secondary' : 'text-ao-primary'}`}>{name}</span>
                       <span className="font-mono-tabular text-ao-secondary">{formatCoins(row.balance)}</span>
                     </button>
                   </li>

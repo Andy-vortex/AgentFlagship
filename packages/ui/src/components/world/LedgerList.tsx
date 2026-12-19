@@ -7,7 +7,6 @@ import type { LedgerEntry } from '@agent-office/shared';
 import type { UiError } from '../../api/errors.ts';
 import { describeLedgerEntry, fullTime, relativeTime, type LedgerTextContext } from './ledgerText.ts';
 import {
-  LEDGER_ROW_HEIGHT,
   keyTarget,
   newEntriesPlan,
   revealScrollTop,
@@ -19,6 +18,12 @@ import {
 import { ledgerCountText } from './walletModel.ts';
 
 const FOOTER_HEIGHT = 48;
+/**
+ * A row's height: who and why (up to two lines), the money in full, then kind, detail and time (block P3c:
+ * nothing a reader needs is cut off with an ellipsis). Every window helper gets it passed in.
+ */
+export const LEDGER_LIST_ROW_HEIGHT = 80;
+const ROW = LEDGER_LIST_ROW_HEIGHT;
 export const RELOADED_TEXT = '账本已重新加载，现在从最新的一条开始显示。';
 
 export interface LedgerListProps {
@@ -77,7 +82,7 @@ export const LedgerList: React.FC<LedgerListProps> = ({
       setScroll((s) => ({ top: 0, forced: s.forced + 1 }));
       setActive(0);
     } else {
-      const plan = newEntriesPlan({ scrollTop: scroll.top, added: change.added });
+      const plan = newEntriesPlan({ scrollTop: scroll.top, added: change.added, rowHeight: ROW });
       setSeen({ key: feedKey, topId, pending: plan.notify ? seen.pending + change.added : seen.pending, reloaded: seen.reloaded });
       if (change.added > 0) setActive((a) => a + change.added);
       if (plan.notify) setScroll((s) => ({ top: plan.scrollTop, forced: s.forced + 1 }));
@@ -114,10 +119,10 @@ export const LedgerList: React.FC<LedgerListProps> = ({
   }, [seen.reloaded, onAnnounce]);
 
   const count = entries.length;
-  const range = visibleRange({ count, scrollTop: scroll.top, viewportHeight: viewport });
+  const range = visibleRange({ count, scrollTop: scroll.top, viewportHeight: viewport, rowHeight: ROW });
   const activeIndex = Math.min(active, Math.max(0, count - 1));
   // The one row Tab reaches: the active row while it is rendered, else the first row in view.
-  const firstInView = Math.min(Math.max(0, count - 1), Math.floor(scroll.top / LEDGER_ROW_HEIGHT));
+  const firstInView = Math.min(Math.max(0, count - 1), Math.floor(scroll.top / ROW));
   const tabbable = activeIndex >= range.start && activeIndex < range.end ? activeIndex : firstInView;
 
   useEffect(() => {
@@ -133,8 +138,8 @@ export const LedgerList: React.FC<LedgerListProps> = ({
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const top = e.currentTarget.scrollTop;
     setScroll((s) => (s.top === top ? s : { top, forced: s.forced }));
-    if (seen.pending > 0 && top < LEDGER_ROW_HEIGHT / 2) setSeen((s) => ({ ...s, pending: 0 }));
-    if (seen.reloaded && top > LEDGER_ROW_HEIGHT) setSeen((s) => ({ ...s, reloaded: false }));
+    if (seen.pending > 0 && top < ROW / 2) setSeen((s) => ({ ...s, pending: 0 }));
+    if (seen.reloaded && top > ROW) setSeen((s) => ({ ...s, reloaded: false }));
   };
 
   // Native listeners on the list (it is a list, not a widget, for screen readers): the keys move
@@ -143,10 +148,10 @@ export const LedgerList: React.FC<LedgerListProps> = ({
     const list = listRef.current;
     if (!list) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = keyTarget(e.key, activeIndex, count, rowsPerPage(viewport));
+      const target = keyTarget(e.key, activeIndex, count, rowsPerPage(viewport, ROW));
       if (target === null) return;
       e.preventDefault();
-      const top = revealScrollTop(target, scroll.top, viewport);
+      const top = revealScrollTop(target, scroll.top, viewport, ROW);
       if (top !== scroll.top) setScroll((s) => ({ top, forced: s.forced + 1 }));
       setActive(target);
       setFocusRequest((n) => n + 1);
@@ -195,17 +200,18 @@ export const LedgerList: React.FC<LedgerListProps> = ({
         role="listitem"
         aria-posinset={i + 1}
         aria-setsize={hasMore ? -1 : count}
-        aria-label={`${line.title}。${line.detail}。${line.amountSpoken}。${time}`}
+        aria-label={`${line.spoken}。${time}`}
         data-row-index={i}
         data-testid="ledger-row"
         tabIndex={i === tabbable ? 0 : -1}
         title={line.ids}
-        style={{ top: i * LEDGER_ROW_HEIGHT, height: LEDGER_ROW_HEIGHT }}
-        className="absolute left-0 right-0 px-3 flex items-center gap-2 border-b border-ao-hairline hover:bg-ao-hover focus:bg-ao-hover outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ao-accent)]"
+        style={{ top: i * ROW, height: ROW }}
+        className="absolute left-0 right-0 px-3 py-1.5 flex items-center gap-3 border-b border-ao-hairline hover:bg-ao-hover focus:bg-ao-hover outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ao-accent)]"
       >
         <div className="min-w-0 flex-1" aria-hidden="true">
-          <div className="text-ao-body text-ao-primary truncate" title={line.title}>{line.title}</div>
-          <div className="text-ao-caption text-ao-muted truncate">
+          <div data-testid="ledger-row-headline" className="text-ao-body leading-[18px] text-ao-primary line-clamp-2 break-words">{line.headline}</div>
+          <div data-testid="ledger-row-money" className="text-ao-caption leading-4 text-ao-secondary font-mono-tabular">{line.money}</div>
+          <div className="text-ao-caption leading-4 text-ao-muted truncate">
             <span>{line.kind}</span>
             <span> · {line.detail} · </span>
             <time dateTime={Number.isFinite(entry.createdAt) ? new Date(entry.createdAt).toISOString() : undefined} title={time}>
@@ -213,11 +219,9 @@ export const LedgerList: React.FC<LedgerListProps> = ({
             </time>
           </div>
         </div>
-        <div
-          aria-hidden="true"
-          className={`shrink-0 font-mono-tabular text-ao-body ${line.delta > 0 ? 'text-ao-primary font-medium' : 'text-ao-secondary'}`}
-        >
-          {line.amount}
+        <div aria-hidden="true" data-testid="ledger-row-amount" className="shrink-0 flex flex-col items-end">
+          <span className={`font-mono-tabular text-ao-body ${line.delta > 0 ? 'text-ao-primary font-medium' : 'text-ao-secondary'}`}>{line.amount}</span>
+          <span className="text-ao-caption text-ao-muted">{line.amountLabel}</span>
         </div>
       </div>,
     );

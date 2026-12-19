@@ -10,6 +10,7 @@ import { useMemberDisplayName, useMemberProfile, useWorldStatus } from '../../wo
 import { useWorldStore } from '../../world/store.ts';
 import type { UiError } from '../../api/errors.ts';
 import { Dialog } from '../Dialog';
+import { joinWithName } from '../uiNames.ts';
 import {
   canSave,
   changedElsewhere,
@@ -151,13 +152,15 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
       returnFocus={returnFocus}
       testId="member-profile-panel"
       panelData={{ 'data-member': agentId }}
+      // Below the top bar at every width, like the ledger drawer (block P3c; it used to cover the bar below 1280px).
+      layerClassName="top-10 z-50"
       backdropClassName="bg-ao-scrim"
-      className="w-[360px] max-w-full min-[1280px]:mt-10 bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+      className="w-[360px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
     >
         <div className="shrink-0 px-4 py-3 border-b border-ao-hairline flex items-start gap-2">
           <div className="flex-1 min-w-0">
             <h2 id={titleId} className="text-ao-title font-semibold text-ao-primary truncate">
-              修改{name}的资料
+              {joinWithName(['修改', name, '的资料'])}
             </h2>
             <p className="text-ao-caption text-ao-muted truncate" data-testid="member-profile-tool">
               工具：{tool}
