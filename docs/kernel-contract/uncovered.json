@@ -6,6 +6,6 @@
   "clientMessages": {},
   "behaviour": {
     "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. packages/kernel/test/fatal-exit.test.ts proves it with a test-only preload (process.md, Shutdown).",
-    "POST /api/world/purchases answers 409 ITEM_RETIRED for a retired item": "The built-in catalog (2027.1) has no retired item and the kernel has no way to load another catalog (none is added for tests), so no request can reach it; world-economy.test.ts lists the case as skipped. Covered by the unit tests of crates/kernel/src/world/purchase.rs."
+    "POST /api/world/purchases answers 409 ITEM_RETIRED for a retired item": "The built-in catalog (2027.1) has no retired item and the kernel has no way to load another catalog (none is added for tests), so no request can reach it and world-economy.test.ts has no case for it. Covered by the unit tests of crates/kernel/src/world/purchase.rs (every_refusal_has_its_code_and_changes_nothing, a_retired_item_is_refused_even_with_money_and_still_shows_when_owned), which retire items in a test copy of the catalog."
   }
 }
