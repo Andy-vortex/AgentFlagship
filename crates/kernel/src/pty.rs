@@ -507,13 +507,16 @@ impl PtyManager {
                 let _ = blocking(move || contained.release()).await;
             }
             lock(&terminal.writer).take();
-            let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, drained).await;
-            // ConPTY keeps its output open until the pseudoconsole is closed, so on Windows the
-            // reader thread (and conhost) end only here. Closing may wait for that output to be
-            // read, so it happens on a thread of its own.
+            // The tree is gone and released, so nothing writes any more: close the terminal, then
+            // let the reader drain what is left. ConPTY keeps its output open until the
+            // pseudoconsole is closed and flushes the rest then, so on Windows the reader (and
+            // conhost) end only after the close; closing may wait for that output to be read, so
+            // it happens on a thread of its own while the reader goes on. On POSIX the reader
+            // holds a descriptor of its own and ends once the child side is closed.
             if let Some(master) = lock(&terminal.master).take() {
                 let _ = std::thread::Builder::new().name("af-pty-close".into()).spawn(move || drop(master));
             }
+            let _ = tokio::time::timeout(DRAIN_AFTER_EXIT, drained).await;
             let mut exit = exit_of(&leader.unwrap_or_default(), stopped, timed_out, containment);
             exit.abandoned = abandoned;
             exit.survivors = survivors;
@@ -1047,8 +1050,9 @@ mod tests {
     async fn the_terminal_is_closed_after_the_exit() {
         let (manager, _, _, _) = manager();
         let (_, watched) = manager.create_watched(node("tc", "process.stdout.write('bye');process.exit(0)", &[])).unwrap();
-        let (exit, _) = watched.wait().await;
+        let (exit, scrollback) = watched.wait().await;
         assert_eq!(exit.code, Some(0));
+        assert!(scrollback.contains("bye"), "the last output is drained before the exit: {scrollback:?}");
         assert!(lock(&watched.0.master).is_none(), "the pseudoterminal is closed");
         assert!(lock(&watched.0.writer).is_none(), "the input is closed");
         assert!(until(Duration::from_secs(10), || watched.0.output_ended.load(Ordering::SeqCst)).await, "the output reader ended");
