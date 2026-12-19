@@ -11,6 +11,17 @@
 // Only counts are asserted (draw calls of the main and the shadow pass, triangles, geometries,
 // textures, programs, texture bytes): they are the same on any GPU for the same scene and viewport.
 // Frame rate is not asserted; headless Chrome on CI renders with SwiftShader on the CPU.
+//
+// Then the resource baseline (world-rulings, B3): what the renderer holds (renderer.info.memory geometries
+// and textures, and the number of compiled programs) must come back to the first steady values
+//   - after the 3D view is unmounted and mounted again, twice (after each unmount geometries and textures
+//     must be 0 before the WebGL context is dropped), and
+//   - after the number of people goes 20 -> 5 -> 20 while the view stays mounted, twice: a second fixture
+//     kernel (scenario CROWD) reports 20 or 5 installed tools, changed by POST /api/agents/scan, so the
+//     office gets new members over the WebSocket like in the app (the stand-in team is fixed per mount).
+// Tolerance 0: for the same scene and viewport these counts are the same on every frame once steady (the
+// budget check above relies on that too), so any difference is something kept or lost across the change.
+// The numbers go to office3d-perf.json under "baseline" and to the log.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -144,20 +155,30 @@ class Cdp {
 }
 
 const home = mkdtempSync(path.join(out, 'af-browser-'));
-// The fixture insists on a home folder named af-browser-*; it splits on '/', so give it forward slashes.
-const homeArg = home.split(path.sep).join('/');
-const port = await freePort();
-const url = `http://127.0.0.1:${port}/`;
-const env = process.platform === 'win32'
-  ? { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: homeArg, USERPROFILE: homeArg, TEMP: home, TMP: home, LANG: 'en_US.UTF-8', GIT_CONFIG_NOSYSTEM: '1' }
-  : { HOME: home, TMPDIR: home, LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' };
-const kernel = spawn(process.execPath, ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
-  'scripts/delivery-fixture.mts', String(port), 'EMPTY'], { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
-const ready = new Promise((resolve, reject) => {
-  const lines = createInterface({ input: kernel.stdout });
-  lines.on('line', line => { if (line.startsWith('AF_READY')) resolve(); });
-  kernel.once('exit', code => reject(new Error('fixture kernel exited with ' + code)));
-});
+const env = homeDir => {
+  // The fixture insists on a home folder named af-browser-*; it splits on '/', so give it forward slashes.
+  const homeArg = homeDir.split(path.sep).join('/');
+  return process.platform === 'win32'
+    ? { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: homeArg, USERPROFILE: homeArg, TEMP: homeDir, TMP: homeDir, LANG: 'en_US.UTF-8', GIT_CONFIG_NOSYSTEM: '1' }
+    : { HOME: homeDir, TMPDIR: homeDir, LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' };
+};
+
+/** One isolated fixture kernel in its own af-browser-* home; `ready` resolves once it prints AF_READY. */
+async function startKernel(homeDir, scenario) {
+  const port = await freePort();
+  const proc = spawn(process.execPath, ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+    'scripts/delivery-fixture.mts', String(port), scenario], { cwd: root, env: env(homeDir), stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const ready = new Promise((resolve, reject) => {
+    const lines = createInterface({ input: proc.stdout });
+    lines.on('line', line => { if (line.startsWith('AF_READY')) resolve(); });
+    proc.once('exit', code => reject(new Error(`fixture kernel (${scenario}) exited with ${code}`)));
+  });
+  ready.catch(() => {});
+  return { proc, port, url: `http://127.0.0.1:${port}/`, home: homeDir, ready };
+}
+
+const kernel = await startKernel(home, 'EMPTY');
+const kernels = [kernel];
 
 const profile = path.join(home, 'chrome');
 const chromeArgs = [
@@ -169,21 +190,16 @@ const chromeArgs = [
   ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
   'about:blank',
 ];
-let chrome;
-let cdp;
-let failed = true;
-try {
-  await ready;
-  chrome = spawn(findChrome(), chromeArgs, { stdio: 'ignore', windowsHide: true });
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  const [devPort, devPath] = await waitFor('Chrome DevTools port', () =>
-    existsSync(portFile) && readFileSync(portFile, 'utf8').trim().split('\n').length === 2 ? readFileSync(portFile, 'utf8').trim().split('\n') : null, 30000);
-  cdp = new Cdp(`ws://127.0.0.1:${devPort}${devPath}`);
-  await cdp.open();
+
+/**
+ * A new tab on `kernel` with `init` run before the page's own scripts: page errors are collected, every
+ * request that does not go to that kernel is failed and listed, the viewport is VIEW. Connects with the
+ * fixture's session token and returns once the kernel connection is up.
+ */
+async function openPage(cdp, k, init) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => cdp.send(method, params, sessionId);
-
   const errors = [];
   const blocked = [];
   cdp.on(msg => {
@@ -191,7 +207,7 @@ try {
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails?.exception?.description ?? msg.params.exceptionDetails?.text);
     if (msg.method === 'Fetch.requestPaused') {
       const { requestId, request } = msg.params;
-      if (request.url.startsWith(url)) void page('Fetch.continueRequest', { requestId }).catch(() => {});
+      if (request.url.startsWith(k.url)) void page('Fetch.continueRequest', { requestId }).catch(() => {});
       else {
         blocked.push(request.url);
         void page('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
@@ -202,41 +218,178 @@ try {
   await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   await page('Emulation.setDeviceMetricsOverride', { ...VIEW, deviceScaleFactor: 1, mobile: false });
   await page('Page.enable');
-  await page('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`,
-  });
+  await page('Page.addScriptToEvaluateOnNewDocument', { source: init });
   const evaluate = async expression => {
     const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error('page: ' + (r.exceptionDetails.exception?.description ?? r.exceptionDetails.text));
     return r.result.value;
   };
-
-  await page('Page.navigate', { url });
+  await page('Page.navigate', { url: k.url });
   await waitFor('the credential form', () => evaluate(`!!document.querySelector('[aria-label="本机开发会话凭据"]')`), 30000);
-  const token = readFileSync(path.join(home, 'fixture-session'), 'utf8');
+  const token = readFileSync(path.join(k.home, 'fixture-session'), 'utf8');
   await evaluate(`(() => { const i = document.querySelector('[aria-label="本机开发会话凭据"]'); i.value = ${JSON.stringify(token)}; i.form.requestSubmit(); })()`);
   await waitFor('the kernel connection', () => evaluate(`!!document.querySelector('[data-kernel-status=connected]')`), 30000);
-  await waitFor('the 3D tab', () => evaluate(`(() => { const t = document.querySelector('[data-testid=view-tab-3d]'); if (t) t.click(); return !!t; })()`), 30000);
+  return { page, evaluate, errors, blocked, token };
+}
 
+/** Clicks a view tab in the conversation header (it is there once the page is connected). */
+async function clickTab(p, key) {
+  await waitFor(`the ${key} tab`, () => p.evaluate(`(() => { const t = document.querySelector('[data-testid=view-tab-${key}]'); if (t) t.click(); return !!t; })()`), 30000);
+}
+
+/** Samples the frame numbers until `people` are drawn and SETTLE_SAMPLES samples in a row agree. */
+async function steady(p, people, what) {
   const samples = [];
   let last = null;
   const start = Date.now();
-  await waitFor(`${TEAM} people and steady numbers`, async () => {
-    last = await evaluate(`(() => { const s = window.__AO_OFFICE3D_STATS__ || {}; return s.frame ? { frame: s.frame, gpu: s.gpuBytesEstimate } : null; })()`);
-    const frame = last && last.frame.people === TEAM ? last.frame : null;
+  await waitFor(what, async () => {
+    last = await p.evaluate(`(() => { const s = window.__AO_OFFICE3D_STATS__ || {}; return s.frame ? { frame: s.frame, gpu: s.gpuBytesEstimate } : null; })()`);
+    const frame = last && last.frame.people === people ? last.frame : null;
     samples.push(frame);
     await sleep(SAMPLE_MS);
     return settled(samples, SETTLE_SAMPLES);
   });
-  const seconds = ((Date.now() - start) / 1000).toFixed(1);
+  return { ...last, seconds: Number(((Date.now() - start) / 1000).toFixed(1)) };
+}
+
+/**
+ * Page script for the baseline checks only (it changes nothing that is drawn or counted): wraps the WebGL
+ * calls that make and delete shader programs and keeps, per live program of a live context, whether it is a
+ * lit material (MeshStandard and the like) and whether it was compiled with the shadow map on. three keeps
+ * every program variant a material has used until the material is disposed, and the first frames of a view
+ * can be drawn before the shadow map is switched on: those lit programs without USE_SHADOWMAP are left over
+ * from that moment and are never used again while shadows are on. Whether a material was drawn in such a
+ * frame depends on timing (which models had loaded), so renderer.info's program count moves between, for
+ * example, 10 and 13 for the same scene; the leftovers are subtracted before comparing (see `programCount`).
+ */
+const PROGRAM_PROBE = `(() => {
+  const live = new Map();
+  const lit = /#define SHADER_TYPE Mesh(Standard|Physical|Lambert|Phong|Toon)Material/;
+  for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
+    if (!C) continue;
+    const P = C.prototype, shaderSource = P.shaderSource, attachShader = P.attachShader, createProgram = P.createProgram, deleteProgram = P.deleteProgram;
+    const sources = new WeakMap();
+    P.shaderSource = function (shader, source) { sources.set(shader, String(source)); return shaderSource.call(this, shader, source); };
+    P.createProgram = function () { const p = createProgram.call(this); if (p) live.set(p, { gl: this, lit: false, shadow: false }); return p; };
+    P.attachShader = function (program, shader) {
+      const e = live.get(program), s = sources.get(shader) || '';
+      if (e) { e.lit = e.lit || lit.test(s); e.shadow = e.shadow || /#define USE_SHADOWMAP/.test(s); }
+      return attachShader.call(this, program, shader);
+    };
+    P.deleteProgram = function (program) { live.delete(program); return deleteProgram.call(this, program); };
+  }
+  window.__AO_PERF_PROGRAMS__ = () => {
+    const now = [...live.values()].filter(e => !e.gl.isContextLost());
+    const shadowsOn = now.some(e => e.lit && e.shadow);
+    return { live: now.length, shadowsOn, leftover: shadowsOn ? now.filter(e => e.lit && !e.shadow).length : 0 };
+  };
+})();`;
+
+const RESOURCE_KEYS = ['geometries', 'textures', 'programs'];
+/** renderer.info counts of a steady frame plus the program census taken right after it. */
+async function resources(p, frame) {
+  const census = await p.evaluate('window.__AO_PERF_PROGRAMS__()');
+  return { ...Object.fromEntries(RESOURCE_KEYS.map(k => [k, frame[k]])), glPrograms: census.live, leftoverPrograms: census.leftover, shadowsOn: census.shadowsOn };
+}
+/** Programs the steady scene uses: renderer.info's count without the left-over pre-shadow variants. */
+const programCount = r => r.programs - r.leftoverPrograms;
+/**
+ * Differences from the baseline, as text; empty when every count is back where it was. Tolerance 0 for
+ * geometries, textures and the programs in use; the census has to agree with renderer.info, otherwise the
+ * left-overs could not be told apart and the program comparison would mean nothing.
+ */
+function differs(base, now) {
+  const problems = ['geometries', 'textures'].filter(k => now[k] !== base[k]).map(k => `${k} ${base[k]} -> ${now[k]}`);
+  if (programCount(now) !== programCount(base)) {
+    problems.push(`programs in use ${programCount(base)} -> ${programCount(now)} (renderer.info ${base.programs} -> ${now.programs}, left over before shadows ${base.leftoverPrograms} -> ${now.leftoverPrograms})`);
+  }
+  for (const r of [base, now]) if (r.glPrograms !== r.programs) problems.push(`program census ${r.glPrograms} does not match renderer.info ${r.programs}`);
+  return [...new Set(problems)];
+}
+const pick = frame => Object.fromEntries(RESOURCE_KEYS.map(k => [k, frame[k]]));
+
+let chrome;
+let cdp;
+let failed = true;
+try {
+  await kernel.ready;
+  chrome = spawn(findChrome(), chromeArgs, { stdio: 'ignore', windowsHide: true });
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  const [devPort, devPath] = await waitFor('Chrome DevTools port', () =>
+    existsSync(portFile) && readFileSync(portFile, 'utf8').trim().split('\n').length === 2 ? readFileSync(portFile, 'utf8').trim().split('\n') : null, 30000);
+  cdp = new Cdp(`ws://127.0.0.1:${devPort}${devPath}`);
+  await cdp.open();
+  // The program census (PROGRAM_PROBE) only watches shader programs being made; nothing drawn or counted changes.
+  const first = await openPage(cdp, kernel,
+    `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`);
+  const { page, errors, blocked } = first;
+  await clickTab(first, '3d');
+
+  const measured = await steady(first, TEAM, `${TEAM} people and steady numbers`);
+  const seconds = measured.seconds.toFixed(1);
   const shot = await page('Page.captureScreenshot', { format: 'png' });
   writeFileSync(path.join(out, 'office3d-20.png'), Buffer.from(shot.data, 'base64'));
 
-  const { frame, gpu } = last;
+  const { frame, gpu } = measured;
   const { rows, failures } = checkBudget(measuredValues(frame, gpu), budget);
+
+  // ── Resource baseline 1: unmount and mount the 3D view again (the stand-in team of 20, same page) ──
+  const baseline = { tolerance: 0, mount: { base: await resources(first, frame), cycles: [] }, people: null };
+  for (let cycle = 1; cycle <= 2; cycle++) {
+    await first.evaluate('window.__AO_OFFICE3D_STATS__ = {}; true');
+    await clickTab(first, 'list'); // the docked stage shows the roster: the 3D view unmounts
+    const gone = await waitFor('the 3D view released and its context dropped', () => first.evaluate(
+      `(() => { const s = window.__AO_OFFICE3D_STATS__ || {}; return !document.querySelector('[data-testid=office3d]') && s.afterUnmount && s.afterContextLoss
+        ? { afterUnmount: s.afterUnmount, afterContextLoss: s.afterContextLoss } : null; })()`), 30000);
+    await first.evaluate('window.__AO_OFFICE3D_STATS__ = {}; true');
+    await clickTab(first, '3d');
+    const again = await steady(first, TEAM, `${TEAM} people steady after mounting again (cycle ${cycle})`);
+    const unmounted = pick(gone.afterUnmount);
+    const now = await resources(first, again.frame);
+    const problems = differs(baseline.mount.base, now);
+    // README: the shadow map's own depth programs stay counted until the context goes; geometries and textures must not.
+    if (unmounted.geometries !== 0 || unmounted.textures !== 0) {
+      problems.push(`after unmount ${unmounted.geometries} geometries and ${unmounted.textures} textures are still held (expected 0)`);
+    }
+    baseline.mount.cycles.push({ cycle, afterUnmount: unmounted, afterContextLoss: pick(gone.afterContextLoss),
+      remounted: now, frame: again.frame, settledAfterSeconds: again.seconds, problems });
+    for (const p of problems) failures.push(`baseline after unmount and mount (cycle ${cycle}): ${p}`);
+  }
+
+  // ── Resource baseline 2: 20 -> 5 -> 20 people with the view mounted (CROWD kernel, real members) ──
+  const crowdHome = mkdtempSync(path.join(home, 'af-browser-'));
+  const crowd = await startKernel(crowdHome, 'CROWD');
+  kernels.push(crowd);
+  await crowd.ready;
+  const second = await openPage(cdp, crowd, `${PROGRAM_PROBE}window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`);
+  await clickTab(second, '3d');
+  const setPeople = async n => {
+    writeFileSync(path.join(crowdHome, 'crowd-size'), String(n));
+    const res = await fetch(crowd.url + 'api/agents/scan', { method: 'POST', headers: { Authorization: 'Bearer ' + second.token } });
+    if (!res.ok) throw new Error(`POST /api/agents/scan answered ${res.status}`);
+    await res.arrayBuffer();
+  };
+  const crowdBase = await steady(second, 20, '20 members steady (CROWD)');
+  baseline.people = { base: await resources(second, crowdBase.frame), steps: [] };
+  const fewer = [];
+  for (let cycle = 1; cycle <= 2; cycle++) {
+    for (const n of [5, 20]) {
+      await setPeople(n);
+      const at = await steady(second, n, `${n} members steady (CROWD, cycle ${cycle})`);
+      const now = await resources(second, at.frame);
+      // 20 again: back to the first 20. 5: the same as the first time at 5.
+      const problems = n === 20 ? differs(baseline.people.base, now) : fewer.length ? differs(fewer[0], now) : [];
+      if (n === 5) fewer.push(now);
+      baseline.people.steps.push({ cycle, people: n, counts: now, frame: at.frame, settledAfterSeconds: at.seconds, problems });
+      for (const p of problems) failures.push(`baseline after 20 -> 5 -> 20 people (cycle ${cycle}, ${n} people): ${p}`);
+    }
+  }
+  if (second.errors.length) failures.push('page errors (CROWD): ' + second.errors.join(' | '));
+  if (second.blocked.length) failures.push('requests outside 127.0.0.1 (CROWD): ' + second.blocked.join(' '));
+
   if (errors.length) failures.push('page errors: ' + errors.join(' | '));
   if (blocked.length) failures.push('requests outside 127.0.0.1: ' + blocked.join(' '));
-  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, failures };
+  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, failures };
   writeFileSync(path.join(out, 'office3d-perf.json'), JSON.stringify(report, null, 2) + '\n');
 
   const pad = (v, n) => String(v).padStart(n);
@@ -245,6 +398,16 @@ try {
   console.log(`  GPU estimate: geometries ${gpu.geometries} B, textures ${gpu.textures} B, shadow maps ${gpu.renderTargets} B, total ${gpu.total} B`);
   console.log(`  ${'key'.padEnd(14)}${pad('actual', 10)}${pad('limit', 10)}${pad('target', 10)}`);
   for (const r of rows) console.log(`  ${r.key.padEnd(14)}${pad(r.actual, 10)}${pad(r.limit ?? '-', 10)}${pad(r.target ?? '-', 10)}${r.over ? '  OVER' : ''}`);
+  const fmt = c => `geometries ${c.geometries}, textures ${c.textures}, programs ${c.programs}`
+    + (c.leftoverPrograms === undefined ? '' : ` (in use ${programCount(c)}, left over before shadows ${c.leftoverPrograms})`);
+  console.log(`  resource baseline (tolerance 0), first steady view: ${fmt(baseline.mount.base)}`);
+  for (const c of baseline.mount.cycles) {
+    console.log(`    unmount ${c.cycle}: after unmount ${fmt(c.afterUnmount)}; mounted again: ${fmt(c.remounted)}${c.problems.length ? '  DIFFERS' : ''}`);
+  }
+  console.log(`  resource baseline (tolerance 0), 20 members (CROWD): ${fmt(baseline.people.base)}`);
+  for (const s of baseline.people.steps) {
+    console.log(`    cycle ${s.cycle}, ${String(s.people).padStart(2)} people: ${fmt(s.counts)}${s.problems.length ? '  DIFFERS' : ''}`);
+  }
   if (failures.length) {
     console.error('office3d perf: FAIL\n  ' + failures.join('\n  '));
   } else {
@@ -256,9 +419,9 @@ try {
   if (cdp) await Promise.race([cdp.send('Browser.close').catch(() => {}), sleep(5000)]);
   cdp?.close();
   if (chrome && !(await exited(chrome, 10000))) chrome.kill();
-  if (kernel.exitCode === null) kernel.kill('SIGTERM');
-  await Promise.all([chrome, kernel].map(p => exited(p, 30000)));
-  // The fixture's home and Chrome's profile are scratch; only the report and the screenshot stay.
+  for (const k of kernels) if (k.proc.exitCode === null) k.proc.kill('SIGTERM');
+  await Promise.all([chrome, ...kernels.map(k => k.proc)].map(p => exited(p, 30000)));
+  // The fixtures' homes and Chrome's profile are scratch; only the report and the screenshot stay.
   await removeScratch(home);
 }
 process.exitCode = failed ? 1 : 0;
