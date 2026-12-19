@@ -250,7 +250,7 @@ export const CommandPaletteModal: React.FC = () => {
             {
               id: 'rename-session',
               group: '常用',
-              title: '改当前对话的标题',
+              title: '重命名当前对话',
               subtitle: activeTitle || '新对话',
               hint: '',
               icon: <Pencil className="w-3 h-3 text-ao-muted" />,
