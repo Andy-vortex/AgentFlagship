@@ -172,7 +172,7 @@ export function purchaseFailure(
     const why = describeWorldFailure('purchaseItem', error);
     return {
       headline: `不确定『${context.item.name}』有没有买成`,
-      hint: '刚才没收到内核明确的回答，已经重新读取了办公室的数据；如果这件显示已拥有，就是买成了。',
+      hint: '刚才没收到内核明确的回答，正在重新读取办公室和账本；账本里一出现这一笔，就说明买成了，这里会马上告诉你。',
       raw: why.raw,
       known: why.known,
       detail: '点「再试一次」会沿用这一笔请求，不会重复扣钱。',

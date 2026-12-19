@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LedgerEntry } from '@agent-office/shared';
-import { COIN_FLOAT_MS, addCoinFloats, liveCoinFloats } from '../../src/office3d/logic/coinFloat.ts';
+import { COIN_FLOAT_MS, addCoinFloats, liveCoinFloats, paidMembers } from '../../src/office3d/logic/coinFloat.ts';
 
 function salary(id: number, agentId: string, memberDelta: number): LedgerEntry {
   return { id, kind: 'salary', createdAt: 0, agentId, gross: memberDelta + 10, memberDelta, treasuryDelta: 10 };
@@ -51,4 +51,16 @@ test('coin float: purchases make no float', () => {
   const buy: LedgerEntry = { id: 1, kind: 'purchase', createdAt: 0, agentId: 'a', gross: 60, memberDelta: -60, treasuryDelta: 0 };
   assert.deepEqual(addCoinFloats([], [buy], 0, { reduced: false, play: p.play }), []);
   assert.deepEqual(p.played, []);
+});
+
+test('N8: who nods is decided once, outside the state update; running the update twice nods nobody twice', () => {
+  const p = player(['a', 'b']);
+  const entries = [salary(1, 'a', 270), salary(2, 'b', 180), salary(3, 'a', 30)];
+  assert.deepEqual(paidMembers(entries), ['a', 'b']);
+  const nodded = new Set(paidMembers(entries).filter(p.play));
+  // React may run an updater twice (strict mode): with a decided set, the side effect is not repeated.
+  const update = (active: ReturnType<typeof liveCoinFloats>) => addCoinFloats(active, entries, 0, { reduced: false, play: (id) => nodded.has(id) });
+  update([]); const floats = update([]);
+  assert.deepEqual(p.played, ['a', 'b'], 'each nods once');
+  assert.deepEqual(floats.map((f) => [f.agentId, f.amount]), [['a', 300], ['b', 180]]);
 });

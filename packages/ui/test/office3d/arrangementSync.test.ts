@@ -63,6 +63,7 @@ test('when reading fails, changes stay refused (no PUT) until a retry reads them
   assert.equal(sync.state().phase, 'ready');
   assert.equal(sync.commit(lightsOff), true);
   sync.dispose();
+  await tick(); // a save reads what is stored first, then writes (review round 3, N4)
   assert.equal(saved.length, 1);
 });
 
@@ -75,7 +76,8 @@ test('the last change within the save delay is sent when the view goes away, not
   sync.commit(c => ({ ...c, lightingMode: 'auto' }));
   assert.equal(saved.length, 0, 'still waiting for the delay');
   sync.dispose();
-  assert.equal(saved.length, 1, 'flushed at once');
+  await tick(); // sent right away: read what is stored, then write (review round 3, N4)
+  assert.equal(saved.length, 1, 'flushed when the view goes away');
   assert.equal(saved[0].lightingMode, 'auto', 'the latest change');
   await new Promise(r => setTimeout(r, 450));
   assert.equal(saved.length, 1, 'and only once');
@@ -93,4 +95,80 @@ test('a save that fails is reported; listeners hear every change', async () => {
   assert.ok(seen.includes('ready') && seen.includes('ready:saveFailed'), JSON.stringify(seen));
   stop();
   sync.dispose();
+});
+
+// ---- Review round 3, N4: reads and writes must not overwrite each other ----
+
+/** A fake kernel route: GET answers a copy; PUT stores after `saveMs` (the answer is the stored copy). */
+function slowKernel(saveMs: number) {
+  let stored: Office3DDiyConfig = { lightingMode: 'auto', items: [] };
+  let puts = 0;
+  const copy = (c: Office3DDiyConfig) => JSON.parse(JSON.stringify(c)) as Office3DDiyConfig;
+  return {
+    get stored() { return stored; },
+    get puts() { return puts; },
+    io: {
+      load: async () => ({ config: copy(stored) }),
+      save: (c: Office3DDiyConfig) => new Promise(r => setTimeout(() => { puts += 1; stored = { ...copy(c), updatedAt: puts }; r({ config: copy(stored) }); }, saveMs)),
+    },
+  };
+}
+
+const piece = (id: string) => (c: Office3DDiyConfig): Office3DDiyConfig => ({
+  ...c, items: [...c.items, { id, name: id, shape: 'glb', glbUrl: '/models/furniture/books.glb', x: 1, y: 0, z: 1, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#ffffff', material: 'matte', animation: 'none', visible: true }],
+});
+const ids = (c: Office3DDiyConfig) => c.items.map(i => i.id);
+
+test('N4 same page: a view opened while the closing view\'s save is on its way reads after it lands', async () => {
+  const k = slowKernel(30);
+  const sync = createArrangementSync(k.io, { delayMs: 400 });
+  sync.start();                 // view A
+  await tick();
+  sync.commit(piece('a'));
+  sync.dispose();               // A closes: the save goes out (lands in 30 ms)
+  sync.start();                 // view B opens at once, on the same shared state
+  await tick();
+  assert.equal(sync.state().phase, 'loading', 'B waits for A\'s save before reading');
+  assert.equal(sync.commit(piece('b')), false);
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(sync.state().phase, 'ready');
+  assert.deepEqual(ids(sync.state().config), ['a']);
+  sync.commit(c => ({ ...c, lightingMode: 'on' }));
+  sync.dispose();
+  await new Promise(r => setTimeout(r, 60));
+  assert.deepEqual(ids(k.stored), ['a'], 'A\'s piece survives B\'s change');
+  assert.equal(k.stored.lightingMode, 'on');
+});
+
+test('N4 same page: two views share one state; a write never overtakes an earlier one', async () => {
+  const k = slowKernel(20);
+  const sync = createArrangementSync(k.io, { delayMs: 1 });
+  sync.start(); sync.start();   // two views mounted
+  await tick();
+  sync.commit(piece('a'));
+  await new Promise(r => setTimeout(r, 5));
+  sync.commit(piece('b'));      // while the first save is on its way
+  await new Promise(r => setTimeout(r, 80));
+  assert.deepEqual(ids(k.stored), ['a', 'b']);
+  sync.dispose();
+  assert.equal(sync.state().phase, 'ready', 'one view still open');
+  sync.dispose();
+});
+
+test('N4 two tabs: a stale tab replays its own change onto what is stored now instead of overwriting it', async () => {
+  const k = slowKernel(10);
+  const tabA = createArrangementSync(k.io, { delayMs: 1 });
+  const tabB = createArrangementSync(k.io, { delayMs: 1 });
+  tabA.start(); tabB.start();
+  await tick();
+  tabA.commit(piece('a'));
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(ids(k.stored), ['a']);
+  assert.deepEqual(ids(tabB.state().config), [], 'tab B still shows what it read');
+  tabB.commit(c => ({ ...c, lightingMode: 'off' }));
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(ids(k.stored), ['a'], 'A\'s piece is kept');
+  assert.equal(k.stored.lightingMode, 'off', 'B\'s change is there');
+  assert.deepEqual(ids(tabB.state().config), ['a'], 'tab B now shows what is stored');
+  tabA.dispose(); tabB.dispose();
 });

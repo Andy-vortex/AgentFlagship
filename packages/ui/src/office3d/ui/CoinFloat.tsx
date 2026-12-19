@@ -5,7 +5,7 @@
 // With reduced motion there is no float and no nod (the payroll toast says it all).
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { subscribeLedgerAppended } from '../../world/store.ts';
-import { addCoinFloats, liveCoinFloats, type CoinFloatItem } from '../logic/coinFloat.ts';
+import { addCoinFloats, liveCoinFloats, paidMembers, type CoinFloatItem } from '../logic/coinFloat.ts';
 import { CLIPS, playEmote } from '../scene/personMotion';
 import type { TagInput } from '../logic/tags.ts';
 import { formatCoinDelta } from '../../components/world/walletFormat.ts';
@@ -54,9 +54,11 @@ export const CoinFloat = forwardRef<CoinFloatHandle, { reducedMotion: boolean }>
 
   useEffect(() => subscribeLedgerAppended((news) => {
     const now = Date.now();
+    // The nods happen here, once; the state updater only reads who nodded (it may run twice).
+    const nodded = new Set(reduced.current ? [] : paidMembers(news.entries).filter((agentId) => playEmote(agentId, CLIPS.yes)));
     setFloats((active) => addCoinFloats(active, news.entries, now, {
       reduced: reduced.current,
-      play: (agentId) => playEmote(agentId, CLIPS.yes),
+      play: (agentId) => nodded.has(agentId),
     }));
   }), []);
 

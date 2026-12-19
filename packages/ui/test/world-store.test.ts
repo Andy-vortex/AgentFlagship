@@ -340,7 +340,7 @@ test('store purchase: a network failure keeps the request id; the retry uses it'
   assert.equal(store().balances.members.a, 210);
 });
 
-test('store purchase: lost answer after the commit; the retry is a duplicate and nothing counts twice', async () => {
+test('store purchase: lost answer after the commit, the live event shows it: bought, nothing counts twice', async () => {
   const { fx } = install();
   fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]);
   await store().load();
@@ -348,21 +348,36 @@ test('store purchase: lost answer after the commit; the retry is a duplicate and
   const { seen, stop } = listen();
   fx.failNext('purchase', 'after');
   const first = await store().purchase('apparel.head.cap-blue', A);
-  assert.ok(!first.ok && first.retryable);
-  // An unknown result reads the world again at once (B15 review fix); let that read land.
-  await store().load();
-  // The commit's event came over the socket anyway.
+  // The commit's event came over the socket anyway, with this purchase's request id (B15 review round 3, N3).
+  assert.ok(first.ok && first.confirmedLater, 'the ledger shows it: bought');
   assert.equal(store().balances.members.a, 210);
-  // Someone pays a salary meanwhile, so the duplicate answer's balances are now old.
+  assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)], undefined);
   fx.paySalaries('run-2', [{ taskId: 't', agentId: 'a', baseTier: 1 }]);
-  assert.equal(store().balances.members.a, 300);
-  const retry = await store().purchase('apparel.head.cap-blue', A);
   stop();
-  assert.ok(retry.ok && retry.duplicate, 'a duplicate is a success');
-  assert.equal(store().balances.members.a, 300, 'the duplicate answer does not roll balances back');
+  assert.equal(store().balances.members.a, 300);
   assert.equal(store().inventory.length, 1);
   assert.equal(store().ledgers.all.entries.filter((e) => e.kind === 'purchase').length, 1);
   assert.deepEqual(seen.map((a) => a.entries.map((e) => e.kind)), [['purchase'], ['salary']], 'each entry announced once');
+});
+
+test('store purchase: lost answer after the commit, nothing seen yet: the retry is a duplicate and nothing counts twice', async () => {
+  // Events held back and the ledger reread failing: the result stays unknown until the retry.
+  const { fx } = install({ eventDelivery: 'manual' });
+  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]);
+  await store().load();
+  fx.failNext('purchase', 'after');
+  fx.failNext('getLedger', 'before');
+  const first = await store().purchase('apparel.head.cap-blue', A);
+  assert.ok(!first.ok && first.retryable && first.unknown);
+  await store().load();
+  // Someone pays a salary meanwhile, so the duplicate answer's balances are now old.
+  fx.paySalaries('run-2', [{ taskId: 't', agentId: 'a', baseTier: 1 }]);
+  await store().load();
+  assert.equal(store().balances.members.a, 300);
+  const retry = await store().purchase('apparel.head.cap-blue', A);
+  assert.ok(retry.ok && retry.duplicate, 'a duplicate is a success');
+  assert.equal(store().balances.members.a, 300, 'the duplicate answer does not roll balances back');
+  assert.equal(store().inventory.length, 1);
   assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)], undefined);
 });
 

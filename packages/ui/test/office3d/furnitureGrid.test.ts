@@ -8,7 +8,7 @@ import {
   turned, withGridPlacement, type GridPlacement,
 } from '../../src/office3d/logic/furnitureGrid.ts';
 import { cellText, companyFurniture, gridPieces } from '../../src/office3d/logic/companyFurniture.ts';
-import { FURNITURE_MODELS, readArrangement } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, OPTIONAL_PIECES, pieceResult, readArrangement, withPiece } from '../../src/office3d/logic/furniture.ts';
 
 const plan: OfficePlan = planOfficeRoom(null, 2);
 const blocked = blockedCells(plan);
@@ -154,4 +154,18 @@ test('a piece that cannot be stored is reported, never claimed as placed (50 gri
   assert.deepEqual([over.written, over.reason], [false, 'kernel']);
   assert.equal(placeGridItem(crowded, 'own_a', null, meta).written, true, 'putting away always works');
   assert.equal(placeGridItem(crowded, 'own_none', null, meta).written, false, 'nothing to put away');
+});
+
+test('N5: switching on a built-in piece respects the kernel\'s 60 items too; an existing one still changes', () => {
+  const box = (i: number) => ({ id: 'diy_' + i, name: 'b', shape: 'box', x: 8, y: 0, z: 6, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#38bdf8', material: 'matte', animation: 'none' }) as Office3DDiyItem;
+  const full: Office3DDiyConfig = { lightingMode: 'auto', items: Array.from({ length: KERNEL_MAX_ITEMS }, (_, i) => box(i)) };
+  const refused = pieceResult(full, OPTIONAL_PIECES[0].id, { on: true, spot: 0 });
+  assert.deepEqual([refused.written, refused.reason], [false, 'kernel']);
+  assert.equal(refused.config, full);
+  assert.equal(withPiece(full, OPTIONAL_PIECES[0].id, { on: true, spot: 0 }), full, 'withPiece leaves it unchanged too');
+  // One built-in piece already stored: switching it off or moving it is no new item.
+  const withPlant = { ...full, items: [...full.items.slice(1), pieceResult({ lightingMode: 'auto', items: [] }, OPTIONAL_PIECES[0].id, { on: true, spot: 0 }).config.items[0]] };
+  const off = pieceResult(withPlant, OPTIONAL_PIECES[0].id, { on: false, spot: 1 });
+  assert.equal(off.written, true);
+  assert.equal(off.config.items.length, KERNEL_MAX_ITEMS);
 });
