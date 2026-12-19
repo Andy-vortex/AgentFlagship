@@ -3,7 +3,11 @@
 // Mounted once in the app. Reads only the world store's live announcements (subscribeLedgerAppended):
 // entries fetched again after a reconnect are never announced there, so they never toast.
 // Same look as the app's other toast (UndoDeleteToast); no movement, so nothing changes with reduced motion.
+// Both sit in one stack, bottom right by default, moved off open panels, dialogs and the message box
+// (useToastPlace). The banner goes by itself after MILESTONE_SHOW_MS (not while hovered or focused); its
+// sentence stays in the screen readers' status region.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useToastPlace } from './useToastPlace.ts';
 import { Coins, PartyPopper, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore, type LedgerAnnouncement, type WorldStoreState } from '../../world/store.ts';
@@ -22,6 +26,7 @@ import {
   payItems,
   visibleBatches,
   liveText,
+  MILESTONE_SHOW_MS,
   type PayrollBatch,
 } from './payrollFeedback.ts';
 
@@ -67,6 +72,10 @@ export const PayrollToasts: React.FC = () => {
   const [batches, setBatches] = useState<PayrollBatch[]>([]);
   const [spokenText, setSpokenText] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
+  const [bannerSaid, setBannerSaid] = useState('');
+  const [bannerHeld, setBannerHeld] = useState(false);
+  const stackRef = useRef<HTMLDivElement | null>(null);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
   const spoken = useRef(new Set<number>());
   const [tick, setTick] = useState(0);
   const alive = useRef(true);
@@ -87,7 +96,12 @@ export const PayrollToasts: React.FC = () => {
       setBatches((b) => addPay(visibleBatches(b, now), items, now));
     }
     if (news.acquired.length) {
-      void expansionBanner(news.acquired).then((text) => { if (text && alive.current) setBanner(text); });
+      void expansionBanner(news.acquired).then((text) => {
+        if (text && alive.current) {
+          setBanner(text);
+          setBannerSaid(text);
+        }
+      });
     }
   }, []);
   useLedgerAnnouncements(onNews);
@@ -116,16 +130,42 @@ export const PayrollToasts: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [batches, tick]);
 
+  // The banner goes by itself; never while the pointer or the keyboard is on it.
+  useEffect(() => {
+    const el = bannerRef.current;
+    if (!banner || !el) return;
+    const hold = () => setBannerHeld(true);
+    const release = () => setBannerHeld(el.matches(':hover') || el.contains(document.activeElement));
+    const events: [string, () => void][] = [['pointerenter', hold], ['focusin', hold], ['pointerleave', release], ['focusout', () => requestAnimationFrame(release)]];
+    for (const [name, fn] of events) el.addEventListener(name, fn);
+    return () => { for (const [name, fn] of events) el.removeEventListener(name, fn); };
+  }, [banner]);
+  useEffect(() => {
+    if (!banner || bannerHeld) return;
+    const id = window.setTimeout(() => setBanner(null), MILESTONE_SHOW_MS);
+    return () => window.clearTimeout(id);
+  }, [banner, bannerHeld]);
+
+  const showing = available && (batches.length > 0 || !!banner);
+  const place = useToastPlace(showing, stackRef);
+
   if (!available) return null;
   return (
     <>
       {/* Read out once per toast, when its 3-second window closes (not on every merge). */}
       <div className="sr-only" role="status" aria-live="polite" data-testid="payroll-live">{spokenText}</div>
-      {batches.length > 0 && (
-        // Bottom right, above the message box and below every header strip (top bar, dock and window headers,
-        // the inspector's tabs and close buttons are at the top); the layer lets clicks through, only a toast
+      {/* The banner's sentence, read out once when it appears; it stays here after the banner goes. */}
+      <div className="sr-only" role="status" aria-live="polite" data-testid="milestone-live">{bannerSaid}</div>
+      {showing && (
+        // Bottom right by default, above the message box and below every header strip; moved off open
+        // panels, dialogs and the message box (useToastPlace). The layer lets clicks through, only a toast
         // takes them (review round 3, N7).
-        <div data-testid="payroll-toasts" className="fixed right-4 bottom-36 z-[60] w-[min(400px,calc(100vw-32px))] flex flex-col-reverse gap-2 pointer-events-none">
+        <div
+          ref={stackRef}
+          data-testid="payroll-toasts"
+          style={{ right: place.right, bottom: place.bottom }}
+          className="fixed z-[60] w-[min(400px,calc(100vw-32px))] flex flex-col-reverse gap-2 pointer-events-none"
+        >
           {batches.map((b) => (
             <div
               key={b.id}
@@ -146,27 +186,25 @@ export const PayrollToasts: React.FC = () => {
               </button>
             </div>
           ))}
+          {banner && (
+            <div
+              data-testid="milestone-banner"
+              ref={bannerRef}
+              className="pointer-events-auto rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-drawer px-3 py-2 flex items-center gap-3 text-ao-body text-ao-primary"
+            >
+              <PartyPopper className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+              <p className="flex-1 m-0 [overflow-wrap:anywhere]">{banner}</p>
+              <button
+                type="button"
+                onClick={() => { setBanner(null); setBannerHeld(false); }}
+                className="rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2.5 py-1 min-h-7 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                知道了
+              </button>
+            </div>
+          )}
         </div>
       )}
-      {/* The banner is read out once when it appears; it stays until closed, without any animation. */}
-      <div role="status" aria-live="polite" data-testid="milestone-live" className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(560px,calc(100vw-32px))]">
-        {banner && (
-          <div
-            data-testid="milestone-banner"
-            className="rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-card px-3 py-2 flex items-center gap-3 text-ao-body text-ao-primary"
-          >
-            <PartyPopper className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
-            <p className="flex-1 m-0 [overflow-wrap:anywhere]">{banner}</p>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2.5 py-1 min-h-7 shrink-0 cursor-pointer"
-            >
-              知道了
-            </button>
-          </div>
-        )}
-      </div>
     </>
   );
 };

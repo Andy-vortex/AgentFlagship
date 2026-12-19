@@ -19,7 +19,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { type ThemeMode, useOfficeStore } from '../store/useOfficeStore';
-import { fullTime, humanTime } from '../utils/teamVoice';
+import { fullTime, humanTime, quotedSegments } from '../utils/teamVoice';
+import { keyLabel } from '../utils/shortcutLabel.ts';
 import { MOTION_FAST } from '../utils/motion';
 import { MemberAvatar } from './MemberAvatar';
 import { SupervisorPicker } from './SupervisorPicker';
@@ -79,10 +80,10 @@ const MoreMenu: React.FC<{ placement: 'above' | 'right' }> = ({ placement }) => 
             transition={MOTION_FAST}
             className="z-50 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal p-1"
           >
-            <button type="button" role="menuitem" data-testid="rail-cmd-palette-button" aria-label="打开全局快捷指令面板 (⌘K)" onClick={run(toggleCommandPalette)} className={item}>
+            <button type="button" role="menuitem" data-testid="rail-cmd-palette-button" aria-label={`打开全局快捷指令面板 (${keyLabel('Mod+K')})`} onClick={run(toggleCommandPalette)} className={item}>
               <Command className="w-3.5 h-3.5 text-ao-muted" aria-hidden="true" />
               <span className="flex-1">快捷命令</span>
-              <span className="text-ao-caption text-ao-muted font-mono-tabular">⌘K</span>
+              <span className="text-ao-caption text-ao-muted font-mono-tabular">{keyLabel('Mod+K')}</span>
             </button>
             <button type="button" role="menuitem" data-testid="rail-skills-button" aria-label="打开 Skill 技能库管理" onClick={run(() => openSettings('skills'))} className={item}>
               <Puzzle className="w-3.5 h-3.5 text-ao-muted" aria-hidden="true" />
@@ -158,7 +159,10 @@ const MemberRow: React.FC<{ member: TeamMember }> = ({ member }) => {
               presence.tone === 'failed' ? 'text-red-600 dark:text-red-400' : absent ? 'text-ao-muted' : 'text-ao-secondary'
             }`}
           >
-            {presence.brief}
+            {/* 「任务名」 moves to the next line as a whole instead of breaking inside the name. */}
+            {quotedSegments(presence.brief).map((part, i) =>
+              part.quoted ? <span key={i} className="whitespace-nowrap">{part.text}</span> : <React.Fragment key={i}>{part.text}</React.Fragment>,
+            )}
           </span>
           <span id={detailId} className="sr-only">
             {presence.roleFull}。{presence.sentence}
@@ -224,7 +228,7 @@ export const LeftRail: React.FC = () => {
       aria-label="折叠或展开左侧栏"
       aria-expanded={expanded}
       onClick={toggleLeftRail}
-      title={expanded ? '收起侧栏 (⌘B)' : '展开侧栏 (⌘B)'}
+      title={`${expanded ? '收起侧栏' : '展开侧栏'} (${keyLabel('Mod+B')})`}
       className={iconBtn}
     >
       {expanded ? <PanelLeftClose className="w-4 h-4" aria-hidden="true" /> : <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />}
@@ -259,7 +263,7 @@ export const LeftRail: React.FC = () => {
       type="button"
       data-testid="rail-settings-button"
       aria-label="打开系统设置"
-      title="设置 (⌘,)"
+      title={`设置 (${keyLabel('Mod+,')})`}
       onClick={() => openSettings('cli')}
       className={
         label
@@ -323,7 +327,7 @@ export const LeftRail: React.FC = () => {
                 <button
                   type="button"
                   aria-label="新建对话"
-                  title="新建对话 (⌘⇧N)"
+                  title={`新建对话 (${keyLabel('Mod+Shift+N')})`}
                   onClick={() => void createSession()}
                   className={iconBtn}
                 >
@@ -416,7 +420,7 @@ export const LeftRail: React.FC = () => {
         <>
           <div className="pt-2 flex flex-col items-center gap-1">
             {expandToggle}
-            <button type="button" aria-label="新建对话" title="新建对话 (⌘⇧N)" onClick={() => void createSession()} className={iconBtn}>
+            <button type="button" aria-label="新建对话" title={`新建对话 (${keyLabel('Mod+Shift+N')})`} onClick={() => void createSession()} className={iconBtn}>
               <Plus className="w-4 h-4" aria-hidden="true" />
             </button>
             {historyButton(false)}

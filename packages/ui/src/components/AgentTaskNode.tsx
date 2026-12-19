@@ -208,7 +208,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           </div>
           <div
             data-testid={`node-model-quota-${thread.id}`}
-            className="text-ao-body font-mono-tabular font-medium truncate"
+            className="text-ao-body font-medium truncate"
             style={{ color: usageTone.color }}
           >
             {waitingForMember ? (
@@ -236,7 +236,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             }}
           />
         </div>
-        <span className="text-ao-body font-mono-tabular font-medium text-ao-secondary shrink-0">
+        <span className="text-ao-body font-medium text-ao-secondary shrink-0">
           {progress}%
         </span>
       </div>

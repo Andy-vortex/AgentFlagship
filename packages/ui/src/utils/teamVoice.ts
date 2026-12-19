@@ -207,7 +207,9 @@ export function fullTime(ts: number): string {
 }
 
 /** 进行中的一句话：谁在做什么，以及做到哪了。交了等验收的不算「在做」，排队的不说什么时候开始。 */
-export function workLine(threads: ThreadNode[], plan?: PlanPayload): { who: string; progress: string } | null {
+/** nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName. */
+export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string): { who: string; progress: string } | null {
+  const nameFor = (t: ThreadNode) => (nameOf ? nameOf(t.agentId) : t.agentName);
   const working = threads.filter((t) => t.status === 'RUNNING' || t.status === 'DISPATCHING' || t.status === 'REWORKING');
   const reviewing = threads.filter((t) => t.status === 'REVIEWING');
   const pending = threads.filter((t) => t.status === 'PENDING');
@@ -218,15 +220,15 @@ export function workLine(threads: ThreadNode[], plan?: PlanPayload): { who: stri
     const t = working[0];
     who =
       t.status === 'DISPATCHING'
-        ? `${t.agentName} 正要开始「${t.title}」`
+        ? `${nameFor(t)} 正要开始「${t.title}」`
         : t.status === 'REWORKING'
-          ? `${t.agentName} 在重做「${t.title}」`
-          : `${t.agentName} 在做「${t.title}」`;
+          ? `${nameFor(t)} 在重做「${t.title}」`
+          : `${nameFor(t)} 在做「${t.title}」`;
   } else if (working.length > 1) {
-    const names = [...new Set(working.map((t) => t.agentName))];
+    const names = [...new Set(working.map(nameFor))];
     who = `${names.join('、')} 在同时做 ${working.length} 件事`;
   } else if (reviewing.length === 1) {
-    who = `${reviewing[0].agentName} 交了「${reviewing[0].title}」，在等验收`;
+    who = `${nameFor(reviewing[0])} 交了「${reviewing[0].title}」，在等验收`;
   } else if (reviewing.length > 1) {
     who = `交了 ${reviewing.length} 件，在等验收`;
   } else {
@@ -301,4 +303,27 @@ export function systemEventText(content: string): string {
   if (known) return known;
   if (content.startsWith('方案已取消：')) return '这份方案取消了：' + content.slice('方案已取消：'.length);
   return content;
+}
+
+/** 和本机内核断开时的状态句：写明是断开前的，名单上的头像也不再显示成在做或在等（不呼吸、不亮色）。 */
+export function presenceBeforeDisconnect(p: MemberPresence): MemberPresence {
+  if (p.tone === 'absent') return p;
+  return { ...p, sentence: '断开前：' + p.sentence, brief: '断开前：' + p.brief, tone: 'idle' };
+}
+
+/**
+ * 把一句话切成普通文字和「…」引起来的部分（连同紧跟的标点），引起来的部分在界面上整段换行，
+ * 不会在任务名中间断开（例如「编写帮助文/档」）。
+ */
+export function quotedSegments(text: string): { text: string; quoted: boolean }[] {
+  const out: { text: string; quoted: boolean }[] = [];
+  const re = /「[^」]*」[，。、；：！？]?/g;
+  let at = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > at) out.push({ text: text.slice(at, m.index), quoted: false });
+    out.push({ text: m[0], quoted: true });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push({ text: text.slice(at), quoted: false });
+  return out;
 }

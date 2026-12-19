@@ -153,9 +153,9 @@ test('first expansion: the banner shows once per run of the app', () => {
   const nameOf = (id: string) => FIXTURE_CATALOG.items.find((i) => i.id === id)?.name ?? '';
   assert.equal(tracker.check([owned(1, 'furniture.sofa')], [], categoryOf, nameOf), null);
   assert.equal(tracker.shown, false);
-  assert.equal(tracker.check([owned(2, 'room.expansion-1')], [], categoryOf, nameOf), '庆祝一下：办公室完成了第一次扩建（第一次扩建）。');
+  assert.equal(tracker.check([owned(2, 'room.expansion-1')], [], categoryOf, nameOf), '公司买下了「第一次扩建」。新房间这一版还画不出来，办公室暂时看起来不变。');
   assert.equal(tracker.check([owned(3, 'room.expansion-1')], [], categoryOf, nameOf), null, 'only once');
-  assert.equal(expansionSentence(''), '庆祝一下：办公室完成了第一次扩建。');
+  assert.equal(expansionSentence(''), '公司买下了第一次扩建。新房间这一版还画不出来，办公室暂时看起来不变。');
 });
 
 // ---- the data layer: live entries toast, fetched ones do not ---------------------------------------

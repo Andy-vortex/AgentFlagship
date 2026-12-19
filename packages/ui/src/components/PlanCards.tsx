@@ -12,6 +12,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
 import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
+import { PlanMember } from './PlanMember';
 import { MemberMessage, messageAction } from './MemberMessage';
 import { planLead } from '../utils/teamVoice';
 
@@ -109,7 +110,7 @@ export const PlanApprovalCard: React.FC<{
             {plan.proposedTasks.map((task) => (
               <li key={task.id} className="flex items-center gap-2 text-ao-body text-ao-secondary">
                 <MemberAvatar fallbackName={task.agentId || task.agentName} size="sm" />
-                <span className="text-ao-primary shrink-0">{task.agentName || task.agentId}</span>
+                <PlanMember refName={task.agentId || task.agentName || ''} />
                 <span className="truncate">{task.title}</span>
               </li>
             ))}
@@ -256,7 +257,7 @@ export const PlanApprovalCard: React.FC<{
                     <div className="flex items-center gap-2 text-ao-body">
                       <span className="w-4 text-ao-caption text-ao-muted font-mono-tabular shrink-0">{index + 1}</span>
                       <MemberAvatar fallbackName={worker || task.agentId || task.agentName} size="sm" />
-                      <span className="text-ao-primary shrink-0">{worker ? '待锁定 ' + worker : task.agentName || task.agentId}</span>
+                      {worker ? <PlanMember refName={worker} prefix="待锁定 " /> : <PlanMember refName={task.agentId || task.agentName || ''} />}
                       <span className="text-ao-secondary min-w-0 flex-1 break-words">{task.title}</span>
                     </div>
                     {task.targetFiles.length > 0 && (

@@ -9,6 +9,7 @@ import { MOTION_BASE } from '../utils/motion';
 import { sendHint } from '../utils/teamVoice';
 import { ComposerMenu, THINKING_WORDS } from './ComposerMenu';
 import { MemberAvatar } from './MemberAvatar';
+import { keyLabel } from '../utils/shortcutLabel.ts';
 import { useAttachmentUpload } from './useAttachmentUpload';
 
 type Candidate = { id: string; label: string; sub: string; insert: string; agentId?: string; kind: 'cli' | 'api' | 'skill' };
@@ -367,11 +368,11 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
             data-testid="composer-send-button"
             disabled={!canSend}
             onClick={() => void send()}
-            title="发送 (⌘⏎)"
+            title={`发送 (${keyLabel('Mod+Enter')})`}
             className="h-8 pl-3 pr-2 rounded-lg flex items-center gap-2 text-ao-body font-medium ao-btn-primary ao-btn-send cursor-pointer disabled:cursor-not-allowed transition-[background-color,color,border-color] duration-ao-fast"
           >
             <span>{sending ? '发送中' : '发送'}</span>
-            <span className="text-ao-caption font-mono-tabular opacity-60">⌘⏎</span>
+            <span className="text-ao-caption opacity-60 whitespace-nowrap">{keyLabel('Mod+Enter')}</span>
             <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>

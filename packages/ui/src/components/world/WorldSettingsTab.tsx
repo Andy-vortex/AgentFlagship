@@ -139,7 +139,7 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
             data-testid="world-name-save"
             disabled={!canSave(state, saving)}
             aria-busy={saving ? 'true' : undefined}
-            className="h-7 px-3 rounded-md text-ao-body font-medium shrink-0 ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-7 px-3 rounded-md text-ao-body font-medium shrink-0 ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
           >
             {saving ? '正在保存…' : '保存'}
           </button>
@@ -150,7 +150,7 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
           className={`mt-1 flex justify-between gap-3 text-ao-caption ${invalid ? 'text-red-600 dark:text-red-400' : 'text-ao-muted'}`}
         >
           <span>{invalid ? problem : `1 到 ${WORLD_NAME_MAX} 个字，首尾空格不算，不能换行`}</span>
-          <span className="font-mono-tabular shrink-0" aria-hidden="true">
+          <span className="shrink-0" aria-hidden="true">
             {state.length}/{WORLD_NAME_MAX}
           </span>
         </p>

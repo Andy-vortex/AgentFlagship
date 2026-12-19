@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { AgentInfo, PlanPayload, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
-import { latestPlan, memberPresence, type MemberPresence } from '../utils/teamVoice';
+import { latestPlan, memberPresence, presenceBeforeDisconnect, type MemberPresence } from '../utils/teamVoice';
 
 export interface TeamMember {
   agent: AgentInfo;
@@ -25,6 +25,8 @@ export function useTeam(): TeamView {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const threads = useOfficeStore((s) => s.threads);
   const messages = useOfficeStore((s) => s.messages);
+  // Without the kernel the sentences are the state from before the disconnect and say so.
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
 
   const leader = useMemo(
     () =>
@@ -52,8 +54,9 @@ export function useTeam(): TeamView {
       notInstalled: agents.filter((a) => a.kind === 'cli' && !a.installed).length,
       members: ordered.map((agent) => {
         const isLeader = agent.id === leader?.id;
-        return { agent, isLeader, presence: memberPresence({ agent, isLeader, latestThreads, plan }) };
+        const presence = memberPresence({ agent, isLeader, latestThreads, plan });
+        return { agent, isLeader, presence: connected ? presence : presenceBeforeDisconnect(presence) };
       }),
     };
-  }, [agents, leader, latestThreads, plan]);
+  }, [agents, connected, leader, latestThreads, plan]);
 }

@@ -1,6 +1,5 @@
 import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { RefreshCw } from 'lucide-react';
 import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
@@ -10,6 +9,7 @@ import {
 } from './components/FloatingWorkspaceWindow';
 import { GroupChat } from './components/GroupChat';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { Dialog } from './components/Dialog';
 import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
@@ -26,7 +26,6 @@ import {
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
-import { MOTION_BASE } from './utils/motion';
 import { useWorldSync } from './world/hooks';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
@@ -352,37 +351,24 @@ export const App: React.FC = () => {
               </aside>
             )
           ) : (
-            <AnimatePresence>
-              {inspectorOpen && (
-                <>
-                  <motion.div
-                    key="inspector-drawer-backdrop"
-                    data-testid="inspector-drawer-backdrop"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={MOTION_BASE}
-                    onClick={() => setInspectorOpen(false)}
-                    className="absolute inset-0 z-30 ao-dim"
-                  />
-                  <motion.aside
-                    key="inspector-drawer"
-                    data-testid="docked-telemetry-inspector"
-                    data-mode="drawer"
-                    initial={{ x: 540, opacity: 0.6 }}
-                    animate={{ x: 0, opacity: 1 }}
-                    exit={{ x: 540, opacity: 0 }}
-                    transition={MOTION_BASE}
-                    style={{
-                      width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px`,
-                    }}
-                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
-                  >
-                    <InspectorPane />
-                  </motion.aside>
-                </>
-              )}
-            </AnimatePresence>
+            // Narrow windows: the process pane is a drawer over the page, a real dialog (components/Dialog.tsx):
+            // focus moves in, Tab stays inside, Esc, Ctrl+J, the pane's own close button or a click outside
+            // close it, and focus goes back to the control that opened it (the header's 「过程」 button).
+            <Dialog
+              open={inspectorOpen}
+              onClose={() => setInspectorOpen(false)}
+              title="过程：终端输出和改动的代码"
+              placement="right"
+              as="aside"
+              testId="docked-telemetry-inspector"
+              layerClassName="z-40 top-10"
+              backdropClassName="ao-dim"
+              className="h-full max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+            >
+              <div data-mode="drawer" style={{ width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px` }} className="max-w-full h-full flex flex-col min-h-0">
+                <InspectorPane />
+              </div>
+            </Dialog>
           )}
         </main>
       )}

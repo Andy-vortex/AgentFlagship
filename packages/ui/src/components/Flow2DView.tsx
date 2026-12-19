@@ -94,7 +94,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
           />
         </div>
         <div
-          className="text-ao-body font-mono-tabular font-medium truncate"
+          className="text-ao-body font-medium truncate"
           style={{ color: data.usageColor }}
         >
           {data.usedTokensText}
@@ -443,7 +443,7 @@ const Flow2DInner: React.FC = () => {
         agentKind: supervisor?.kind,
         displayName: supervisor?.displayName ?? '主控',
         modelName: formatShortModelName(supervisorQuota?.modelId ?? supervisor?.modelId ?? 'default'),
-        usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '累计含估算' : '估算'} ${formatUsedTokensLabel(supUsedTokens)}`,
+        usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '已用' : '约'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
         planStatusColor: planMeta.color,

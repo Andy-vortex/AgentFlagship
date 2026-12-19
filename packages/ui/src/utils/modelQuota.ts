@@ -52,11 +52,12 @@ export function formatShortModelName(modelId: string): string {
 }
 
 /**
- * 格式化累计已用 Token 文案（例如 0 tok / 420 tok / 12.4k tok / 1.20M tok）
+ * 格式化累计已用 Token 文案（例如 0 Token / 420 Token / 12.4k Token / 1.20M Token）。
+ * 界面上一律写 Token，不写缩写 tok
  */
 export function formatUsedTokensLabel(usedTokens?: number): string {
-  if (usedTokens === undefined || !Number.isFinite(usedTokens)) return '0 tok';
-  return `${formatTokenCount(Math.max(0, Math.round(usedTokens)))} tok`;
+  if (usedTokens === undefined || !Number.isFinite(usedTokens)) return '0 Token';
+  return `${formatTokenCount(Math.max(0, Math.round(usedTokens)))} Token`;
 }
 
 /**
