@@ -92,7 +92,7 @@ jobs:
   #   rust-kernel-conformance (<os>, <i>/<n>)     builds the release binary and runs part i of n of
   #                                               the black-box files (pnpm test:kernel-rs --shard).
   #                                               ubuntu and macOS run all files in one part (1/1);
-  #                                               windows-2025 runs five parts, split by the time
+  #                                               windows-2025 runs six parts, split by the time
   #                                               each file takes there (FILE_SECONDS in
   #                                               scripts/kernel-rs.mjs).
   # The Rust kernel is green on an OS only when rust-kernel (<os>) and every
@@ -163,15 +163,17 @@ jobs:
           - os: ${{ inputs.macos || 'macos-15-intel' }}
             shard: 1/1
           - os: windows-2025
-            shard: 1/5
+            shard: 1/6
           - os: windows-2025
-            shard: 2/5
+            shard: 2/6
           - os: windows-2025
-            shard: 3/5
+            shard: 3/6
           - os: windows-2025
-            shard: 4/5
+            shard: 4/6
           - os: windows-2025
-            shard: 5/5
+            shard: 5/6
+          - os: windows-2025
+            shard: 6/6
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
