@@ -3,6 +3,23 @@
 import type { Office3DLightingMode } from '@agent-office/shared';
 
 export type DayPhase = 'day' | 'dusk' | 'evening' | 'night';
+export type LightingTheme = 'light' | 'dark';
+
+export interface LightingPreset {
+  /** Multiplier on pendant/table lamp candela. */
+  lampScale: number;
+  /** Warm lamp point-light colour (sRGB). */
+  lampColor: string;
+}
+
+export const LIGHTING_PRESET: Readonly<Record<LightingTheme, Readonly<LightingPreset>>> = Object.freeze({
+  light: Object.freeze({ lampScale: 1, lampColor: '#ffc98a' }),
+  dark: Object.freeze({ lampScale: 1.55, lampColor: '#ffbe73' }),
+});
+
+export function lightingPreset(theme: LightingTheme = 'light'): Readonly<LightingPreset> {
+  return LIGHTING_PRESET[theme];
+}
 
 export interface LightState {
   phase: DayPhase;
@@ -40,6 +57,22 @@ const KEYS: readonly Key[] = [
   { at: h(24), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.75, sky: '#d6dbef', ground: '#d8c6ae', windows: 0 },
 ];
 
+/** Dark-theme lighting keyframes: softer ambient fill, warm evening mood, subdued windows. */
+const DARK_KEYS: readonly Key[] = [
+  { at: h(0), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
+  { at: h(6, 0), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
+  { at: h(7, 30), sun: 0.72, sunColor: '#ffd9ad', elevation: 0.85, fill: 1.12, sky: '#b8c2d6', ground: '#a69178', windows: 0.38 },
+  { at: h(12), sun: 0.85, sunColor: '#ffe2bd', elevation: 1.05, fill: 1.18, sky: '#c2cadb', ground: '#ad977d', windows: 0.45 },
+  { at: h(16, 30), sun: 0.78, sunColor: '#ffd3a0', elevation: 0.9, fill: 1.14, sky: '#bebac9', ground: '#a48d72', windows: 0.4 },
+  { at: h(18, 0), sun: 0.52, sunColor: '#ffb878', elevation: 0.55, fill: 1.02, sky: '#b6a9b3', ground: '#9c8367', windows: 0.22 },
+  { at: h(19, 30), sun: 0.08, sunColor: '#ffa868', elevation: 0.4, fill: 0.94, sky: '#a2a7bf', ground: '#917a60', windows: 0.05 },
+  { at: h(22, 30), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
+  { at: h(24), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
+];
+
+/** Minimum warm-lamp floor in dark-theme auto mode so desks and pendants glow softly like early evening. */
+const DARK_AUTO_LAMP_FLOOR = 0.75;
+
 /** Minutes since local midnight, in [0, 1440). */
 export function localMinutes(date: Date): number {
   return date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
@@ -67,17 +100,19 @@ export function lampLevel(minutes: number, mode: Office3DLightingMode): number {
   return 1;
 }
 
-export function lightAt(minutes: number, mode: Office3DLightingMode = 'auto'): LightState {
+export function lightAt(minutes: number, mode: Office3DLightingMode = 'auto', theme: LightingTheme = 'light'): LightState {
   const m = wrap(minutes);
+  const keys = theme === 'dark' ? DARK_KEYS : KEYS;
   let i = 1;
-  while (i < KEYS.length - 1 && KEYS[i].at <= m) i++;
-  const a = KEYS[i - 1];
-  const b = KEYS[i];
+  while (i < keys.length - 1 && keys[i].at <= m) i++;
+  const a = keys[i - 1];
+  const b = keys[i];
   const t = b.at === a.at ? 0 : (m - a.at) / (b.at - a.at);
-  const lamps = lampLevel(m, mode);
+  const baseLamps = lampLevel(m, mode);
+  const lamps = theme === 'dark' && mode === 'auto' ? Math.max(DARK_AUTO_LAMP_FLOOR, baseLamps) : baseLamps;
   // With the lamps switched off at night the fill light is raised a little, so the room never goes dark.
   const dark = 1 - lerp(a.windows, b.windows, t);
-  const fillBoost = (1 - lamps) * dark * 0.45;
+  const fillBoost = (1 - lamps) * dark * (theme === 'dark' ? 0.25 : 0.45);
   return {
     phase: phaseAt(m),
     sun: { intensity: round(lerp(a.sun, b.sun, t)), color: mixHex(a.sunColor, b.sunColor, t), elevation: round(lerp(a.elevation, b.elevation, t)) },

@@ -231,3 +231,48 @@ export function dressBody(root: THREE.Object3D, model: CharacterModel, top: stri
     },
   };
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Room theme palette (light = pre-change values verbatim; dark = warm charcoal walls + dark wood floor)
+
+export type RoomTheme = 'light' | 'dark';
+
+export interface RoomPalette {
+  /** Floor base colour (sRGB). */
+  floor: string;
+  /** Floor board seam colour (sRGB). */
+  floorSeam: string;
+  /** Subtle per-board highlight / shadow overlays on the procedural floor canvas. */
+  floorLightTint: string;
+  floorDarkTint: string;
+  /** Wall surface colour (sRGB) used for contrast/luminance checks. */
+  wall: string;
+  /** Multiplicative tint applied to RoomShell materials ('#ffffff' leaves light theme untouched). */
+  shellTint: string;
+  /** Renderer toneMappingExposure. */
+  exposure: number;
+}
+
+export const LIGHT_ROOM_PALETTE: Readonly<RoomPalette> = Object.freeze({
+  floor: '#ead8bd',
+  floorSeam: '#dcc6a6',
+  floorLightTint: 'rgba(255,255,255,0.10)',
+  floorDarkTint: 'rgba(120,90,50,0.035)',
+  wall: '#f5f2ed',
+  shellTint: '#ffffff',
+  exposure: 1,
+});
+
+export const DARK_ROOM_PALETTE: Readonly<RoomPalette> = Object.freeze({
+  floor: '#2f261e',
+  floorSeam: '#221b15',
+  floorLightTint: 'rgba(255,230,195,0.05)',
+  floorDarkTint: 'rgba(0,0,0,0.12)',
+  wall: '#6c665f',
+  shellTint: '#706b64',
+  exposure: 0.7,
+});
+
+export function roomPalette(theme: RoomTheme = 'light'): Readonly<RoomPalette> {
+  return theme === 'dark' ? DARK_ROOM_PALETTE : LIGHT_ROOM_PALETTE;
+}

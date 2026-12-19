@@ -7,7 +7,8 @@ import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
-import { ZONE_LABEL, keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
+import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
+import { activeCameraZone, zoneButtonAriaLabel, zoneButtonLabel, zoneDisabledTip } from './scene/sceneContext.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
@@ -156,7 +157,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
-  const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode), [minutes, arrangement.config.lightingMode]);
+  const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode, dark ? 'dark' : 'light'), [minutes, arrangement.config.lightingMode, dark]);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
@@ -236,6 +237,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const helpOpenerRef = useRef<HTMLElement | null>(null);
   const helpButtonRef = useRef<HTMLButtonElement>(null);
   const lockedZones = useMemo(() => new Set(ZONE_IDS.filter(z => !layout.plan.zones[z])), [layout.plan]);
+  const activeZone = activeCameraZone(cameraReport?.focus, lockedZones);
 
   const moveCamera = useCallback((move: CameraMove) => {
     setCameraCommand(c => ({ seq: (c?.seq ?? 0) + 1, move }));
@@ -409,19 +411,24 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <div className="o3d-toolbar__group" role="group" aria-label="看哪个区">
             {ZONE_IDS.map((zone, i) => {
               const locked = lockedZones.has(zone);
+              const label = zoneButtonLabel(zone);
+              const ariaLabel = zoneButtonAriaLabel(zone);
+              const disabledTip = locked ? zoneDisabledTip(zone) : undefined;
               return (
                 <button
                   key={zone}
                   type="button"
-                  className="o3d-btn"
+                  className={locked ? 'o3d-btn o3d-btn--tip' : 'o3d-btn'}
                   data-testid={`office3d-zone-${zone}`}
+                  aria-label={disabledTip ? `${ariaLabel}（${disabledTip}）` : ariaLabel}
                   aria-keyshortcuts={String(i + 1)}
-                  aria-current={cameraReport?.focus === zone ? 'true' : undefined}
+                  aria-pressed={activeZone === zone}
                   aria-disabled={locked ? 'true' : undefined}
-                  title={locked ? zoneLockedNote(zone) : `看${ZONE_LABEL[zone]}区（${i + 1}）`}
+                  data-disabled-tip={disabledTip}
+                  title={disabledTip ?? `${ariaLabel}（${i + 1}）`}
                   onClick={() => goToZone(zone)}
                 >
-                  {ZONE_LABEL[zone]}
+                  {label}
                 </button>
               );
             })}
