@@ -2,7 +2,6 @@
 // member. A modal panel on the right, 360 wide under the top bar; below 1280 wide a full-height drawer.
 // Data comes only from the world store (world/hooks.ts) and saves through its updateMemberProfile.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import { X } from 'lucide-react';
 import type { WorldMemberProfile } from '@agent-office/shared';
 import { useOfficeStore } from '../../store/useOfficeStore';
@@ -10,7 +9,7 @@ import { describeWorldFailure } from '../../world/api.ts';
 import { useMemberDisplayName, useMemberProfile, useWorldStatus } from '../../world/hooks';
 import { useWorldStore } from '../../world/store.ts';
 import type { UiError } from '../../api/errors.ts';
-import { MOTION_BASE } from '../../utils/motion';
+import { Dialog } from '../Dialog';
 import {
   canSave,
   changedElsewhere,
@@ -24,21 +23,22 @@ import {
   type ProfileDraft,
 } from './memberProfileForm.ts';
 import { closeMemberProfile, useProfilePanel } from './memberProfileEntry.ts';
+import type { ReturnTarget } from '../dialogLogic.ts';
 import { ProfileTextField, TonePicker } from './ProfileFields';
 import { CharacterPicker } from './CharacterPicker';
-
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type="radio"]), input[type="radio"]:checked, [tabindex]:not([tabindex="-1"])';
 
 /** Mounted once in App: renders the panel for whichever member an entry point opened. */
 export const MemberProfileHost: React.FC = () => {
   const agentId = useProfilePanel((s) => s.agentId);
+  const opener = useProfilePanel((s) => s.opener);
+  const fallback = useProfilePanel((s) => s.fallback);
   const status = useWorldStatus();
   // A kernel without world routes (for example after reconnecting to an older one): the panel goes, quietly.
   useEffect(() => {
     if (agentId && status === 'unavailable') closeMemberProfile();
   }, [agentId, status]);
   if (!agentId || status === 'unavailable') return null;
-  return <MemberProfilePanel key={agentId} agentId={agentId} onClose={closeMemberProfile} />;
+  return <MemberProfilePanel key={agentId} agentId={agentId} onClose={closeMemberProfile} returnFocus={[opener, fallback]} />;
 };
 
 type Notice =
@@ -49,9 +49,16 @@ type Notice =
 interface PanelProps {
   agentId: string;
   onClose: () => void;
+  /** Where focus goes back on close, in order (the entry point's control, then a sure place). */
+  returnFocus?: ReturnTarget[];
 }
 
-export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) => {
+/**
+ * On the shared components/Dialog.tsx: role=dialog with the title as its name, focus into the first field,
+ * Tab kept inside, Esc (or a click on the dimmed page) closes (asking first when there are unsaved changes;
+ * a second Esc while asking keeps editing), focus back to the entry point that opened it.
+ */
+export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, returnFocus }) => {
   const current = useMemberProfile(agentId);
   const name = useMemberDisplayName(agentId);
   const tool = useOfficeStore((s) => s.agents.find((a) => a.id === agentId)?.displayName) || agentId;
@@ -68,16 +75,13 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
   const [confirming, setConfirming] = useState(false);
   const savingRef = useRef(false);
   const mounted = useRef(true);
-  const rootRef = useRef<HTMLDivElement>(null);
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     mounted.current = true;
-    const id = requestAnimationFrame(() => (firstFieldRef.current ?? rootRef.current)?.focus({ preventScroll: true }));
     return () => {
       mounted.current = false;
-      cancelAnimationFrame(id);
     };
   }, []);
 
@@ -133,50 +137,23 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') {
-      // The 3D card and the app shell also listen for Escape; this panel is on top and takes it.
-      e.preventDefault();
-      e.stopPropagation();
-      if (confirming) setConfirming(false);
-      else requestClose();
-      return;
-    }
-    if (e.key !== 'Tab' || !rootRef.current) return;
-    const items = [...rootRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (!items.length) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === rootRef.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
-
   const titleId = 'member-profile-title';
   const noteId = 'member-profile-tone-note';
 
   return (
-    <div className="fixed inset-0 z-50" data-handles-escape="">
-      <motion.div aria-hidden="true" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={MOTION_BASE} className="absolute inset-0 bg-ao-scrim" onClick={requestClose} />
-      <motion.div
-        ref={rootRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        data-testid="member-profile-panel"
-        data-member={agentId}
-        onKeyDown={onKeyDown}
-        initial={{ x: 48, opacity: 0 }}
-        animate={{ x: 0, opacity: 1 }}
-        transition={MOTION_BASE}
-        className="absolute right-0 bottom-0 top-0 min-[1280px]:top-10 w-[360px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0 outline-none"
-      >
+    <Dialog
+      open
+      onClose={() => (confirming ? setConfirming(false) : requestClose())}
+      labelledBy={titleId}
+      placement="right"
+      initialFocus={firstFieldRef}
+      reclaimFocus
+      returnFocus={returnFocus}
+      testId="member-profile-panel"
+      panelData={{ 'data-member': agentId }}
+      backdropClassName="bg-ao-scrim"
+      className="w-[360px] max-w-full min-[1280px]:mt-10 bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+    >
         <div className="shrink-0 px-4 py-3 border-b border-ao-hairline flex items-start gap-2">
           <div className="flex-1 min-w-0">
             <h2 id={titleId} className="text-ao-title font-semibold text-ao-primary truncate">
@@ -316,7 +293,6 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose }) =
             </div>
           </form>
         )}
-      </motion.div>
-    </div>
+    </Dialog>
   );
 };

@@ -120,8 +120,39 @@ export function rovingIndex(count: number, current: number, key: string): number
  * The chain of places focus may go back to on close: an element named explicitly by the caller first
  * (Dialog's `returnFocus`), then whatever opened the dialog. The explicit one is not listed twice.
  */
-export function returnChain<T>(explicit: T | null | undefined, openers: readonly T[]): T[] {
-  return explicit ? [explicit, ...openers.filter((el) => el !== explicit)] : [...openers];
+export function returnChain<T>(explicit: T | null | undefined | readonly T[], openers: readonly T[]): T[] {
+  const first: T[] = Array.isArray(explicit) ? [...(explicit as readonly T[])] : explicit ? [explicit as T] : [];
+  return [...first, ...openers.filter((el) => !first.includes(el))];
+}
+
+/** An element focus may go back to, or a getter asked when the dialog closes (the element may be gone by then). */
+export type ReturnTarget = HTMLElement | null | undefined | (() => HTMLElement | null | undefined);
+type Getter<T> = T | null | undefined | (() => T | null | undefined);
+
+/**
+ * Dialog's `returnFocus` as a list, in order: elements as they are, getters asked now, empty ones dropped.
+ * Several entries let a caller name a sure place after a likely one (the member card's button, then the
+ * member's row in the 3D view's keyboard list).
+ */
+export function resolveReturnTargets<T extends object>(spec: Getter<T> | readonly Getter<T>[] | undefined): T[] {
+  const list = Array.isArray(spec) ? (spec as readonly Getter<T>[]) : [spec as Getter<T>];
+  const out: T[] = [];
+  for (const item of list) {
+    const el = typeof item === 'function' ? (item as () => T | null | undefined)() : item;
+    if (el && !out.includes(el)) out.push(el);
+  }
+  return out;
+}
+
+/**
+ * A key pressed while focus is outside the open dialog on top (the page body, the top bar): Escape closes
+ * that dialog and Tab brings focus back into it. Keys inside the panel are the panel's own (null).
+ */
+export function outsideKeyPlan(key: string, insidePanel: boolean, composing: boolean): 'close' | 'focus' | null {
+  if (insidePanel || composing) return null;
+  if (key === 'Escape') return 'close';
+  if (key === 'Tab') return 'focus';
+  return null;
 }
 
 /** Where a dialog with `portal` set is mounted: the document's body; without it, in place (null). */

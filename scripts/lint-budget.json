@@ -8,5 +8,5 @@
   "react-hooks/exhaustive-deps": 5,
   "react-hooks/preserve-manual-memoization": 1,
   "react-hooks/refs": 1,
-  "react-hooks/set-state-in-effect": 16
+  "react-hooks/set-state-in-effect": 15
 }
