@@ -469,7 +469,8 @@ describe('purchases and equipment', { skip }, () => {
     const random = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 0x100000000; };
     const pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
     const items = catalog.items.filter(i => i.payer !== 'free');
-    const sent: Array<{ itemId: string; payer: Payer; requestId: string }> = [];
+    // accepted: the kernel answered 200 for this requestId, so every replay must be that answer again.
+    const sent: Array<{ itemId: string; payer: Payer; requestId: string; accepted: boolean }> = [];
     const allowed = new Set([200, 404, 409]);
     for (let step = 0; step < 40; step++) {
       const roll = random();
@@ -477,16 +478,25 @@ describe('purchases and equipment', { skip }, () => {
       if (roll < 0.5 || !sent.length) {
         const item = pick(items);
         const payer = random() < 0.8 ? (item.payer === 'member' ? memberPayer(pick([WORKER, WORKER, OTHER])) : TREASURY) : pick([memberPayer(), TREASURY]);
-        const request = { itemId: item.id, payer, requestId: newRequestId() };
+        const request = { itemId: item.id, payer, requestId: newRequestId(), accepted: false };
         sent.push(request);
         const answer = await buy(kernel, request.itemId, request.payer, request.requestId);
         label = `buy ${item.id} → ${answer.status} ${answer.body.code ?? ''}`;
         assert.ok(allowed.has(answer.status), label);
+        request.accepted = answer.status === 200;
       } else if (roll < 0.65) {
         const request = pick(sent);
         const answer = await buy(kernel, request.itemId, request.payer, request.requestId);
         label = `replay ${request.requestId} → ${answer.status} ${answer.body.code ?? ''}`;
-        assert.ok(allowed.has(answer.status), label);
+        if (request.accepted) {
+          // The identical request again: the first answer, never a refusal (409 only for the same key with another request).
+          assert.equal(answer.status, 200, label);
+          assert.equal(answer.body.duplicate, true, label);
+        } else {
+          // Refused the first time, nothing was stored under the key: this is a new attempt.
+          assert.ok(allowed.has(answer.status), label);
+          request.accepted = answer.status === 200;
+        }
       } else {
         const s = await snapshot(kernel);
         const owned = s.inventory.filter(o => o.owner.startsWith('member:'));

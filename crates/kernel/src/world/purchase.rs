@@ -586,15 +586,20 @@ mod tests {
                         }
                     }
                     _ if !sent.is_empty() => {
-                        let mut req = sent[rng.below(sent.len())].clone();
+                        let original = sent[rng.below(sent.len())].clone();
+                        let mut req = original.clone();
                         if rng.below(3) == 0 {
                             req.item_id = items[rng.below(items.len())].id.clone();
                         }
                         let before = world_state(&conn);
                         let answer = buy(&mut conn, catalog, &req, true);
                         assert_eq!(world_state(&conn), before, "{at}: a replay or a reused key changes nothing");
-                        if let Ok(answer) = answer {
+                        if req == original {
+                            // The same request again: always the first answer, never a refusal.
+                            let answer = answer.unwrap_or_else(|e| panic!("{at}: a replay was refused: {e:?}"));
                             assert_eq!(answer["duplicate"], true, "{at}");
+                        } else {
+                            assert_eq!(code(answer), (409, "IDEMPOTENCY_KEY_REUSED"), "{at}");
                         }
                     }
                     _ => {}
