@@ -84,25 +84,54 @@ pub fn on_merged(conn: &Connection, run_id: &str, snapshot: &Value, receipt: &Va
     pay_merged(conn, run_id, snapshot, super::ledger_corrupt());
 }
 
-/// `on_merged` with the corrupt flag passed in. Returns the entries written (already noted for
-/// `LEDGER_APPENDED`).
-pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corrupt: bool) -> Vec<Appended> {
+/// Why a task of a merged run was not paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// Its last attempt names no member.
+    NoMember,
+    /// Its member's id is outside the world's id rule (`validate::is_agent_id`): such a wallet
+    /// could not be listed, spent or looked up, so neither share is paid.
+    InvalidMemberId,
+}
+
+impl SkipReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkipReason::NoMember => "no-member",
+            SkipReason::InvalidMemberId => "invalid-member-id",
+        }
+    }
+}
+
+/// What one payroll did: the entries written (already noted for `LEDGER_APPENDED`) and the tasks
+/// it did not pay, with the reason.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Payroll {
+    pub written: Vec<Appended>,
+    pub skipped: Vec<(String, SkipReason)>,
+}
+
+/// `on_merged` with the corrupt flag passed in.
+pub(crate) fn pay_merged(conn: &Connection, run_id: &str, snapshot: &Value, corrupt: bool) -> Payroll {
     if corrupt {
         if first_corrupt_warning(run_id) {
             logging::warn("WORLD", "小世界账本数据异常，本次合入暂不发薪，账本恢复后启动时补发", json!({ "runId": run_id }));
         }
-        return Vec::new();
+        return Payroll::default();
     }
     match pay_in_savepoint(conn, run_id, snapshot) {
-        Ok(written) => {
-            for entry in &written {
+        Ok(payroll) => {
+            for entry in &payroll.written {
                 events::note_appended(entry.id, &entry.entry_key);
             }
-            written
+            for (task_id, reason) in &payroll.skipped {
+                logging::warn("WORLD", "任务未发薪", json!({ "runId": run_id, "taskId": task_id, "reason": reason.as_str() }));
+            }
+            payroll
         }
         Err(error) => {
             logging::warn("WORLD", "发薪写账失败，已撤回本次发薪，下次启动时补发", json!({ "runId": run_id, "error": error.message }));
-            Vec::new()
+            Payroll::default()
         }
     }
 }
@@ -117,11 +146,11 @@ fn first_corrupt_warning(run_id: &str) -> bool {
 
 /// `pay_run` inside `SAVEPOINT world_pay`: on any error everything it wrote is rolled back and the
 /// caller's transaction goes on untouched. Outside a transaction the savepoint is one itself.
-fn pay_in_savepoint(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<Appended>> {
+fn pay_in_savepoint(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Payroll> {
     conn.execute_batch("SAVEPOINT world_pay")?;
-    let result = pay_run(conn, run_id, snapshot).and_then(|written| {
+    let result = pay_run(conn, run_id, snapshot).and_then(|payroll| {
         conn.execute_batch("RELEASE world_pay")?;
-        Ok(written)
+        Ok(payroll)
     });
     if result.is_err() {
         let _ = conn.execute_batch("ROLLBACK TO world_pay; RELEASE world_pay");
@@ -147,14 +176,15 @@ pub fn merged_at(conn: &Connection, run_id: &str) -> ApiResult<Option<i64>> {
 
 /// Writes the salary entries of a merged run that are not in the ledger yet, unless the run was
 /// merged before payroll started (or when is unknown). The caller has checked that the run is
-/// merged. Returns the entries written.
-fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<Appended>> {
+/// merged. Tasks whose member is missing or has an id outside the world's rule are skipped and
+/// listed.
+fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Payroll> {
     let Some(started) = super::economy_started_at(conn)? else {
-        return Ok(Vec::new());
+        return Ok(Payroll::default());
     };
     match merged_at(conn, run_id)? {
         Some(at) if at >= started => {}
-        _ => return Ok(Vec::new()),
+        _ => return Ok(Payroll::default()),
     }
     let paid: HashSet<String> = {
         let mut stmt = conn.prepare("SELECT entry_key FROM world_ledger WHERE run_id = ?")?;
@@ -162,7 +192,7 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<A
     };
     let session_id = snapshot["sessionId"].as_str().unwrap_or_default();
     let now = util::now_ms();
-    let mut written = Vec::new();
+    let mut payroll = Payroll::default();
     for task in snapshot["tasks"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let Some(task_id) = task["id"].as_str().filter(|id| !id.is_empty()) else {
             continue;
@@ -173,9 +203,13 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<A
         }
         let attempts = delivery::attempts_of(snapshot, task_id);
         let Some(agent_id) = attempts.last().and_then(|a| a["agentId"].as_str()).filter(|a| !a.is_empty()) else {
-            logging::warn("WORLD", "任务没有执行成员，不发薪", json!({ "runId": run_id, "taskId": task_id }));
+            payroll.skipped.push((task_id.to_string(), SkipReason::NoMember));
             continue;
         };
+        if !super::validate::is_agent_id(agent_id) {
+            payroll.skipped.push((task_id.to_string(), SkipReason::InvalidMemberId));
+            continue;
+        }
         let base = base_tier(task);
         let reworks = rework_count(snapshot, task_id);
         let tier = final_tier(base, reworks);
@@ -199,10 +233,10 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Vec<A
             created_at: now,
         };
         if let Some(appended) = ledger::append(conn, &entry)? {
-            written.push(appended);
+            payroll.written.push(appended);
         }
     }
-    Ok(written)
+    Ok(payroll)
 }
 
 /// Start-up: pays the merged runs whose salary entries are missing, for runs merged at or after
@@ -229,7 +263,7 @@ pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> 
         if !snapshot.is_object() || delivery::project(&snapshot)["reason"] != "MERGED" {
             continue;
         }
-        count += pay_merged(conn, run_id, &snapshot, false).len();
+        count += pay_merged(conn, run_id, &snapshot, false).written.len();
     }
     Ok(count)
 }
@@ -452,7 +486,7 @@ mod tests {
         assert_eq!(count(&conn), 1);
         assert_eq!(ledger::balances(&conn).unwrap(), after_first);
         // Calling the payroll directly, as often as anyone likes, changes nothing either.
-        assert!(pay_merged(&conn, "run_x", &last, false).is_empty());
+        assert!(pay_merged(&conn, "run_x", &last, false).written.is_empty());
         on_merged(&conn, "run_x", &last, &json!({ "reason": "MERGED" }));
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
@@ -526,7 +560,7 @@ mod tests {
         assert_eq!(count(&conn), 1);
         // A merged snapshot without any PUBLISHED event (its session is gone) is not paid either.
         repo::write_setting(&conn, "orchestration_run:run_orphan", &with_session(run.clone(), "gone")).unwrap();
-        assert!(pay_merged(&conn, "run_orphan", &run, false).is_empty());
+        assert!(pay_merged(&conn, "run_orphan", &run, false).written.is_empty());
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
         assert_eq!(merged_at(&conn, "run_old").unwrap(), Some(started - 1));
@@ -547,8 +581,8 @@ mod tests {
         // (only a test may do this: the ledger refuses DELETE).
         conn.execute_batch("DROP TRIGGER world_ledger_no_delete; DELETE FROM world_ledger; DELETE FROM world_balances;").unwrap();
         let saved = runs::get_run(&conn, "run_c").unwrap().unwrap();
-        assert!(pay_merged(&conn, "run_c", &saved, true).is_empty(), "nothing is written while the ledger is corrupt");
-        assert!(pay_merged(&conn, "run_c", &saved, true).is_empty());
+        assert!(pay_merged(&conn, "run_c", &saved, true).written.is_empty(), "nothing is written while the ledger is corrupt");
+        assert!(pay_merged(&conn, "run_c", &saved, true).written.is_empty());
         // One warning per run: the two calls above used up run_c's.
         assert!(!first_corrupt_warning("run_c"));
         assert!(first_corrupt_warning("run_c_other") && !first_corrupt_warning("run_c_other"));
@@ -587,6 +621,30 @@ mod tests {
     }
 
     #[test]
+    fn a_member_whose_id_breaks_the_world_rule_is_not_paid_at_all() {
+        let conn = util::test_conn("world-payroll-badid");
+        let session = session(&conn);
+        // A custom member may carry any id a client chose; the world addresses members only by
+        // [A-Za-z0-9._:@-]{1,128}, so such a wallet could be neither spent nor listed.
+        let run = merged(
+            &session,
+            vec![task("a", HIGH), task("b", LOW)],
+            vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "my agent/代码", "passed")],
+        );
+        save(&conn, "run_bad", &run);
+        assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_bad:a".to_string()]);
+        assert_eq!(
+            ledger::balances(&conn).unwrap(),
+            json!({ "treasury": 30, "members": { "codex": 270 } }),
+            "no member share, no treasury share"
+        );
+        // The payroll's own result names the task and why (and so does the log).
+        let saved = runs::get_run(&conn, "run_bad").unwrap().unwrap();
+        let again = pay_merged(&conn, "run_bad", &saved, false);
+        assert_eq!(again, Payroll { written: vec![], skipped: vec![("b".into(), SkipReason::InvalidMemberId)] });
+    }
+
+    #[test]
     fn a_task_without_a_member_is_skipped_and_the_others_are_paid() {
         let conn = util::test_conn("world-payroll-nomember");
         let session = session(&conn);
@@ -596,11 +654,13 @@ mod tests {
             vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "", "passed")],
         );
         assert_eq!(delivery::project(&run)["reason"], "MERGED");
-        let written = pay_merged(&conn, "run_nm", &run, false);
+        let written = pay_merged(&conn, "run_nm", &run, false).written;
         // Without a delivery event the run is not paid at all; record one like save_run does.
         assert!(written.is_empty());
         save(&conn, "run_nm", &run);
         assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_nm:a".to_string()]);
+        let saved = runs::get_run(&conn, "run_nm").unwrap().unwrap();
+        assert_eq!(pay_merged(&conn, "run_nm", &saved, false).skipped, vec![("b".to_string(), SkipReason::NoMember)]);
     }
 
     #[test]
