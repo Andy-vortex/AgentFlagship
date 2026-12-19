@@ -231,8 +231,8 @@ section 7.
 |---|---|---|---|---|
 | M1 | tool list, `initialize`, argument checks | mcp-server.ts | same | mcp-stdio, `tests/mcp_stdio.rs` |
 | M2 | `match_and_load_skill` | mcp-server.ts:250 | same | `mcp/tools.rs` tests |
-| M3 | `propose_execution_plan` | mcp-server.ts:312 | differs: refused with an error result after the grant check; deliberate, the MCP process ends with its CLI and starts no background work (open-questions.md, MCP stdio mode) | line-by-line: `mcp/tools.rs` `run` has no arm for it and answers the refusal |
-| M4 | `dispatch_worker` | mcp-server.ts:343 | differs: refused with an error result after the grant check; deliberate, as M3 | line-by-line, as M3 |
+| M3 | `propose_execution_plan` | mcp-server.ts:312 | differs: refused with an error result after the grant check; deliberate, planning from the MCP process is not ported (open-questions.md, MCP stdio mode) | line-by-line: `mcp/tools.rs` `run` has no arm for it and answers the refusal |
+| M4 | `dispatch_worker` | mcp-server.ts:343, ops-receipts.ts `dispatchWorker` | same: one task locked to the member, a run of its own that does not publish, started in the MCP process; held by the same workspace-command gate as any run (fork PR #9). Differs only in how the process ends (open-questions.md, MCP stdio mode) | mcp-stdio (`--mcp-stdio dispatch_worker`; the gate case Rust only) |
 | M5 | `inspect_and_verify` | mcp-server.ts:377 | same | `mcp/tools.rs` tests |
 | M6 | `search_conversation_history` | mcp-server.ts:409 | same | `mcp/tools.rs` tests |
 | M7 | `read_history_message` | mcp-server.ts:446 | same | `mcp/tools.rs` tests |
