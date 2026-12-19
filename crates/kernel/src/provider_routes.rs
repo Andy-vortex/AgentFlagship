@@ -125,11 +125,7 @@ async fn test_provider(State(state): State<Shared>, headers: HeaderMap, body: Bo
     let stored = match non_blank(&body, "providerId") {
         Some(id) => {
             let secrets = state.secrets.clone();
-            state
-                .db
-                .call(move |conn| repo::provider_with_key(conn, &secrets, &id))
-                .await?
-                .map(|p| (p["baseUrl"].as_str().unwrap_or_default().to_string(), p["apiKey"].as_str().unwrap_or_default().to_string()))
+            state.db.call(move |conn| Ok(providers::stored_provider(conn, &secrets, &id)?)).await?
         }
         None => None,
     };

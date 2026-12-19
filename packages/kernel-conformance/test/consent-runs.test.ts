@@ -10,7 +10,8 @@ import type { EventSocket } from '../src/kernel.js';
 // TypeScript kernel's workspace-command-consent unit tests): a run stops before an unapproved
 // package.json script and names it, a stale view cannot decide, an approved script runs, a changed
 // script asks again, a refused one ends the run without running it, withdrawing a decision asks
-// again, and a run resumed after a restart is held by the same gate.
+// again, a run resumed after a restart is held by the same gate, and a script with an invisible
+// character stops the run with the reason instead of asking.
 //
 // The project's `test` script appends a line to a file outside the repository, so every time it
 // ran is visible without changing the repository.
@@ -189,6 +190,19 @@ describe('workspace commands gate real runs', { skip }, () => {
     assert.ok(kernel.calls().some(c => c.event === 'worker' && c.match === '[执行单] docs '), 'the resumed task ran');
     assert.equal(ran(), 'ran\n', 'the unapproved script did not run on resume');
     assert.deepEqual((await requests()).filter(r => r.status === 'pending').length, 1);
+  });
+
+  it('a script with an invisible character stops the run with the reason and asks nothing', { timeout: 180_000 }, async () => {
+    const before = await requests();
+    setScript(kernel.workspace, CHECK + '\u202E');
+    const { runId, feedback } = await run();
+    await blocked(runId);
+    const text = await feedback();
+    assert.ok(text.includes('package.json 里的命令“test”含有看不见的字符（\\u202E），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。'),
+      'the reason reaches the user, with the character named: ' + text);
+    assert.match(text, /^候选已保留；/);
+    assert.equal(ran(), 'ran\n', 'the command did not run');
+    assert.deepEqual(await requests(), before, 'nothing waits for a confirmation');
   });
 
   it('no event seen on the socket broke the schema', () => {
