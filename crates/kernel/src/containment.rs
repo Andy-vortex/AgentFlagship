@@ -223,8 +223,8 @@ fn control() -> Option<&'static contain::linux::control::ControlServer> {
         .as_ref()
 }
 
-/// Kernel-side containment services, started once the app state exists and before any worker
-/// terminal can start: on Linux the control socket (falls back to degraded mode with a warning,
+/// Kernel-side containment services of the HTTP kernel, started once the app state exists and
+/// before any worker terminal can start: on Linux the control socket (falls back to degraded mode with a warning,
 /// never fails the start), the subreaper and cgroup reports, and the sweep of adopted children.
 pub async fn start(state: &Shared) {
     #[cfg(target_os = "linux")]
@@ -288,6 +288,10 @@ static REPORTED: LazyLock<Mutex<HashSet<contain::common::Identity>>> = LazyLock:
 #[cfg(target_os = "linux")]
 fn sweep_adopted(idle: bool) {
     use contain::posix::{Signal, Verified, own_pid, own_uid, process_table, read_token};
+    // Only a subreaper adopts anything; the MCP process (`--mcp-stdio`) is not one.
+    if !matches!(SUBREAPER.get(), Some(Ok(()))) {
+        return;
+    }
     let me = own_pid();
     let Ok(table) = process_table() else { return };
     let my_sid = table.entries.iter().find(|e| e.pid == me).and_then(|e| e.sid);
@@ -337,6 +341,17 @@ pub async fn finish(state: &Shared) {
 
 // ---------------------------------------------------------------------------------------------
 // One terminal.
+//
+// Everything below is per process and needs none of the services above: the Windows Job is the
+// terminal's own, and the Linux control socket is bound on first use ([`control`]) at an address
+// made of this process's pid and a random name. So any process that starts terminals with
+// `pty::PtyManager` contains them the same way, the MCP process (`--mcp-stdio`, `dispatch_worker`)
+// included, and two kernel processes on one machine (the HTTP kernel and an MCP process) never
+// share or contest a socket, a Job or a token: each serves only the shims it started. What only
+// the HTTP kernel does is the subreaper and its sweep of adopted children (skipped in
+// `--mcp-stdio` mode, 8.4 #6); there a shim killed from outside leaves its subtree to init, as
+// before. When the MCP process ends, its Jobs close (Windows kill-on-close) and its shims see end
+// of file (Linux), so no worker tree outlives it unmanaged; `finish` releases what is left first.
 
 /// How the terminal's process is started when it goes through the shim: this program with these
 /// arguments, plus these environment entries.
