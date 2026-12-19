@@ -323,7 +323,7 @@ def close_stage(s):
             tid(s, 'float-close-btn').first.click()
             expect(floating).to_have_count(0)
             continue
-        active = s.page.locator('[data-testid^="view-tab-"][aria-selected=true]')
+        active = s.page.locator('[data-testid^="view-tab-"][aria-pressed=true]')
         if not active.count():
             return
         active.first.click()
@@ -335,7 +335,7 @@ def open_view(s, key):
     """Docks view `key` (2d / 3d / list / split) beside the chat."""
     close_stage(s)
     tid(s, 'view-tab-' + key).click()
-    expect(tid(s, 'view-tab-' + key)).to_have_attribute('aria-selected', 'true')
+    expect(tid(s, 'view-tab-' + key)).to_have_attribute('aria-pressed', 'true')
     expect(tid(s, 'docked-workspace-panel')).to_be_visible()
 
 
@@ -408,9 +408,10 @@ def scene_matrix(s):
         open_view(s, '3d')
         wait_3d(s)
         # The process pane (Ctrl+J, the button's shortcut): beside a docked stage it opens as a drawer over the page,
-        # whose backdrop covers the button, so it is closed with the same key.
+        # a dialog (P3b): focus moves in; it is closed with the same key.
         s.page.keyboard.press('Control+J')
         expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'true')
+        expect(s.page.get_by_role('dialog', name='过程：终端输出和改动的代码')).to_be_visible()
         s.page.wait_for_timeout(600)
         s.shot(scene, 'main-light-1440-dock-inspector')
         s.header(scene, 'dock-inspector-light-1440')
@@ -612,7 +613,8 @@ def scene_arrange(s):
 
 
 def scene_payroll(s):
-    """A payroll for two members while the 3D office is open: the toast (top right) and coins over their heads."""
+    """A payroll for two members while the 3D office is open: the toast (bottom right, or moved off the stage's
+    name tags, coins and panels, P3b) and coins over their heads."""
     count = {'n': 0}
 
     def pay():
@@ -643,7 +645,8 @@ def scene_payroll(s):
 
 
 def scene_milestone(s):
-    """The first expansion: bought in the shop with the treasury; the purchase event brings the banner."""
+    """The first expansion: bought in the shop with the treasury; the purchase event brings the banner. It goes by
+    itself after 10 s unless the pointer is on it (P3b), so the pictures are taken with the pointer resting on it."""
     def body(scene):
         open_3d(s)
         tid(s, 'office3d-shop-btn').click()
@@ -657,8 +660,13 @@ def scene_milestone(s):
         s.page.get_by_role('button', name='关闭商店').click()
         banner = tid(s, 'milestone-banner')
         expect(banner).to_be_visible()
+        # It says the expansion was bought, not that the room already looks bigger (the room is not drawn yet).
+        expect(banner).to_contain_text('买下')
+        expect(banner).not_to_contain_text('完成了')
+        expect(tid(s, 'milestone-live')).to_contain_text('买下')
         for width, height in PANEL_WIDTHS:
             s.size(width, height)
+            banner.hover()  # the stack may have moved with the new size; keep the pointer on it
             each_theme(s, lambda theme: s.shot(scene, f'milestone-banner-{theme}-{width}'))
         banner.get_by_role('button', name='知道了').click()
         expect(banner).to_have_count(0)

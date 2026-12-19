@@ -128,11 +128,18 @@ export function inventoryBefore(inventory: readonly OwnedItem[], acquired: reado
   return inventory.filter((o) => !added.has(o.id));
 }
 
-/** The banner's one sentence. */
+/**
+ * The note's one sentence. It says the expansion was bought; the room is not drawn bigger in this version
+ * (the 3D office has no expansion yet), so it must not read as if the office already looks different.
+ */
 export function expansionSentence(itemName: string): string {
   const name = itemName.trim();
-  return name ? `庆祝一下：办公室完成了第一次扩建（${name}）。` : '庆祝一下：办公室完成了第一次扩建。';
+  const what = !name ? '第一次扩建' : name.includes('扩建') ? `「${name}」` : `第一次扩建「${name}」`;
+  return `公司买下了${what}。新房间这一版还画不出来，办公室暂时看起来不变。`;
 }
+
+/** How long the expansion note stays on screen (longer while hovered or focused); screen readers keep it. */
+export const MILESTONE_SHOW_MS = 10_000;
 
 /** Shows the first-expansion banner at most once per run of the app. */
 export interface MilestoneTracker {

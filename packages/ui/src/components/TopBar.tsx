@@ -2,6 +2,7 @@ import React from 'react';
 import { FolderOpen } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
+import { keyLabel } from '../utils/shortcutLabel.ts';
 import { openProject, ProjectWorkbench } from './ProjectWorkbench';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
@@ -45,7 +46,7 @@ export const TopBar: React.FC = () => {
           type="button"
           data-testid="topbar-open-workspace-button"
           aria-label="打开本地项目目录"
-          title="打开一个本机项目 (⌘O)"
+          title={`打开一个本机项目 (${keyLabel('Mod+O')})`}
           onClick={() => void pick()}
           className="ao-no-drag h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0"
         >

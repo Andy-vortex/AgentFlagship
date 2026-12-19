@@ -163,7 +163,7 @@ export const DispatchLogsTab: React.FC = () => {
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
             <div className="text-ao-caption text-ao-muted">总消耗 ({efficiency.totalCalls} 次)</div>
             <div className="text-ao-body font-semibold font-mono-tabular text-ao-primary mt-0.5">
-              {efficiency.totalTokens.toLocaleString()} tok
+              {efficiency.totalTokens.toLocaleString()} Token
             </div>
             <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               规划 {efficiency.planningTokens.toLocaleString()} · 执行 {efficiency.workerTokens.toLocaleString()}
@@ -176,14 +176,14 @@ export const DispatchLogsTab: React.FC = () => {
               {Math.round(efficiency.cacheablePrefixRatio * 100)}% 前缀
             </div>
             <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
-              命中 {efficiency.cachedPromptTokens.toLocaleString()} tok · 复用 {efficiency.prefixRepeatHits} 次
+              命中 {efficiency.cachedPromptTokens.toLocaleString()} Token · 复用 {efficiency.prefixRepeatHits} 次
             </div>
           </div>
 
           <div className="p-2 rounded-lg bg-ao-canvas border border-ao-hairline">
             <div className="text-ao-caption text-ao-muted">精准 Context Pack 均值</div>
             <div className="text-ao-body font-semibold font-mono-tabular text-sky-500 mt-0.5">
-              {efficiency.avgContextPackTokens.toLocaleString()} tok
+              {efficiency.avgContextPackTokens.toLocaleString()} Token
             </div>
             <div className="text-ao-caption text-ao-muted mt-0.5 truncate">
               仅注入目标骨架 + 1-Hop 契约

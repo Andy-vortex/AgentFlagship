@@ -12,6 +12,7 @@ import { ChatTimeline, type TimelineItem } from './ChatTimeline';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { RunningWorkLine } from './RunningWorkLine';
+import { CONNECTION_TEXT } from './connectionText.ts';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import { useTeam } from './useTeam';
 import { useShownWorldName } from './world/useShownWorldName';
@@ -80,11 +81,12 @@ const ConnectionNotice: React.FC = () => {
   const bootstrap = useOfficeStore((s) => s.bootstrap);
   if (ws === 'connected') return null;
   return (
-    <div role="status" className="shrink-0 h-9 px-4 sm:px-6 flex items-center gap-2 text-ao-body border-b border-ao-hairline text-amber-700 dark:text-amber-300">
-      <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-      <span className="flex-1">{ws === 'connecting' ? '正在重新连上本机内核…' : '和本机内核断开了，团队暂时收不到你的话'}</span>
+    <div role="status" data-testid="connection-notice" className="shrink-0 min-h-9 py-1 px-4 sm:px-6 flex items-center gap-2 text-ao-body border-b border-ao-hairline text-amber-700 dark:text-amber-300">
+      <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      {/* Two balanced lines when it wraps, so no single character is left alone on the second one. */}
+      <span className="flex-1 min-w-0 [text-wrap:balance]">{ws === 'connecting' ? CONNECTION_TEXT.connecting : CONNECTION_TEXT.disconnected}</span>
       {ws === 'disconnected' && (
-        <button type="button" onClick={() => void bootstrap()} className="h-7 px-3 rounded-md text-ao-caption text-ao-primary ao-btn cursor-pointer">
+        <button type="button" onClick={() => void bootstrap()} className="h-7 px-3 rounded-md text-ao-caption text-ao-primary ao-btn cursor-pointer whitespace-nowrap shrink-0">
           重新连接
         </button>
       )}
@@ -173,6 +175,23 @@ export const GroupChat: React.FC = () => {
     const el = scrollRef.current;
     if (!browsing && el && followTail.current) el.scrollTop = el.scrollHeight;
   }, [browsing, last?.id, lastLen, recoveryCount, threads.length]);
+
+  // Content that grows after it is shown (the delivery board loading, a card opening, the window getting
+  // shorter) keeps the newest message in view while the reader is at the bottom, so the last line is never
+  // left half under the edge.
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content || typeof ResizeObserver === 'undefined') return;
+    const keep = () => {
+      if (!browsing && followTail.current) el.scrollTop = el.scrollHeight;
+    };
+    const observer = new ResizeObserver(keep);
+    observer.observe(content);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [browsing]);
 
   useEffect(() => {
     if (!planFocus) return;
@@ -274,7 +293,7 @@ export const GroupChat: React.FC = () => {
           followTail.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
         }}
       >
-        <div className="w-full max-w-[760px] mx-auto min-h-full flex flex-col">
+        <div ref={contentRef} className="w-full max-w-[760px] mx-auto min-h-full flex flex-col pb-3">
           {empty ? (
             <EmptyState />
           ) : (

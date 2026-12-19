@@ -53,6 +53,8 @@ import {
   normalizeAppVersion,
 } from '../utils/update';
 import { CliInstallButton } from './CliInstallButton';
+import { CliCommandLine } from './CliCommandLine';
+import { keyLabel } from '../utils/shortcutLabel.ts';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
@@ -641,7 +643,7 @@ const ProvidersTab: React.FC = () => {
                   <button
                     type="submit"
                     disabled={savingProv}
-                    className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
+                    className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 cursor-pointer ao-btn-primary"
                   >
                     <Save className="w-3 h-3" />
                     <span>{editingProviderId ? '保存修改' : '保存'}</span>
@@ -917,7 +919,7 @@ const ProvidersTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingAgent || providers.length === 0}
-                  className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
+                  className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 cursor-pointer ao-btn-primary"
                 >
                   <Plus className="w-3 h-3" />
                   <span>创建虚拟成员</span>
@@ -1279,7 +1281,7 @@ const SkillLibrary: React.FC = () => {
           <button
             type="submit"
             disabled={saving}
-            className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn-primary"
+            className="h-7 px-3 rounded-md text-ao-body font-medium flex items-center gap-1 cursor-pointer ao-btn-primary"
           >
             <Save className="w-3 h-3" />
             <span>{saving ? '保存中…' : '保存技能'}</span>
@@ -1395,7 +1397,7 @@ const CliStoreTab: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <p className="text-ao-body text-ao-secondary mt-0.5 line-clamp-2">
+                    <p className="text-ao-body text-ao-secondary mt-0.5">
                       {item.description}
                     </p>
                   </div>
@@ -1413,18 +1415,11 @@ const CliStoreTab: React.FC = () => {
                 </div>
               </div>
 
-              <div
-                title={
-                  item.installed && item.executablePath
-                    ? item.executablePath
-                    : item.installCommand
-                }
-                className="text-ao-body text-ao-muted font-mono-tabular truncate pt-2 border-t border-ao-hairline"
-              >
-                {item.installed && item.executablePath
-                  ? item.executablePath
-                  : item.installCommand}
-              </div>
+              <CliCommandLine
+                text={(item.installed && item.executablePath ? item.executablePath : item.installCommand) ?? ''}
+                kind={item.installed && item.executablePath ? 'path' : 'command'}
+                toolName={item.displayName}
+              />
 
               {(item.installing || logLine) && !item.installed && (
                 <div className="space-y-1">
@@ -1739,7 +1734,7 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-ao-title font-semibold tracking-tight text-ao-primary">
                     设置中心
                   </span>
-                  <span className="text-ao-caption font-mono-tabular text-ao-muted">⌘,</span>
+                  <span className="text-ao-caption text-ao-muted whitespace-nowrap">{keyLabel('Mod+,')}</span>
                 </div>
 
                 <div {...tabs.list} className="flex sm:block gap-3 sm:space-y-3">
