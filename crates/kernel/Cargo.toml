@@ -25,6 +25,12 @@ reqwest = { version = "0.12.28", default-features = false, features = ["rustls-t
 shell-words = "1.1.1"
 hyper = "1.13.1"
 ignore = "0.4.35"
+# The syntax check of JavaScript and TypeScript deliveries (orchestrator/js_syntax.rs). Pinned: the
+# positions it reports follow this version's diagnostics.
+oxc_allocator = "=0.126.0"
+oxc_diagnostics = "=0.126.0"
+oxc_parser = { version = "=0.126.0", default-features = false }
+oxc_span = "=0.126.0"
 rusqlite = { version = "0.37.0", features = ["bundled", "functions"] }
 same-file = "1.0.6"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -33,6 +39,7 @@ sha1 = "0.10.7"
 sha2 = "0.10.9"
 subtle = "2.6.1"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util", "io-std", "process"] }
+url = "2.5.9"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["signal", "process", "fs"] }

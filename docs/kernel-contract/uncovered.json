@@ -1,17 +1,11 @@
 {
   "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by packages/kernel/test/kernel-contract-drift.test.ts.",
-  "routes": {
-    "PUT /api/world/members/{agentId}/equipment/{slot}": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
-    "DELETE /api/world/members/{agentId}/equipment/{slot}": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
-    "GET /api/world/ledger": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written.",
-    "POST /api/world/purchases": "Rust-only world route (world-operations.json) not served by any kernel yet; the case comes with block W10 in world-economy.test.ts (shell for now). Remove this entry when the case is written."
-  },
+  "routes": {},
   "successNotReached": {},
-  "serverEvents": {
-    "LEDGER_APPENDED": "Rust-only world event not sent by any kernel yet; the case comes with block W10 in world-economy.test.ts and world-salary.test.ts (shell for now). Remove this entry when the case is written."
-  },
+  "serverEvents": {},
   "clientMessages": {},
   "behaviour": {
-    "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. packages/kernel/test/fatal-exit.test.ts proves it with a test-only preload (process.md, Shutdown)."
+    "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. packages/kernel/test/fatal-exit.test.ts proves it with a test-only preload (process.md, Shutdown).",
+    "POST /api/world/purchases answers 409 ITEM_RETIRED for a retired item": "The built-in catalog (2027.1) has no retired item and the kernel has no way to load another catalog (none is added for tests), so no request can reach it and world-economy.test.ts has no case for it. Covered by the unit tests of crates/kernel/src/world/purchase.rs (every_refusal_has_its_code_and_changes_nothing, a_retired_item_is_refused_even_with_money_and_still_shows_when_owned), which retire items in a test copy of the catalog."
   }
 }

@@ -1,11 +1,13 @@
-//! The delivery check of `verifyTaskDelivery` (delivery-verifier.ts) for an answer with no file
-//! changes and no target files: what the request asks to receive (text, links, images, HTML/SVG,
-//! files) and whether the answer delivers it, with files it names looked up in the workspace.
-//! The supervisor's direct answer uses it to fall back to planning when the request needs a real
-//! file. Paths are checked by their real location: a file reached through a linked folder that
-//! leads out of the workspace does not count (the TypeScript kernel only resolves the text path).
+//! The delivery check of `verifyTaskDelivery` (delivery-verifier.ts): what a request asks to
+//! receive (text, links, images, HTML/SVG, files) and whether the answer and the changed files
+//! deliver it, with files the answer names looked up on disk. A worker's receipt carries the
+//! result as `deliveryCheck` (`check_task`); the supervisor's direct answer uses it to fall back to
+//! planning when the request needs a real file (`check_answer`). Paths are checked by their real
+//! location: a file reached through a linked folder that leads out of the root, or through a
+//! Windows alias of a credential file, does not count (the TypeScript kernel only checks the words
+//! of the path).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -13,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::receipt::ReceiptInput;
 use super::text::{js_len, js_trim, re};
-use crate::worktree::Context;
+use crate::workspace_files::{check_real, has_alias_syntax, is_sensitive};
 
 const NL: &str = r"[^\n\r\x{2028}\x{2029}]";
 
@@ -138,11 +140,6 @@ pub enum Kind {
     File,
 }
 
-/// `inferExpectedDeliverables` for a request with only the user's goal, in the fixed order.
-pub fn expected_kinds(goal: &str) -> Vec<Kind> {
-    task_kinds("", goal, "", &[])
-}
-
 /// `inferExpectedDeliverables`: what a task must deliver, from its title, the user's goal, its
 /// execution spec and its target files, in the fixed order.
 pub fn task_kinds(title: &str, goal: &str, spec: &str, targets: &[String]) -> Vec<Kind> {
@@ -198,30 +195,37 @@ pub fn requirement_hint(kinds: &[Kind]) -> String {
     format!("[交付落地验收要求]\n完成后系统将自动核验以下交付项：\n- {}", items.join("\n- "))
 }
 
-fn sensitive(rel: &str) -> bool {
-    let normalized = rel.replace('\\', "/").to_lowercase();
-    let base = normalized.rsplit('/').next().unwrap_or_default();
-    base == ".env"
-        || base.starts_with(".env.")
-        || base.ends_with(".pem")
-        || base.ends_with(".key")
-        || base.ends_with(".p12")
-        || base.contains("credentials")
-        || base.contains("id_rsa")
-        || base.contains("id_ed25519")
-        || (base.contains("secret") && !base.ends_with(".md") && !base.ends_with(".ts"))
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Link => "link",
+            Kind::Image => "image",
+            Kind::HtmlSvg => "html_svg",
+            Kind::File => "file",
+        }
+    }
+
+    fn named(name: &str) -> Option<Kind> {
+        [Kind::Text, Kind::Link, Kind::Image, Kind::HtmlSvg, Kind::File].into_iter().find(|k| k.as_str() == name)
+    }
 }
 
-/// `resolveSafeExistingAsset` within the workspace: a non-empty regular file, not a link, whose
-/// real location is inside the workspace's real location.
-fn existing_asset(rel: &str, root: &Path) -> Option<String> {
+/// `resolveSafeExistingAsset`: the first search root holding `rel` as a non-empty regular file,
+/// not a link, whose real location is inside the root's real location; its path below the root
+/// and its size. Refused: a path that leaves the root by its words, a credential file, and a name
+/// that only reaches a file through Windows' aliases: a `:` (an alternate data stream such as
+/// `.env::$DATA`), a segment ending in a dot or a space, or an 8.3 short name (`ENV~1`) of a
+/// credential file. (The TypeScript kernel checks only the words of the path.)
+fn existing_asset(rel: &str, roots: &[PathBuf]) -> Option<(String, u64)> {
     let trimmed = js_trim(rel);
     let clean = trimmed.strip_prefix("./").unwrap_or(trimmed).replace('\\', "/");
     if clean.is_empty()
         || clean.starts_with('/')
         || Path::new(&clean).is_absolute()
         || clean.split('/').any(|p| p == "..")
-        || sensitive(&clean)
+        || is_sensitive(&clean)
+        || has_alias_syntax(&clean)
     {
         return None;
     }
@@ -229,29 +233,32 @@ fn existing_asset(rel: &str, root: &Path) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let real_root = std::fs::canonicalize(root).ok()?;
-    let target = parts.iter().fold(root.to_path_buf(), |p, part| p.join(part));
-    let meta = std::fs::symlink_metadata(&target).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() == 0 {
-        return None;
-    }
-    std::fs::canonicalize(&target).ok().filter(|real| real.starts_with(&real_root))?;
-    Some(parts.join("/"))
+    roots.iter().find_map(|root| {
+        let real_root = std::fs::canonicalize(root).ok()?;
+        let target = parts.iter().fold(root.to_path_buf(), |p, part| p.join(part));
+        let meta = std::fs::symlink_metadata(&target).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let real = std::fs::canonicalize(&target).ok()?;
+        check_real(&real_root, &real).ok()?;
+        Some((parts.join("/"), meta.len()))
+    })
 }
 
+/// `cleanExtractedUrl`: the URL as the URL parser writes it, or `None` for a placeholder, an
+/// elided or a hostless one.
 fn clean_url(raw: &str) -> Option<String> {
     let url = URL_TAIL.replace(js_trim(raw), "").into_owned();
     if !URL_SHAPE.is_match(&url) || url.contains("...") || PLACEHOLDER_HOST.is_match(&url) {
         return None;
     }
-    let rest = url.split_once("://").map(|(_, r)| r)?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default().to_lowercase();
+    let parsed = url::Url::parse(&url).ok()?;
+    let host = parsed.host_str().unwrap_or_default();
     if host.is_empty() || (!host.contains('.') && host != "localhost") {
         return None;
     }
-    Some(url)
+    Some(parsed.to_string())
 }
 
 fn substantive(output: &str) -> bool {
@@ -281,13 +288,43 @@ impl Outcome {
     }
 }
 
-/// `verifyTaskDelivery({ userGoal, outputExcerpt, files: [], workspacePath })`.
-pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
-    let expected = expected_kinds(goal);
-    let output = js_trim(answer);
-    let root = Path::new(workspace);
-    let has_root = !workspace.is_empty();
-    let find = |rel: &str| if has_root { existing_asset(rel, root) } else { None };
+/// What `verifyTaskDelivery` is given; an empty string stands for a missing one.
+pub struct Request<'a> {
+    pub title: &'a str,
+    pub spec: &'a str,
+    pub goal: &'a str,
+    pub targets: &'a [String],
+    pub output: &'a str,
+    /// The attempt's changed files (`FileDiffEntry`: path, additions, status, diff).
+    pub files: &'a [Value],
+    /// Where files the answer names are looked for (`executionPath`, `workspacePath`).
+    pub roots: Vec<PathBuf>,
+}
+
+fn normalized(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    p.strip_prefix("./").map(str::to_string).unwrap_or(p)
+}
+
+fn asset_kind(path: &str) -> Kind {
+    if IMAGE_EXT.is_match(path) {
+        Kind::Image
+    } else if SVG_EXT.is_match(path) || HTML_EXT.is_match(path) {
+        Kind::HtmlSvg
+    } else {
+        Kind::File
+    }
+}
+
+/// One `DeliveryCheckItem`: kind, label, required, ok, count, detail.
+type Item = (Kind, &'static str, bool, bool, Option<usize>, String);
+
+/// `verifyTaskDelivery`: the `DeliveryVerificationResult` of an answer and its changed files.
+pub fn verify(r: &Request) -> Value {
+    let expected = task_kinds(r.title, r.goal, r.spec, r.targets);
+    let output = js_trim(r.output);
+    let find = |rel: &str| existing_asset(rel, &r.roots);
+    let written: Vec<&Value> = r.files.iter().filter(|f| f["status"] != "deleted").collect();
 
     let mut links: Vec<String> = Vec::new();
     for m in URL.find_iter(output) {
@@ -300,19 +337,41 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
             }
         }
     }
-    let mut assets: Vec<String> = Vec::new();
-    let add = |path: String, assets: &mut Vec<String>| {
-        if !assets.contains(&path) && assets.len() < 12 {
-            assets.push(path);
+    // (path, size): at most 12, the size filled in when a later sighting has it.
+    let mut assets: Vec<(String, Option<u64>)> = Vec::new();
+    let add = |path: String, size: Option<u64>, assets: &mut Vec<(String, Option<u64>)>| {
+        if let Some(found) = assets.iter_mut().find(|a| a.0 == path) {
+            if size.is_some_and(|s| s > 0) && found.1.is_none_or(|s| s == 0) {
+                found.1 = size;
+            }
+        } else if assets.len() < 12 {
+            assets.push((path, size));
         }
     };
+    for file in &written {
+        let path = file["path"].as_str().unwrap_or_default();
+        let clean = normalized(js_trim(path));
+        if clean.is_empty() || is_sensitive(&clean) {
+            continue;
+        }
+        if let Some((found, size)) = find(&clean) {
+            add(found, Some(size), &mut assets);
+        } else if file["additions"].as_f64().is_some_and(|n| n > 0.0) || !js_trim(file["diff"].as_str().unwrap_or_default()).is_empty() {
+            add(clean, None, &mut assets);
+        }
+    }
+    for target in r.targets {
+        if let Some((found, size)) = find(target) {
+            add(found, Some(size), &mut assets);
+        }
+    }
     let mut candidates: Vec<String> = Vec::new();
     for c in ASSET_PATH.captures_iter(output) {
         let whole = c.get(1).expect("group");
         let next = output[whole.end()..].chars().next();
         let ends = next.is_none_or(|ch| ch.is_whitespace() || "`'\"),:;。，！？】".contains(ch));
         let path = js_trim(whole.as_str());
-        if ends && !path.contains("://") && !candidates.iter().any(|p| p == path) {
+        if ends && !path.is_empty() && !path.contains("://") && !candidates.iter().any(|p| p == path) {
             candidates.push(path.to_string());
         }
     }
@@ -325,13 +384,14 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         if !candidates.contains(&claimed) {
             candidates.push(claimed.clone());
         }
-        if find(&claimed).is_none() {
+        let in_diff = written.iter().any(|f| normalized(f["path"].as_str().unwrap_or_default()) == normalized(&claimed));
+        if find(&claimed).is_none() && !in_diff {
             missing_claimed.push(claimed);
         }
     }
     for path in &candidates {
-        if let Some(found) = find(path) {
-            add(found, &mut assets);
+        if let Some((found, size)) = find(path) {
+            add(found, Some(size), &mut assets);
         }
     }
     let mut inline_images = 0usize;
@@ -344,25 +404,16 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
             }
             if REMOTE_IMAGE.is_match(src) {
                 inline_images += 1;
-            } else if let Some(found) = find(src) {
-                add(found, &mut assets);
+            } else if let Some((found, size)) = find(src) {
+                add(found, Some(size), &mut assets);
                 inline_images += 1;
             } else if record_broken {
                 broken.push(src.to_string());
             }
         }
     }
-    let kind_of = |p: &str| {
-        if IMAGE_EXT.is_match(p) {
-            Kind::Image
-        } else if SVG_EXT.is_match(p) || HTML_EXT.is_match(p) {
-            Kind::HtmlSvg
-        } else {
-            Kind::File
-        }
-    };
-    let landed_images = assets.iter().filter(|a| kind_of(a) == Kind::Image || SVG_EXT.is_match(a)).count();
-    let landed_pages = assets.iter().filter(|a| kind_of(a) == Kind::HtmlSvg).count();
+    let landed_images = assets.iter().filter(|a| asset_kind(&a.0) == Kind::Image || SVG_EXT.is_match(&a.0)).count();
+    let landed_pages = assets.iter().filter(|a| asset_kind(&a.0) == Kind::HtmlSvg).count();
     let lower = output.to_lowercase();
     let (svg_open, svg_close) = (SVG_OPEN.is_match(&lower), lower.contains("</svg>"));
     let html_open = lower.contains("<!doctype") || HTML_OPEN.is_match(&lower);
@@ -377,9 +428,8 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         (false, false, None)
     };
 
-    // (label, required, ok, count, detail)
-    let mut checks: Vec<(&str, bool, bool, Option<usize>, String)> = Vec::new();
-    let text_ok = substantive(output);
+    let mut checks: Vec<Item> = Vec::new();
+    let text_ok = if written.is_empty() { substantive(output) } else { true };
     let detail = if text_ok {
         format!("有效输出 {} 字符", js_len(output))
     } else if output.is_empty() {
@@ -387,7 +437,7 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
     } else {
         "输出内容过短或仅为空白占位，未形成实质回答".into()
     };
-    checks.push(("文本回答", true, text_ok, None, detail));
+    checks.push((Kind::Text, "文本回答", true, text_ok, None, detail));
     let wants = |k: Kind| expected.contains(&k);
     if wants(Kind::Link) || !links.is_empty() {
         let ok = !links.is_empty();
@@ -396,7 +446,7 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         } else {
             "任务要求提供链接/网址，但回复中未检测到任何有效的 http(s):// URL".into()
         };
-        checks.push(("链接", wants(Kind::Link), ok, Some(links.len()), detail));
+        checks.push((Kind::Link, "链接", wants(Kind::Link), ok, Some(links.len()), detail));
     }
     let total_images = landed_images + inline_images + usize::from(inline_kind == Some("SVG") && complete);
     if wants(Kind::Image) || total_images > 0 || !broken.is_empty() {
@@ -408,7 +458,7 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         } else {
             "任务要求生成或附带图片，但既无落盘图片文件也无有效 Markdown/SVG 图片输出".into()
         };
-        checks.push(("图片", wants(Kind::Image), ok, Some(total_images), detail));
+        checks.push((Kind::Image, "图片", wants(Kind::Image), ok, Some(total_images), detail));
     }
     let page_ok = landed_pages > 0 || complete;
     if wants(Kind::HtmlSvg) || page_ok || partial {
@@ -422,9 +472,9 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
             "未检测到完整 HTML/SVG 成品".into()
         };
         let count = if landed_pages > 0 { landed_pages } else { usize::from(complete) };
-        checks.push(("HTML / SVG", wants(Kind::HtmlSvg), page_ok, Some(count), detail));
+        checks.push((Kind::HtmlSvg, "HTML / SVG", wants(Kind::HtmlSvg), page_ok, Some(count), detail));
     }
-    let file_count = assets.len();
+    let file_count = written.len().max(assets.len());
     if wants(Kind::File) || file_count > 0 || !missing_claimed.is_empty() {
         let ok = file_count > 0 && missing_claimed.is_empty();
         let detail = if ok {
@@ -434,65 +484,92 @@ pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
         } else {
             "任务要求创建或修改工作区文件/代码，但未检测到任何磁盘文件改动".into()
         };
-        checks.push(("文件落地", wants(Kind::File), ok, Some(file_count), detail));
+        checks.push((Kind::File, "文件落地", wants(Kind::File), ok, Some(file_count), detail));
     }
-    let failed: Vec<&str> = checks.iter().filter(|c| c.1 && !c.2).map(|c| c.0).collect();
+    let failed: Vec<&Item> = checks.iter().filter(|c| c.2 && !c.3).collect();
     let tokens: Vec<String> = checks
         .iter()
-        .filter(|c| c.1 || c.2)
+        .filter(|c| c.2 || c.3)
         .map(|c| {
-            let count = c.3.filter(|n| *n > 0).map(|n| format!("({n})")).unwrap_or_default();
-            format!("{}{count} {}", c.0, if c.2 { "✓" } else { "✕" })
+            let count = c.4.filter(|n| *n > 0).map(|n| format!("({n})")).unwrap_or_default();
+            format!("{}{count} {}", c.1, if c.3 { "✓" } else { "✕" })
         })
         .collect();
     let passed = failed.is_empty();
+    let missing: Vec<&str> = failed.iter().map(|c| c.1).collect();
     let summary = if passed {
         if tokens.is_empty() { "文本回答 ✓".into() } else { tokens.join(" · ") }
     } else {
         let tail = if tokens.is_empty() { String::new() } else { format!("（{}）", tokens.join(" · ")) };
-        format!("缺少或未通过交付项：{}{tail}", failed.join("、"))
+        format!("缺少或未通过交付项：{}{tail}", missing.join("、"))
     };
-    Outcome { passed, expected, summary }
-}
-
-/// The delivery check of a worker's receipt (`verifyTaskDelivery` on the worker path), as the
-/// `deliveryCheck` object: `passed` and `summary` decide the receipt. For now it holds only the
-/// earlier checks of the Rust kernel (a writing task must leave its target files in the work tree
-/// and change something); the summary is empty when they pass.
-#[allow(unused_variables)]
-pub async fn check_task(input: &ReceiptInput<'_>, files: &[Value], excerpt: &str) -> Value {
-    let checked = match input.ctx {
-        Some(ctx) => earlier_check(input.task, ctx, files),
-        None => Err("缺少执行工作树".into()),
-    };
-    match checked {
-        Ok(()) => json!({"passed": true, "summary": ""}),
-        Err(problem) => json!({"passed": false, "summary": problem}),
-    }
-}
-
-/// The earlier delivery check of the Rust kernel, unchanged: a writing task must leave its target
-/// files in the work tree (the TypeScript `verifyTaskDelivery` also checks links, pictures and
-/// markup).
-fn earlier_check(task: &Value, ctx: &Context, files: &[Value]) -> Result<(), String> {
-    let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
-    if read_only {
-        return Ok(());
-    }
-    let missing: Vec<&str> = task["targetFiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|f| std::fs::metadata(ctx.execution_path.join(f)).map(|m| m.len() == 0).unwrap_or(true))
+    let items: Vec<Value> = checks
+        .iter()
+        .map(|(kind, label, required, ok, count, detail)| {
+            let mut item = json!({"kind": kind.as_str(), "label": label, "required": required, "ok": ok});
+            if let Some(n) = count {
+                item["count"] = json!(n);
+            }
+            item["detail"] = json!(detail);
+            item
+        })
         .collect();
-    if !missing.is_empty() {
-        return Err(format!("目标文件未落地：{}", missing.join("、")));
+    let landed: Vec<Value> = assets
+        .iter()
+        .map(|(path, size)| {
+            let mut a = json!({"path": path, "kind": asset_kind(path).as_str()});
+            if let Some(size) = size {
+                a["sizeBytes"] = json!(size);
+            }
+            a
+        })
+        .collect();
+    let mut result = json!({
+        "passed": passed,
+        "expectedKinds": expected.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "checks": items,
+        "missingLabels": missing,
+        "links": links,
+        "landedAssets": landed,
+        "summary": summary,
+    });
+    if !passed {
+        let lines: Vec<String> = failed.iter().map(|c| format!("- 【{}未落地】{}", c.1, c.5)).collect();
+        result["reworkReason"] =
+            json!(format!("交付落地核验未通过：\n{}\n请补齐上述缺失交付项并确保真实写入或完整输出后再结束。", lines.join("\n")));
     }
-    if files.is_empty() && task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) {
-        return Err("未检测到文件变更".into());
+    result
+}
+
+/// `verifyTaskDelivery({ userGoal, outputExcerpt, files: [], workspacePath })`.
+pub fn check_answer(goal: &str, answer: &str, workspace: &str) -> Outcome {
+    let roots = if workspace.is_empty() { vec![] } else { vec![PathBuf::from(workspace)] };
+    let result = verify(&Request { title: "", spec: "", goal, targets: &[], output: answer, files: &[], roots });
+    Outcome {
+        passed: result["passed"] == true,
+        expected: result["expectedKinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str().and_then(Kind::named)).collect(),
+        summary: result["summary"].as_str().unwrap_or_default().to_string(),
     }
-    Ok(())
+}
+
+/// The delivery check of a worker's receipt (`verifyTaskDelivery` as ops-receipts.ts calls it),
+/// as the `deliveryCheck` object. A read-only task (`verify`, or an empty write scope) has no
+/// target files; the user's goal counts only for a task without a write scope.
+pub async fn check_task(input: &ReceiptInput<'_>, files: &[Value], excerpt: &str) -> Value {
+    let (task, thread) = (input.task, input.thread);
+    let assigned = task.is_object();
+    let read_only = assigned && (task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty));
+    let spec = task["executionSpec"].as_str().or_else(|| thread["executionSpec"].as_str()).unwrap_or_default();
+    let goal = if read_only || !task["writeScope"].is_null() { "" } else { input.goal };
+    let targets: Vec<String> = if read_only {
+        vec![]
+    } else {
+        thread["targetFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    let roots = input.ctx.map(|c| vec![c.execution_path.clone()]).unwrap_or_default();
+    let request =
+        Request { title: thread["title"].as_str().unwrap_or_default(), spec, goal, targets: &targets, output: excerpt, files, roots };
+    verify(&request)
 }
 
 /// A failed read-back fails the check (ops-receipts.ts): `强制回读：` and the error become the
@@ -514,11 +591,11 @@ pub fn add_readback_failure(check: &mut Value, error: &str) {
     }
 }
 
-/// The `deliveryCheck` field of the receipt, once the check object carries every key the contract
-/// requires. For now the receipt has no such field.
-#[allow(unused_variables)]
+/// The `deliveryCheck` field of the receipt: the check object, once it carries every key the
+/// contract requires (`DeliveryVerificationResult`).
 pub fn receipt_field(check: &Value) -> Option<Value> {
-    None
+    const REQUIRED: [&str; 7] = ["passed", "expectedKinds", "checks", "missingLabels", "links", "landedAssets", "summary"];
+    REQUIRED.iter().all(|k| !check[k].is_null()).then(|| check.clone())
 }
 
 #[cfg(test)]
