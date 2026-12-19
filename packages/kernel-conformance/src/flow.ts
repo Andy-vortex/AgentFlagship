@@ -220,31 +220,10 @@ export async function startFlowKernel(t: TestContext | { after(fn: () => unknown
   });
 }
 
-/** A delivery receipt (GET /api/sessions/{id}/recoveries with X-Delivery-View) as far as the helpers read it. */
-export interface DeliveryReceipt {
-  runId: string;
-  reason: string;
-  review: string;
-  integration: string;
-  revision: number;
-  [key: string]: unknown;
-}
-
-/**
- * The run's delivery receipt (GET /api/sessions/{id}/recoveries, delivery view). Without `match`:
- * one read, undefined while the run has none (block W10). With `match`: polls until a receipt of
- * the run satisfies it, failing after `timeoutMs` (block W6).
- */
-export function deliveryOf(kernel: Kernel, sessionId: string, runId: string): Promise<DeliveryReceipt | undefined>;
-export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, match: (d: DeliveryReceipt) => boolean, timeoutMs?: number): Promise<DeliveryReceipt>;
-export async function deliveryOf(kernel: Kernel, sessionId: string, runId: string, match?: (d: DeliveryReceipt) => boolean,
-  timeoutMs = 120_000): Promise<DeliveryReceipt | undefined> {
-  const read = async () => {
-    const view = await kernel.api<{ deliveries?: DeliveryReceipt[] }>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
-    return view.body.deliveries?.find(d => d.runId === runId && (!match || match(d)));
-  };
-  if (!match) return read();
-  return until(read, 'delivery receipt of ' + runId + kernelLogTail(kernel), timeoutMs);
+/** The run's delivery receipt (GET /api/sessions/{id}/recoveries, delivery view) as it is now, or undefined while the run has none. */
+export async function receiptOf(kernel: Kernel, sessionId: string, runId: string): Promise<DeliveryReceipt | undefined> {
+  const view = await kernel.api<{ deliveries?: DeliveryReceipt[] }>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+  return view.body.deliveries?.find(d => d.runId === runId);
 }
 
 /** Reasons of a receipt while its run still works. */
@@ -260,7 +239,7 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
   let last: DeliveryReceipt | undefined;
   try {
     return await until(async () => {
-      last = await deliveryOf(kernel, sessionId, runId);
+      last = await receiptOf(kernel, sessionId, runId);
       return last && ok(last) ? last : undefined;
     }, `the receipt of ${runId}${typeof accept === 'function' ? '' : ' to say ' + accept.join(' or ')}`, timeoutMs);
   } catch (error) {
@@ -268,20 +247,31 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
   }
 }
 
-/** Sends the goal, approves the plan card it turns into and returns the run id. */
-export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
-  const card = await requestPlan(kernel, events, sessionId, content);
-  const planId = card.message.planPayload.planId;
-  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
-  if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
-  return 'run_' + planId;
-}
-
 /** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */
 export async function approveNextPlan(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
   const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
+  return 'run_' + planId;
+}
+
+/** A delivery receipt as the flow helpers read it; the rest stays unknown. */
+export interface DeliveryReceipt { runId: string; reason: string; integration: string; review?: string; revision?: number; [key: string]: unknown }
+
+/** The delivery receipt of `runId` once `match` holds for it (GET /api/sessions/{id}/recoveries, delivery view). */
+export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, match: (d: DeliveryReceipt) => boolean, timeoutMs = 120_000): Promise<DeliveryReceipt> {
+  return until(async () => {
+    const view = await kernel.api<{ deliveries: DeliveryReceipt[] }>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+    return view.body.deliveries.find(d => d.runId === runId && match(d));
+  }, 'delivery receipt of ' + runId + kernelLogTail(kernel), timeoutMs);
+}
+
+/** Sends the goal, approves the plan card it turns into and returns the run id. */
+export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
+  const card = await requestPlan(kernel, events, sessionId, content);
+  const planId = card.message.planPayload.planId;
+  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }

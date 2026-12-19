@@ -34,6 +34,6 @@
     "world-migration.test.ts": { "status": "pass" },
     "world-persona.test.ts": { "status": "pass" },
     "world-profile.test.ts": { "status": "pass" },
-    "world-salary.test.ts": { "status": "not-yet", "note": "small world: salary cases (block W10) against the payroll of block W8; 12 of 13 pass, the delivery-check case is left for the planner to rule on (see the W8 report)" }
+    "world-salary.test.ts": { "status": "pass", "note": "small world: salary cases (block W10) against the payroll of block W8" }
   }
 }
