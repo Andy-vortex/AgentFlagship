@@ -13,6 +13,8 @@ import { formatCoinDelta } from '../../components/world/walletFormat.ts';
 export interface CoinFloatHandle {
   /** Head anchors of this frame (the same list the name tags get). */
   place: (anchors: readonly TagInput[]) => void;
+  /** Members with a float up now: their name tags keep a band free above them (ui/TagLayer.tsx COIN_BAND). */
+  members: () => ReadonlySet<string>;
 }
 
 /** Without a name tag to sit on: this far above the head point (about a tag's height). */
@@ -21,8 +23,8 @@ const LIFT = 46;
 const GAP = 4;
 
 /**
- * Right above the member's own name tag (the tags are placed first in the same frame and may have been
- * lifted to keep clear of each other); without a visible tag, above the head point.
+ * Right above the member's own name tag, inside the band the tag layout keeps free for it (logic/tags.ts
+ * reserveTop), so it never lies on another tag or a control; without a visible tag, above the head point.
  */
 function moveTo(el: HTMLElement, id: string, anchor: TagInput | undefined) {
   const layer = el.parentElement;
@@ -47,6 +49,8 @@ export const CoinFloat = forwardRef<CoinFloatHandle, { reducedMotion: boolean }>
   const nodes = useRef(new Map<string, HTMLElement>());
   const anchors = useRef(new Map<string, TagInput>());
   const reduced = useRef(reducedMotion);
+  const live = useRef<ReadonlySet<string>>(new Set());
+  live.current = new Set(floats.map((f) => f.agentId));
   useEffect(() => {
     reduced.current = reducedMotion;
     if (reducedMotion) setFloats([]);
@@ -75,7 +79,8 @@ export const CoinFloat = forwardRef<CoinFloatHandle, { reducedMotion: boolean }>
     anchors.current = new Map(list.map((a) => [a.id, a]));
     for (const [id, el] of nodes.current) moveTo(el, id, anchors.current.get(id));
   }, []);
-  useImperativeHandle(ref, () => ({ place }), [place]);
+  const members = useCallback(() => live.current, []);
+  useImperativeHandle(ref, () => ({ place, members }), [place, members]);
 
   if (!floats.length) return null;
   return (
@@ -98,7 +103,8 @@ export const CoinFloat = forwardRef<CoinFloatHandle, { reducedMotion: boolean }>
               if (el && !el.dataset.played && typeof el.animate === 'function') {
                 el.dataset.played = '1';
                 el.animate(
-                  [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.15 }, { opacity: 1, offset: 0.75 }, { opacity: 0, transform: 'translateY(-18px)' }],
+                  // A short rise that stays inside the band kept free above the tag.
+                  [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.15 }, { opacity: 1, offset: 0.75 }, { opacity: 0, transform: 'translateY(-2px)' }],
                   { duration: f.until - f.startedAt, easing: 'ease-out', fill: 'forwards' },
                 );
               }

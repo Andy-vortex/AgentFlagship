@@ -3,7 +3,7 @@
 // every view uses (icon + the same word) and the screen-reader announcer that speaks only changes.
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Coffee, DoorOpen, Ellipsis, Hourglass, Keyboard, Repeat, Search, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
-import { describeChanges, memberStatus, statusSnapshot, type OfficeMember, type StatusIcon as IconKey, type StatusSnapshot } from '../logic/members.ts';
+import { describeChanges, lineBesideStatus, memberStatus, statusSnapshot, type OfficeMember, type StatusIcon as IconKey, type StatusSnapshot } from '../logic/members.ts';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { Avatar } from './Avatar';
 
@@ -29,7 +29,7 @@ export function StatusBadge({ member, className, size, style }: {
   const tone = s.wait && className !== 'o3d-chip' ? { color: 'var(--o3d-wait)' } : undefined;
   return (
     <span className={className} style={{ ...BADGE, ...style, ...tone }} data-status={s.key} data-wait={s.wait || undefined}>
-      <StatusIcon icon={s.icon} size={size} />{s.label}
+      <StatusIcon icon={s.icon} size={size} /><span className="o3d-status-word">{s.label}</span>
     </span>
   );
 }
@@ -79,7 +79,8 @@ interface ListProps {
 
 function label(m: OfficeMember, profile: MemberProfile): string {
   const { name, tool } = nameWithTool(profile);
-  return `${name}${tool ? `（${tool}）` : ''}，${memberStatus(m).label}${m.line ? `：${m.line}` : ''}`;
+  const line = lineBesideStatus(m);
+  return `${name}${tool ? `（${tool}）` : ''}，${memberStatus(m).label}${line ? `：${line}` : ''}`;
 }
 
 export function KeyboardList({ members, profiles, onOpen, onFocusMember }: ListProps & { onFocusMember: (id: string | null) => void }) {
@@ -130,7 +131,7 @@ export function FallbackList({ members, profiles, onOpen, note, onRetry }: ListP
                     <Avatar profile={profile} />
                     <span className="o3d-tag__text" style={{ flex: 1 }}>
                       <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
-                      <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{m.line ?? m.doing}</span>
+                      <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{lineBesideStatus(m) ?? lineBesideStatus({ ...m, line: m.doing })}</span>
                     </span>
                     <StatusBadge member={m} className="o3d-chip" />
                   </button>
