@@ -110,6 +110,19 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const shopBtnRef = useRef<HTMLButtonElement>(null);
   const wardrobeBtnRef = useRef<HTMLButtonElement>(null);
   const viewWidth = useWidth(rootRef);
+  // Panels and the card open below the toolbar, however many rows it wraps to (a narrow view has two):
+  // --o3d-top on the view is the toolbar's bottom edge plus a gap (office3d.css).
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const bar = toolbarRef.current;
+    if (!root || !bar || typeof ResizeObserver === 'undefined') return;
+    const sync = () => root.style.setProperty('--o3d-top', `${Math.ceil(bar.offsetTop + bar.offsetHeight + 8)}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
   const [quality, setQuality] = useState<Quality>(() => initialQuality({
     devicePixelRatio: window.devicePixelRatio || 1,
     hardwareConcurrency: navigator.hardwareConcurrency,
@@ -195,7 +208,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const sidePanel = shopOpen || !!wardrobeMember;
 
   const onAnchors = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
-    tagsRef.current?.place(anchors, view);
+    // Tags first (paid members keep a band free above their tag), then the coins into those bands.
+    tagsRef.current?.place(anchors, view, coinsRef.current?.members());
     coinsRef.current?.place(anchors);
   }, []);
 
@@ -358,7 +372,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </SceneErrorBoundary>
       )}
 
-      <div className="o3d-toolbar">
+      <div className="o3d-toolbar" ref={toolbarRef}>
         <div className="o3d-toolbar__group">
           <span className="o3d-toolbar__count">{shownCount} 位成员</span>
           {!broken && (
@@ -456,7 +470,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
           returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} />
       )}
-      <DeskInbox actions={signals.actions} connected={connected} />
+      <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
       {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>
   );

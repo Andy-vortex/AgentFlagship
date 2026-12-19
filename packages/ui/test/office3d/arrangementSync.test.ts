@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Office3DDiyConfig } from '@agent-office/shared';
 import { createArrangementSync } from '../../src/office3d/logic/arrangementSync.ts';
+import { PLACE_REFUSAL_TEXT, placeGridItem, readGridPlacements } from '../../src/office3d/logic/furnitureGrid.ts';
 
 const stored: Office3DDiyConfig = {
   lightingMode: 'on',
@@ -171,4 +172,110 @@ test('N4 two tabs: a stale tab replays its own change onto what is stored now in
   assert.equal(k.stored.lightingMode, 'off', 'B\'s change is there');
   assert.deepEqual(ids(tabB.state().config), ['a'], 'tab B now shows what is stored');
   tabA.dispose(); tabB.dispose();
+});
+
+// ---- Review round 4 (P3a 12, 13): a change refused on replay is reported; failed saves retry, bounded ----
+
+const box = (id: string) => ({ id, name: 'x', shape: 'box' as const, x: 1, y: 0, z: 1, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#ffffff', material: 'matte' as const, animation: 'none' as const, visible: true });
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+function memoryKernel(start: Office3DDiyConfig, failFirst = 0) {
+  let stored = start;
+  let fails = failFirst;
+  let saves = 0;
+  const copy = (c: Office3DDiyConfig) => JSON.parse(JSON.stringify(c)) as Office3DDiyConfig;
+  return {
+    get stored() { return stored; },
+    set stored(c: Office3DDiyConfig) { stored = c; },
+    get saves() { return saves; },
+    failMore(n: number) { fails = n; },
+    io: {
+      load: async () => ({ config: copy(stored) }),
+      save: async (c: Office3DDiyConfig) => {
+        saves += 1;
+        if (fails-- > 0) throw new Error('offline');
+        stored = copy(c);
+        return { config: copy(stored) };
+      },
+    },
+  };
+}
+/** The hook's grid change: refused when the stored list is full, with the reason in words. */
+const placeAt = (ownedId: string) => (c: Office3DDiyConfig) => {
+  const r = placeGridItem(c, ownedId, { ownedId, col: 1, row: 10, turns: 0 }, { name: '小盆栽', model: '/m.glb' });
+  return r.written ? r.config : { config: r.config, written: false, reason: r.reason ? PLACE_REFUSAL_TEXT[r.reason] : undefined };
+};
+
+test('Q5: a placement accepted on screen but refused when replayed onto a fuller stored list is reported, not dropped silently', async () => {
+  const k = memoryKernel({ lightingMode: 'auto', items: Array.from({ length: 58 }, (_, i) => box('diy_' + i)) });
+  const s = createArrangementSync(k.io, { delayMs: 5 });
+  s.start(); await wait(5);
+  assert.equal(s.commit(placeAt('own_1'), { what: '小盆栽' }), true);
+  assert.equal(readGridPlacements(s.state().config).length, 1, 'on screen at once');
+  // Another tab fills the stored list to 60 before this page's save runs.
+  k.stored = { ...k.stored, items: [...k.stored.items, box('other_1'), box('other_2')] };
+  await wait(40);
+  assert.equal(readGridPlacements(k.stored).length, 0, 'the kernel could not take it');
+  assert.equal(readGridPlacements(s.state().config).length, 0, 'the screen shows what is stored');
+  assert.equal(s.state().saveFailed, false);
+  assert.deepEqual(s.state().notStored, [{ what: '小盆栽', reason: PLACE_REFUSAL_TEXT.kernel }], 'and says which change did not make it, and why');
+  // The next change the user makes starts afresh.
+  s.commit(lightsOff);
+  assert.deepEqual(s.state().notStored, []);
+  s.dispose();
+});
+
+test('Q5b: a failed save is tried again by itself, a few times with growing pauses, then waits for 再试一次', async () => {
+  const k = memoryKernel({ lightingMode: 'auto', items: [] }, 100);
+  const s = createArrangementSync(k.io, { delayMs: 1, retryMs: [10, 20] });
+  s.start(); await wait(5);
+  s.commit(lightsOff);
+  await wait(8);
+  assert.equal(s.state().saveFailed, true);
+  assert.equal(k.saves, 1);
+  await wait(15);
+  assert.equal(k.saves, 2, 'first retry after the first pause');
+  await wait(60);
+  assert.equal(k.saves, 3, 'second retry after a longer pause, then no more on its own');
+  assert.equal(s.state().saveFailed, true);
+  assert.equal(s.state().retrying, false, 'automatic retries are over');
+  k.failMore(0);
+  s.retrySave();
+  await wait(10);
+  assert.equal(k.stored.lightingMode, 'off', 'the button stores it');
+  assert.equal(s.state().saveFailed, false);
+  s.dispose();
+});
+
+test('Q5b: changes left unsaved when the last view closed are saved when a view opens again, without another change', async () => {
+  const k = memoryKernel({ lightingMode: 'auto', items: [] }, 2);
+  const s = createArrangementSync(k.io, { delayMs: 5, retryMs: [1000] });
+  s.start(); await wait(5);
+  s.commit(lightsOff);
+  await wait(15);
+  s.dispose(); await wait(15); // the flush fails too
+  assert.equal(k.stored.lightingMode, 'auto');
+  s.start(); await wait(20);
+  assert.equal(k.stored.lightingMode, 'off', 'opening again stores what was left');
+  assert.equal(s.state().saveFailed, false);
+  s.dispose();
+});
+
+test('another world (a reset, another kernel) drops the changes this page could not store for the old one', async () => {
+  const k = memoryKernel({ lightingMode: 'auto', items: [] }, 100);
+  const s = createArrangementSync(k.io, { delayMs: 1, retryMs: [5, 5, 5] });
+  s.setScope('world-1');
+  s.start(); await wait(5);
+  s.commit(lightsOff);
+  await wait(4);
+  assert.equal(s.state().saveFailed, true);
+  s.setScope('world-1');
+  assert.equal(s.state().saveFailed, true, 'the same world keeps them');
+  k.failMore(0);
+  k.stored = { lightingMode: 'on', items: [box('new-world')] };
+  s.setScope('world-2');
+  await wait(30);
+  assert.deepEqual(k.stored, { lightingMode: 'on', items: [box('new-world')] }, 'nothing of the old world is written into the new one');
+  assert.equal(s.state().saveFailed, false);
+  assert.equal(s.state().config.lightingMode, 'on', 'the new world is read');
+  s.dispose();
 });
