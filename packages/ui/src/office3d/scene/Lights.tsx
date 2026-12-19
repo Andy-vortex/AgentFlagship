@@ -1,10 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
-import { mixHex, type LightState } from '../logic/lighting.ts';
+import { lightingPreset, mixHex, type LightingTheme, type LightState } from '../logic/lighting.ts';
 import type { RoomPlan } from '../logic/layout.ts';
 
-const LAMP = '#ffc98a';
 /**
  * The sun comes from the front, a little from the right (seen from the default camera), so both walls
  * get some direct light and shadows fall short, back and to the left, where the camera sees them.
@@ -21,7 +20,10 @@ const BOUNCE_SHARE = 0.32;
 const LAMP_CANDELA = [3.2, 2.6, 1.8] as const;
 
 /** Sun, sky fill and the warm pendant lamps, placed for the current room. */
-export function Lights({ light, shadowMapSize, plan }: { light: LightState; shadowMapSize: number; plan: RoomPlan }) {
+export function Lights({ light, shadowMapSize, plan, theme = 'light' }: {
+  light: LightState; shadowMapSize: number; plan: RoomPlan; theme?: LightingTheme;
+}) {
+  const preset = lightingPreset(theme);
   const sun = useRef<THREE.DirectionalLight>(null);
   const invalidate = useThree(s => s.invalidate);
   const el = light.sun.elevation;
@@ -73,7 +75,7 @@ export function Lights({ light, shadowMapSize, plan }: { light: LightState; shad
         shadow-camera-far={22}
       />
       {plan.lamps.map((l, i) => (
-        <pointLight key={i} position={[l.x, l.y, l.z]} color={LAMP} intensity={(LAMP_CANDELA[i] ?? 1.8) * light.lamps} distance={5} decay={2} />
+        <pointLight key={i} position={[l.x, l.y, l.z]} color={preset.lampColor} intensity={(LAMP_CANDELA[i] ?? 1.8) * preset.lampScale * light.lamps} distance={5} decay={2} />
       ))}
     </>
   );

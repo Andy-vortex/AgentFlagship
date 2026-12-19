@@ -24,7 +24,8 @@ import { Dialog, dialogReturnTarget } from './Dialog';
 import { paletteMemberName, paletteMemberSubtitle } from './commandPaletteNames.ts';
 import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
 import { goToShop } from './world/shopEntry.ts';
-import { VIEW_HINTS, VIEW_NAMES, joinWithName, shortcutLabel } from './uiNames.ts';
+import { VIEW_HINTS, VIEW_NAMES, joinWithName } from './uiNames.ts';
+import { shortcutLabel } from '../utils/shortcutLabel.ts';
 import { isMacPlatform } from '../utils/desktop';
 import type { ViewMode } from '../store/useOfficeStore';
 
@@ -226,7 +227,7 @@ export const CommandPaletteModal: React.FC = () => {
         id: 'toggle-inspector',
         group: '常用',
         title: inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码',
-        hint: shortcutLabel('j', mac),
+        hint: shortcutLabel('Mod+J', mac),
         icon: <PanelRight className="w-3 h-3 text-ao-muted" />,
         run: () => {
           toggleInspector();
@@ -265,7 +266,7 @@ export const CommandPaletteModal: React.FC = () => {
         id: 'new-session',
         group: '常用',
         title: '新建对话',
-        hint: shortcutLabel('n', mac, { shift: true }),
+        hint: shortcutLabel('Mod+Shift+N', mac),
         icon: <Plus className="w-3 h-3 text-ao-muted" />,
         run: () => {
           void createSession();
@@ -484,7 +485,7 @@ export const CommandPaletteModal: React.FC = () => {
 
       {/* 底部提示栏 */}
       <p data-testid="command-palette-footer" className="px-3 py-2 bg-ao-rail border-t border-ao-hairline text-ao-caption text-ao-muted">
-        输入几个字筛选，↑↓ 选一项，回车执行，Esc 关闭；随时按 {shortcutLabel('k', mac)} 再打开这里。
+        输入几个字筛选，↑↓ 选一项，回车执行，Esc 关闭；随时按 {shortcutLabel('Mod+K', mac)} 再打开这里。
       </p>
     </Dialog>
   );

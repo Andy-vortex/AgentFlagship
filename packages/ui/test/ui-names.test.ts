@@ -5,7 +5,8 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, shortcutLabel } from '../src/components/uiNames.ts';
+import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { shortcutLabel } from '../src/utils/shortcutLabel.ts';
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
 const read = (rel: string) => readFileSync(path.join(src, rel), 'utf8');
@@ -45,12 +46,24 @@ test('view names: the old names are gone from everything the UI shows or reads o
 });
 
 test('shortcuts: Ctrl on Windows and Linux, ⌘ on a Mac', () => {
-  assert.equal(shortcutLabel('k', false), 'Ctrl+K');
-  assert.equal(shortcutLabel('k', true), '⌘K');
-  assert.equal(shortcutLabel('n', false, { shift: true }), 'Ctrl+Shift+N');
-  assert.equal(shortcutLabel('n', true, { shift: true }), '⇧⌘N');
-  assert.equal(shortcutLabel(',', false), 'Ctrl+,');
-  assert.equal(shortcutLabel('j', true), '⌘J');
+  assert.equal(shortcutLabel('Mod+K', false), 'Ctrl+K');
+  assert.equal(shortcutLabel('Mod+K', true), '⌘K');
+  assert.equal(shortcutLabel('Mod+Shift+N', false), 'Ctrl+Shift+N');
+  assert.equal(shortcutLabel('Mod+Shift+N', true), '⇧⌘N');
+  assert.equal(shortcutLabel('Mod+,', false), 'Ctrl+,');
+  assert.equal(shortcutLabel('Mod+J', true), '⌘J');
+});
+
+test('workspace active badge: live green when connected, muted before-disconnect wording when not, hidden at 0', () => {
+  assert.deepEqual(workspaceActiveBadge(3, 'connected'), { text: '3 件在做', live: true });
+  assert.equal(workspaceActiveBadge(0, 'connected'), null);
+  assert.deepEqual(workspaceActiveBadge(3, 'disconnected'), { text: '断开前 3 个在跑', live: false });
+  assert.deepEqual(workspaceActiveBadge(2, 'connecting'), { text: '断开前 2 个在跑', live: false });
+  assert.equal(workspaceActiveBadge(0, 'disconnected'), null);
+  assert.equal(workspaceActiveBadge(0, 'connecting'), null);
+  const win = read('components/FloatingWorkspaceWindow.tsx');
+  assert.match(win, /workspaceActiveBadge\(/);
+  assert.match(win, /s\.wsStatus/);
 });
 
 test('names in sentences: a space where Chinese meets a Latin letter or a digit, nowhere else', () => {

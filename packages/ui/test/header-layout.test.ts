@@ -60,3 +60,13 @@ test('header: a subtitle that does not fit drops the project name whole instead 
   assert.match(body, /<span className="min-w-0 max-w-full truncate">\{who\}<\/span>/);
   assert.match(body, /\{project && <span className="whitespace-pre">\{` · \$\{project\}`\}<\/span>\}/);
 });
+
+test('header: rename input keeps its focus ring inside the box and does not encroach on the avatars', () => {
+  const src = readFileSync(new URL('../src/components/ConversationHeader.tsx', import.meta.url), 'utf8');
+  const input = src.match(/<input[\s\S]*?data-testid=\{`session-title-input-\$\{surface\}`\}[\s\S]*?\/>/);
+  assert.ok(input, 'rename input');
+  assert.match(input[0], /focus-visible:outline-offset-\[-2px\]/);
+  const headerEditor = src.match(/<SessionTitleEditor[^>]*surface="header"[^>]*\/>/);
+  assert.ok(headerEditor, 'header title editor');
+  assert.doesNotMatch(headerEditor[0], /-ml-1\b/);
+});

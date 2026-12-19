@@ -15,6 +15,7 @@ import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Room, type DeskView } from './Room';
+import { roomPalette, type RoomTheme } from './palette.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -55,8 +56,6 @@ export interface OfficeCanvasProps {
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
 const ANIMATE_MS = 15000;
-/** Exposure in the dark theme: daylight still follows the clock, toned down to sit on a dark page. */
-const DARK_EXPOSURE = 0.86;
 
 function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
@@ -262,10 +261,12 @@ function SceneRoot(props: OfficeCanvasProps) {
   const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
   const invalidate = useThree(s => s.invalidate);
+  const theme: RoomTheme = props.dark ? 'dark' : 'light';
+  const exposure = roomPalette(theme).exposure;
   useEffect(() => {
-    setExposure(gl, props.dark ? DARK_EXPOSURE : 1);
+    setExposure(gl, exposure);
     invalidate();
-  }, [gl, invalidate, props.dark]);
+  }, [gl, invalidate, exposure]);
   const peak = useRef({ geometries: 0, textures: 0 });
   // Test-only benchmark switch, read once per mounted canvas (see logic/demoTeam.ts).
   const [bench] = useState(() => benchOverride(window));
@@ -302,8 +303,8 @@ function SceneRoot(props: OfficeCanvasProps) {
 
   return (
     <SceneContext.Provider value={runtime}>
-      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} />
-      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} />
+      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
+      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
@@ -344,7 +345,7 @@ export default function OfficeCanvas(props: OfficeCanvasProps) {
       onCreated={({ gl }) => {
         gl.setClearColor(0x000000, 0);
         gl.toneMapping = THREE.NeutralToneMapping;
-        gl.toneMappingExposure = 1.0;
+        gl.toneMappingExposure = roomPalette(props.dark ? 'dark' : 'light').exposure;
         const canvas = gl.domElement;
         canvas.setAttribute('role', 'presentation');
         canvas.setAttribute('aria-hidden', 'true');

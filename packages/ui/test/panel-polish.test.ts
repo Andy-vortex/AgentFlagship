@@ -181,7 +181,7 @@ test('numbers: counts and amounts next to Chinese use the text font (tabular fig
 test('shortcuts: ⌘ on macOS, Ctrl+ elsewhere', () => {
   assert.equal(shortcutLabel('Mod+,', true), '⌘,');
   assert.equal(shortcutLabel('Mod+,', false), 'Ctrl+,');
-  assert.equal(shortcutLabel('Mod+Shift+N', true), '⌘⇧N');
+  assert.equal(shortcutLabel('Mod+Shift+N', true), '⇧⌘N');
   assert.equal(shortcutLabel('Mod+Shift+N', false), 'Ctrl+Shift+N');
   assert.equal(shortcutLabel('Mod+Enter', true), '⌘⏎');
   assert.equal(shortcutLabel('Mod+Enter', false), 'Ctrl+Enter');

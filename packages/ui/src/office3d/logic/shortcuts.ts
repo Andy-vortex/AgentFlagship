@@ -74,7 +74,7 @@ export const SHORTCUTS: readonly Shortcut[] = Object.freeze([
   { id: 'help', keys: ['?'], shift: 'any', label: '?', description: '打开这份快捷键说明', group: 'view', action: { kind: 'help' } },
   { id: 'next-member', keys: ['Tab'], shift: false, label: 'Tab / Shift + Tab', description: '在成员名牌之间移动', group: 'members', action: null },
   { id: 'open-card', keys: ['Enter'], shift: false, label: 'Enter', description: '打开名片', group: 'members', action: null },
-  { id: 'close', keys: ['Escape'], shift: false, label: 'Esc', description: '关掉名片、面板或这份说明', group: 'members', action: null },
+  { id: 'close', keys: ['Escape'], shift: false, label: 'Esc', description: '每次只关最上面的一层；什么都没开时收起工作台', group: 'members', action: null },
 ] satisfies Shortcut[]);
 
 /** What `shortcutFor` needs of a keyboard event. */
