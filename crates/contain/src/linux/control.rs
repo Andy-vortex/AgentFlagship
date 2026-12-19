@@ -502,7 +502,8 @@ pub struct ShimFinish {
     pub code: i32,
     /// The subtree was seen empty before the shim left. `false` means: not confirmed dead.
     pub drained: bool,
-    /// Live members when the shim gave up waiting (0 when drained).
+    /// Live members when the shim gave up waiting (0 when drained; at least 1 when the process
+    /// table could not be read completely).
     pub remaining: u32,
     /// The CLI's `(code, signal)` as reported earlier, if it was.
     pub cli_exit: Option<(Option<i32>, Option<i32>)>,
@@ -664,6 +665,14 @@ impl Drop for ControlServer {
     }
 }
 
+struct InFlightGuard(Arc<Shared>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn accept_loop(socket: &ControlSocket, shared: &Arc<Shared>) {
     while !shared.stop.load(Ordering::SeqCst) {
         let mut fds = [PollFd::new(socket.listener.as_fd(), PollFlags::POLLIN)];
@@ -693,15 +702,14 @@ fn accept_loop(socket: &ControlSocket, shared: &Arc<Shared>) {
                     continue;
                 }
                 shared.in_flight.fetch_add(1, Ordering::SeqCst);
-                let worker = shared.clone();
+                let guard = InFlightGuard(shared.clone());
                 let spawned = thread::Builder::new().name("contain-hello".into()).spawn(move || {
-                    handshake(stream, peer, &worker);
-                    worker.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let _guard = guard;
+                    handshake(stream, peer, &_guard.0);
                 });
-                if spawned.is_err() {
-                    // The stream went down with the closure: the shim sees end of file.
-                    shared.in_flight.fetch_sub(1, Ordering::SeqCst);
-                }
+                // If spawn fails, the stream and guard drop with the closure: the shim sees end of
+                // file and `in_flight` is decremented.
+                let _ = spawned;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => shared.note(format!("control socket accept failed: {e}")),

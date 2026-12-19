@@ -103,14 +103,27 @@ mod linux {
         SHIM_SETUP_FAILED
     }
 
-    /// Points descriptors 0, 1 and 2 at `/dev/null` (pipe mode, after the CLI started), so the
-    /// caller's pipes are held only by the CLI's tree.
+    /// Points descriptors 0, 1 and 2 at `/dev/null` (pipe mode, after the CLI started or failed to
+    /// start), so the caller's pipes are held only by the CLI's tree.
     fn release_stdio() {
         let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") else { return };
+        let null_fd = std::os::fd::AsRawFd::as_raw_fd(&null);
         for target in 0..3 {
-            // SAFETY: `dup2` onto one of the standard descriptors, from a descriptor we own and
-            // keep open for the duration of the call; it touches no memory.
-            unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), target) };
+            if null_fd == target {
+                continue;
+            }
+            loop {
+                // SAFETY: `dup2` onto one of the standard descriptors, from a descriptor we own
+                // and keep open for the duration of the call; it touches no memory.
+                let r = unsafe { libc::dup2(null_fd, target) };
+                if r >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break;
+                }
+            }
+        }
+        if null_fd < 3 {
+            // `null` already occupies a standard descriptor; dropping it would close that fd.
+            std::mem::forget(null);
         }
     }
 
@@ -162,6 +175,9 @@ mod linux {
             }
             Err(e) => {
                 say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
+                if args.stdio == ShimStdio::Pipes {
+                    release_stdio();
+                }
                 shim.cli_exit = Some(ExitInfo::exited(127));
                 if shim.link.send(&cli_exited(ExitInfo::exited(127))).is_err() {
                     return shim.kernel_gone();
@@ -328,15 +344,25 @@ mod linux {
         /// Empties the subtree, at most [`SHIM_DRAIN_LIMIT`]: each round stops every member first
         /// (a stopped process cannot fork, so a fork bomb cannot outrun the kill), then kills the
         /// members found after that, then reaps. Returns `(drained, remaining)`: drained only when
-        /// the subtree was seen empty in a whole process table (M1).
+        /// the subtree was seen empty in a whole process table on two consecutive scans (M1).
         fn drain(&mut self) -> (bool, u32) {
             let deadline = Instant::now() + SHIM_DRAIN_LIMIT;
+            let mut empty_scans = 0u8;
             loop {
                 self.reap();
                 let (left, complete) = self.subtree();
                 if left.is_empty() && complete {
-                    return (true, 0);
+                    empty_scans += 1;
+                    if empty_scans >= 2 {
+                        return (true, 0);
+                    }
+                    if Instant::now() >= deadline {
+                        return (false, 1);
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
+                empty_scans = 0;
                 if Instant::now() >= deadline {
                     return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
                 }

@@ -185,6 +185,9 @@ impl Pidfd {
 /// before a request to the shim and when a request times out. Only helps while the kernel is
 /// alive; after a kernel crash nothing can resume the shim (a documented boundary).
 pub fn resume_if_stopped(shim: &crate::posix::Pinned) -> io::Result<bool> {
+    if shim.is_reaped() {
+        return Ok(false);
+    }
     match stat(shim.pid())? {
         Some(s) if s.state == 'T' || s.state == 't' => Ok(shim.signal(crate::posix::Signal::Cont)?),
         _ => Ok(false),

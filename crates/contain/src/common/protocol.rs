@@ -65,8 +65,9 @@ pub enum ShimMessage {
     Signalled { signalled: u32, failed: u32 },
     /// Answer to `exit`, sent right before the shim exits with `code`. `drained` is true only when
     /// the shim saw its subtree empty (and the process table whole) before leaving; otherwise
-    /// `remaining` members were still alive after [`super::SHIM_DRAIN_LIMIT`] and the kernel must
-    /// treat the tree as **not** confirmed dead.
+    /// `remaining` is the number of members still alive after [`super::SHIM_DRAIN_LIMIT`] (at
+    /// least 1 when the process table could not be read completely), and the kernel must treat the
+    /// tree as **not** confirmed dead.
     Bye {
         code: i32,
         #[serde(default = "drained_unknown")]

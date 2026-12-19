@@ -59,11 +59,17 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Starts this binary as a pipe-mode shim in front of `sh -c script`, through
-/// [`ControlServer::prepare_shim`] (stdout piped back; `group_leader` decides `process_group(0)`).
-fn start_pipe_shim(server: &ControlServer, script: &str, out: &Path, group_leader: bool) -> (Child, ShimLaunch) {
+/// Starts this binary as a pipe-mode shim in front of `program args`, through
+/// [`ControlServer::prepare_shim`] (stdout/stderr piped back; `group_leader` decides `process_group(0)`).
+fn start_pipe_shim_program(
+    server: &ControlServer,
+    program: OsString,
+    args: Vec<OsString>,
+    out: &Path,
+    group_leader: bool,
+) -> (Child, ShimLaunch) {
     let token = Token::generate().unwrap();
-    let launch = server.prepare_shim(ShimStdio::Pipes, token, "/bin/sh".into(), vec!["-c".into(), script.into()]).unwrap();
+    let launch = server.prepare_shim(ShimStdio::Pipes, token, program, args).unwrap();
     let argv: Vec<String> = launch.args.iter().map(|a| a.to_str().unwrap().to_string()).collect();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"])
@@ -78,6 +84,12 @@ fn start_pipe_shim(server: &ControlServer, script: &str, out: &Path, group_leade
         cmd.process_group(0);
     }
     (cmd.spawn().unwrap(), launch)
+}
+
+/// Starts this binary as a pipe-mode shim in front of `sh -c script`, through
+/// [`ControlServer::prepare_shim`] (stdout piped back; `group_leader` decides `process_group(0)`).
+fn start_pipe_shim(server: &ControlServer, script: &str, out: &Path, group_leader: bool) -> (Child, ShimLaunch) {
+    start_pipe_shim_program(server, "/bin/sh".into(), vec!["-c".into(), script.into()], out, group_leader)
 }
 
 fn wait_with_limit(child: &mut Child, limit: Duration) -> ExitStatus {
@@ -161,11 +173,67 @@ fn with_pipes_a_shim_that_does_not_lead_its_group_refuses_to_start_the_cli() {
 }
 
 #[test]
+fn with_pipes_spawn_failure_closes_stdio_and_reports_127() {
+    let out = scratch("spawn-fail");
+    let server = server();
+    let missing = out.join("no-such-program");
+    let (mut shim, launch) = start_pipe_shim_program(&server, missing.into_os_string(), Vec::new(), &out, true);
+    let pinned = Pinned::group_leader(shim.id()).unwrap();
+    server.gate().bind_pid(&launch.key, shim.id());
+    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+
+    // Even when spawn fails, the shim releases its pipe ends so stdout and stderr reach EOF while
+    // the shim is still waiting for `exit`.
+    let mut stdout = shim.stdout.take().unwrap();
+    let mut stderr = shim.stderr.take().unwrap();
+    let out_reader = thread::spawn(move || {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).unwrap();
+        text
+    });
+    let err_reader = thread::spawn(move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).unwrap();
+        text
+    });
+    assert!(until(LIMIT, || out_reader.is_finished() && err_reader.is_finished()), "stdout and stderr reached EOF after spawn failure");
+    assert!(out_reader.join().unwrap().is_empty());
+    assert!(err_reader.join().unwrap().contains("cannot start"));
+    assert!(shim.try_wait().unwrap().is_none(), "the shim is still there");
+    assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(127), None)));
+
+    let end = link.finish(LIMIT).unwrap();
+    assert_eq!(end, ShimFinish { code: 127, drained: true, remaining: 0, cli_exit: Some((Some(127), None)) });
+    assert_eq!(pinned.reap().unwrap().code, Some(127));
+    server.gate().revoke(&launch.key);
+    let _ = shim.wait();
+    fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
 fn when_the_kernel_is_killed_the_pipe_shim_ends_its_whole_tree() {
+    struct TreeGuard {
+        kernel: Option<Child>,
+        identities: Vec<contain::common::Identity>,
+        out: PathBuf,
+    }
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            if let Some(mut kernel) = self.kernel.take() {
+                let _ = kernel.kill();
+                let _ = kernel.wait();
+            }
+            if !self.identities.is_empty() {
+                contain::posix::signal_all(&self.identities, contain::posix::Signal::Kill);
+            }
+            let _ = fs::remove_dir_all(&self.out);
+        }
+    }
+
     let out = scratch("kernel-death");
     // The CLI starts a setsid grandchild and both keep running.
     let script = r#"setsid sh -c 'echo $$ > "$OUT/gc.tmp"; mv "$OUT/gc.tmp" "$OUT/gc"; exec sleep 300' & echo $$ > "$OUT/cli.tmp"; mv "$OUT/cli.tmp" "$OUT/cli"; exec sleep 300"#;
-    let mut kernel = Command::new(std::env::current_exe().unwrap())
+    let kernel = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"])
         .env(ROLE_KERNEL, &out)
         .env("FAKE_KERNEL_SCRIPT", script)
@@ -174,18 +242,24 @@ fn when_the_kernel_is_killed_the_pipe_shim_ends_its_whole_tree() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
+    let mut guard = TreeGuard { kernel: Some(kernel), identities: Vec::new(), out: out.clone() };
     let (cli, gc) = (read_pid(&out.join("cli")), read_pid(&out.join("gc")));
     // The shim is the CLI's parent.
     let shim = {
         let stat = fs::read_to_string(format!("/proc/{cli}/stat")).unwrap();
         stat[stat.rfind(')').unwrap() + 1..].split_whitespace().nth(1).unwrap().parse::<u32>().unwrap()
     };
+    for pid in [shim, cli, gc] {
+        if let Ok(Some(id)) = contain::posix::identity_of(pid) {
+            guard.identities.push(id);
+        }
+    }
     assert!(!dead(cli) && !dead(gc) && !dead(shim));
 
+    let mut kernel = guard.kernel.take().unwrap();
     kernel.kill().unwrap(); // SIGKILL: no clean-up in the kernel
     kernel.wait().unwrap();
     assert!(until(LIMIT, || dead(shim) && dead(cli) && dead(gc)), "shim {shim}, CLI {cli} and setsid grandchild {gc} are gone");
-    fs::remove_dir_all(&out).unwrap();
 }
 
 /// Whether `sudo -n` works here (GitHub's runners allow it without a password).

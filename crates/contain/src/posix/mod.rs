@@ -131,9 +131,9 @@ pub fn own_pid() -> Pid {
     std::process::id()
 }
 
-/// This process's real user id.
+/// This process's effective user id (the whole crate uses effective uid consistently).
 pub fn own_uid() -> u32 {
-    nix::unistd::getuid().as_raw()
+    nix::unistd::geteuid().as_raw()
 }
 
 /// `waitpid(pid, 0)` that retries on `EINTR`.
@@ -547,8 +547,12 @@ pub struct Claims {
     pub unattributed: Vec<Identity>,
 }
 
+fn is_gone(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH)
+}
+
 /// [`collect_members`] that also reports the processes whose token could not be read
-/// (`token_of` returns an error for them).
+/// (`token_of` returns an error for them) and adopted processes of another user.
 pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
     let subtree: HashSet<Pid> = match claim.subtree {
         Some(root) => {
@@ -570,6 +574,12 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
             Some(HowFound::ProcessGroup)
         } else if !adopted && claim.group.is_some_and(|g| e.sid == Some(g)) {
             Some(HowFound::Session)
+        } else if adopted
+            && claim.uid.is_some_and(|u| u != e.uid)
+            && claim.not_before.is_none_or(|t| e.start == StartTime(0) || e.start >= t)
+        {
+            out.unattributed.push(e.identity());
+            None
         } else if !claim.tokens.is_empty()
             && claim.uid.is_none_or(|u| u == e.uid)
             && e.start != StartTime(0)
@@ -578,6 +588,7 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
             match token_of(e.pid) {
                 Ok(Some(t)) if claim.tokens.contains(&t) => Some(HowFound::Token),
                 Ok(_) => None,
+                Err(err) if is_gone(&err) => None,
                 Err(_) => {
                     if claim.adopted_by.is_none_or(|k| e.ppid == k) {
                         out.unattributed.push(e.identity());
@@ -631,6 +642,16 @@ impl Sweep {
 /// reports what is left. Unattributable candidates are only reported. The caller treats anything
 /// but [`Sweep::confirmed`] as "not confirmed dead".
 pub fn sweep(leader: Option<&Pinned>, claim: &Claim, settle: std::time::Duration) -> io::Result<Sweep> {
+    sweep_with(leader, claim, settle, process_table, read_token)
+}
+
+fn sweep_with(
+    leader: Option<&Pinned>,
+    claim: &Claim,
+    settle: std::time::Duration,
+    mut read_table: impl FnMut() -> io::Result<ProcTable>,
+    mut token_of: impl FnMut(Pid) -> io::Result<Option<Token>>,
+) -> io::Result<Sweep> {
     let mut out = Sweep::default();
     if let Some(leader) = leader
         && leader.leads_group()
@@ -639,17 +660,19 @@ pub fn sweep(leader: Option<&Pinned>, claim: &Claim, settle: std::time::Duration
     }
     let deadline = std::time::Instant::now() + settle;
     loop {
-        let table = process_table()?;
-        let found = collect_claims(&table.entries, claim, read_token);
+        let table = read_table()?;
+        let found = collect_claims(&table.entries, claim, &mut token_of);
         out.complete = table.unreadable == 0;
         out.unattributed = found.unattributed;
-        if found.members.is_empty() || std::time::Instant::now() >= deadline {
+        if (found.members.is_empty() && out.unattributed.is_empty() && out.complete) || std::time::Instant::now() >= deadline {
             out.remaining = found.members;
             return Ok(out);
         }
-        let ids: Vec<Identity> = found.members.iter().map(|m| m.id).collect();
-        let (signalled, _) = signal_all(&ids, Signal::Kill);
-        out.killed += signalled;
+        if !found.members.is_empty() {
+            let ids: Vec<Identity> = found.members.iter().map(|m| m.id).collect();
+            let (signalled, _) = signal_all(&ids, Signal::Kill);
+            out.killed += signalled;
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -744,6 +767,69 @@ mod tests {
         let sweep = Sweep { unattributed: found.unattributed, complete: true, ..Sweep::default() };
         assert!(!sweep.confirmed(), "an unattributable candidate keeps the tree unconfirmed");
         assert!(Sweep { complete: true, ..Sweep::default() }.confirmed());
+    }
+
+    #[test]
+    fn gone_candidates_are_not_unattributed_and_sweep_retries_transient_unattributed() {
+        let kernel = 100;
+        let token = Token::generate().unwrap();
+        let entries = [
+            entry(500, kernel, 500, 500, 50), // exited before environ was read (NotFound)
+            entry(501, kernel, 501, 501, 51), // exited before environ was read (ESRCH)
+            entry(502, kernel, 502, 502, 52), // genuinely unreadable (PermissionDenied)
+        ];
+        let claim =
+            Claim { adopted_by: Some(kernel), tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        let found = collect_claims(&entries, &claim, |pid| match pid {
+            500 => Err(io::Error::from(io::ErrorKind::NotFound)),
+            501 => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            _ => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        });
+        assert!(found.members.is_empty());
+        assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [502]);
+
+        let mut scan = 0u32;
+        let swept = sweep_with(
+            None,
+            &claim,
+            std::time::Duration::from_secs(1),
+            || {
+                scan += 1;
+                if scan == 1 {
+                    Ok(ProcTable { entries: vec![entry(502, kernel, 502, 502, 52)], unreadable: 0 })
+                } else {
+                    Ok(ProcTable { entries: Vec::new(), unreadable: 0 })
+                }
+            },
+            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap();
+        assert_eq!(scan, 2);
+        assert!(swept.confirmed(), "sweep retried after the transient unattributed disappeared: {swept:?}");
+    }
+
+    #[test]
+    fn an_adopted_process_of_another_user_is_unattributed_and_never_a_member() {
+        let kernel = 100;
+        let token = Token::generate().unwrap();
+        let other_adopted = ProcEntry { uid: 0, ..entry(600, kernel, 600, 600, 50) };
+        let other_old = ProcEntry { uid: 0, ..entry(601, kernel, 601, 601, 5) };
+        let other_unrelated = ProcEntry { uid: 0, ..entry(602, 1, 602, 602, 50) };
+        let other_leader = ProcEntry { uid: 0, ..entry(200, kernel, 200, 200, 50) };
+        let entries = [other_adopted, other_old, other_unrelated, other_leader];
+        let claim = Claim {
+            group: Some(200),
+            adopted_by: Some(kernel),
+            tokens: vec![token],
+            not_before: Some(StartTime(10)),
+            uid: Some(1000),
+            ..Claim::default()
+        };
+        let found = collect_claims(&entries, &claim, |pid| {
+            panic!("another user's environment must not be read (pid {pid})");
+        });
+        assert_eq!(found.members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [200]);
+        assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [600]);
     }
 
     #[test]
