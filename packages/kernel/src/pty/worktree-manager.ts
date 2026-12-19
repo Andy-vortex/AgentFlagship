@@ -7,6 +7,7 @@ import type { FileDiffEntry } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
 import { appendKernelLog } from '../utils/logger.js';
 import { processesInside } from './process-probe.js';
+import { windowsCmdExe } from './cli-launch.js';
 import { isRunCandidatePath } from './run-integration.js';
 import { WorktreeQuarantine, type QuarantineEntry } from './worktree-quarantine.js';
 
@@ -57,6 +58,7 @@ async function runGit(cwd: string, args: string[]): Promise<ExecResult> {
       cwd,
       timeout: 15000,
       maxBuffer: 10 * 1024 * 1024,
+      windowsHide: true,
     }));
     return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
   } catch (err) {
@@ -398,16 +400,23 @@ export class WorktreeManager {
   ): Promise<string[]> {
     if (!Array.isArray(commands) || commands.length === 0) return [];
     const notes: string[] = [];
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+    const windows = process.platform === 'win32';
+    const shell = windows ? windowsCmdExe() : '/bin/sh';
     for (const rawCmd of commands.slice(0, 3)) {
       const cmd = typeof rawCmd === 'string' ? rawCmd.trim() : '';
       if (!cmd) continue;
       try {
-        const args = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
+        // The command is the shell text from .agentoffice.json. On Windows cmd.exe gets it exactly:
+        // `/s /c "<command>"` strips only the outer quotes, and the arguments are passed verbatim
+        // (Node would otherwise escape the command's own quotes as \" for a C runtime parser,
+        // which cmd.exe does not use).
+        const args = windows ? [`/d /s /c "${cmd}"`] : ['-c', cmd];
         await execFileAsync(shell, args, {
           cwd: worktreeDir,
           timeout: 30_000,
           maxBuffer: 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: windows,
         });
         notes.push(`setup OK: ${cmd.slice(0, 60)}`);
       } catch (err) {

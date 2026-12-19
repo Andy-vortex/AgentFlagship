@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
  */
 export async function readCommand(command: string, args: string[], timeoutMs = 10_000, maxBuffer = 16 * 1024 * 1024): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(command, args, { encoding: 'utf8', maxBuffer, timeout: timeoutMs });
+    const { stdout } = await execFileAsync(command, args, { encoding: 'utf8', maxBuffer, timeout: timeoutMs, windowsHide: true });
     return stdout;
   } catch (err) {
     const error = err as { code?: unknown; killed?: unknown; signal?: unknown; stdout?: unknown };

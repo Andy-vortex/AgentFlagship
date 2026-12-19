@@ -15,7 +15,7 @@ export async function withWorktreeMetadata<T>(cwd: string, args: string[], run: 
 
 async function serializeMetadata<T>(cwd: string, run: () => Promise<T>): Promise<T> {
   const { stdout } = await exec('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-    cwd, timeout: 15_000,
+    cwd, timeout: 15_000, windowsHide: true,
   });
   const key = await realpath(stdout.replace(/\r?\n$/, ''));
   const previous = tails.get(key) ?? Promise.resolve();
@@ -42,12 +42,12 @@ export function deleteBranch(cwd: string, branch: string, options: { expectedSha
   const ref = `refs/heads/${branch}`;
   const timeout = options.timeoutMs ?? 15_000;
   return serializeMetadata(cwd, async () => {
-    const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { cwd, timeout, maxBuffer: 10 * 1024 * 1024 });
+    const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { cwd, timeout, maxBuffer: 10 * 1024 * 1024, windowsHide: true });
     if (stdout.split('\0').includes(`branch ${ref}`)) {
       throw Object.assign(new Error(`cannot delete branch '${branch}' used by a worktree`), {
         stderr: `error: cannot delete branch '${branch}' used by a worktree`,
       });
     }
-    await exec('git', ['update-ref', '-d', ref, ...(options.expectedSha ? [options.expectedSha] : [])], { cwd, timeout });
+    await exec('git', ['update-ref', '-d', ref, ...(options.expectedSha ? [options.expectedSha] : [])], { cwd, timeout, windowsHide: true });
   });
 }

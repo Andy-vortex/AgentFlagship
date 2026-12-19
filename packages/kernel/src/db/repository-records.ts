@@ -221,7 +221,7 @@ export function approvalWorkspace(workspaceKey: string): Pick<ManagedRunSnapshot
     // Windows short names such as RUNNER~1; the JavaScript one keeps them.
     workspace = realpathSync.native(workspaceKey);
     const output = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD', '--symbolic-full-name', 'HEAD'], {
-      cwd: workspace, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: workspace, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
     const [commonDir, originalSha, originalBranch] = output.trimEnd().split(/\r?\n/);
     if (isAbsolute(commonDir) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(originalSha) && originalBranch?.startsWith('refs/heads/')) {

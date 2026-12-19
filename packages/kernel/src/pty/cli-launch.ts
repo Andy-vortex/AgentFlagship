@@ -127,3 +127,135 @@ function findNode(env: NodeJS.ProcessEnv, files: LaunchFiles): string | undefine
   }
   return undefined;
 }
+
+function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  return env[key] ?? Object.entries(env).find(([k]) => k.toUpperCase() === key)?.[1];
+}
+
+/**
+ * The file a program name stands for on Windows, as the Rust kernel's `process::resolve::find`:
+ * a name with a folder is tried as is (with each `PATHEXT` extension); a bare name is looked up in
+ * the `PATH` folders only, in order, never in the current folder (a file in the workspace must
+ * not shadow a real tool).
+ */
+export function findWindowsProgram(program: string, env: NodeJS.ProcessEnv = process.env, files: LaunchFiles = realFiles): string {
+  const p = path.win32;
+  if (!program || program.includes('\0')) throw new Error(`找不到程序 ${program}`);
+  const extensions = parsePathext(envValue(env, 'PATHEXT'));
+  const candidates = (base: string) => [
+    ...(extensions.includes(p.extname(base).toLowerCase()) ? [base] : []),
+    ...extensions.map((ext) => base + ext),
+  ];
+  const hasFolder = /[\\/:]/.test(program);
+  const bases = hasFolder ? [program] : (envValue(env, 'PATH') ?? '').split(';').map((d) => d.trim()).filter(Boolean).map((d) => p.join(d, program));
+  for (const base of bases) {
+    const found = candidates(base).find((c) => files.isFile(c));
+    if (found) return found;
+  }
+  throw new Error(`找不到程序 ${program}`);
+}
+
+/**
+ * One argument as the C runtime (and node, and every CLI built on it) splits a Windows command
+ * line: quoted when it is empty or has white space (line breaks included) or a quote; a quote
+ * becomes `\"`, and backslashes are doubled only where they come before a quote. NUL cannot be
+ * carried on a command line and is refused.
+ */
+export function quoteWindowsArg(arg: string): string {
+  if (arg.includes('\0')) throw new Error('参数含有 NUL 字符，无法放进 Windows 命令行');
+  if (arg !== '' && !/[\s"]/.test(arg)) return arg;
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === '\\') {
+      backslashes++;
+      continue;
+    }
+    out += ch === '"' ? '\\'.repeat(backslashes * 2 + 1) + '"' : '\\'.repeat(backslashes) + ch;
+    backslashes = 0;
+  }
+  return out + '\\'.repeat(backslashes * 2) + '"';
+}
+
+/** The arguments after the program, as one Windows command line (see quoteWindowsArg). */
+export function windowsCommandLine(args: readonly string[]): string {
+  return args.map(quoteWindowsArg).join(' ');
+}
+
+/**
+ * One argument in double quotes for a batch file started through cmd.exe, as the Rust kernel's
+ * `process::windows_cmd::quote`. Inside quotes cmd treats `& | < > ^ ( )` as text; trailing
+ * backslashes are doubled. What cmd.exe cannot carry safely is refused instead of guessed: `"`
+ * (no escape inside quotes), `%` (expanded even inside quotes), `!` (expanded if the batch file
+ * turns delayed expansion on), line breaks and other control characters (they end the command).
+ */
+export function quoteForCmd(text: string): string {
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    let reason: string | undefined;
+    if (ch === '"') reason = '含有双引号';
+    else if (ch === '%') reason = '含有 %';
+    else if (ch === '!') reason = '含有 !';
+    else if (ch === '\r' || ch === '\n') reason = '含有换行';
+    else if (code < 0x20 && ch !== '\t') reason = '含有控制字符';
+    if (reason) throw new Error(`参数无法安全地交给 cmd.exe（${reason}）: ${text.slice(0, 80)}`);
+  }
+  const trailing = text.length - text.replace(/\\+$/, '').length;
+  return '"' + text + '\\'.repeat(trailing) + '"';
+}
+
+/** `cmd.exe` from `%SystemRoot%\System32` (not `%ComSpec%`, which the environment can point anywhere). */
+export function windowsCmdExe(env: NodeJS.ProcessEnv = process.env): string {
+  const root = envValue(env, 'SYSTEMROOT')?.trim() || 'C:\\Windows';
+  return path.win32.join(root, 'System32', 'cmd.exe');
+}
+
+/** The text after cmd.exe that runs a batch file with these arguments (every part through quoteForCmd). */
+export function cmdBatchCommandLine(batchFile: string, args: readonly string[]): string {
+  return `/d /v:off /s /c "${[batchFile, ...args].map(quoteForCmd).join(' ')}"`;
+}
+
+/** How to start a program with an argv array and no shell. */
+export interface ProgramLaunch {
+  file: string;
+  /** The arguments as an array; on Windows also as one command line, already quoted. */
+  args: string[];
+  /** Windows: the command line to pass as is (node-pty string form, or windowsVerbatimArguments). */
+  commandLine?: string;
+  /** Windows: `file` is cmd.exe and `args` is `[commandLine]`, to be passed without further quoting. */
+  viaCmd?: boolean;
+}
+
+/**
+ * How the kernel starts a program: POSIX starts the file itself. On Windows nothing reaches
+ * cmd.exe that it could change: `.exe`/`.com` start directly; an npm `.cmd` shim starts as
+ * `node <script>`; any other `.cmd`/`.bat` goes through `cmd.exe /d /v:off /s /c` only when every
+ * argument survives quoteForCmd (otherwise this throws, and the program is not started); other
+ * file kinds are refused. The same rules as the Rust kernel (crates/kernel/src/process/resolve.rs,
+ * windows_cmd.rs).
+ */
+export function resolveProgramLaunch(
+  program: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  files: LaunchFiles = realFiles,
+): ProgramLaunch {
+  if (platform !== 'win32') return { file: program, args: [...args] };
+  const p = path.win32;
+  const found = findWindowsProgram(program, env, files);
+  const ext = p.extname(found).toLowerCase();
+  if (ext === '.exe' || ext === '.com') return { file: found, args: [...args], commandLine: windowsCommandLine(args) };
+  if (ext === '.cmd' || ext === '.bat') {
+    try {
+      const launch = resolveCliLaunch(found, platform, env, files);
+      const all = [...launch.prefix, ...args];
+      return { file: launch.file, args: all, commandLine: windowsCommandLine(all) };
+    } catch {
+      // Not an npm shim: the narrow cmd.exe path below.
+    }
+    const commandLine = cmdBatchCommandLine(found, args);
+    return { file: windowsCmdExe(env), args: [commandLine], commandLine, viaCmd: true };
+  }
+  throw new Error(`无法直接启动这类文件: ${found}`);
+}
