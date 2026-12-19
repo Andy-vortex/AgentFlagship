@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_FILE_SECONDS, FILE_SECONDS, parseShard, shardFiles, shardParts } from './kernel-rs.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const listed = Object.keys(
+  JSON.parse(readFileSync(path.join(root, 'docs', 'kernel-contract', 'rust-kernel-progress.json'), 'utf8')).files,
+);
+
+function assertExactCover(files, count, weights) {
+  const parts = Array.from({ length: count }, (_, i) => shardFiles(files, i + 1, count, weights));
+  const all = parts.flat();
+  assert.equal(all.length, files.length, `n=${count}: a file is in more than one part or in none`);
+  assert.deepEqual([...all].sort(), [...files].sort(), `n=${count}: parts do not hold exactly the listed files`);
+  for (const part of parts) {
+    // Each part keeps the order of the list.
+    assert.deepEqual(part, files.filter(f => part.includes(f)));
+  }
+  return parts;
+}
+
+test('the parts of the real list cover every file exactly once for n = 1..8', () => {
+  assert.ok(listed.length > 0);
+  for (let n = 1; n <= 8; n++) assertExactCover(listed, n);
+});
+
+test('one part is the whole list in its order', () => {
+  assert.deepEqual(shardFiles(listed, 1, 1), listed);
+});
+
+test('files missing from the weight table still run, with the default weight', () => {
+  const files = [...listed, 'brand-new-a.test.ts', 'brand-new-b.test.ts', 'zz-new.test.ts'];
+  for (let n = 1; n <= 6; n++) assertExactCover(files, n);
+  const parts = shardParts(['new.test.ts'], 2, {});
+  assert.deepEqual(parts.map(p => p.files), [['new.test.ts'], []]);
+  assert.equal(parts[0].seconds, DEFAULT_FILE_SECONDS);
+});
+
+test('random lists and weights are covered exactly once for n = 1..6', () => {
+  let seed = 12345;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let round = 0; round < 200; round++) {
+    const size = Math.floor(random() * 40);
+    const files = Array.from({ length: size }, (_, i) => `f${i}-${Math.floor(random() * 1000)}.test.ts`);
+    const weights = Object.fromEntries(files.filter(() => random() < 0.7).map(f => [f, Math.floor(random() * 5) * 10]));
+    for (let n = 1; n <= 6; n++) assertExactCover(files, n, weights);
+  }
+});
+
+test('more parts than files leaves the extra parts empty, still covering every file', () => {
+  const parts = assertExactCover(['a.test.ts', 'b.test.ts'], 5, {});
+  assert.equal(parts.filter(p => p.length === 0).length, 3);
+});
+
+test('parts are balanced by time, not by number of files', () => {
+  const weights = { 'big.test.ts': 100, 'a.test.ts': 10, 'b.test.ts': 10, 'c.test.ts': 10, 'd.test.ts': 10 };
+  const files = Object.keys(weights);
+  const parts = shardParts(files, 2, weights);
+  assert.deepEqual(parts.map(p => p.files), [['big.test.ts'], ['a.test.ts', 'b.test.ts', 'c.test.ts', 'd.test.ts']]);
+  // On the real table no part of a 4-way split is more than the largest file over the ideal.
+  const real = shardParts(listed, 4);
+  const total = real.reduce((s, p) => s + p.seconds, 0);
+  const largest = Math.max(...listed.map(f => FILE_SECONDS[f] ?? DEFAULT_FILE_SECONDS));
+  for (const p of real) assert.ok(p.seconds <= total / 4 + largest, JSON.stringify(real));
+});
+
+test('the split depends only on names and weights', () => {
+  const reversed = [...listed].reverse();
+  for (let n = 1; n <= 6; n++) {
+    for (let i = 1; i <= n; i++) {
+      assert.deepEqual([...shardFiles(reversed, i, n)].sort(), [...shardFiles(listed, i, n)].sort());
+    }
+  }
+});
+
+test('--shard values', () => {
+  assert.deepEqual(parseShard('1/1'), { index: 1, count: 1 });
+  assert.deepEqual(parseShard('3/4'), { index: 3, count: 4 });
+  for (const bad of ['0/2', '3/2', '1/0', '1', 'a/b', '', undefined, '-1/2', '1/2/3']) {
+    assert.throws(() => parseShard(bad), /--shard/, String(bad));
+  }
+});
+
+test('the script refuses a bad --shard and --shard with --only before building anything', () => {
+  const script = path.join(root, 'scripts', 'kernel-rs.mjs');
+  const bad = spawnSync(process.execPath, [script, '--shard', '5/4'], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--shard wants/);
+  const both = spawnSync(process.execPath, [script, '--shard', '1/2', '--only', 'access.test.ts'], { encoding: 'utf8' });
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /do not go together/);
+});
