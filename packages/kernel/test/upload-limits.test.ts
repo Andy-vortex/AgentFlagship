@@ -102,3 +102,19 @@ test('the stream reader enforces the total limit, declared length and body forma
     (e: unknown) => e instanceof UploadRejectedError && e.status === 400);
   assert.deepEqual(readdirSync(dir), [], 'temporary files are removed on every refusal');
 });
+
+// The kernel exits on any unhandled error (fatal-exit.ts), so a temporary file that cannot be
+// opened or written must fail this upload only, not surface as an 'error' event nobody hears.
+test('a staging file that cannot be written fails the upload without an unhandled error', async t => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-multipart-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const unheard: unknown[] = [];
+  const onUnheard = (error: unknown) => { unheard.push(error); };
+  process.on('uncaughtException', onUnheard);
+  t.after(() => { process.off('uncaughtException', onUnheard); });
+  const missing = path.join(dir, 'missing');
+  const body = '--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--XyZ--\r\n';
+  await assert.rejects(receiveMultipartUploads(request(body), missing), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(unheard, []);
+});

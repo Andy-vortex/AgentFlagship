@@ -18,11 +18,13 @@ import { estimateTokenCount } from '../scanner/model-quota-tracker.js';
 import { RunIntegration } from '../pty/run-integration.js';
 import { collectDiff } from './coverage.js';
 import { preflight, preparedChecks } from './preflight.js';
+import { describeBlockedCommands, trustedScriptCommandSet } from './workspace-commands.js';
+import { unsafeWorkspaceCommands } from '../db/consent-store.js';
 import { reviewRun, runTrustedChecks, type ReviewRunOptions } from './run-review.js';
 import { validateTaskGraph, waitForReadyTasks } from './task-graph.js';
 import { appendKernelLog } from '../utils/logger.js';
 import { measure, snapshotRate } from './accounting.js';
-import type { CallEntry } from '@agent-office/shared';
+import type { CallEntry, WorkspaceCommand } from '@agent-office/shared';
 import { type RunBatchState, type ManagedRun, type DispatchPlanOptions, shouldSplitVerificationTask } from './orchestration-support.js';
 
 import type { OrchestrationPorts } from './orchestrator.js';
@@ -413,7 +415,16 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
       run.evidence.coverage = coverage;
       const currentChecks = () => this.deps.repo.getModelRoutingPolicy().approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
       const approved = run.policy.approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
-      const stillApproved = () => approved.every(name => currentChecks().includes(name));
+      const checksApproved = () => approved.every(name => currentChecks().includes(name));
+      // 工作区里写好的命令按内容另行确认：第一次遇到或内容变化时先停下，等用户看过原文再执行。
+      const consents = this.deps.repo.consents;
+      const commandSet = approved.length
+        ? await trustedScriptCommandSet(candidate.executionPath, candidate.originalHead, approved, run.workspaceKey) : null;
+      const unsafeCommands = commandSet ? unsafeWorkspaceCommands(commandSet) : null;
+      const commandRequest = commandSet && !unsafeCommands ? consents.checkCommands(commandSet) : null;
+      const commandsApproved = (commands: WorkspaceCommand[]) => !!commandSet &&
+        consents.isCommandSetApproved({...commandSet, commands});
+      const stillApproved = () => checksApproved() && (!commandSet || consents.isCommandSetApproved(commandSet));
       const calls=run.evidence.calls ??= [];
       const meter:CallEntry = {id:randomUUID(),role:'review',attempt:1+calls.filter(c=>c.role==='review').length,
         channel:'cli',model:this.findAgentByIdOrName(run.supervisorId,run.supervisorId)?.modelId ?? 'unknown',
@@ -424,13 +435,19 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
       if (!eligible) {
         run.evidence.blockReason = 'REVIEW_UNAVAILABLE';
         result = '主控参与过本轮执行，不能复核自己的交付。已保留候选，请另选执行成员重新规划。';
-      } else if (!approved.length || !stillApproved() || !callModel) {
-        run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
-        result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
+      } else if (!approved.length || !checksApproved() || !callModel) {
+        run.evidence.blockReason = !approved.length || !checksApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
+        result = !approved.length || !checksApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
+      } else if (unsafeCommands) {
+        run.evidence.blockReason = 'CHECK_PERMISSION';
+        result = `候选已保留；${unsafeCommands.message}本轮没有执行，也没有合入。`;
+      } else if (commandRequest && commandRequest.status !== 'approved') {
+        run.evidence.blockReason = 'CHECK_PERMISSION';
+        result = describeBlockedCommands(commandRequest);
       } else {
         const input = {
           cwd: candidate.executionPath, candidateSha: sha, trustedBaseSha: candidate.originalHead,
-          checks: approved, approvedChecks: approved, timeoutMs: 180_000, signal: run.controller.signal,
+          checks: approved, approvedChecks: approved, commandsApproved, timeoutMs: 180_000, signal: run.controller.signal,
         };
         const checks = diff.truncated ? [] : run.prepareLock
           ? await preparedChecks(input,run.prepareLock).catch(() => {

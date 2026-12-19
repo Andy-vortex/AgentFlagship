@@ -10,6 +10,7 @@ import { initDatabase } from '../../src/db/database.js';
 import { KernelRepository } from '../../src/db/repository.js';
 import { Orchestrator, type OrchestratorDeps } from '../../src/supervisor/orchestrator.js';
 import { WorktreeManager } from '../../src/pty/worktree-manager.js';
+import { confirmWorkspaceCommands } from './confirm-commands.js';
 
 export function task(id: string, files = [id + '.txt'], dependsOn: string[] = []): ProposedTask {
   return { id, title: id, agentId: 'worker1', targetFiles: files, writeScope: files, dependsOn,
@@ -31,7 +32,9 @@ export function request(p: RecoveryPreview, action: 'resume' | 'prepare' | 'publ
 }
 
 // One real repository, database and worktree manager per run. The only model adapters are local fixtures.
-export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] = ['test']) {
+// Unless told otherwise, the user confirms the workspace commands when first shown.
+export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] = ['test'], options: { confirmCommands?: boolean } = {}) {
+  if (options.confirmCommands !== false) confirmWorkspaceCommands(t);
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'af-delivery-')));
   const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
   const dir = join(root, 'repo');

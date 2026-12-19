@@ -1,4 +1,5 @@
 import type { IPty } from 'node-pty';
+import { appendKernelLog } from '../utils/logger.js';
 
 /**
  * The node-pty internals that closing an exited ConPTY session needs, as found in node-pty 1.1.0
@@ -80,11 +81,22 @@ export function closeExitedConpty(pty: IPty): boolean {
     .then(() => terminate.call(worker))
     .catch(() => {})
     .then(() => {
-      close.call(terminal);
-      destroyIn.call(agent._inSocket);
-      destroyOut.call(agent._outSocket);
-      nativeKill.call(agent._ptyNative, agent._pty, false);
-      disposeWorker.call(conout);
+      // Each step runs even if an earlier one throws. Nothing awaits this chain, and the kernel
+      // exits on an unhandled rejection, so a failing step is logged rather than rethrown.
+      const steps: Array<[string, () => unknown]> = [
+        ['_close', () => close.call(terminal)],
+        ['destroy input', () => destroyIn.call(agent._inSocket)],
+        ['destroy output', () => destroyOut.call(agent._outSocket)],
+        ['close pseudo console', () => nativeKill.call(agent._ptyNative, agent._pty, false)],
+        ['dispose output worker', () => disposeWorker.call(conout)],
+      ];
+      for (const [name, step] of steps) {
+        try {
+          step();
+        } catch (err) {
+          appendKernelLog('WARN', 'PTY', `关闭已退出的 ConPTY 会话时出错（${name}）`, err);
+        }
+      }
     });
   return true;
 }

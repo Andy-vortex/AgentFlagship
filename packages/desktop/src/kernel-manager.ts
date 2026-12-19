@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import { resolveLoginShellEnv, resolveNodeExecutable } from './env-path';
+import { describeKernelExit } from './kernel-restart';
 import { appendDesktopLog } from './logger';
 
 export interface KernelStartResult {
@@ -88,6 +89,9 @@ export class KernelProcessManager {
   private child: ChildProcess | null = null;
   private managed = false;
   private sessionToken?: string;
+  private readyChild: ChildProcess | null = null;
+  /** 已就绪的内核意外退出时调用（主动 stop 不会触发） */
+  onUnexpectedExit?: (reason: string) => void;
 
   getSessionToken(): string {
     if (!this.child || !this.sessionToken) throw new Error('内核尚未连接');
@@ -197,6 +201,8 @@ export class KernelProcessManager {
     });
     this.child.once('exit', (code, signal) => {
       if (this.child !== child) return;
+      const wasReady = this.readyChild === child;
+      this.readyChild = null;
       this.sessionToken = undefined;
       appendDesktopLog(
         'desktop-kernel.log',
@@ -208,6 +214,7 @@ export class KernelProcessManager {
         earlyExitError = `Kernel 进程意外退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
       }
       this.child = null;
+      if (this.managed && wasReady) this.onUnexpectedExit?.(describeKernelExit(code, signal));
     });
 
     // 轮询等待 /api/health 就绪（最长 15s）
@@ -218,8 +225,9 @@ export class KernelProcessManager {
         appendDesktopLog('desktop-kernel.log', 'ERROR', 'BOOT', earlyExitError, tail);
         throw new Error(`${earlyExitError}${tail ? `\n${tail}` : ''}`);
       }
-      if (this.sessionToken && await isPortHealthy(port, this.sessionToken, 600)) {
+      if (this.sessionToken && await isPortHealthy(port, this.sessionToken, 600) && this.child === child) {
         appendDesktopLog('desktop-kernel.log', 'INFO', 'READY', `内核就绪 http://127.0.0.1:${port}`);
+        this.readyChild = child;
         return {
           port,
           baseUrl: `http://127.0.0.1:${port}`,
@@ -245,6 +253,7 @@ export class KernelProcessManager {
     this.sessionToken = undefined;
     const proc = this.child;
     this.managed = false;
+    this.readyChild = null;
     this.child = null;
     if (!proc || proc.killed || proc.exitCode !== null) {
       return;

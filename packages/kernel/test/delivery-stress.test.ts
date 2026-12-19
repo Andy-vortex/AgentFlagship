@@ -73,9 +73,12 @@ test('压力 · 候选缺依赖时保留代码，拒绝自动安装，显式离�
   writeFileSync(join(pack,'package.json'),JSON.stringify(pkg));
   writeFileSync(join(pack,'index.js'),'module.exports=42;');
   // Cache the package where the kernel's offline preparation looks for it.
+  // Fixture setup, not a measured limit: on the Windows runner npm (through cmd.exe) can take
+  // well over 15 s to exit after the package is already written (CI run 50421214335 timed out
+  // with af-local-stress-1.0.0.tgz on stdout), so it gets 60 s. The test's own 120 s is unchanged.
   const npm=(...args:string[])=>{
     const command=npmCommand(args);
-    return execFileSync(command.file,command.args,{cwd:pack,encoding:'utf8',timeout:15000,windowsVerbatimArguments:command.windowsVerbatimArguments,
+    return execFileSync(command.file,command.args,{cwd:pack,encoding:'utf8',timeout:60000,windowsVerbatimArguments:command.windowsVerbatimArguments,
       env:{PATH:process.env.PATH,HOME:f.root,USERPROFILE:f.root,npm_config_cache:defaultNpmCache(),
         npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_update_notifier:'false'}});
   };

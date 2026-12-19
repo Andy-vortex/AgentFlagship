@@ -11,6 +11,7 @@ import { RunIntegration } from '../src/pty/run-integration.js';
 import { WorktreeManager } from '../src/pty/worktree-manager.js';
 import { Orchestrator, type OrchestratorDeps } from '../src/supervisor/orchestrator.js';
 import type { RunAttempt } from '../src/supervisor/run-evidence.js';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 const points = ['审批后未派发', '旧执行器退出未知', '候选已集成首项', '验收中', '快进后未记账'] as const;
 type Point = typeof points[number];
@@ -30,6 +31,7 @@ function request(preview: RecoveryPreview, action: RecoveryRequest['action']): R
 
 /** 在独立目录中构造真实提交和线程，只模拟中断时刻、外部执行器及复核模型。 */
 async function interrupt(t: TestContext, point: Point) {
+  confirmWorkspaceCommands(t);
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'recovery-matrix-')));
   const workspace = join(root, 'workspace');
   const file = join(root, 'history.sqlite');

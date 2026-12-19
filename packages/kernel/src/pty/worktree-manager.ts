@@ -3,8 +3,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { FileDiffEntry } from '@agent-office/shared';
+import type { FileDiffEntry, WorkspaceCommand, WorkspaceCommandStatus } from '@agent-office/shared';
 import { getAgentHubRootDir } from '../db/database.js';
+import { unsafeWorkspaceCommands } from '../db/consent-store.js';
 import { appendKernelLog } from '../utils/logger.js';
 import { processesInside } from './process-probe.js';
 import { isRunCandidatePath } from './run-integration.js';
@@ -132,9 +133,57 @@ function expandSharedDirCandidates(workspacePath: string, customDirs?: string[])
   return Array.from(candidates);
 }
 
+/** 工作区配置里写好的命令，交给调用方按内容确认。 */
+export interface WorkspaceCommandCheck {
+  workspaceKey: string;
+  source: string;
+  origin: string;
+  commands: WorkspaceCommand[];
+}
+
+export class WorkspaceCommandsNotApprovedError extends Error {
+  constructor(readonly check: WorkspaceCommandCheck, readonly status: WorkspaceCommandStatus) {
+    super(status === 'refused'
+      ? '你之前选择了不执行这个工作区的初始化命令，本次没有执行'
+      : '这个工作区的初始化命令需要你确认后才会执行，本次没有执行');
+    this.name = 'WorkspaceCommandsNotApprovedError';
+  }
+}
+
+/** 只保留会真正执行的命令（前 3 条非空），确认的和执行的是同一份。 */
+function setupCommandList(commands?: unknown): WorkspaceCommand[] {
+  if (!Array.isArray(commands)) return [];
+  return commands.slice(0, 3)
+    .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
+    .flatMap((command, i) => (command ? [{ name: `setup ${i + 1}`, command }] : []));
+}
+
+/** How a confirmed setup command is handed to the platform shell. */
+export interface SetupShellCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Runs one setup command through the shell exactly as written, the way Node's own `shell: true`
+ * does. On Windows the command goes to cmd.exe verbatim between one pair of quotes that `/s`
+ * strips again; passed as an ordinary argument, Node would escape its inner quotes with
+ * backslashes, which cmd.exe does not understand, and a command with quotes would run as
+ * something other than what was confirmed.
+ */
+export function setupShellCommand(
+  command: string, platform: NodeJS.Platform = process.platform, comspec = process.env.ComSpec,
+): SetupShellCommand {
+  if (platform !== 'win32') return { file: '/bin/sh', args: ['-c', command] };
+  return { file: comspec || 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], windowsVerbatimArguments: true };
+}
+
 export interface WorktreeManagerOptions {
   /** 隔离清单；默认只在内存中保存。 */
   quarantine?: WorktreeQuarantine;
+  /** 返回用户对这组工作区命令的确认状态；未提供时一律视为未确认，不执行任何工作区命令。 */
+  confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus;
 }
 
 /** 需要隔离的工作树位置。 */
@@ -152,9 +201,11 @@ const MAX_SLOT_CANDIDATES = 50;
  */
 export class WorktreeManager {
   readonly quarantine: WorktreeQuarantine;
+  private readonly confirmCommands?: (check: WorkspaceCommandCheck) => WorkspaceCommandStatus;
 
   constructor(options: WorktreeManagerOptions = {}) {
     this.quarantine = options.quarantine ?? new WorktreeQuarantine();
+    this.confirmCommands = options.confirmCommands;
   }
 
   private getWorktreesBaseDir(): string {
@@ -310,15 +361,31 @@ export class WorktreeManager {
 
     if (added.ok && fs.existsSync(worktreeDir)) {
       const config = readAgentOfficeConfig(workspacePath);
+      const setupCommands = setupCommandList(config.worktree?.setupCommands);
+      if (setupCommands.length) {
+        const check: WorkspaceCommandCheck = {
+          workspaceKey: workspacePath,
+          source: '.agentoffice.json',
+          origin: '.agentoffice.json 里的 worktree.setupCommands',
+          commands: setupCommands,
+        };
+        const unsafe = unsafeWorkspaceCommands(check);
+        if (unsafe) {
+          await this.cleanupWorktree({ isGitWorktree: true, workspacePath, executionPath: worktreeDir, branchName });
+          throw unsafe;
+        }
+        const status = this.confirmCommands?.(check) ?? 'pending';
+        if (status !== 'approved') {
+          await this.cleanupWorktree({ isGitWorktree: true, workspacePath, executionPath: worktreeDir, branchName });
+          throw new WorkspaceCommandsNotApprovedError(check, status);
+        }
+      }
       const sharedLinks = await this.linkSharedDirs(
         workspacePath,
         worktreeDir,
         config.worktree?.sharedDirs
       );
-      const setupNotes = await this.runSetupCommands(
-        worktreeDir,
-        config.worktree?.setupCommands
-      );
+      const setupNotes = await this.runSetupCommands(worktreeDir, setupCommands);
       return {
         isGitWorktree: true,
         workspacePath,
@@ -394,20 +461,19 @@ export class WorktreeManager {
 
   private async runSetupCommands(
     worktreeDir: string,
-    commands?: string[]
+    commands: WorkspaceCommand[]
   ): Promise<string[]> {
-    if (!Array.isArray(commands) || commands.length === 0) return [];
+    if (commands.length === 0) return [];
     const notes: string[] = [];
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-    for (const rawCmd of commands.slice(0, 3)) {
-      const cmd = typeof rawCmd === 'string' ? rawCmd.trim() : '';
-      if (!cmd) continue;
+    for (const { command: cmd } of commands) {
       try {
-        const args = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
-        await execFileAsync(shell, args, {
+        const shell = setupShellCommand(cmd);
+        await execFileAsync(shell.file, shell.args, {
           cwd: worktreeDir,
           timeout: 30_000,
           maxBuffer: 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: shell.windowsVerbatimArguments,
         });
         notes.push(`setup OK: ${cmd.slice(0, 60)}`);
       } catch (err) {

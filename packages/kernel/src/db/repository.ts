@@ -35,6 +35,7 @@ import * as transcripts from './queries-transcripts.js';
 import * as office from './queries-office.js';
 import * as indexing from './queries-indexing.js';
 import * as telemetry from './queries-telemetry.js';
+import { ConsentStore } from './consent-store.js';
 
 export { type RepoFileRecord, type RepoSymbolRecord, type RepoEdgeRecord, type RepoIndexStats, type ProjectBlueprintModuleInfo, type ProjectBlueprintRecord, type ContextPackRecord, type TokenTelemetryPhase, type TaskTokenTelemetryRecord, type TokenEfficiencyPhaseBreakdown, type TokenEfficiencySummary, maskApiKey, type ManagedRunSnapshot, type TimelineCursor } from './repository-records.js';
 
@@ -44,6 +45,12 @@ export class KernelRepository {
   }
 
   private inRunTransaction = false;
+  private consentStore?: ConsentStore;
+
+  /** 用户同意记录（其他工具的配置来源、工作区命令）。 */
+  get consents(): ConsentStore {
+    return (this.consentStore ??= new ConsentStore(this.db));
+  }
 
   /** 先锁定写入，再检查快照版本。旧版 Node 的 DatabaseSync 尚无 isTransaction。 */
   atomicRun<T>(fn: () => T): T {

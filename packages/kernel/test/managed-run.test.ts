@@ -24,6 +24,7 @@ const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, insta
  * step before the runner cancels the test. Without it, keep the old poll count.
  */
 function fixture(t: TestContext, supervisorId = 'supervisor', reportWithinMs?: number) {
+  confirmWorkspaceCommands(t);
   const deadline = reportWithinMs === undefined ? undefined : Date.now() + reportWithinMs;
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
   const cwd = realpathSync.native(root);
@@ -484,6 +485,7 @@ test('AF12: a named member without a writer adapter waits for a decision',async 
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 const orders=[[1,3,6],[3,6,1],[6,1,3]];
 for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) test('AF15 scheduler · 12 independent outputs, limit '+limit,{timeout:45000},async t=>{

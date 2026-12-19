@@ -12,6 +12,7 @@ import type { AgentInfo, ProposedTask } from '@agent-office/shared';
 
 import { PtyManager } from '../src/pty/pty-manager.js';
 import type { RecoveryPreview, RecoveryAction } from '@agent-office/shared';
+import { confirmWorkspaceCommands } from './support/confirm-commands.js';
 
 type Runtime = { assistantOutput: string; awaitingExit: boolean; onClosed(code: number): void; abortedByUser?: boolean };
 function git(cwd: string, ...args: string[]) {
@@ -19,6 +20,7 @@ function git(cwd: string, ...args: string[]) {
 }
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
 function fixture(t: TestContext) {
+  confirmWorkspaceCommands(t);
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
   const cwd = realpathSync.native(root);
   const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;

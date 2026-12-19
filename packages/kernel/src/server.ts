@@ -58,6 +58,7 @@ import { CliInstaller } from './scanner/cli-installer.js';
 import { CliScanner } from './scanner/cli-scanner.js';
 import { LocalRelayScanner } from './scanner/local-relay-scanner.js';
 import { ModelQuotaTracker } from './scanner/model-quota-tracker.js';
+import { registerConsentRoutes } from './consent-routes.js';
 import { Orchestrator } from './supervisor/orchestrator.js';
 import { SkillManager } from './supervisor/skill-manager.js';
 import { UploadManager } from './uploads/upload-manager.js';
@@ -220,15 +221,19 @@ export async function startKernelServer(options?: {
   const repo = new KernelRepository(db);
   const workbench = new ProjectWorkbench(db, repo);
   const uploadManager = new UploadManager(repo);
-  const quotaTracker = new ModelQuotaTracker();
+  const canReadSource = (id: Parameters<typeof repo.consents.isSourceGranted>[0]) => repo.consents.isSourceGranted(id);
+  const quotaTracker = new ModelQuotaTracker(undefined, { canRead: canReadSource });
   const scanner = new CliScanner(quotaTracker);
   const ptyManager = new PtyManager();
-  const worktreeManager = new WorktreeManager({ quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db)) });
+  const worktreeManager = new WorktreeManager({
+    quarantine: new WorktreeQuarantine(appSettingsQuarantineStore(db)),
+    confirmCommands: (check) => repo.consents.checkCommands(check).status,
+  });
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
   const plugins = new PluginRegistry(db,repo,skillManager);
   const cliInstaller = new CliInstaller(scanner, ptyManager);
-  const localRelayScanner = new LocalRelayScanner();
+  const localRelayScanner = new LocalRelayScanner({ canRead: canReadSource });
 
   // 启动时执行一次全量本地 CLI 扫描与模型/额度配置探测
   const initialCliStore = await scanner.scanCliTools();
@@ -1186,6 +1191,14 @@ export async function startKernelServer(options?: {
       routingPool,
       snapshot,
     });
+  });
+
+  registerConsentRoutes(app, {
+    consents: repo.consents,
+    onSourcesChanged: () => {
+      localRelayScanner.forget();
+      quotaTracker.probeLocalCliModels();
+    },
   });
 
   app.put('/api/local-relays/cli-override', async (c) => {
