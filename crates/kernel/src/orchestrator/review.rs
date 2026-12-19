@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::delivery::{Reason, Verdict};
 use crate::consent::{self, CHECK_OUTPUT_BYTES, Command};
@@ -510,101 +510,10 @@ pub async fn run_trusted_checks(
     results
 }
 
-/// `collectDiff` without the integrity blocks of an unreadable diff: `(coverage, text,
-/// truncated)`.
+/// `collectDiff`: `(coverage, text, truncated)`. An unreadable diff gets integrity blocks unless
+/// `AF_SHADOW_DIFF` is `0` (see coverage.rs).
 pub async fn collect_diff(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>) -> (Value, String, bool) {
-    let mut coverage = Map::new();
-    coverage.insert("sha".into(), json!(sha));
-    coverage.insert("constraints".into(), json!(constraints));
-    let args = [
-        "diff",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--submodule=short",
-        "--find-renames",
-    ];
-    let limit = Duration::from_secs(15);
-    let mut numstat: Vec<&str> = args.to_vec();
-    numstat.extend(["--numstat", "-z", base, sha, "--"]);
-    let raw = crate::worktree::git_limited(cwd, &numstat, limit).await;
-    let tree = crate::worktree::git_limited(cwd, &["ls-tree", "-rlz", sha], limit).await;
-    // Path → size; a submodule has no size.
-    let mut sizes: HashMap<String, Option<u64>> = HashMap::new();
-    let blob = re(r"^\d+ blob \w+ +(\d+)\t([\s\S]+)$");
-    for line in tree.stdout.split('\0') {
-        if let Some(c) = blob.captures(line) {
-            sizes.insert(c[2].to_string(), c[1].parse().ok());
-        } else if line.contains(" commit ") {
-            sizes.insert(line[line.find('\t').map_or(line.len(), |i| i + 1)..].to_string(), None);
-        }
-    }
-    let mut files = Vec::new();
-    let mut complete = raw.ok && tree.ok;
-    let records: Vec<&str> = raw.stdout.split('\0').collect();
-    let row = re(r"^([\d-]+)\t([\d-]+)\t([\s\S]*)$");
-    let mut pos = 0;
-    while complete && pos + 1 < records.len() {
-        let Some(c) = row.captures(records[pos]) else {
-            complete = false;
-            break;
-        };
-        pos += 1;
-        if files.len() >= 2000 {
-            complete = false;
-            break;
-        }
-        let renamed = c[3].is_empty();
-        let from = if renamed { records.get(pos).map(|f| f.to_string()) } else { None };
-        if renamed {
-            pos += 1;
-        }
-        let name = if renamed {
-            let n = records.get(pos).copied().unwrap_or_default();
-            pos += 1;
-            n.to_string()
-        } else {
-            c[3].to_string()
-        };
-        if name.is_empty() {
-            complete = false;
-            break;
-        }
-        let mut file = Map::new();
-        file.insert("name".into(), json!(name));
-        if let Some(f) = from {
-            file.insert("from".into(), json!(f));
-        }
-        if let Some(Some(bytes)) = sizes.get(&name) {
-            file.insert("bytes".into(), json!(bytes));
-        }
-        file.insert("removed".into(), json!(!sizes.contains_key(&name)));
-        file.insert("binary".into(), json!(&c[1] == "-"));
-        files.push(Value::Object(file));
-    }
-    complete &= !files.is_empty();
-    let mut full: Vec<&str> = args.to_vec();
-    full.extend([base, sha, "--"]);
-    let data = crate::worktree::git_limited(cwd, &full, limit).await;
-    let binary = files.iter().any(|f| f["binary"] == true);
-    let unreadable =
-        re(r"(?m)^(?:Binary files .* differ|Submodule |[+-]Subproject commit |[ +]version https://git-lfs.github.com/spec/v1)");
-    let readable = complete
-        && data.ok
-        && !binary
-        && !data.stdout.is_empty()
-        && data.stdout.len() <= MAX_REVIEW_DIFF_BYTES
-        && !unreadable.is_match(&data.stdout);
-    coverage.insert("files".into(), json!(files));
-    coverage.insert("inventoryComplete".into(), json!(complete));
-    coverage.insert("readable".into(), json!(readable));
-    coverage.insert("blocks".into(), json!([]));
-    coverage.insert("bytes".into(), json!(data.stdout.len()));
-    coverage.insert("expected".into(), json!(data.stdout.len().div_ceil(32 * 1024)));
-    let text = if readable { data.stdout } else { String::new() };
-    (Value::Object(coverage), text, !readable)
+    super::coverage::collect(cwd, base, sha, constraints, super::coverage::shadow_enabled()).await
 }
 
 #[cfg(test)]
