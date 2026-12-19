@@ -5,6 +5,7 @@ import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { SHORTCUTS, SHORTCUT_GROUPS, ZONE_LABEL } from '../logic/shortcuts.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
+import { dialogStack, outsideKeyPlan } from '../../components/dialogLogic.ts';
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -62,9 +63,26 @@ export function ShortcutHelp({ onClose, lockedZones }: ShortcutHelpProps) {
     const onDown = (e: PointerEvent) => {
       if (e.target === backdrop) close.current();
     };
+    // On the page's one stack of modal layers (components/dialogLogic.ts), like the shared Dialog: while it is
+    // open the app's own Esc (closing the workspace) and the shop or wardrobe beside it leave Esc alone, and a
+    // key pressed with focus outside it (the page body) is still its own, as long as nothing opened on top.
+    const stackId = 'o3d-shortcut-help';
+    dialogStack.open(stackId);
+    const onOutsideKey = (e: KeyboardEvent) => {
+      if (!dialogStack.isTop(stackId)) return;
+      const plan = outsideKeyPlan(e.key, e.target instanceof Node && box.contains(e.target), e.isComposing);
+      if (!plan) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (plan === 'close') close.current();
+      else box.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', onOutsideKey, true);
     box.addEventListener('keydown', onKey);
     backdrop.addEventListener('pointerdown', onDown);
     return () => {
+      dialogStack.close(stackId);
+      window.removeEventListener('keydown', onOutsideKey, true);
       box.removeEventListener('keydown', onKey);
       backdrop.removeEventListener('pointerdown', onDown);
     };

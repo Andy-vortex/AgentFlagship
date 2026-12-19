@@ -1,15 +1,14 @@
 // The ledger drawer (block B14, design 6.5): every entry, the treasury's, or one member's, newest
-// first, paged with B11's loadLedger / loadMoreLedger. A modal dialog on the right.
+// first, paged with B11's loadLedger / loadMoreLedger. A modal dialog on the right, on the shared
+// components/Dialog.tsx (focus in, Tab kept inside, Esc closes only the top layer, focus back to the wallet).
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { motion } from 'framer-motion';
 import { Loader2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
 import { useLedgerFeed } from '../../world/hooks.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { ledgerFeedKey, selectCatalogItem } from '../../world/model.ts';
-import { MOTION_BASE } from '../../utils/motion';
+import { Dialog } from '../Dialog';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import { memberLabel, type LedgerTextContext } from './ledgerText.ts';
 import {
@@ -20,8 +19,6 @@ import {
   walletMemberRows,
   type LedgerFilter,
 } from './walletModel.ts';
-import { useDialogFocus } from './useDialogFocus.ts';
-import { HANDLES_ESCAPE_ATTR } from './dialogKeys.ts';
 import { retryLedger } from './walletActions.ts';
 import { LedgerList } from './LedgerList';
 
@@ -46,7 +43,6 @@ export const LedgerDrawer: React.FC<{
   const query = filterQuery(filter);
   const key = ledgerFeedKey(query);
   const feed = useLedgerFeed(query);
-  const panelRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const selectId = useId();
@@ -54,12 +50,14 @@ export const LedgerDrawer: React.FC<{
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const close = useCallback(() => closeRef.current(), []);
-  useDialogFocus(panelRef, true, close, returnTo);
 
-  // A click outside the drawer (on the dimmed page) closes it.
+  // A click outside the drawer closes it: on the dimmed page (the Dialog's backdrop) and on the top bar,
+  // which the drawer leaves uncovered. Not a click in a dialog opened on top of it (Ctrl+K).
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (!panelRef.current?.contains(e.target as Node)) close();
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('[data-dialog-panel]')) return;
+      close();
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
@@ -162,22 +160,21 @@ export const LedgerDrawer: React.FC<{
   }
 
   // Portalled to the body: the top bar is a stacking context and does not select text.
-  return createPortal(
-    <>
-      <div className="fixed inset-0 top-10 bg-ao-scrim z-40" aria-hidden="true" data-testid="ledger-scrim" />
-      <motion.aside
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        data-testid="ledger-drawer"
-        {...{ [HANDLES_ESCAPE_ATTR]: '' }}
-        initial={{ x: 24, opacity: 0 }}
-        animate={{ x: 0, opacity: 1 }}
-        transition={MOTION_BASE}
-        className="fixed right-0 top-10 bottom-0 w-[400px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer z-50 flex flex-col outline-none"
-      >
+  return (
+    <Dialog
+      open
+      onClose={close}
+      labelledBy={titleId}
+      placement="right"
+      as="aside"
+      portal
+      reclaimFocus
+      returnFocus={() => returnTo.current}
+      testId="ledger-drawer"
+      layerClassName="top-10 z-50"
+      backdropClassName="bg-ao-scrim"
+      className="h-full w-[400px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col"
+    >
         <div className="px-3 py-2 border-b border-ao-hairline flex items-center gap-2">
           <h2 id={titleId} ref={titleRef} tabIndex={-1} className="outline-none flex-1 text-ao-title font-medium text-ao-primary">账本</h2>
           <button
@@ -211,8 +208,6 @@ export const LedgerDrawer: React.FC<{
         )}
         {body}
         <div aria-live="polite" className="sr-only">{announcement}</div>
-      </motion.aside>
-    </>,
-    document.body,
+    </Dialog>
   );
 };

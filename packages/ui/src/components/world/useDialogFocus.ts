@@ -1,21 +1,43 @@
 import { useEffect, type RefObject } from 'react';
-import { dialogKeyPlan, escapeFocusPlace, type FocusPlace } from './dialogKeys.ts';
+import { dialogStack } from '../dialogLogic.ts';
+import { dialogKeyPlan, escapeFocusPlace, escapeReachesPanel, sidePanelYields, type FocusPlace } from './dialogKeys.ts';
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Another modal layer is open: an aria-modal element that is neither this panel nor around or inside it. The
+ * shared Dialog's panels are left out: the stack already says whether one is open, and a closing one stays in
+ * the page (marked inert) while it fades out.
+ */
+function otherModalOpen(root: HTMLElement): boolean {
+  return [...document.querySelectorAll('[aria-modal="true"]:not([data-dialog-panel])')].some((el) => el !== root && !el.contains(root) && !root.contains(el));
+}
+
+/** Elements that handle Esc themselves: dialogs, menus, open lists and comboboxes, the title being edited. */
+const OWN_ESCAPE = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-expanded="true"], [data-handles-escape]';
 
 function nowhere(active: Element | null): boolean {
   return !active || active === document.body || !active.isConnected;
 }
 
 /**
- * Dialog focus for the wallet popover and the ledger drawer: while open, focus moves in (to the
- * element marked data-autofocus, else the first focusable one, else the container), Tab and
- * Shift+Tab stay inside, Esc calls onClose; when it closes focus goes back to `returnTo`.
+ * Focus for the 3D office's side panels (the shop, the wardrobe), which are not modal: the view next to
+ * them stays usable. While open, focus moves in (to the element marked data-autofocus, else the first
+ * focusable one, else the container), Tab and Shift+Tab cycle inside while focus is in the panel, Esc
+ * calls onClose; when it closes focus goes back to `returnTo`. (The modal panels, the member profile,
+ * the ledger and the wallet, use the shared components/Dialog.tsx.)
  *
  * Escape and App.tsx: App listens on window in the capture phase too, and was registered first,
  * so it sees the key before this hook does. It steps aside when the key comes from inside an
- * element marked data-handles-escape (HANDLES_ESCAPE_ATTR): the dialog carries that marker, and
- * this hook keeps focus inside the dialog, so the key always comes from there. When a control
+ * element marked data-handles-escape (HANDLES_ESCAPE_ATTR).
+ *
+ * Escape and the shared Dialog: the panel joins the page's stack of layers (components/dialogLogic.ts). A
+ * modal dialog (settings, the command palette, the profile panel...) opened over it sits above it there,
+ * and while anything is above it this hook leaves every key alone, so one Esc closes only that dialog,
+ * even with focus on the page body. With the panel on top, App.tsx leaves Esc to it (it would otherwise
+ * close the whole workspace), and Esc reaches it from anywhere but another element that handles Esc. The same
+ * goes for a modal of the 3D view itself opened over the panel (the 「?」 shortcut list, any element with
+ * aria-modal="true"): with the shared escapeScope the panel would otherwise take the Esc meant for it. When a control
  * that had focus disappears (focus falls to the page body), focus is put back on the container
  * (or when focus is blurred away to nowhere) before any next key, and Tab from the body re-enters the
  * dialog.
@@ -45,10 +67,12 @@ export function useDialogFocus(
       return root.contains(active) || active === opener.current ? 'inside' : 'elsewhere';
     };
     const onKey = (e: KeyboardEvent) => {
+      if (sidePanelYields(dialogStack.isTop(stackId), otherModalOpen(root))) return;
       const list = e.key === 'Tab' ? items() : [];
       const scope = escapeScope ? root.parentElement?.closest(escapeScope) ?? null : null;
       const active = document.activeElement;
-      const focus = e.key === 'Escape' ? escapeFocusPlace(place(), !!scope && !!active && scope.contains(active)) : place();
+      const reaches = !!active && escapeReachesPanel(!!scope && scope.contains(active), !!active.closest(OWN_ESCAPE));
+      const focus = e.key === 'Escape' && escapeScope ? escapeFocusPlace(place(), reaches) : place();
       const plan = dialogKeyPlan({
         key: e.key, shift: e.shiftKey, focus, count: list.length,
         index: list.indexOf(document.activeElement as HTMLElement),
@@ -62,6 +86,10 @@ export function useDialogFocus(
         list[plan.index].focus();
       }
     };
+    // On the page's stack of layers: App.tsx leaves Esc alone while anything is on it (so it does not close the
+    // whole workspace under the panel), and a dialog opened later sits above it.
+    const stackId = 'side-panel:' + Math.random().toString(36).slice(2);
+    dialogStack.open(stackId);
     window.addEventListener('keydown', onKey, true);
     // A focused control removed from the dialog (a 重试 that turns into a spinner) leaves focus on
     // the body; take it back to the container right after the DOM change.
@@ -78,6 +106,7 @@ export function useDialogFocus(
     root.addEventListener('focusout', onFocusOut);
     return () => {
       window.removeEventListener('keydown', onKey, true);
+      dialogStack.close(stackId);
       guard.disconnect();
       root.removeEventListener('focusout', onFocusOut);
       // Next frame: the closing click or key may still be moving focus. Only take focus back when
