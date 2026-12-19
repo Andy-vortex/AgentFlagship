@@ -1,10 +1,14 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, type MotionStyle } from 'framer-motion';
 import { MOTION_BASE } from '../utils/motion';
-import { FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, pickReturnTarget, portalTarget, returnChain, tabWrapTarget } from './dialogLogic.ts';
+import {
+  FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
+  type ReturnTarget,
+} from './dialogLogic.ts';
 
-export type DialogPlacement = 'center' | 'top' | 'left' | 'right';
+/** 'anchored': no layout of its own; the panel is placed by `panelStyle` (a popover under its button). */
+export type DialogPlacement = 'center' | 'top' | 'left' | 'right' | 'anchored';
 
 export interface DialogProps {
   open: boolean;
@@ -33,9 +37,18 @@ export interface DialogProps {
    * choice when this one is gone). For a panel opened on someone's behalf, such as a member's profile
    * opened from the 3D card. Read when the dialog closes.
    */
-  returnFocus?: HTMLElement | null;
+  returnFocus?: ReturnTarget | readonly ReturnTarget[];
   /** Mount the dialog on the page body instead of in place (out of a parent's stacking context). */
   portal?: boolean;
+  /** Inline style for the panel (position of an 'anchored' panel). */
+  panelStyle?: MotionStyle;
+  /**
+   * When a focused control inside goes away (a 重试 that turns into a spinner) or focus is blurred to
+   * nowhere, put focus back on the panel instead of leaving it on the page body. Default false.
+   */
+  reclaimFocus?: boolean;
+  /** Extra data-* attributes for the panel (say, which member a profile panel is for). */
+  panelData?: Readonly<Record<`data-${string}`, string>>;
   children: ReactNode;
 }
 
@@ -95,6 +108,7 @@ const MOTION: Record<DialogPlacement, { from: Record<string, number>; to: Record
   top: { from: { opacity: 0, y: -8 }, to: { opacity: 1, y: 0 } },
   left: { from: { opacity: 0.6, x: -320 }, to: { opacity: 1, x: 0 } },
   right: { from: { opacity: 0.6, x: 320 }, to: { opacity: 1, x: 0 } },
+  anchored: { from: { opacity: 0, y: -4 }, to: { opacity: 1, y: 0 } },
 };
 
 const LAYOUT: Record<DialogPlacement, string> = {
@@ -102,6 +116,7 @@ const LAYOUT: Record<DialogPlacement, string> = {
   top: 'items-start justify-center pt-[12vh] px-4',
   left: 'items-stretch justify-start',
   right: 'items-stretch justify-end',
+  anchored: '',
 };
 
 /**
@@ -128,6 +143,9 @@ export const Dialog: React.FC<DialogProps> = ({
   testId,
   returnFocus,
   portal = false,
+  panelStyle,
+  reclaimFocus = false,
+  panelData,
   children,
 }) => {
   const id = useId();
@@ -143,24 +161,53 @@ export const Dialog: React.FC<DialogProps> = ({
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
+    // Reopened while the last close was still fading out: the same panel comes back, usable again.
+    if (panel) panel.inert = false;
     const openers = openerChain();
-    if (panel) chains.set(panel, returnChain(returnFocusRef.current, openers));
+    const backTo = () => returnChain(resolveReturnTargets(returnFocusRef.current), openers);
+    if (panel) chains.set(panel, backTo());
     dialogStack.open(id);
     if (panel) {
       const first = initialFocus?.current ?? panel.querySelector<HTMLElement>('[data-autofocus]') ?? focusables(panel)[0] ?? panel;
       first.focus({ preventScroll: true });
     }
-    // Escape with focus on nothing (the page body): the dialog on top still takes it.
-    const onLooseEscape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || !dialogStack.isTop(id)) return;
-      if (document.activeElement && document.activeElement !== document.body) return;
+    // A key with focus outside the panel (the page body after a control vanished, or the top bar a click
+    // left focus on): the dialog on top still owns Escape and Tab. Window capture, so it runs before the
+    // 3D view's own Escape (the member card) and the side panels' (shop, wardrobe), which step aside
+    // while a dialog is open; keys inside the panel are left to the panel's handler below, so nested
+    // fields and dialogs go first.
+    const onOutsideKey = (e: KeyboardEvent) => {
+      if (!panel || !dialogStack.isTop(id)) return;
+      const target = e.target instanceof Node ? e.target : null;
+      const plan = outsideKeyPlan(e.key, !!target && panel.contains(target), e.isComposing);
+      if (!plan) return;
       e.preventDefault();
-      closeRef.current();
+      e.stopImmediatePropagation();
+      if (plan === 'close') {
+        closeRef.current();
+        return;
+      }
+      const items = focusables(panel);
+      (items.length ? items[e.shiftKey ? items.length - 1 : 0] : panel).focus({ preventScroll: true });
     };
-    window.addEventListener('keydown', onLooseEscape);
+    window.addEventListener('keydown', onOutsideKey, true);
+    const reclaim = () => {
+      const active = document.activeElement;
+      if (panel?.isConnected && dialogStack.isTop(id) && (!active || active === document.body || !active.isConnected)) panel.focus({ preventScroll: true });
+    };
+    const guard = reclaimFocus && panel ? new MutationObserver(reclaim) : null;
+    if (guard && panel) guard.observe(panel, { childList: true, subtree: true });
+    const onFocusOut = (e: FocusEvent) => {
+      if (e.relatedTarget === null) queueMicrotask(reclaim);
+    };
+    if (reclaimFocus) panel?.addEventListener('focusout', onFocusOut);
     return () => {
-      window.removeEventListener('keydown', onLooseEscape);
+      window.removeEventListener('keydown', onOutsideKey, true);
+      guard?.disconnect();
+      panel?.removeEventListener('focusout', onFocusOut);
       dialogStack.close(id);
+      // A closing panel stays on the page while it fades out: no focus, no clicks, not read out any more.
+      if (panel?.isConnected) panel.inert = true;
       // Next frame: the click or key that closed it may still be moving focus. Focus is only taken back
       // when it was left nowhere (the page body, or still inside this dialog); a click on another control,
       // or a dialog opened from this one, keeps its focus.
@@ -168,11 +215,11 @@ export const Dialog: React.FC<DialogProps> = ({
         const active = document.activeElement;
         const lost = !active || active === document.body || !active.isConnected || (panel?.contains(active) ?? false);
         if (!lost) return;
-        pickReturnTarget(returnChain(returnFocusRef.current, openers), usable, fallbackTarget())?.focus({ preventScroll: true });
+        pickReturnTarget(backTo(), usable, fallbackTarget())?.focus({ preventScroll: true });
       });
     };
     // The latest onClose is read through closeRef; the rest is stable for the dialog's life.
-  }, [open, id, initialFocus]);
+  }, [open, id, initialFocus, reclaimFocus]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     const panel = panelRef.current;
@@ -231,6 +278,7 @@ export const Dialog: React.FC<DialogProps> = ({
             aria-labelledby={labelledBy}
             aria-describedby={describedBy}
             tabIndex={-1}
+            {...panelData}
             data-dialog-panel=""
             data-testid={testId}
             onKeyDown={onKeyDown}
@@ -238,7 +286,8 @@ export const Dialog: React.FC<DialogProps> = ({
             animate={to}
             exit={from}
             transition={transition}
-            className={`relative outline-none ${className}`}
+            style={panelStyle}
+            className={`${placement === 'anchored' ? 'absolute' : 'relative'} outline-none ${className}`}
           >
             {children}
           </Panel>

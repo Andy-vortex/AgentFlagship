@@ -33,6 +33,9 @@ const FLOAT_VIEW_TABS: ReadonlyArray<{
   { key: 'split', label: '分屏协同', icon: Rows2 },
 ];
 
+/** The view names the conversation header's buttons use (流程 / 办公室 / 名单 / 分屏), for the panel's name. */
+const VIEW_NAMES: Record<ViewMode, string> = { '2d': '流程', '3d': '办公室', list: '名单', split: '分屏' };
+
 const FLOAT_TAB_KEYS: readonly ViewMode[] = FLOAT_VIEW_TABS.map((t) => t.key);
 const FLOAT_TABS_PREFIX = 'float-view';
 
@@ -185,8 +188,9 @@ export const DockedWorkspacePanel: React.FC = () => {
 
   return (
     <section
+      id="stage-docked-panel"
       data-testid="docked-workspace-panel"
-      aria-label="侧边停靠工作台"
+      aria-label={`侧边工作台：${VIEW_NAMES[viewMode]}`}
       style={{ width: `${stageDockedWidthPercent}%` }}
       className={`relative shrink-0 h-full min-h-0 min-w-[340px] max-w-[74%] bg-ao-surface border-l border-ao-hairline flex flex-col overflow-hidden ${
         resizing ? '' : 'transition-[width] duration-ao-fast ease-ao'
@@ -381,6 +385,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
       }`}
     >
       <section
+        id="stage-floating-window"
         data-testid="floating-workspace-window"
         role="dialog"
         aria-label="工作台与办公室浮窗"

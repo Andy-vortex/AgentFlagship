@@ -238,7 +238,10 @@ export const ConversationHeader: React.FC = () => {
         </span>
       </div>
 
-      <div role="tablist" aria-label="换个角度看这段对话" className="h-8 p-0.5 rounded-lg flex items-center shrink-0">
+      {/* A group of toggle buttons, not a tab list: each one opens its view beside the chat, a second click turns
+          it into a small window and a third closes it, so often none is chosen. aria-pressed says which one is
+          showing; aria-controls points at the panel or window while it is open. (P1c) */}
+      <div role="group" aria-label="换个角度看这段对话" className="h-8 p-0.5 rounded-lg flex items-center shrink-0">
         {VIEWS.map((v) => {
           const active = stageOpen && viewMode === v.key;
           const floating = active && stageMode === 'floating';
@@ -247,10 +250,10 @@ export const ConversationHeader: React.FC = () => {
             <button
               key={v.key}
               type="button"
-              role="tab"
               data-testid={`view-tab-${v.key}`}
-              aria-selected={active}
-              aria-label={v.label}
+              aria-pressed={active}
+              aria-controls={active ? (floating ? 'stage-floating-window' : 'stage-docked-panel') : undefined}
+              aria-label={floating ? `${v.label}（小窗）` : v.label}
               title={title}
               onClick={() => toggleStageFloat(v.key)}
               className={`relative h-7 px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors duration-ao-fast cursor-pointer whitespace-nowrap ${
@@ -258,7 +261,7 @@ export const ConversationHeader: React.FC = () => {
               }`}
             >
               {active && <motion.span layoutId="view-mode-pill" transition={MOTION_BASE} className="absolute inset-0 rounded-md bg-ao-active -z-10" />}
-              <v.Icon className="w-3.5 h-3.5 shrink-0" />
+              <v.Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {layout.labels && <span>{v.label}</span>}
               {floating && <PictureInPicture2 className="w-3 h-3 text-ao-accent" aria-hidden="true" />}
             </button>

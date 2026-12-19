@@ -591,6 +591,149 @@ def check_shop_escape_in_view(browser, url, tmp, out):
         page.close()
 
 
+def world_page(browser, url, tmp):
+    """A page with the page's own fake world (window.__AO_WORLD_FIXTURE__) and a 3-person stand-in team, connected."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+    page.locator('[data-kernel-status=connected]').wait_for()
+    return page, errors
+
+
+def check_world_dialogs(browser, url, tmp, out):
+    """P1c: the wallet popover, the ledger drawer and the member profile panel are on the shared Dialog: role=dialog
+    with aria-modal and a name, focus goes in, Tab and Shift+Tab stay inside, Esc closes it, and focus goes back to the
+    control that opened it (the wallet button; for the profile, whatever opened the command palette). Screenshots:
+    world-<name>-{light,dark}.png."""
+    import re
+    page, errors = world_page(browser, url, tmp)
+    try:
+        chip = page.get_by_test_id('wallet-chip')
+        expect(chip).to_be_visible()
+        cases = [
+            ('wallet', 'wallet-popover', '公司金库', lambda: chip.click(), chip),
+            ('ledger', 'ledger-drawer', '账本', lambda: (chip.click(), page.get_by_test_id('wallet-open-ledger').click()), chip),
+        ]
+        opener = page.get_by_test_id('rail-history-button')
+
+        def open_profile():
+            opener.focus(); page.keyboard.press('Control+K')
+            page.get_by_test_id('command-palette-input').fill('资料')
+            page.locator('[data-testid^="command-item-profile-"]').first.click()
+        cases.append(('profile', 'member-profile-panel', '的资料', open_profile, opener))
+        for name, test_id, title, open_it, back in cases:
+            open_it()
+            panel = page.get_by_test_id(test_id)
+            expect(panel).to_be_visible()
+            expect(panel).to_have_attribute('role', 'dialog'); expect(panel).to_have_attribute('aria-modal', 'true')
+            expect(panel).to_have_accessible_name(re.compile(re.escape(title)))
+            page.wait_for_function(f'() => document.querySelector("[data-testid={test_id}]").contains(document.activeElement)')
+            tab_stays_inside(page, panel, name, 10)
+            for scheme in ('light', 'dark'):
+                page.emulate_media(color_scheme=scheme); page.wait_for_timeout(250)
+                page.screenshot(path=str(out/f'world-{name}-{scheme}.png'))
+            page.emulate_media(color_scheme='light')
+            page.keyboard.press('Escape')
+            expect(panel).to_have_count(0)
+            expect(back).to_be_focused()
+        assert not errors, errors
+        print('PASS world dialogs: wallet, ledger and profile are dialogs; focus in, Tab stays, Esc, focus back', flush=True)
+    finally:
+        page.close()
+
+
+def check_escape_layers(browser, url, tmp):
+    """P1c: with the shop open in the 3D view, any layer opened on top of it (command palette, settings, wallet popover,
+    ledger, history drawer, profile panel, the view's own 「?」 list) closes on the first Esc and leaves the shop open;
+    the second Esc closes the shop and leaves the 3D view. Also with focus fallen to the page body (the same Esc that
+    would otherwise close the whole workspace). Card, shop, wardrobe and arrange replace each other, so they never stack."""
+    page, errors = world_page(browser, url, tmp)
+    try:
+        page.get_by_test_id('view-tab-3d').click()
+        view = page.get_by_test_id('office3d')
+        shop_btn = page.get_by_test_id('office3d-shop-btn')
+        expect(shop_btn).to_be_visible(timeout=20000)
+        shop = page.get_by_test_id('shop-panel')
+        chip = page.get_by_test_id('wallet-chip')
+        help_btn = page.get_by_test_id('office3d-shortcuts-btn')
+        help_box = page.get_by_role('dialog', name='3D 办公室的快捷键')
+
+        def open_profile():
+            page.keyboard.press('Control+K')
+            page.get_by_test_id('command-palette-input').fill('资料')
+            page.locator('[data-testid^="command-item-profile-"]').first.click()
+        tops = [
+            ('palette', lambda: page.keyboard.press('Control+K'), page.get_by_test_id('global-command-palette')),
+            ('settings', lambda: page.keyboard.press('Control+,'), page.get_by_test_id('settings-modal')),
+            ('wallet', lambda: chip.click(), page.get_by_test_id('wallet-popover')),
+            ('ledger', lambda: (chip.click(), page.get_by_test_id('wallet-open-ledger').click()), page.get_by_test_id('ledger-drawer')),
+            ('history', lambda: page.get_by_test_id('rail-history-button').click(), page.get_by_test_id('history-drawer')),
+            ('profile', open_profile, page.get_by_test_id('member-profile-panel')),
+        ]
+        if help_btn.count():
+            tops.append(('help', lambda: (help_btn.focus(), page.keyboard.press('Enter')), help_box))
+        else:
+            print('SKIP 「?」 over the shop: no 3D toolbar shortcuts button here', flush=True)
+        for blur in (False, True):
+            for name, open_top, top in tops:
+                if blur and name not in ('palette', 'profile', 'help'):
+                    continue
+                shop_btn.click(); expect(shop).to_be_visible()
+                open_top(); expect(top).to_be_visible()
+                if blur:
+                    page.evaluate('() => document.activeElement && document.activeElement.blur()')
+                page.keyboard.press('Escape')
+                expect(top).to_have_count(0)
+                expect(shop).to_be_visible()
+                page.keyboard.press('Escape')
+                expect(shop).to_have_count(0)
+                expect(view).to_be_visible()
+                print(f'  {name} over the shop{" (focus on the body)" if blur else ""}: Esc, Esc', flush=True)
+        # The shop on top with focus outside the view (the message box, the wallet button): Esc closes the shop,
+        # not the whole workspace with it.
+        for spot in ('composer-textarea', 'wallet-chip'):
+            shop_btn.click(); expect(shop).to_be_visible()
+            page.get_by_test_id(spot).focus()
+            page.keyboard.press('Escape')
+            expect(shop).to_have_count(0)
+            expect(view).to_be_visible()
+        # The member card and the arrange panel: the wallet popover over them closes first (focus goes back to the
+        # wallet button, outside the view), then the card or panel, and the view stays.
+        member = page.locator('[data-testid=office3d-member-key]').first
+        for name, open_under, under in [
+            ('card', lambda: (member.focus(), page.keyboard.press('Enter')), page.get_by_test_id('office3d-card')),
+            ('arrange', lambda: page.get_by_test_id('office3d-arrange-btn').click(), page.get_by_test_id('office3d-arrange')),
+        ]:
+            if name == 'card' and not member.count() or name == 'arrange' and not page.get_by_test_id('office3d-arrange-btn').count():
+                print(f'SKIP wallet over the {name}: not in this 3D view (no WebGL)', flush=True)
+                continue
+            open_under(); expect(under).to_be_visible()
+            chip.click(); expect(page.get_by_test_id('wallet-popover')).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(page.get_by_test_id('wallet-popover')).to_have_count(0); expect(under).to_be_visible()
+            expect(chip).to_be_focused()
+            page.keyboard.press('Escape')
+            expect(under).to_have_count(0); expect(view).to_be_visible()
+            print(f'  wallet over the {name}: Esc, Esc', flush=True)
+        # A dialog over a dialog: the command palette over the profile panel.
+        open_profile()
+        profile = page.get_by_test_id('member-profile-panel')
+        expect(profile).to_be_visible()
+        page.keyboard.press('Control+K')
+        palette = page.get_by_test_id('global-command-palette')
+        expect(palette).to_be_visible()
+        page.keyboard.press('Escape'); expect(palette).to_have_count(0); expect(profile).to_be_visible()
+        page.keyboard.press('Escape'); expect(profile).to_have_count(0); expect(view).to_be_visible()
+        assert not errors, errors
+        print('PASS escape layers: one Esc closes only the top layer over the shop, with focus inside or on the body', flush=True)
+    finally:
+        page.close()
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -883,6 +1026,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
         check_shop_escape_in_view(browser, url, tmp, out)
+        check_world_dialogs(browser, url, tmp, out)
+        check_escape_layers(browser, url, tmp)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

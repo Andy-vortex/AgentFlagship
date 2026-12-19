@@ -1,8 +1,6 @@
-// What the wallet popover and the ledger drawer do with a key (block B14). Pure, so the rules are
-// unit-tested; useDialogFocus.ts applies them to the DOM.
-
-/** Marks an element whose own Escape handling App.tsx steps aside for (same marker as the profile panel). */
-export const HANDLES_ESCAPE_ATTR = 'data-handles-escape';
+// What the 3D office's side panels (the shop, the wardrobe) do with a key. Pure, so the rules are
+// unit-tested; useDialogFocus.ts applies them to the DOM. (The wallet popover, the ledger drawer and the
+// member profile panel are on the shared components/Dialog.tsx since block P1c.)
 
 export type FocusPlace = 'inside' | 'nowhere' | 'elsewhere';
 
@@ -33,4 +31,27 @@ export function dialogKeyPlan(input: { key: string; shift: boolean; focus: Focus
  */
 export function escapeFocusPlace(place: FocusPlace, inSharedScope: boolean): FocusPlace {
   return place === 'elsewhere' && inSharedScope ? 'inside' : place;
+}
+
+/**
+ * Whether a side panel (shop, wardrobe) leaves a key alone because a layer is open on top of it: something
+ * above it on the page's stack of layers (a shared Dialog such as settings, the command palette or the
+ * profile panel; the 3D view's 「?」 list), or any other element with aria-modal="true". One Esc then closes
+ * only that layer, even with focus in the 3D view around it or on the page body (review N1 of block P1c).
+ */
+export function sidePanelYields(onTop: boolean, otherModalOpen: boolean): boolean {
+  return !onTop || otherModalOpen;
+}
+
+/**
+ * Whether Esc with focus outside a side panel still reaches it (the panel is then the top layer, and it is on
+ * the page's stack of layers, so the app leaves Esc to it instead of closing the whole workspace):
+ * - focus elsewhere in the 3D view it shares (B15 review fix 3);
+ * - focus anywhere else outside a layer of its own, such as the wallet button in the top bar that a closed
+ *   wallet popover handed focus back to, or the message box (P1c). The next Esc then closes the workspace.
+ * Not when focus is in another element that handles Esc itself (a dialog, a menu, an open list, a title
+ * being edited): that one goes first.
+ */
+export function escapeReachesPanel(inScope: boolean, inOtherLayer: boolean): boolean {
+  return inScope || !inOtherLayer;
 }

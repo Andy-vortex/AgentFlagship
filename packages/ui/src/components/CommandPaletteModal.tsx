@@ -82,13 +82,18 @@ export const CommandPaletteModal: React.FC = () => {
   const [highlightIndex, setHighlightIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Clear the search once the palette has closed, not when it opens: opening then shows an empty box from
-  // the first frame, so an arrow key pressed straight after Ctrl+K moves through the full list.
-  useEffect(() => {
-    if (open) return;
-    setQuery('');
-    setHighlightIndex(0);
-  }, [open]);
+  // A fresh search each time the palette opens, set while rendering the opening (not in an effect after it):
+  // the first frame already shows the empty box and the full list, so an arrow key pressed straight after
+  // Ctrl+K moves through that list. Closing leaves the search as it was, so the fading palette does not
+  // flash the full list on its way out.
+  const [shownOpen, setShownOpen] = useState(open);
+  if (shownOpen !== open) {
+    setShownOpen(open);
+    if (open) {
+      setQuery('');
+      setHighlightIndex(0);
+    }
+  }
 
   const actions = useMemo<PaletteActionItem[]>(() => {
     const list: PaletteActionItem[] = [];
