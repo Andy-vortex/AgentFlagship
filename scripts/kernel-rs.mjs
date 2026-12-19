@@ -17,9 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Seconds each file took on the windows-2025 runner (the slowest of the three), used only to
 // balance --shard parts. Taken from the "ok / not yet" line times of the pnpm test:kernel-rs step,
-// the largest value of runs 50409594829 (job 155532367302), 50404885320 (job 155516454068) and
-// 50423389780 (the four windows-2025 parts) on Andy-vortex/AgentFlagship. Files that are still an
-// empty shell there (flow-delivery, flow-review-integrity, flow-usage, world-salary) carry a guess.
+// the largest value of runs 50404885320, 50409289263, 50406622646, 50409594829, 50423389780 and
+// 50428263142 on Andy-vortex/AgentFlagship (the last two: the windows-2025 parts). flow-delivery
+// and flow-usage had no timed run with real cases yet and carry a guess.
 // Refresh it when the parts drift apart; a stale value only costs balance, never a file.
 export const FILE_SECONDS = {
   'access.test.ts': 8,
@@ -34,27 +34,27 @@ export const FILE_SECONDS = {
   'workbench.test.ts': 88,
   'workspace.test.ts': 6,
   'consent.test.ts': 8,
-  'consent-runs.test.ts': 83,
+  'consent-runs.test.ts': 90,
   'flow-answers.test.ts': 25,
   'mcp-stdio.test.ts': 58,
   'flow-api-worker.test.ts': 29,
-  'flow-approval.test.ts': 63,
-  'flow-delivery.test.ts': 30,
-  'flow-insights.test.ts': 25,
+  'flow-approval.test.ts': 73,
+  'flow-delivery.test.ts': 60,
+  'flow-insights.test.ts': 39,
   'flow-plan.test.ts': 6,
-  'flow-review-integrity.test.ts': 30,
+  'flow-review-integrity.test.ts': 81,
   'flow-run.test.ts': 34,
   'flow-team.test.ts': 34,
   'flow-usage.test.ts': 30,
   'flow-workers.test.ts': 63,
-  'flow-recovery.test.ts': 38,
-  'parity.test.ts': 102,
-  'world-catalog.test.ts': 33,
-  'world-economy.test.ts': 142,
+  'flow-recovery.test.ts': 49,
+  'parity.test.ts': 123,
+  'world-catalog.test.ts': 42,
+  'world-economy.test.ts': 240,
   'world-migration.test.ts': 43,
-  'world-persona.test.ts': 161,
-  'world-profile.test.ts': 86,
-  'world-salary.test.ts': 60,
+  'world-persona.test.ts': 162,
+  'world-profile.test.ts': 116,
+  'world-salary.test.ts': 280,
 };
 // Weight of a file that FILE_SECONDS does not list yet (a new file); every file runs regardless.
 export const DEFAULT_FILE_SECONDS = 60;
