@@ -633,3 +633,27 @@ select:focus-visible {
   padding-left: 10px;
   color: var(--ao-text-muted);
 }
+
+/* 3D 办公室右侧面板（布置/商店/换装）统一滚动区：底部保留 16px 内边距，超出时显示细滚动条提示 */
+.ao-panel-scroll {
+  padding-bottom: 16px;
+  scroll-padding-bottom: 16px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ao-border-strong) transparent;
+}
+.ao-panel-scroll::after {
+  content: '';
+  display: block;
+  flex: 0 0 16px;
+}
+.ao-panel-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.ao-panel-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ao-panel-scroll::-webkit-scrollbar-thumb {
+  background: var(--ao-border-strong);
+  border-radius: 999px;
+}

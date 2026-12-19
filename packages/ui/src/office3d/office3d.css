@@ -65,14 +65,14 @@
 .o3d-btn:active:not(:disabled) { transform: translateY(1px); }
 .o3d-btn:disabled { opacity: 0.5; cursor: default; }
 .o3d-btn[aria-pressed='true'],
-.o3d-btn[aria-checked='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); }
+.o3d-btn[aria-checked='true'] { background: var(--ao-accent-soft); border-color: var(--ao-border-accent); font-weight: 600; }
 .o3d-btn--primary { border-color: var(--ao-border-accent); color: var(--ao-accent); font-weight: 600; }
 .o3d :focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
 /* The card itself takes focus only to receive keys; its buttons show the ring. */
 .o3d .o3d-card:focus-visible,
 .o3d .o3d-panel:focus-visible { outline: none; }
 
-/* ---------- toolbar (clear glass) ---------- */
+/* ---------- toolbar (opaque surface backdrop so labels stay readable over the 3D scene) ---------- */
 .o3d-toolbar {
   position: absolute;
   top: var(--o3d-space-3);
@@ -91,9 +91,18 @@
   gap: var(--o3d-space-1);
   padding: var(--o3d-space-1);
   border-radius: var(--o3d-radius-pill);
-  background: var(--o3d-clear);
-  border: 1px solid var(--ao-border-hairline);
-  box-shadow: inset 0 1px 0 var(--o3d-edge);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-strong);
+  box-shadow: var(--ao-card-shadow);
+}
+.o3d-toolbar > .o3d-btn {
+  background: var(--ao-bg-surface);
+  border-color: var(--ao-border-strong);
+  box-shadow: var(--ao-card-shadow);
+}
+.o3d-toolbar > .o3d-btn:hover:not(:disabled) {
+  background: var(--ao-bg-elevated);
+  border-color: var(--ao-border-accent);
 }
 .o3d-toolbar__group .o3d-btn { border-color: transparent; box-shadow: none; }
 .o3d-toolbar__group .o3d-btn:hover:not(:disabled),
@@ -104,6 +113,8 @@
 
 /* ---------- name tags (frosted) ---------- */
 .o3d-tags { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.o3d-tag-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.o3d-tag-leaders line { stroke: var(--ao-border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .o3d-tag {
   position: absolute;
   left: 0;
@@ -132,16 +143,6 @@
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 .o3d-tag:hover:not(:disabled) { border-color: var(--ao-border-accent); }
-.o3d-tag::after {
-  content: '';
-  position: absolute;
-  left: calc(50% + var(--o3d-stem-x, 0px));
-  top: 100%;
-  width: 1px;
-  height: var(--o3d-stem, 0px);
-  background: var(--ao-border-strong);
-  pointer-events: none;
-}
 /* Offline (the kernel is away): not clickable, but as readable as ever (the app dims disabled buttons to 50%,
    which put grey text on grey); a dashed edge and the state word 离线 say it. */
 .o3d-tag:disabled { cursor: default; opacity: 1; border-style: dashed; border-color: var(--ao-border-strong); }
@@ -157,11 +158,41 @@
 .o3d-tag .o3d-card__tool { color: var(--ao-text-secondary); }
 /* Short form in a crowd (logic/tags.ts): one line, the name (cut with … when long) and the state's icon; the
    tool, the state word and the line go (the card, the keyboard list and the roster still say them). */
-.o3d-tag[data-compact] { max-width: 160px; }
-.o3d-tag[data-compact] .o3d-tag__text { flex-direction: row; align-items: center; gap: 4px; }
+.o3d-tag[data-compact],
+.o3d-tag[data-size='short'] { max-width: 160px; }
+.o3d-tag[data-compact] .o3d-tag__text,
+.o3d-tag[data-size='short'] .o3d-tag__text { flex-direction: row; align-items: center; gap: 4px; }
 .o3d-tag[data-compact] .o3d-tag__line,
-.o3d-tag[data-compact] .o3d-card__tool { display: none; }
-.o3d-tag[data-compact] .o3d-status-word { display: none; }
+.o3d-tag[data-compact] .o3d-card__tool,
+.o3d-tag[data-size='short'] .o3d-tag__line,
+.o3d-tag[data-size='short'] .o3d-card__tool { display: none; }
+.o3d-tag[data-compact] .o3d-status-word,
+.o3d-tag[data-size='short'] .o3d-status-word { display: none; }
+/* Minimal badge in dense crowds (logic/tags.ts): <= 32px circular avatar + status icon badge. */
+.o3d-tag[data-size='minimal'] {
+  width: 30px;
+  height: 30px;
+  max-width: 32px;
+  max-height: 32px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  border-radius: 50%;
+}
+.o3d-tag[data-size='minimal'] .o3d-tag__text { position: static; }
+.o3d-tag[data-size='minimal'] .o3d-tag__name,
+.o3d-tag[data-size='minimal'] .o3d-tag__line,
+.o3d-tag[data-size='minimal'] .o3d-card__tool,
+.o3d-tag[data-size='minimal'] .o3d-status-word { display: none; }
+.o3d-tag[data-size='minimal'] .o3d-tag__row { position: absolute; right: -2px; bottom: -2px; gap: 0; }
+.o3d-tag[data-size='minimal'] .o3d-tag__status {
+  width: 14px;
+  height: 14px;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-hairline);
+}
 .o3d-tag__line[data-wait] { color: var(--o3d-wait); font-weight: 600; }
 .o3d-avatar {
   flex: none;
@@ -292,8 +323,9 @@
   box-shadow: var(--ao-card-shadow);
   font-size: var(--ao-fs-body);
   white-space: nowrap;
+  overflow: hidden;
 }
-.o3d-inbox__title { flex: none; padding: 0 var(--o3d-space-1); font-weight: 600; line-height: 28px; }
+.o3d-inbox__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 var(--o3d-space-1); font-weight: 600; line-height: 28px; }
 /* One row of items; the ones that wrap below it are hidden (ui/DeskInbox.tsx marks them) until 「还有 N 项」 unfolds it. */
 .o3d-inbox__items { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); max-height: 28px; overflow: hidden; }
 .o3d-inbox[data-expanded] .o3d-inbox__items { max-height: none; }
@@ -327,8 +359,35 @@
 /* ---------- camera keys: the view takes focus on a click so its keys work; the ring is for Tab only ---------- */
 .o3d:focus { outline: none; }
 .o3d-toolbar { flex-wrap: wrap; }
-.o3d-btn[aria-disabled='true'] { opacity: 0.5; }
-.o3d-btn[aria-current='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); }
+.o3d-btn[aria-disabled='true'] { color: var(--ao-text-muted); cursor: not-allowed; }
+.o3d-btn--tip { position: relative; }
+.o3d-btn--tip::after {
+  content: attr(data-disabled-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-strong);
+  box-shadow: var(--ao-card-shadow);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-caption);
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 30;
+}
+.o3d-btn--tip:hover::after,
+.o3d-btn--tip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+.o3d-btn[aria-current='true'] { background: var(--ao-accent-soft); border-color: var(--ao-border-accent); font-weight: 600; }
 .o3d-btn--icon { width: 28px; padding: 0; justify-content: center; font-weight: 600; }
 .o3d-toolbar__note {
   padding: var(--o3d-space-1) var(--o3d-space-3);

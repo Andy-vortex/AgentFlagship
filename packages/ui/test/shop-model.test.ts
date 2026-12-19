@@ -94,14 +94,21 @@ test('words: state text, the confirmation line, never ¥ or $', () => {
     confirmText(item('apparel.head.cap-blue'), { kind: 'member', agentId: 'a' }, '小林', 230, '金币'),
     '用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。',
   );
+  assert.equal(
+    confirmText(item('apparel.head.cap-blue'), { kind: 'member', agentId: 'a' }, 'Claude Code', 230, '金币'),
+    '用 Claude Code 的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。',
+  );
   assert.equal(confirmText(item('room.open-plan'), { kind: 'treasury' }, '公司金库', 12400, '金币'), '用公司金库买『大开间』，2,000 金币。买后大约剩 10,400（以内核的结果为准）。');
   assert.match(confirmText(item('room.open-plan'), { kind: 'treasury' }, '公司金库', 500, '金币'), /还差 1,500；确认后以内核的结果为准/);
   for (const t of SHOP_TABS) assert.doesNotMatch(t.note, /[¥$]/);
   // After buying: the kernel's balance, not an estimate; nothing for a duplicate answer.
   const balances = { treasury: 9000, members: { a: 77 } };
   assert.equal(balanceAfterText({ balances, duplicate: false }, { kind: 'member', agentId: 'a' }, '小林', '金币'), '小林的钱包现在 77 金币。');
+  assert.equal(balanceAfterText({ balances, duplicate: false }, { kind: 'member', agentId: 'a' }, 'Claude Code', '金币'), 'Claude Code 的钱包现在 77 金币。');
   assert.equal(balanceAfterText({ balances, duplicate: false }, { kind: 'treasury' }, '公司金库', '金币'), '公司金库现在 9,000 金币。');
   assert.equal(balanceAfterText({ balances, duplicate: true }, { kind: 'treasury' }, '公司金库', '金币'), null);
+  const panel = readFileSync(new URL('../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /joinWithName\(\[memberName,\s*'的钱包'\]\)/);
 });
 
 test('catalog version changed: the snapshot names another version than the catalog on screen', () => {

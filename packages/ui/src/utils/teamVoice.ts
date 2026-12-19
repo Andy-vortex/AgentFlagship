@@ -267,8 +267,8 @@ export function threadEvent(t: ThreadNode): { text: string; state: string } {
 export function sendHint(leaderName: string | undefined, requireApproval: boolean): string {
   if (!leaderName) return '还没有能带队的成员，先去添加一位';
   return requireApproval
-    ? `要动手时，${leaderName} 会先拿出方案，你点头后大家再动手`
-    : `要动手时，${leaderName} 会直接分派，不先给你看方案`;
+    ? `动手前，${leaderName} 先出方案，你点头再做`
+    : `动手前不出方案，${leaderName} 直接分派`;
 }
 
 /**

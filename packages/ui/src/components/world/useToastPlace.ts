@@ -41,10 +41,19 @@ function measure(stack: HTMLElement, narrowed: boolean) {
     const b = boxOf(el);
     if (b && b.right > 0 && b.bottom > 0 && b.left < vw && b.top < vh) soft.push(b);
   }
+  // Measure the two columns (workspace stage and chat column) plus the 「等你处理」 strip so toasts stay inside one column.
+  const stageEl = document.querySelector('[data-testid="docked-workspace-panel"], [data-testid="floating-workspace-window"]');
+  const chatEl = document.querySelector('[data-testid="center-cockpit-column"]');
+  const inboxEl = document.querySelector('[data-testid="desk-inbox"]');
+  const columns = {
+    stage: stageEl ? boxOf(stageEl) : null,
+    chat: chatEl ? boxOf(chatEl) : null,
+    inbox: inboxEl ? boxOf(inboxEl) : null,
+  };
   // The stack at its usual width: min(400px, 100vw - 32px); a narrowed stack has one more line of text.
   const s = stack.getBoundingClientRect();
   const height = narrowed ? Math.max(0, s.height - 22) : s.height;
-  return { viewport: { width: vw, height: vh }, size: { width: Math.min(400, vw - 32), height }, avoid, soft };
+  return { viewport: { width: vw, height: vh }, size: { width: Math.min(400, vw - 32), height }, avoid, soft, columns };
 }
 
 /** The stack's place while `active`; back to the usual spot when it is not. */

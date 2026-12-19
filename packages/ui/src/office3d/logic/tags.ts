@@ -1,14 +1,26 @@
-// Name tags in screen space: move them apart so they never cover each other, the toolbar or the strip at the
-// bottom. Deterministic (same input, same output) and stable between frames: a tag keeps its previous place
-// while that still fits, and anchors are snapped to whole pixels so sub-pixel camera drift does not make
-// tags hop.
+// Name tags in screen space: keep them disjoint, off controls (toolbar, pending strip), inside the view
+// margin, close to their anchors, and within the 35% room coverage budget. Deterministic and stable across
+// frames with size hysteresis so tags do not flicker near thresholds.
 //
-// When the room is crowded (a narrow or short view, twenty people) a tag that has no free place at full size
-// tries again as a short tag (name and state word on one line, logic in ui/TagLayer.tsx and office3d.css). A
-// short tag that still finds no free place is laid over the other tags' lower line (the state line) and
-// drawn above them (layer 1), but never over another tag's name row, a control (`obstacles`) or the edge of
-// the view: every name stays readable. Only when even that is impossible does it go to the last resort,
-// the cheapest place inside the view that is not on a control (it may then cover a name).
+// Three sizes:
+//   - 'full':    avatar + name + status + task line
+//   - 'short':   avatar + name + status icon (one line)
+//   - 'minimal': avatar + status icon circular badge (<= 32px)
+//
+// Urgent tags (hovered/focused > selected > waitingUser/failed) resist degradation; normal tags degrade
+// full -> short -> minimal when space, anchor distance, or room coverage requires it.
+
+export type TagSize = 'full' | 'short' | 'minimal';
+
+/** Priority levels for resisting degradation when space is tight. */
+export const TAG_PRIORITY = {
+  normal: 0,
+  waiting: 1,
+  selected: 2,
+  active: 3,
+} as const;
+
+export type TagPriority = (typeof TAG_PRIORITY)[keyof typeof TAG_PRIORITY];
 
 export interface TagInput {
   id: string;
@@ -21,10 +33,22 @@ export interface TagInput {
   /** Size of the short form (one line); defaults to the full size. */
   compactWidth?: number;
   compactHeight?: number;
+  /** Size of the minimal badge (<= 32px); defaults to the short size. */
+  minimalWidth?: number;
+  minimalHeight?: number;
   /** Height of the name row from the top of the full tag; the part other tags may never cover. Default: all of it. */
   nameHeight?: number;
   /** Space kept free right above the tag (the payday coin float sits there). */
   reserveTop?: number;
+  /** Priority for keeping a tag larger: 0=normal, 1=waiting/error, 2=selected, 3=hovered/focused. */
+  priority?: TagPriority;
+}
+
+export interface TagLeader {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 export interface TagPlacement {
@@ -32,216 +56,593 @@ export interface TagPlacement {
   /** Top-left corner of the tag (not of its reserved band), in CSS pixels of the view. */
   left: number;
   top: number;
+  /** Placed width and height of the tag in CSS pixels. */
+  width: number;
+  height: number;
   /** How far the tag was lifted above its natural place (0 = right above the head; negative = below). */
   lift: number;
   /** How far the tag was slid sideways from being centred over the head (positive = right). */
   shift: number;
   visible: boolean;
-  /** Drawn in its short form. */
+  /** Chosen display size. */
+  size: TagSize;
+  /** Drawn in a reduced form (short or minimal). Kept for compatibility. */
   compact: boolean;
-  /** 0: covers nothing. 1: lies over other tags' state line (never their name) and is drawn above them. */
+  /** 0: normal layer. 1: elevated (hovered/focused, or fallback overlay above others' state line). */
   layer: 0 | 1;
+  /** 1px leader line from tag center to anchor when center is > 28px from anchor (never for minimal). */
+  leader: TagLeader | null;
 }
 
 /** Where a tag sat last frame. A bare number is a lift with no sideways shift. */
-export type PreviousTag = number | { lift: number; shift: number; compact?: boolean };
+export type PreviousTag = number | { lift: number; shift: number; compact?: boolean; size?: TagSize };
 
 export interface Rect { left: number; top: number; right: number; bottom: number }
 
 export interface TagLayoutOptions {
   viewWidth: number;
   viewHeight: number;
-  /** Gap kept between two tags, and between a tag and an obstacle. */
+  /** Gap kept between two tags, and between a tag and an obstacle. Default: 2. */
   gap?: number;
-  /** Margin kept from the edges of the view. */
+  /** Margin kept from all four edges of the view. Default: 8. */
   margin?: number;
-  /** Previous placements by id, to keep tags where they were. */
+  /** Previous placements by id, to keep tags where they were and apply size hysteresis. */
   previous?: ReadonlyMap<string, PreviousTag>;
   /** Most whole-tag steps tried above (and then below) before giving up. */
   maxSteps?: number;
-  /** Controls over the view (toolbar groups, the pending strip): no tag ever covers them. */
+  /** Controls over the view (toolbar rows, the pending strip): no tag ever covers them. */
   obstacles?: readonly Rect[];
+  /** Projected bounding rectangle of the 3D room, used for the <= 35% coverage budget. */
+  roomRect?: Rect;
+  /** Maximum fraction of roomRect area that all visible tags may cover. Default: 0.35. */
+  maxRoomCoverage?: number;
+  /** Maximum distance from tag center to anchor per size before degrading. */
+  maxAnchorDistance?: Partial<Record<TagSize, number>>;
 }
+
+const DEFAULT_GAP = 2;
+const DEFAULT_MARGIN = 8;
+const DEFAULT_MAX_COVERAGE = 0.35;
+const HYSTERESIS_COVERAGE_MARGIN = 0.08;
+const LEADER_THRESHOLD = 28;
+const DEFAULT_MAX_DIST: Record<TagSize, number> = { full: 96, short: 64, minimal: 24 };
 
 function overlaps(a: Rect, b: Rect, gap: number): boolean {
   return a.left < b.right + gap && b.left < a.right + gap && a.top < b.bottom + gap && b.top < a.bottom + gap;
 }
 
-function prevOf(p: PreviousTag | undefined): { lift: number; shift: number; compact: boolean } | null {
+function intersectionArea(a: Rect, b: Rect): number {
+  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+function rectArea(r: Rect): number {
+  return Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
+}
+
+/** Fraction of `roomRect` area covered by visible placements (exact when placements are disjoint). */
+export function roomCoverage(placements: readonly TagPlacement[], roomRect: Rect): number {
+  const total = rectArea(roomRect);
+  if (total <= 0) return 0;
+  let covered = 0;
+  for (const p of placements) {
+    if (!p.visible) continue;
+    covered += intersectionArea({ left: p.left, top: p.top, right: p.left + p.width, bottom: p.top + p.height }, roomRect);
+  }
+  return covered / total;
+}
+
+/**
+ * Estimates the projected room bounding rectangle inside the usable canvas region between top and bottom
+ * obstacles, used when WebGL does not supply an explicit room projection.
+ */
+export function estimateRoomRect(
+  viewWidth: number,
+  viewHeight: number,
+  obstacles: readonly Rect[],
+  margin = DEFAULT_MARGIN,
+): Rect {
+  const midY = viewHeight / 2;
+  let topBound = margin;
+  let bottomBound = viewHeight - margin;
+  for (const o of obstacles) {
+    if (o.bottom <= midY && o.bottom > topBound) topBound = o.bottom;
+    else if (o.top >= midY && o.top < bottomBound) bottomBound = o.top;
+  }
+  const usableW = Math.max(40, viewWidth - margin * 2);
+  const usableH = Math.max(40, bottomBound - topBound);
+  const roomW = usableW * 0.8;
+  const roomH = usableH * 0.65;
+  const left = Math.round(margin + (usableW - roomW) / 2);
+  const top = Math.round(topBound + (usableH - roomH) * 0.58);
+  return {
+    left,
+    top,
+    right: Math.round(left + roomW),
+    bottom: Math.min(Math.round(bottomBound), Math.round(top + roomH)),
+  };
+}
+
+function prevOf(p: PreviousTag | undefined): { lift: number; shift: number; size: TagSize } | null {
   if (p === undefined) return null;
-  return typeof p === 'number' ? { lift: p, shift: 0, compact: false } : { lift: p.lift, shift: p.shift, compact: !!p.compact };
+  if (typeof p === 'number') return { lift: p, shift: 0, size: 'full' };
+  const size: TagSize = p.size ?? (p.compact ? 'short' : 'full');
+  return { lift: p.lift, shift: p.shift, size };
 }
 
 interface Placed { rect: Rect; name: Rect }
 interface Move { lift: number; shift: number }
 
+interface NormTag {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  compactWidth: number;
+  compactHeight: number;
+  minimalWidth: number;
+  minimalHeight: number;
+  nameHeight: number;
+  reserve: number;
+  visible: boolean;
+  priority: TagPriority;
+}
+
+function dimsOf(t: NormTag, size: TagSize): { width: number; height: number; nameHeight: number } {
+  if (size === 'full') return { width: t.width, height: t.height, nameHeight: t.nameHeight };
+  if (size === 'short') return { width: t.compactWidth, height: t.compactHeight, nameHeight: t.compactHeight };
+  return { width: t.minimalWidth, height: t.minimalHeight, nameHeight: t.minimalHeight };
+}
+
+function canShrink(t: NormTag, from: TagSize, to: TagSize): boolean {
+  const a = dimsOf(t, from);
+  const b = dimsOf(t, to);
+  return b.width < a.width || b.height < a.height;
+}
+
+function sizeChain(t: NormTag, start: TagSize): TagSize[] {
+  const chain: TagSize[] = [start];
+  if (start === 'full' && canShrink(t, 'full', 'short')) chain.push('short');
+  const last = chain[chain.length - 1];
+  if (last !== 'minimal' && canShrink(t, last, 'minimal')) chain.push('minimal');
+  return chain;
+}
+
+function leaderFor(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  anchorX: number,
+  anchorY: number,
+  size: TagSize,
+): TagLeader | null {
+  if (size === 'minimal') return null;
+  const cx = left + width / 2;
+  const cy = top + height / 2;
+  if (Math.hypot(cx - anchorX, cy - anchorY) <= LEADER_THRESHOLD) return null;
+  return { x1: Math.round(cx), y1: Math.round(cy), x2: anchorX, y2: anchorY };
+}
+
+const SIZE_RANK: Record<TagSize, number> = { full: 0, short: 1, minimal: 2 };
+
 /**
- * Places tags over their anchors, moving each one as little as it can.
- * Tags are processed in a fixed order: tags that sat at their head last frame first, then lower on the
- * screen first (closer to the camera), then by id. Each tag keeps its place if nothing is in the way,
- * else its previous place if that still fits, else the cheapest free place among: slid sideways just
- * clear of a neighbour (up to 60% of its width), lifted just clear of a neighbour, or lifted by whole
- * tag heights; a sideways pixel costs less than a pixel of lift, so stems stay short. Then the same as a
- * short tag, then the overlay rules in the file comment.
+ * Places tags over their anchors, moving each one as little as it can while keeping tags disjoint,
+ * off controls, within the view margin, close to their anchors, and within the room coverage cap.
  */
 export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): TagPlacement[] {
-  const gap = opts.gap ?? 4;
-  const margin = opts.margin ?? 6;
+  const gap = opts.gap ?? DEFAULT_GAP;
+  const margin = opts.margin ?? DEFAULT_MARGIN;
   const maxSteps = opts.maxSteps ?? 8;
   const obstacles = opts.obstacles ?? [];
+  const roomRect = opts.roomRect;
+  const maxCoverage = opts.maxRoomCoverage ?? DEFAULT_MAX_COVERAGE;
+  const maxDist: Record<TagSize, number> = {
+    full: opts.maxAnchorDistance?.full ?? DEFAULT_MAX_DIST.full,
+    short: opts.maxAnchorDistance?.short ?? DEFAULT_MAX_DIST.short,
+    minimal: opts.maxAnchorDistance?.minimal ?? DEFAULT_MAX_DIST.minimal,
+  };
+
+  const norm: NormTag[] = tags.map(t => {
+    const width = Math.ceil(t.width);
+    const height = Math.ceil(t.height);
+    const compactWidth = Math.ceil(t.compactWidth ?? width);
+    const compactHeight = Math.ceil(t.compactHeight ?? height);
+    const minimalWidth = Math.ceil(t.minimalWidth ?? compactWidth);
+    const minimalHeight = Math.ceil(t.minimalHeight ?? compactHeight);
+    return {
+      id: t.id,
+      x: Math.round(t.x),
+      y: Math.round(t.y),
+      width,
+      height,
+      compactWidth,
+      compactHeight,
+      minimalWidth,
+      minimalHeight,
+      nameHeight: Math.ceil(t.nameHeight ?? height),
+      reserve: Math.max(0, Math.ceil(t.reserveTop ?? 0)),
+      visible: t.visible,
+      priority: t.priority ?? TAG_PRIORITY.normal,
+    };
+  });
+
   const liftRank = (id: string) => {
     const p = prevOf(opts.previous?.get(id));
-    return p ? Math.abs(p.lift) + Math.abs(p.shift) + (p.compact ? 1 : 0) : 0;
+    return p ? Math.abs(p.lift) + Math.abs(p.shift) + SIZE_RANK[p.size] : 0;
   };
-  const order = tags
-    .map(t => ({ ...t, x: Math.round(t.x), y: Math.round(t.y), width: Math.ceil(t.width), height: Math.ceil(t.height) }))
-    .sort((a, b) => liftRank(a.id) - liftRank(b.id) || b.y - a.y || a.id.localeCompare(b.id));
 
-  // First every tag at full size where it fits (short where it does not); when that leaves any tag without a
-  // free place, the whole crowd again in the short form, and the run that covers less wins.
-  const run = (allShort: boolean) => {
-  const placed: Placed[] = [];
-  const out = new Map<string, TagPlacement>();
-  let covering = 0;
-  for (const t of order) {
-    if (!t.visible) {
-      out.set(t.id, { id: t.id, left: 0, top: 0, lift: 0, shift: 0, visible: false, compact: false, layer: 0 });
-      continue;
-    }
-    const reserve = Math.max(0, Math.ceil(t.reserveTop ?? 0));
-    const prev = prevOf(opts.previous?.get(t.id));
+  const order = [...norm].sort(
+    (a, b) => b.priority - a.priority || liftRank(a.id) - liftRank(b.id) || b.y - a.y || a.id.localeCompare(b.id),
+  );
 
-    /** Everything about one size of the tag: where it can go and how it is checked. */
-    const shape = (width: number, height: number, nameHeight: number) => {
-      const maxLeft = Math.max(margin, opts.viewWidth - margin - width);
-      const centred = Math.min(maxLeft, Math.max(margin, t.x - width / 2));
-      const baseTop = t.y - height;
-      const at = (m: Move) => {
-        const left = Math.min(maxLeft, Math.max(margin, centred + m.shift));
-        const top = baseTop - m.lift;
-        // The tag itself, the tag with its reserved band, and the part no other tag may cover.
-        return {
-          tag: { left, top, right: left + width, bottom: top + height },
-          box: { left, top: top - reserve, right: left + width, bottom: top + height },
-          name: { left, top: top - reserve, right: left + width, bottom: top + Math.min(height, nameHeight) },
+  const attempt = (startSizes: ReadonlyMap<string, TagSize>, distScale = 1, allowWideScan = false) => {
+    const placed: Placed[] = [];
+    const out = new Map<string, TagPlacement>();
+    let covering = 0;
+
+    for (const t of order) {
+      if (!t.visible) {
+        out.set(t.id, {
+          id: t.id, left: 0, top: 0, width: 0, height: 0, lift: 0, shift: 0,
+          visible: false, size: 'full', compact: false, layer: 0, leader: null,
+        });
+        continue;
+      }
+      const prev = prevOf(opts.previous?.get(t.id));
+      const baseLayer: 0 | 1 = t.priority === TAG_PRIORITY.active ? 1 : 0;
+
+      const shape = (size: TagSize) => {
+        const { width, height, nameHeight } = dimsOf(t, size);
+        const maxLeft = Math.max(margin, opts.viewWidth - margin - width);
+        const centred = Math.min(maxLeft, Math.max(margin, t.x - width / 2));
+        const baseTop = t.y - height;
+        const limit = maxDist[size] * distScale;
+
+        const at = (m: Move) => {
+          const left = Math.min(maxLeft, Math.max(margin, centred + m.shift));
+          const top = baseTop - m.lift;
+          return {
+            tag: { left, top, right: left + width, bottom: top + height },
+            box: { left, top: top - t.reserve, right: left + width, bottom: top + height },
+            name: { left, top: top - t.reserve, right: left + width, bottom: top + Math.min(height, nameHeight) },
+          };
         };
+        const inView = (r: Rect) =>
+          r.left >= margin && r.right <= opts.viewWidth - margin && r.top >= margin && r.bottom <= opts.viewHeight - margin;
+        const clearOfControls = (r: Rect) => !obstacles.some(o => overlaps(o, r, gap));
+        const withinDist = (tagRect: Rect) => {
+          const cx = (tagRect.left + tagRect.right) / 2;
+          const cy = (tagRect.top + tagRect.bottom) / 2;
+          return Math.hypot(cx - t.x, cy - t.y) <= limit;
+        };
+        const free = (m: Move, checkDist: boolean) => {
+          const r = at(m);
+          return inView(r.box) && clearOfControls(r.box) && (!checkDist || withinDist(r.tag)) && !placed.some(p => overlaps(p.rect, r.box, gap));
+        };
+        const overLines = (m: Move) => {
+          const r = at(m).box;
+          return inView(r) && clearOfControls(r) && !placed.some(p => overlaps(p.name, r, 0));
+        };
+        const safe = (m: Move) => {
+          const r = at(m).box;
+          return inView(r) && clearOfControls(r);
+        };
+
+        let candidates: Array<Move & { cost: number }> | null = null;
+        const allCandidates = () => {
+          if (candidates) return candidates;
+          const maxShift = Math.max(Math.round(width * 0.75), 64);
+          const shifts = new Set<number>([0]);
+          const lifts = new Set<number>([0]);
+          const step = height + gap + 2;
+          for (let i = 0; i < placed.length; i++) {
+            const p = placed[i].rect;
+            const right = Math.ceil(p.right + gap - centred);
+            const left = Math.floor(p.left - gap - (centred + width));
+            if (Math.abs(right) <= maxShift) shifts.add(right);
+            if (Math.abs(left) <= maxShift) shifts.add(left);
+            const up = Math.ceil(baseTop + height - (p.top - gap));
+            if (up > 0 && up <= maxSteps * step) lifts.add(up);
+            const down = Math.floor(baseTop - t.reserve - (p.bottom + gap));
+            if (down < 0 && -down <= maxSteps * step) lifts.add(down);
+          }
+          for (let i = 0; i < obstacles.length; i++) {
+            const p = obstacles[i];
+            const right = Math.ceil(p.right + gap - centred);
+            const left = Math.floor(p.left - gap - (centred + width));
+            if (Math.abs(right) <= maxShift) shifts.add(right);
+            if (Math.abs(left) <= maxShift) shifts.add(left);
+            const up = Math.ceil(baseTop + height - (p.top - gap));
+            if (up > 0) lifts.add(up);
+            const down = Math.floor(baseTop - t.reserve - (p.bottom + gap));
+            if (down < 0) lifts.add(down);
+          }
+          for (let i = 1; i <= maxSteps; i++) {
+            lifts.add(i * step);
+            lifts.add(-i * step);
+          }
+          for (let i = 1; i <= 2; i++) {
+            shifts.add(i * (width + gap));
+            shifts.add(-i * (width + gap));
+          }
+          // Generate pure-axis moves plus bounded combinations (avoids O(n^2) candidate blowup).
+          const list: Array<Move & { cost: number }> = [];
+          const seen = new Set<number>();
+          const push = (lift: number, shift: number) => {
+            const key = (lift + 8192) * 16384 + (shift + 8192);
+            if (seen.has(key)) return;
+            seen.add(key);
+            list.push({ lift, shift, cost: Math.abs(shift) + 1.6 * Math.abs(lift) + (lift < 0 ? 500 : 0) });
+          };
+          for (const shift of shifts) push(0, shift);
+          for (const lift of lifts) push(lift, 0);
+          const sortedShifts = [...shifts].sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, 8);
+          const sortedLifts = [...lifts].sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, 10);
+          for (const lift of sortedLifts) {
+            for (const shift of sortedShifts) push(lift, shift);
+          }
+          list.sort((a, b) => a.cost - b.cost || a.lift - b.lift || a.shift - b.shift);
+          candidates = list;
+          return list;
+        };
+
+        const pick = (ok: (m: Move) => boolean): Move | null => {
+          if (ok({ lift: 0, shift: 0 })) return { lift: 0, shift: 0 };
+          if (prev && prev.size === size && ok(prev)) return { lift: prev.lift, shift: prev.shift };
+          return allCandidates().find(ok) ?? null;
+        };
+
+        const scan = (ok: (m: Move) => boolean, bounded: boolean): Move | null => {
+          const minTop = bounded ? Math.max(margin + t.reserve, Math.floor(t.y - limit - height)) : margin + t.reserve;
+          const maxTop = bounded ? Math.min(opts.viewHeight - margin - height, Math.ceil(t.y + limit)) : opts.viewHeight - margin - height;
+          const minLeft = bounded ? Math.max(margin, Math.floor(t.x - limit - width)) : margin;
+          const maxL = bounded ? Math.min(opts.viewWidth - margin - width, Math.ceil(t.x + limit)) : opts.viewWidth - margin - width;
+          const stepY = bounded ? 8 : 10;
+          const stepX = bounded ? 10 : 12;
+          let best: (Move & { cost: number }) | null = null;
+          for (let top = minTop; top <= maxTop; top += stepY) {
+            for (let left = minLeft; left <= maxL; left += stepX) {
+              const m = { lift: baseTop - top, shift: left - centred };
+              const cost = Math.abs(m.shift) + 1.6 * Math.abs(m.lift) + (m.lift < 0 ? 200 : 0);
+              if (best && cost >= best.cost) continue;
+              if (ok(m)) best = { ...m, cost };
+            }
+          }
+          return best && { lift: best.lift, shift: best.shift };
+        };
+
+        return { size, width, height, at, centred, pick, scan, free, overLines, safe };
       };
-      const inView = (r: Rect) => r.top >= margin && r.bottom <= opts.viewHeight - margin;
-      const clearOfControls = (r: Rect) => !obstacles.some(o => overlaps(o, r, gap));
-      const free = (m: Move) => {
-        const r = at(m).box;
-        return inView(r) && clearOfControls(r) && !placed.some(p => overlaps(p.rect, r, gap));
-      };
-      // Over others' state lines only, never their names; its own name is on top (layer 1).
-      const overLines = (m: Move) => {
-        const r = at(m).box;
-        return inView(r) && clearOfControls(r) && !placed.some(p => overlaps(p.name, r, 0));
-      };
-      const safe = (m: Move) => {
-        const r = at(m).box;
-        return inView(r) && clearOfControls(r);
-      };
-      // Candidate moves: exact sideways, upward and downward moves that clear each tag or control, and whole
-      // steps. Built only when the tag cannot stay at its head or where it was.
-      let candidates: Array<Move & { cost: number }> | null = null;
-      const allCandidates = () => {
-        if (candidates) return candidates;
-        const maxShift = Math.round(width * 0.6);
-        const shifts = new Set<number>([0]);
-        const lifts = new Set<number>([0]);
-        const step = height + gap + 2;
-        for (const p of [...placed.map(q => q.rect), ...obstacles]) {
-          const right = Math.ceil(p.right + gap - centred);
-          const left = Math.floor(p.left - gap - (centred + width));
-          if (Math.abs(right) <= maxShift) shifts.add(right);
-          if (Math.abs(left) <= maxShift) shifts.add(left);
-          const up = Math.ceil(baseTop + height - (p.top - gap));
-          if (up > 0) lifts.add(up);
-          const down = Math.floor(baseTop - reserve - (p.bottom + gap));
-          if (down < 0) lifts.add(down);
+
+      const start = startSizes.get(t.id) ?? 'full';
+      const chain = sizeChain(t, start);
+      let chosen: { s: ReturnType<typeof shape>; m: Move; layer: 0 | 1 } | null = null;
+
+      // Pass 1: try each size in the chain, enforcing maxAnchorDistance whenever a smaller size is available.
+      for (let idx = 0; idx < chain.length && !chosen; idx++) {
+        const sz = chain[idx];
+        const s = shape(sz);
+        const enforceDist = idx < chain.length - 1;
+        const m = s.pick(mv => s.free(mv, enforceDist));
+        if (m) chosen = { s, m, layer: baseLayer };
+      }
+
+      // Pass 2: smallest available size without distance cap (wide scan if needed).
+      const smallest = shape(chain[chain.length - 1]);
+      if (!chosen) {
+        const m = smallest.pick(mv => smallest.free(mv, false))
+          ?? (allowWideScan ? smallest.scan(mv => smallest.free(mv, false), false) : null);
+        if (m) chosen = { s: smallest, m, layer: baseLayer };
+      }
+
+      // Pass 3: extreme fallback when even non-overlapping placement is impossible (e.g. tiny view without minimalWidth).
+      if (!chosen) {
+        const m = smallest.pick(smallest.overLines)
+          ?? (allowWideScan ? smallest.scan(smallest.overLines, false) : null)
+          ?? smallest.pick(smallest.safe);
+        if (m) chosen = { s: smallest, m, layer: 1 };
+      }
+
+      if (!chosen) {
+        covering += 1000;
+        out.set(t.id, {
+          id: t.id, left: 0, top: 0, width: 0, height: 0, lift: 0, shift: 0,
+          visible: false, size: smallest.size, compact: smallest.size !== 'full', layer: 0, leader: null,
+        });
+        continue;
+      }
+
+      const { s, m, layer } = chosen;
+      if (layer === 1 && baseLayer === 0) covering += 1;
+      const r = s.at(m);
+      placed.push({ rect: r.box, name: r.name });
+      out.set(t.id, {
+        id: t.id,
+        left: r.tag.left,
+        top: r.tag.top,
+        width: s.width,
+        height: s.height,
+        lift: m.lift,
+        shift: Math.round(r.tag.left - s.centred),
+        visible: true,
+        size: s.size,
+        compact: s.size !== 'full',
+        layer,
+        leader: leaderFor(r.tag.left, r.tag.top, s.width, s.height, t.x, t.y, s.size),
+      });
+    }
+
+    const placements = tags.map(t => out.get(t.id)!);
+    const coverage = roomRect ? roomCoverage(placements, roomRect) : 0;
+    return { placements, covering, coverage };
+  };
+
+  // Determine initial desired sizes with hysteresis.
+  const allFull = new Map<string, TagSize>(norm.map(t => [t.id, 'full']));
+  const degradedPrevCount = norm.filter(t => {
+    if (!t.visible || t.priority === TAG_PRIORITY.active) return false;
+    const p = prevOf(opts.previous?.get(t.id));
+    return p !== null && p.size !== 'full';
+  }).length;
+
+  const startSizes = new Map<string, TagSize>(allFull);
+  if (degradedPrevCount > 0) {
+    // Only upgrade everything back to full when there is comfortable margin below the coverage ceiling
+    // and every tag fits within 85% of its anchor distance limit. Quick O(n) area pre-check skips
+    // the full probe when full tags obviously cannot fit inside the hysteresis room budget.
+    const upgradeCap = Math.max(0.05, maxCoverage - HYSTERESIS_COVERAGE_MARGIN);
+    let canPossiblyUpgrade = true;
+    if (roomRect) {
+      const rArea = rectArea(roomRect);
+      let fullAreaInRoom = 0;
+      for (const t of norm) {
+        if (!t.visible) continue;
+        if (t.x >= roomRect.left && t.x <= roomRect.right && t.y >= roomRect.top && t.y <= roomRect.bottom) {
+          fullAreaInRoom += t.width * t.height;
         }
-        for (let i = 1; i <= maxSteps; i++) {
-          lifts.add(i * step);
-          lifts.add(-i * step);
-        }
-        // Whole tag widths sideways too: in a crowd the free place is often a column over.
-        for (let i = 1; i <= 3; i++) {
-          shifts.add(i * (width + gap));
-          shifts.add(-i * (width + gap));
-        }
-        const list: Array<Move & { cost: number }> = [];
-        for (const lift of lifts) {
-          for (const shift of shifts) list.push({ lift, shift, cost: Math.abs(shift) + 1.6 * Math.abs(lift) + (lift < 0 ? 1000 : 0) });
-        }
-        list.sort((a, b) => a.cost - b.cost || a.lift - b.lift || a.shift - b.shift);
-        candidates = list;
-        return list;
-      };
-      /** The tag at its head, else where it was, else the cheapest candidate that passes `ok`. */
-      const pick = (ok: (m: Move) => boolean): Move | null => {
-        if (ok({ lift: 0, shift: 0 })) return { lift: 0, shift: 0 };
-        if (prev && ok(prev)) return { lift: prev.lift, shift: prev.shift };
-        return allCandidates().find(ok) ?? null;
-      };
-      /** Every place in the view on a fine raster, nearest to the head first: for a crowd the moves above miss. */
-      const scan = (ok: (m: Move) => boolean): Move | null => {
-        let best: (Move & { cost: number }) | null = null;
-        for (let top = margin + reserve; top + height <= opts.viewHeight - margin; top += 6) {
-          for (let left = margin; left + width <= opts.viewWidth - margin; left += 8) {
-            const m = { lift: baseTop - top, shift: left - centred };
-            const cost = Math.abs(m.shift) + 1.6 * Math.abs(m.lift) + (m.lift < 0 ? 200 : 0);
-            if (best && cost >= best.cost) continue;
-            if (ok(m)) best = { ...m, cost };
+      }
+      if (rArea > 0 && fullAreaInRoom > upgradeCap * rArea * 1.25) canPossiblyUpgrade = false;
+    }
+    if (canPossiblyUpgrade) {
+      const probe = attempt(allFull, 0.85, false);
+      const allStayedFull = probe.placements.every(p => !p.visible || p.size === 'full');
+      if (probe.covering === 0 && allStayedFull && (!roomRect || probe.coverage <= upgradeCap)) {
+        return probe.placements;
+      }
+    }
+
+    // Keep previously degraded tags at their previous size to prevent threshold jitter.
+    let prevNormalMinimal = 0;
+    let prevNormalShort = 0;
+    for (const t of norm) {
+      if (!t.visible || t.priority !== TAG_PRIORITY.normal) continue;
+      const p = prevOf(opts.previous?.get(t.id));
+      if (p?.size === 'minimal') prevNormalMinimal++;
+      else if (p?.size === 'short') prevNormalShort++;
+    }
+    const defaultNewNormal: TagSize = prevNormalMinimal > prevNormalShort ? 'minimal' : prevNormalShort > 0 ? 'short' : 'full';
+    for (const t of norm) {
+      if (t.priority === TAG_PRIORITY.active) {
+        startSizes.set(t.id, 'full');
+        continue;
+      }
+      const p = prevOf(opts.previous?.get(t.id));
+      if (p) startSizes.set(t.id, p.size);
+      else if (t.priority === TAG_PRIORITY.normal) startSizes.set(t.id, defaultNewNormal);
+    }
+  }
+
+  let res = attempt(startSizes, 1, false);
+
+  // If room coverage exceeds budget, progressively degrade normal tags (full -> short -> minimal),
+  // then lower-priority urgent tags (full -> short), never degrading hovered/focused tags.
+  if (roomRect && res.coverage > maxCoverage) {
+    const rArea = rectArea(roomRect);
+    const byId = new Map(norm.map(t => [t.id, t]));
+    const sizes = new Map<string, TagSize>(res.placements.map(p => [p.id, p.size]));
+
+    const degradeGroup = (priorities: readonly TagPriority[], to: TagSize, allAtOnce = false) => {
+      if (res.coverage <= maxCoverage) return;
+      const toRank = SIZE_RANK[to];
+      const candidates = res.placements
+        .filter(p => {
+          if (!p.visible || SIZE_RANK[p.size] >= toRank) return false;
+          const t = byId.get(p.id)!;
+          return priorities.includes(t.priority) && canShrink(t, p.size, to);
+        })
+        .map(p => {
+          const t = byId.get(p.id)!;
+          const overlap = intersectionArea(
+            { left: p.left, top: p.top, right: p.left + p.width, bottom: p.top + p.height },
+            roomRect,
+          );
+          const fromDims = dimsOf(t, p.size);
+          const toDims = dimsOf(t, to);
+          const ratio = 1 - (toDims.width * toDims.height) / Math.max(1, fromDims.width * fromDims.height);
+          return { id: p.id, priority: t.priority, overlap, saving: Math.max(1, overlap * ratio) };
+        })
+        .filter(c => allAtOnce || c.overlap > 0)
+        .sort((a, b) => a.priority - b.priority || b.overlap - a.overlap || a.id.localeCompare(b.id));
+
+      if (candidates.length === 0) return;
+
+      if (allAtOnce) {
+        for (const c of candidates) sizes.set(c.id, to);
+        res = attempt(sizes, 1, false);
+        for (const p of res.placements) if (p.visible) sizes.set(p.id, p.size);
+        return;
+      }
+
+      // First try degrading just enough tags to cover the excess area (keeps more full tags in wide views).
+      const excess = (res.coverage - maxCoverage) * rArea;
+      let saved = 0;
+      let changed = false;
+      for (const c of candidates) {
+        sizes.set(c.id, to);
+        saved += c.saving;
+        changed = true;
+        if (saved >= excess * 1.15) break;
+      }
+      if (changed) {
+        res = attempt(sizes, 1, false);
+        for (const p of res.placements) if (p.visible) sizes.set(p.id, p.size);
+      }
+
+      // If still over budget, degrade all remaining tags in this priority group at once.
+      if (res.coverage > maxCoverage) {
+        let more = false;
+        for (const p of res.placements) {
+          if (!p.visible || SIZE_RANK[p.size] >= toRank) continue;
+          const t = byId.get(p.id)!;
+          if (priorities.includes(t.priority) && canShrink(t, p.size, to)) {
+            sizes.set(p.id, to);
+            more = true;
           }
         }
-        return best && { lift: best.lift, shift: best.shift };
-      };
-      return { at, centred, pick, scan, free, overLines, safe };
+        if (more) {
+          res = attempt(sizes, 1, false);
+          for (const p of res.placements) if (p.visible) sizes.set(p.id, p.size);
+        }
+      }
     };
 
-    const full = shape(t.width, t.height, t.nameHeight ?? t.height);
-    const cw = Math.ceil(t.compactWidth ?? t.width);
-    const ch = Math.ceil(t.compactHeight ?? t.height);
-    const short = shape(cw, ch, ch);
-    let chosen: { s: typeof full; m: Move; compact: boolean; layer: 0 | 1 } | null = null;
-    const tryWith = (s: typeof full, compact: boolean, layer: 0 | 1, ok: (m: Move) => boolean, wide = false) => {
-      if (chosen) return;
-      const m = wide ? s.scan(ok) : s.pick(ok);
-      if (m) chosen = { s, m, compact, layer };
-    };
-    if (!allShort) tryWith(full, false, 0, full.free);
-    tryWith(short, true, 0, short.free);
-    if (allShort) tryWith(short, true, 0, short.free, true);
-    tryWith(short, true, 1, short.overLines);
-    if (allShort) tryWith(short, true, 1, short.overLines, true);
-    tryWith(short, true, 1, short.safe);
-    if (!chosen) {
-      covering += 1000;
-      out.set(t.id, { id: t.id, left: 0, top: 0, lift: 0, shift: 0, visible: false, compact: true, layer: 0 });
-      continue;
-    }
-    const { s, m, compact, layer } = chosen as { s: typeof full; m: Move; compact: boolean; layer: 0 | 1 };
-    if (layer) covering += 1;
-    const r = s.at(m);
-    placed.push({ rect: r.box, name: r.name });
-    out.set(t.id, { id: t.id, left: r.tag.left, top: r.tag.top, lift: m.lift, shift: Math.round(r.tag.left - s.centred), visible: true, compact, layer });
+    degradeGroup([TAG_PRIORITY.normal], 'short', false);
+    degradeGroup([TAG_PRIORITY.normal], 'minimal', true);
+    degradeGroup([TAG_PRIORITY.waiting], 'short', false);
+    degradeGroup([TAG_PRIORITY.selected], 'short', false);
   }
-  return { placements: tags.map(t => out.get(t.id)!), covering };
-  };
-  const mixed = run(false);
-  if (mixed.covering === 0) return mixed.placements;
-  const short = run(true);
-  return short.covering < mixed.covering ? short.placements : mixed.placements;
+
+  // Fallback when no minimal size was provided and tags still had to overlay (preserves legacy crowd behaviour).
+  if (res.covering > 0) {
+    const allShort = new Map<string, TagSize>(
+      norm.map(t => [t.id, t.priority === TAG_PRIORITY.active ? 'full' : 'short']),
+    );
+    const alt = attempt(allShort, 1, true);
+    if (alt.covering < res.covering && (!roomRect || alt.coverage <= maxCoverage || alt.coverage < res.coverage)) {
+      res = alt;
+    }
+  }
+
+  return res.placements;
 }
 
 /** True when no two visible placements overlap (used by tests and by a debug check). */
-export function anyOverlap(placements: readonly TagPlacement[], sizes: ReadonlyMap<string, { width: number; height: number }>): boolean {
+export function anyOverlap(
+  placements: readonly TagPlacement[],
+  sizes?: ReadonlyMap<string, { width: number; height: number }>,
+  gap = 0,
+): boolean {
   const rects = placements.filter(p => p.visible).map(p => {
-    const s = sizes.get(p.id)!;
-    return { left: p.left, top: p.top, right: p.left + Math.ceil(s.width), bottom: p.top + Math.ceil(s.height) };
+    const s = sizes?.get(p.id);
+    const w = s ? Math.ceil(s.width) : p.width;
+    const h = s ? Math.ceil(s.height) : p.height;
+    return { left: p.left, top: p.top, right: p.left + w, bottom: p.top + h };
   });
   for (let i = 0; i < rects.length; i++) {
-    for (let j = i + 1; j < rects.length; j++) if (overlaps(rects[i], rects[j], 0)) return true;
+    for (let j = i + 1; j < rects.length; j++) if (overlaps(rects[i], rects[j], gap)) return true;
   }
   return false;
 }

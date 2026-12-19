@@ -10,6 +10,7 @@ import { Loader2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
 import { describeWorldFailure } from '../../world/api.ts';
+import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
   CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, payerFor, purchaseFailure, shopItemStatus, shopMembers,
@@ -175,13 +176,13 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   useEffect(() => { if (shownSeq) useWorldStore.getState().clearLastPurchase(shownSeq); }, [shownSeq]);
 
   const header = tab === 'apparel'
-    ? (memberId ? `${memberName}的钱包：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
+    ? (memberId ? `${joinWithName([memberName, '的钱包'])}：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
     : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
 
   return (
     <div
       ref={panelRef}
-      className="o3d-panel o3d-panel--wide o3d-shop"
+      className="o3d-panel o3d-panel--wide o3d-shop ao-panel-scroll"
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}

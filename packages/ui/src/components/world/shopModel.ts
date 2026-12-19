@@ -8,6 +8,7 @@ import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
 import type { PurchasePayer } from '../../world/store.ts';
+import { joinWithName } from '../uiNames.ts';
 import { formatCoinAmount, formatCoins } from './walletFormat.ts';
 
 export type ShopTab = CatalogCategory;
@@ -134,9 +135,9 @@ export function statusText(status: ShopItemStatus, currency: string): string {
   }
 }
 
-/** 「用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。」 An estimate, for display only. */
+/** 「用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。」（拉丁名如「用 Claude Code 的钱包」） An estimate, for display only. */
 export function confirmText(item: Pick<WorldCatalogItem, 'name' | 'price'>, payer: PurchasePayer, payerName: string, balance: number, currency: string): string {
-  const who = payer.kind === 'treasury' ? '用公司金库' : `用${payerName}的钱包`;
+  const who = payer.kind === 'treasury' ? '用公司金库' : joinWithName(['用', payerName, '的钱包']);
   const head = `${who}买『${item.name}』，${formatCoinAmount(item.price, currency)}。`;
   if (balance < item.price) return head + `现在余额 ${formatCoins(balance)}，按这个数还差 ${formatCoins(shortfall(item.price, balance))}；确认后以内核的结果为准。`;
   return head + `买后大约剩 ${formatCoins(balance - item.price)}（以内核的结果为准）。`;
@@ -149,7 +150,7 @@ export function confirmText(item: Pick<WorldCatalogItem, 'name' | 'price'>, paye
 export function balanceAfterText(response: Pick<PurchaseResponse, 'balances' | 'duplicate'>, payer: PurchasePayer, payerName: string, currency: string): string | null {
   if (response.duplicate) return null;
   const value = payer.kind === 'member' ? response.balances.members[payer.agentId] ?? 0 : response.balances.treasury;
-  return `${payer.kind === 'member' ? payerName + '的钱包' : '公司金库'}现在 ${formatCoinAmount(value, currency)}。`;
+  return `${payer.kind === 'member' ? joinWithName([payerName, '的钱包']) : '公司金库'}现在 ${formatCoinAmount(value, currency)}。`;
 }
 
 export interface PurchaseFailureText extends UiError {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anyOverlap, layoutTags, type TagInput } from '../../src/office3d/logic/tags.ts';
+import { anyOverlap, estimateRoomRect, layoutTags, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
 
 const view = { viewWidth: 800, viewHeight: 600 };
@@ -162,4 +162,292 @@ test('a very short view (the split layout at 1024) still keeps every name readab
       assert.ok(!hits(boxOf(p, t), nameOf(q, tags.find(x => x.id === q.id)!)) || p.id === q.id, `${p.id} covers the name of ${q.id}`);
     }
   }
+});
+
+// ---- U-P4a1: three sizes, room coverage cap, priority, hysteresis, anchor distance, leader lines, performance ----
+
+const memberTag = (
+  id: string,
+  x: number,
+  y: number,
+  priority: TagInput['priority'] = TAG_PRIORITY.normal,
+): TagInput => ({
+  id,
+  x,
+  y,
+  width: 180,
+  height: 40,
+  compactWidth: 110,
+  compactHeight: 28,
+  minimalWidth: 30,
+  minimalHeight: 30,
+  nameHeight: 20,
+  visible: true,
+  priority,
+});
+
+const placedBox = (p: TagPlacement): Rect => ({
+  left: p.left,
+  top: p.top,
+  right: p.left + p.width,
+  bottom: p.top + p.height,
+});
+
+const anyPlacedOverlap = (placements: readonly TagPlacement[], minGap = 2): boolean => {
+  const vis = placements.filter(p => p.visible);
+  for (let i = 0; i < vis.length; i++) {
+    const a = placedBox(vis[i]);
+    for (let j = i + 1; j < vis.length; j++) {
+      const b = placedBox(vis[j]);
+      if (a.left < b.right + minGap && b.left < a.right + minGap && a.top < b.bottom + minGap && b.top < a.bottom + minGap) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const make20In560 = () => {
+  const dock = { viewWidth: 560, viewHeight: 600 };
+  // Full-width two-row toolbar band (including ? button) and bottom pending strip.
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 552, right: 548, bottom: 590 },
+  ];
+  const roomRect: Rect = { left: 48, top: 210, right: 512, bottom: 510 };
+  const tags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 95 + col * 92 + (row % 2) * 18;
+    const y = 250 + row * 62;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('m' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  return { dock, obstacles, roomRect, tags };
+};
+
+test('U-P4a1: 20 members in 560x600 stay disjoint, off obstacles, <= 35% room coverage, urgent non-minimal, most normal minimal', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  const out = layoutTags(tags, { ...dock, obstacles, roomRect });
+  assert.ok(out.every(p => p.visible), 'all 20 tags stay visible');
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no two tags overlap (with 2px gap)');
+  for (const p of out) {
+    const box = placedBox(p);
+    assert.ok(box.left >= 8 && box.top >= 8 && box.right <= dock.viewWidth - 8 && box.bottom <= dock.viewHeight - 8, `${p.id} respects 8px view margin`);
+    for (const o of obstacles) assert.ok(!hits(box, o), `${p.id} stays out of obstacles`);
+  }
+  const cov = roomCoverage(out, roomRect);
+  assert.ok(cov <= 0.35, `room coverage ${cov.toFixed(3)} must be <= 0.35`);
+  for (let i = 0; i < 3; i++) {
+    const p = out.find(x => x.id === 'm' + String(i).padStart(2, '0'))!;
+    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} stays full or short, got ${p.size}`);
+  }
+  const normalMinimal = out.filter(p => Number(p.id.slice(1)) >= 3 && p.size === 'minimal').length;
+  assert.ok(normalMinimal > 17 / 2, `majority of normal tags should be minimal, got ${normalMinimal}/17`);
+});
+
+test('U-P4a1: 20 members in 1500x900 stay <= 35% coverage with more full tags than 560x600', () => {
+  const { dock, obstacles: dockObs, roomRect: dockRoom, tags: dockTags } = make20In560();
+  const dockOut = layoutTags(dockTags, { ...dock, obstacles: dockObs, roomRect: dockRoom });
+  const dockFullCount = dockOut.filter(p => p.size === 'full').length;
+
+  const wide = { viewWidth: 1500, viewHeight: 900 };
+  const wideObs: Rect[] = [
+    { left: 0, top: 0, right: 1500, bottom: 52 },
+    { left: 12, top: 852, right: 1488, bottom: 890 },
+  ];
+  const wideRoom: Rect = { left: 200, top: 180, right: 1300, bottom: 760 };
+  const wideTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 320 + col * 215 + (row % 2) * 30;
+    const y = 260 + row * 125;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('m' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const wideOut = layoutTags(wideTags, { ...wide, obstacles: wideObs, roomRect: wideRoom });
+  assert.equal(anyPlacedOverlap(wideOut, 2), false, 'no overlap in 1500x900');
+  for (const p of wideOut) {
+    const box = placedBox(p);
+    assert.ok(box.left >= 8 && box.top >= 8 && box.right <= wide.viewWidth - 8 && box.bottom <= wide.viewHeight - 8);
+    for (const o of wideObs) assert.ok(!hits(box, o), `${p.id} stays out of obstacles`);
+  }
+  const cov = roomCoverage(wideOut, wideRoom);
+  assert.ok(cov <= 0.35, `wide room coverage ${cov.toFixed(3)} must be <= 0.35`);
+  const wideFullCount = wideOut.filter(p => p.size === 'full').length;
+  assert.ok(wideFullCount > dockFullCount, `1500x900 full count (${wideFullCount}) > 560x600 full count (${dockFullCount})`);
+});
+
+test('U-P4a1: 7 members in 560x600 have no overlap and all are at least short', () => {
+  const dock = { viewWidth: 560, viewHeight: 600 };
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 552, right: 548, bottom: 590 },
+  ];
+  const roomRect: Rect = { left: 48, top: 210, right: 512, bottom: 510 };
+  const coords = [
+    [130, 290], [270, 260], [410, 290],
+    [150, 385], [295, 360], [435, 390],
+    [280, 465],
+  ];
+  const tags = coords.map(([x, y], i) => memberTag(`m${i}`, x, y, i === 0 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal));
+  const out = layoutTags(tags, { ...dock, obstacles, roomRect });
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no overlap among 7 tags');
+  for (const p of out) {
+    assert.ok(p.size === 'full' || p.size === 'short', `7-member tag ${p.id} should be at least short, got ${p.size}`);
+  }
+});
+
+test('U-P4a1: 3 members stay all full', () => {
+  const dock = { viewWidth: 560, viewHeight: 600 };
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 552, right: 548, bottom: 590 },
+  ];
+  const roomRect: Rect = { left: 48, top: 210, right: 512, bottom: 510 };
+  const tags = [memberTag('a', 160, 310), memberTag('b', 310, 350), memberTag('c', 420, 420)];
+  const out = layoutTags(tags, { ...dock, obstacles, roomRect });
+  assert.equal(anyPlacedOverlap(out, 2), false);
+  assert.ok(out.every(p => p.size === 'full'), 'all 3 members stay full');
+});
+
+test('U-P4a1: hovering a minimal tag expands it to full while keeping all tags disjoint', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  const base = layoutTags(tags, { ...dock, obstacles, roomRect });
+  const target = base.find(p => p.size === 'minimal');
+  assert.ok(target, 'precondition: at least one minimal tag');
+  const previous = new Map<string, PreviousTag>(base.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  const hoveredTags = tags.map(t => (t.id === target.id ? { ...t, priority: TAG_PRIORITY.active } : t));
+  const hovered = layoutTags(hoveredTags, { ...dock, obstacles, roomRect, previous });
+  const expanded = hovered.find(p => p.id === target.id)!;
+  assert.equal(expanded.size, 'full', 'hovered tag expands to full');
+  assert.equal(expanded.layer, 1, 'hovered tag floats to top layer');
+  assert.equal(anyPlacedOverlap(hovered, 2), false, 'remaining tags do not overlap hovered or each other');
+});
+
+test('U-P4a1: hysteresis keeps sizes identical on repeat runs and stable across 19<->20 toggles', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  const first = layoutTags(tags, { ...dock, obstacles, roomRect });
+  const prev1 = new Map<string, PreviousTag>(first.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  const second = layoutTags(tags, { ...dock, obstacles, roomRect, previous: prev1 });
+  assert.deepEqual(second, first, 'same input twice with previous produces identical output');
+
+  const tags19 = tags.slice(0, 19);
+  const at19 = layoutTags(tags19, { ...dock, obstacles, roomRect, previous: prev1 });
+  for (const p of at19) {
+    const before = first.find(x => x.id === p.id)!;
+    assert.equal(p.size, before.size, `20->19: ${p.id} size should not jitter (${before.size} -> ${p.size})`);
+  }
+  const prev19 = new Map<string, PreviousTag>(at19.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  const back20 = layoutTags(tags, { ...dock, obstacles, roomRect, previous: prev19 });
+  for (const p of at19) {
+    const after = back20.find(x => x.id === p.id)!;
+    assert.equal(after.size, p.size, `19->20: ${p.id} size should not jitter (${p.size} -> ${after.size})`);
+  }
+});
+
+test('U-P4a1: exceeding anchor distance degrades size instead of pushing far away', () => {
+  // Two obstacles form a 126px-wide corridor around x=300, y=220 (tall enough that exiting takes > 96px):
+  // a 180x40 full tag cannot fit inside the corridor, so it must degrade to short (110x28) rather than jump > 96px away.
+  const opts = {
+    viewWidth: 600,
+    viewHeight: 600,
+    obstacles: [
+      { left: 0, top: 80, right: 237, bottom: 360 },
+      { left: 363, top: 80, right: 600, bottom: 360 },
+    ],
+  };
+  const out = layoutTags([memberTag('boxed', 300, 220)], opts);
+  const p = out[0];
+  assert.equal(p.size, 'short', `expected degradation to short when full would exceed 96px anchor limit, got ${p.size}`);
+  const cx = p.left + p.width / 2;
+  const cy = p.top + p.height / 2;
+  const dist = Math.hypot(cx - 300, cy - 220);
+  assert.ok(dist <= 64, `degraded short tag stays close to anchor (dist=${dist.toFixed(1)})`);
+});
+
+test('U-P4a1: leader line appears when non-minimal tag center is > 28px from anchor and never on minimal', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  const out = layoutTags(tags, { ...dock, obstacles, roomRect });
+  for (const p of out) {
+    const t = tags.find(x => x.id === p.id)!;
+    const cx = p.left + p.width / 2;
+    const cy = p.top + p.height / 2;
+    const dist = Math.hypot(cx - Math.round(t.x), cy - Math.round(t.y));
+    if (p.size === 'minimal' || dist <= 28) {
+      assert.equal(p.leader, null, `${p.id} (${p.size}, dist=${dist.toFixed(1)}) should have no leader`);
+    } else {
+      assert.ok(p.leader !== null, `${p.id} (${p.size}, dist=${dist.toFixed(1)}) should have a leader`);
+      assert.equal(p.leader.x2, Math.round(t.x));
+      assert.equal(p.leader.y2, Math.round(t.y));
+    }
+  }
+});
+
+test('U-P4a1: performance — 200 layouts of 20 members finish in under 200ms', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  // Warm up JIT
+  let prev = new Map<string, PreviousTag>();
+  for (let i = 0; i < 5; i++) {
+    const r = layoutTags(tags, { ...dock, obstacles, roomRect, previous: prev });
+    prev = new Map(r.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i++) {
+    // Slightly perturb every 10th frame to exercise non-trivial layout work as well.
+    const moved = i % 10 === 0 ? tags.map((t, idx) => (idx === 5 ? { ...t, x: t.x + (i % 20 === 0 ? 4 : -4) } : t)) : tags;
+    const r = layoutTags(moved, { ...dock, obstacles, roomRect, previous: prev });
+    prev = new Map(r.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  }
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 200, `200 runs of 20 tags took ${elapsed.toFixed(1)}ms (budget: < 200ms)`);
+});
+
+test('U-P4a1: urgent priority order keeps hovered/focused > selected > waiting ahead of normal', () => {
+  // Tight room where only a couple of full tags fit inside the 35% coverage budget.
+  const opts = {
+    viewWidth: 420,
+    viewHeight: 420,
+    obstacles: [{ left: 0, top: 0, right: 420, bottom: 92 }],
+    roomRect: { left: 60, top: 180, right: 360, bottom: 360 }, // area 54,000 -> 35% = 18,900 (~2.6 full tags)
+  };
+  const tags: TagInput[] = [
+    memberTag('active', 150, 260, TAG_PRIORITY.active),
+    memberTag('selected', 270, 260, TAG_PRIORITY.selected),
+    memberTag('waiting1', 150, 320, TAG_PRIORITY.waiting),
+    memberTag('waiting2', 270, 320, TAG_PRIORITY.waiting),
+    memberTag('normal1', 210, 290, TAG_PRIORITY.normal),
+    memberTag('normal2', 210, 345, TAG_PRIORITY.normal),
+  ];
+  const out = layoutTags(tags, opts);
+  assert.equal(anyPlacedOverlap(out, 2), false);
+  assert.ok(roomCoverage(out, opts.roomRect) <= 0.35);
+  assert.equal(out.find(p => p.id === 'active')?.size, 'full', 'hovered/focused stays full');
+  assert.ok(
+    ['full', 'short'].includes(out.find(p => p.id === 'selected')!.size),
+    'selected stays full or short',
+  );
+  assert.ok(
+    ['full', 'short'].includes(out.find(p => p.id === 'waiting1')!.size),
+    'waiting stays full or short',
+  );
+});
+
+test('U-P4a1: hysteresis upgrades tags back to full once the crowd clears', () => {
+  const { dock, obstacles, roomRect, tags } = make20In560();
+  const crowded = layoutTags(tags, { ...dock, obstacles, roomRect });
+  const prev = new Map<string, PreviousTag>(crowded.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
+  const cleared = layoutTags(tags.slice(0, 3), { ...dock, obstacles, roomRect, previous: prev });
+  assert.ok(cleared.every(p => p.size === 'full'), 'when 20 drops to 3, tags smoothly upgrade back to full');
+});
+
+test('U-P4a1: estimateRoomRect stays strictly between top toolbar and bottom inbox', () => {
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 552, right: 548, bottom: 590 },
+  ];
+  const r = estimateRoomRect(560, 600, obstacles);
+  assert.ok(r.left >= 8 && r.right <= 552);
+  assert.ok(r.top >= 92 && r.bottom <= 552);
+  assert.ok(r.right > r.left && r.bottom > r.top);
 });

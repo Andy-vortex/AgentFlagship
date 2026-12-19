@@ -113,8 +113,8 @@ test('voice: running line, send hint and system events are plain sentences',()=>
   assert.equal(workLine([th({status:'REVIEWING'}),th({id:'w2',status:'REVIEWING'})]).who,'交了 2 件，在等验收');
   assert.equal(workLine([th(),th({id:'w2',status:'REVIEWING',agentName:'Gemini CLI'})]).who,'Codex CLI 在做「改登录页」，另有 1 件在等验收');
   assert.equal(workLine([th(),th({id:'w2',agentName:'Gemini CLI'}),th({id:'w3',status:'REVIEWING'})]).who,'Codex CLI、Gemini CLI 在同时做 2 件事，另有 1 件在等验收');
-  assert.equal(sendHint('Claude Code',true),'要动手时，Claude Code 会先拿出方案，你点头后大家再动手');
-  assert.equal(sendHint('Claude Code',false),'要动手时，Claude Code 会直接分派，不先给你看方案');
+  assert.equal(sendHint('Claude Code',true),'动手前，Claude Code 先出方案，你点头再做');
+  assert.equal(sendHint('Claude Code',false),'动手前不出方案，Claude Code 直接分派');
   assert.equal(systemEventText('已紧急终止当前会话全部活跃执行线程。'),'你让大家停下了，正在做的事都已中止。');
   assert.equal(systemEventText('方案已取消：不需要了'),'这份方案取消了：不需要了');
   assert.equal(systemEventText('恢复了 2 个任务'),'恢复了 2 个任务');

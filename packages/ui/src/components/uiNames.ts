@@ -1,7 +1,7 @@
 // The words the whole app uses for the same things (block P3c), in one place so the conversation header,
 // the workspace window, the command palette and the screen-reader labels cannot drift apart again.
 // Pure, so the unit tests check it under node.
-import type { ViewMode } from '../store/useOfficeStore';
+import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
 
 /** The four ways to look at a conversation. The conversation header's buttons set these names. */
 export const VIEW_NAMES: Readonly<Record<ViewMode, string>> = { '2d': '流程', '3d': '办公室', list: '名单', split: '分屏' };
@@ -17,11 +17,17 @@ export const VIEW_HINTS: Readonly<Record<ViewMode, string>> = {
 /** The views in the order every switch shows them. */
 export const VIEW_ORDER: readonly ViewMode[] = ['2d', '3d', 'list', 'split'];
 
-/** A shortcut as the user's keyboard writes it: "⌘K" / "⇧⌘N" on a Mac, "Ctrl+K" / "Ctrl+Shift+N" elsewhere. */
-export function shortcutLabel(key: string, mac: boolean, opts: { shift?: boolean } = {}): string {
-  const k = key.length === 1 ? key.toUpperCase() : key;
-  if (mac) return `${opts.shift ? '⇧' : ''}⌘${k}`;
-  return `Ctrl+${opts.shift ? 'Shift+' : ''}${k}`;
+/**
+ * The active-thread badge on the workspace title bar (DockedWorkspacePanel and FloatingWorkspaceWindow).
+ * Hidden when 0; live green while connected; muted secondary text saying "before disconnect" otherwise.
+ */
+export function workspaceActiveBadge(
+  activeCount: number,
+  wsStatus: WsConnectionStatus,
+): { text: string; live: boolean } | null {
+  if (activeCount <= 0) return null;
+  if (wsStatus === 'connected') return { text: `${activeCount} 件在做`, live: true };
+  return { text: `断开前 ${activeCount} 个在跑`, live: false };
 }
 
 const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF]/u;
