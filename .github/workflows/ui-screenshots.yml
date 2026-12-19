@@ -13,7 +13,7 @@ name: UI screenshots
 # anywhere, and no job in this workflow has write permission.
 on:
   push:
-    branches: [ui/world, ui/w-b17-screenshots]
+    branches: [ui/world]
     paths:
       - 'packages/ui/**'
       - 'packages/shared/src/**'
