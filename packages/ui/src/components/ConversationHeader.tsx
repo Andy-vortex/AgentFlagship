@@ -10,13 +10,12 @@ import { headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
+import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, shortcutLabel } from './uiNames.ts';
+import { isMacPlatform } from '../utils/desktop';
 
-const VIEWS: ReadonlyArray<{ key: ViewMode; label: string; hint: string; Icon: React.ComponentType<{ className?: string }> }> = [
-  { key: '2d', label: '流程', hint: '谁在做哪件事，画成一张图', Icon: Network },
-  { key: '3d', label: '办公室', hint: '大家坐在办公室里的样子', Icon: Box },
-  { key: 'list', label: '名单', hint: '每个人在做什么，列成一张表', Icon: Users },
-  { key: 'split', label: '分屏', hint: '流程和办公室上下一起看', Icon: Columns2 },
-];
+const VIEW_ICONS: Record<ViewMode, React.ComponentType<{ className?: string }>> = { '2d': Network, '3d': Box, list: Users, split: Columns2 };
+/** The view buttons; their names are the app's names for the views (uiNames.ts). */
+const VIEWS = VIEW_ORDER.map((key) => ({ key, label: VIEW_NAMES[key], hint: VIEW_HINTS[key], Icon: VIEW_ICONS[key] }));
 
 /** Width of an element, measured when it mounts (before paint) and whenever it resizes. */
 function useElementWidth(): [(el: HTMLElement | null) => void, number | null] {
@@ -274,10 +273,10 @@ export const ConversationHeader: React.FC = () => {
       <button
         type="button"
         data-testid="topbar-inspector-toggle"
-        aria-label="展开或折叠右侧工作栏（实时终端与代码工作树）"
+        aria-label="看过程：终端输出和改动的代码"
         aria-expanded={inspectorOpen}
         onClick={toggleInspector}
-        title={inspectorOpen ? '收起过程 (⌘J)' : '看过程：终端输出和改动的代码 (⌘J)'}
+        title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('j', isMacPlatform())}）`}
         className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
           inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
         }`}

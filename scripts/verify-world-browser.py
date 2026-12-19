@@ -7,6 +7,8 @@ the optimistic title surviving a push for the same session, a rename made elsewh
 clobbering what is being typed, and long titles truncating without breaking the layout at 1024, 1440 and 1920
 and in split view. First (B13): this kernel has no world routes, so the top bar shows "AgentFlagship", settings
 have no 小世界 group, and GET /api/world is asked once with nothing in the console beyond Chrome's 404 note.
+P3c (check_p3c_polish): one name per view, the palette in Chinese, ledger rows in full, the profile panel below the
+top bar, the maximized workspace window covering exactly the workspace, and Esc with nothing open closing the workspace.
 P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focus inside, close the top layer only
 on Escape and hand focus back; the command palette names members by their world name.
 Usage: python3 scripts/verify-world-browser.py OUT
@@ -445,7 +447,7 @@ def check_palette_world_names(browser, url, tmp, out):
         opener.focus(); page.keyboard.press('Control+K')
         box.fill('资料')
         profiles = page.locator('[data-testid^="command-item-profile-"]')
-        entry = profiles.filter(has_text='修改Claude Code的资料')  # no world name yet: the tool's name
+        entry = profiles.filter(has_text='修改 Claude Code 的资料')  # no world name yet: the tool's name (P3c: spaced)
         expect(entry).to_have_count(1)
         entry.click()
         panel = page.get_by_test_id('member-profile-panel')
@@ -463,7 +465,7 @@ def check_palette_world_names(browser, url, tmp, out):
         opener.focus(); page.keyboard.press('Control+K')
         box.fill('小克')
         expect(profiles.filter(has_text='修改小克同学的资料')).to_have_count(1)
-        expect(profiles.filter(has_text='修改Claude Code的资料')).to_have_count(0)
+        expect(profiles.filter(has_text='修改 Claude Code 的资料')).to_have_count(0)
         page.screenshot(path=str(out/'dialog-palette-world-names.png'))
         sups = page.locator('[data-testid^="command-item-sup-"]')
         for i in range(sups.count()):  # only if the kernel has installed members
@@ -732,6 +734,99 @@ def check_escape_layers(browser, url, tmp):
         print('PASS escape layers: one Esc closes only the top layer over the shop, with focus inside or on the body', flush=True)
     finally:
         page.close()
+
+
+def check_p3c_polish(browser, url, tmp, out):
+    """P3c, at 1024×768 and 1440×900 with the page's own fake world. Screenshots: p3c-<scene>-<width>.png."""
+    import re
+    for width, height in ((1024, 768), (1440, 900)):
+        page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN')
+        page.set_default_timeout(15000)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
+        page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+        try:
+            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            page.locator('[data-kernel-status=connected]').wait_for()
+            rect = lambda sel: page.evaluate('s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }', sel)
+            names = ['流程', '办公室', '名单', '分屏']
+            # One name per view: the header's buttons, the window's tabs and the palette's entries.
+            assert [page.get_by_test_id(f'view-tab-{k}').get_attribute('aria-label') for k in ('2d', '3d', 'list', 'split')] == names
+            page.keyboard.press('Control+K')
+            palette = page.get_by_test_id('global-command-palette')
+            expect(palette).to_be_visible()
+            for key, name in zip(('2d', '3d', 'list', 'split'), names):
+                expect(page.get_by_test_id(f'command-item-view-{key}')).to_contain_text(f'看「{name}」')
+            text = palette.inner_text()
+            for word in ('ACTIVE', 'FLOAT', 'SPLIT', 'PANEL', 'THEME', 'RENAME', '指挥棒'):
+                assert word not in text, word
+            expect(page.get_by_test_id('command-palette-footer')).to_contain_text('Ctrl+K')
+            page.screenshot(path=str(out/f'p3c-palette-{width}.png'))
+            page.keyboard.press('Escape'); expect(palette).to_have_count(0)
+            # The workspace window: the header's list view, a second click floats it; maximized it covers the workspace.
+            page.get_by_test_id('view-tab-list').click(); page.get_by_test_id('view-tab-list').click()
+            window = page.get_by_test_id('floating-workspace-window')
+            expect(window).to_be_visible()
+            assert [page.get_by_test_id(f'float-tab-{k}').inner_text().strip() for k in ('2d', '3d', 'list', 'split')] == names
+            expect(window).to_have_attribute('aria-label', '工作台小窗：名单')
+            rail = rect('[data-testid=left-space-rail]'); main = rect('main')
+            box = rect('[data-testid=floating-workspace-window]')
+            assert box[0] >= rail[2] and box[1] >= main[1], (box, rail, main)  # not over the rail, not over the top bar
+            page.get_by_test_id('float-maximize-btn').click()
+            expect(window).to_have_attribute('data-maximized', 'true')
+            box = rect('[data-testid=floating-workspace-window]')
+            assert [round(v) for v in box] == [round(rail[2]), round(main[1]), round(main[2]), round(main[3])], (box, rail, main)
+            page.screenshot(path=str(out/f'p3c-float-max-{width}.png'))
+            page.get_by_test_id('float-close-btn').click(); expect(window).to_have_count(0)
+            # Esc with nothing open on the workspace (no card, no panel): the app closes the workspace, as before P1c.
+            page.get_by_test_id('view-tab-3d').click()
+            docked = page.get_by_test_id('docked-workspace-panel')
+            expect(page.get_by_test_id('office3d')).to_be_visible(timeout=20000)
+            page.evaluate('() => document.activeElement && document.activeElement.blur()')
+            page.keyboard.press('Escape')
+            expect(docked).to_have_count(0)
+            # A card opened and closed again leaves nothing on the stack: the next Esc closes the workspace.
+            page.get_by_test_id('view-tab-3d').click()
+            member = page.locator('[data-testid=office3d-member-key]').first
+            if member.count():
+                member.focus(); page.keyboard.press('Enter')
+                card = page.get_by_test_id('office3d-card')
+                expect(card).to_be_visible()
+                page.keyboard.press('Escape'); expect(card).to_have_count(0); expect(docked).to_be_visible()
+                page.keyboard.press('Escape'); expect(docked).to_have_count(0)
+            else:
+                print('SKIP card part of Esc with nothing open: 3D view without WebGL', flush=True)
+                page.keyboard.press('Escape'); expect(docked).to_have_count(0)
+            # Ledger rows: who, why, the member's take and the treasury's share, nothing cut off; the right number named.
+            page.get_by_test_id('wallet-chip').click(); page.get_by_test_id('wallet-open-ledger').click()
+            drawer = page.get_by_test_id('ledger-drawer')
+            rows = page.get_by_test_id('ledger-row')
+            expect(rows.first).to_be_visible()
+            first = rows.first
+            expect(first.get_by_test_id('ledger-row-money')).to_contain_text('到手')
+            expect(first.get_by_test_id('ledger-row-money')).to_contain_text('进金库')
+            expect(first.get_by_test_id('ledger-row-amount')).to_contain_text('共计')
+            assert re.search(r'到手 .*进金库 .*右边一栏是共计', first.get_attribute('aria-label')), first.get_attribute('aria-label')
+            cut = first.evaluate('row => [...row.querySelectorAll("[data-testid=ledger-row-headline], [data-testid=ledger-row-money]")]'
+                                 '.some(e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1)')
+            assert not cut, 'a ledger row is cut off'
+            assert rect('[data-testid=ledger-drawer]')[1] == rect('main')[1]
+            page.screenshot(path=str(out/f'p3c-ledger-{width}.png'))
+            page.keyboard.press('Escape'); expect(drawer).to_have_count(0)
+            # The profile panel starts below the top bar at every width; its title spaces a Latin name.
+            page.keyboard.press('Control+K'); page.get_by_test_id('command-palette-input').fill('资料')
+            page.locator('[data-testid^="command-item-profile-"]').first.click()
+            panel = page.get_by_test_id('member-profile-panel')
+            expect(panel).to_be_visible()
+            expect(panel).to_have_accessible_name(re.compile(r'^修改 Claude Code 的资料$'))
+            assert rect('[data-testid=member-profile-panel]')[1] == rect('main')[1], (rect('[data-testid=member-profile-panel]'), rect('main'))
+            page.screenshot(path=str(out/f'p3c-profile-{width}.png'))
+            page.keyboard.press('Escape'); expect(panel).to_have_count(0)
+            assert not errors, errors
+            print(f'PASS P3c at {width}: view names, palette, window bounds, Esc with nothing open, ledger rows, profile panel', flush=True)
+        finally:
+            page.close()
 
 
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
@@ -1028,6 +1123,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_escape_in_view(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
+        check_p3c_polish(browser, url, tmp, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

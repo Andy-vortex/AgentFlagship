@@ -9,6 +9,7 @@ import { useLedgerFeed } from '../../world/hooks.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { ledgerFeedKey, selectCatalogItem } from '../../world/model.ts';
 import { Dialog } from '../Dialog';
+import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import { memberLabel, type LedgerTextContext } from './ledgerText.ts';
 import {
@@ -92,7 +93,7 @@ export const LedgerDrawer: React.FC<{
     ? memberLabel(nameOf(filter.agentId), memberUninstalled(filter.agentId, world.members, agents))
     : filter.kind === 'treasury' ? '金库' : '全部';
   const balanceLine = filter.kind === 'member'
-    ? `${filterName} 的钱包：${formatCoinAmount(world.balances.members[filter.agentId] ?? 0, currency)}`
+    ? `${joinWithName([filterName, '的钱包'])}：${formatCoinAmount(world.balances.members[filter.agentId] ?? 0, currency)}`
     : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
 
   // A member picked from the popover stays in the list even if it has nothing yet.

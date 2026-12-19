@@ -110,6 +110,10 @@ export function ShortcutHelp({ onClose, lockedZones }: ShortcutHelpProps) {
           先点一下办公室画面或工具栏，按键才起作用；在输入框里打字、或焦点在名片和面板里时，按键照常输入，不会动镜头。
           鼠标：拖动转视角，右键或按住 Shift 拖动平移，滚轮缩放。
         </p>
+        <p className="o3d-panel__note" style={{ margin: 0 }} data-testid="office3d-shortcuts-esc">
+          Esc 每次只关最上面的一层：先关开在上面的窗口（快捷指令、钱包、账本、资料、这份说明），再关名片、商店、换装或布置面板，
+          什么都没开时才收起整个工作台。焦点在输入框里也一样：比如商店开着时，第一下 Esc 关商店，第二下才收起工作台。
+        </p>
         {SHORTCUT_GROUPS.map(group => (
           <section key={group.id} aria-label={group.title}>
             <div className="o3d-panel__title">{group.title}</div>

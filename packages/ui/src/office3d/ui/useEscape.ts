@@ -6,6 +6,8 @@ import { dialogStack } from '../../components/dialogLogic.ts';
  * arrange panel) is on the page's stack of layers (components/dialogLogic.ts): App.tsx then leaves Esc to it
  * instead of closing the whole workspace, even with focus outside the view (the wallet button a closed
  * popover handed focus back to), and a layer opened on top of it (a dialog, the 「?」 list) goes first.
+ * Call it only from a component that is mounted while it is open (the card, the arrange panel): mounted, it
+ * is on the stack, so with nothing open nothing of it is there and the app's Esc closes the workspace.
  */
 export function useEscape(onEscape: () => void): void {
   const latest = useRef(onEscape);

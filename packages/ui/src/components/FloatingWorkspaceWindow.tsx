@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   GripHorizontal,
@@ -16,41 +16,75 @@ import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
+import { VIEW_NAMES, VIEW_ORDER } from './uiNames.ts';
 
 import { OfficeDirectoryView } from './OfficeDirectoryView';
 
-const Flow2DView = deferredPanel('任务拓扑', () => import('./Flow2DView').then(m=>m.Flow2DView));
-const Office3DView = deferredPanel('办公室', () => import('../office3d/Office3DView').then(m=>m.Office3DView));
+const Flow2DView = deferredPanel(VIEW_NAMES['2d'], () => import('./Flow2DView').then(m=>m.Flow2DView));
+const Office3DView = deferredPanel(VIEW_NAMES['3d'], () => import('../office3d/Office3DView').then(m=>m.Office3DView));
 
-const FLOAT_VIEW_TABS: ReadonlyArray<{
-  key: ViewMode;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { key: '2d', label: '2D 编排拓扑', icon: LayoutGrid },
-  { key: '3d', label: '3D 沙盘办公室', icon: Box },
-  { key: 'list', label: '完整办公列表', icon: Users },
-  { key: 'split', label: '分屏协同', icon: Rows2 },
-];
-
-/** The view names the conversation header's buttons use (流程 / 办公室 / 名单 / 分屏), for the panel's name. */
-const VIEW_NAMES: Record<ViewMode, string> = { '2d': '流程', '3d': '办公室', list: '名单', split: '分屏' };
+const FLOAT_VIEW_ICONS: Record<ViewMode, React.ComponentType<{ className?: string }>> = { '2d': LayoutGrid, '3d': Box, list: Users, split: Rows2 };
+/** The window's view tabs: the same names as the conversation header's buttons (uiNames.ts). */
+const FLOAT_VIEW_TABS = VIEW_ORDER.map((key) => ({ key, label: VIEW_NAMES[key], icon: FLOAT_VIEW_ICONS[key] }));
 
 const FLOAT_TAB_KEYS: readonly ViewMode[] = FLOAT_VIEW_TABS.map((t) => t.key);
 const FLOAT_TABS_PREFIX = 'float-view';
 
 /** The docked panel's width in percent of the row (the store clamps to the same range). */
 const DOCK_RESIZE: SeparatorRange = { min: 32, max: 74, reset: 56, step: 2, panel: 'right' };
-/** The floating window's size limits: at least 480×360, at most the viewport less a 16px margin. */
-const floatLimits = () => ({
-  width: { min: 480, max: Math.max(520, window.innerWidth - 32), reset: defaultFloatSize().width, step: 16 },
-  height: { min: 360, max: Math.max(400, window.innerHeight - 32), reset: defaultFloatSize().height, step: 16 },
+/**
+ * The workspace: the main area below the top bar, right of the left rail (when the rail takes room; a rail
+ * that floats over a narrow window does not count). The window opens inside it, and maximized it covers
+ * exactly this, edge to edge (block P3c: no gap showing the top bar's tabs, nothing over the rail's text).
+ */
+interface Area { top: number; left: number; width: number; height: number }
+
+function measureWorkspace(): Area {
+  if (typeof window === 'undefined') return { top: 0, left: 0, width: 1280, height: 800 };
+  const main = document.querySelector('main');
+  if (!main) return { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight };
+  const box = main.getBoundingClientRect();
+  let left = box.left;
+  const rail = main.querySelector('[data-testid="left-space-rail"]');
+  if (rail && getComputedStyle(rail).position !== 'absolute') left = Math.max(left, rail.getBoundingClientRect().right);
+  return { top: box.top, left, width: Math.max(0, box.right - left), height: Math.max(0, box.bottom - box.top) };
+}
+
+/** The workspace area, kept up to date while `active` (the rail folding, the window resizing, a banner). */
+function useWorkspaceArea(active: boolean): Area {
+  const [area, setArea] = useState<Area>(measureWorkspace);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const update = () => setArea((prev) => {
+      const next = measureWorkspace();
+      return prev.top === next.top && prev.left === next.left && prev.width === next.width && prev.height === next.height ? prev : next;
+    });
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    const main = document.querySelector('main');
+    if (main && observer) {
+      observer.observe(main);
+      const rail = main.querySelector('[data-testid="left-space-rail"]');
+      if (rail) observer.observe(rail);
+    }
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [active]);
+  return area;
+}
+
+/** The floating window's size limits: at least 480×360, at most the workspace less a 16px margin. */
+const floatLimits = (area: Area) => ({
+  width: { min: 480, max: Math.max(480, area.width - 32), reset: defaultFloatSize(area).width, step: 16 },
+  height: { min: 360, max: Math.max(360, area.height - 32), reset: defaultFloatSize(area).height, step: 16 },
 });
-function defaultFloatSize() {
-  if (typeof window === 'undefined') return { width: 980, height: 640 };
+function defaultFloatSize(area: Area = measureWorkspace()) {
   return {
-    width: Math.min(1040, Math.max(520, Math.round(window.innerWidth * 0.82))),
-    height: Math.min(680, Math.max(400, Math.round(window.innerHeight * 0.8))),
+    width: Math.max(480, Math.min(1040, Math.round(area.width * 0.88), area.width - 32)),
+    height: Math.max(360, Math.min(680, Math.round(area.height * 0.85), area.height - 32)),
   };
 }
 
@@ -106,7 +140,7 @@ const WorkspaceStageContent: React.FC<{ viewMode: ViewMode; panelProps?: React.H
 const StageViewSwitcher: React.FC = () => {
   const viewMode = useOfficeStore((s) => s.viewMode);
   const setViewMode = useOfficeStore((s) => s.setViewMode);
-  const tabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: setViewMode, idPrefix: FLOAT_TABS_PREFIX, label: '浮窗视图' });
+  const tabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: setViewMode, idPrefix: FLOAT_TABS_PREFIX, label: '换视图' });
 
   return (
     <div
@@ -123,7 +157,7 @@ const StageViewSwitcher: React.FC = () => {
             {...tabs.tab(tab.key)}
             type="button"
             data-testid={`float-tab-${tab.key}`}
-            title={`切换至「${tab.label}」`}
+            title={`换到「${tab.label}」`}
             onClick={() => tabs.select(tab.key)}
             className={`relative px-2 h-full rounded text-ao-caption font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
@@ -227,11 +261,11 @@ export const DockedWorkspacePanel: React.FC = () => {
         <div className="flex items-center gap-2 min-w-0">
           <PanelRight className="w-3 h-3 text-ao-muted shrink-0" />
           <span className="text-ao-body font-semibold text-ao-primary truncate">
-            工作台 · 侧边铺满
+            工作台 · 侧边
           </span>
           {activeCount > 0 && (
             <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
-              {activeCount} 运行中
+              {activeCount} 件在做
             </span>
           )}
         </div>
@@ -240,20 +274,20 @@ export const DockedWorkspacePanel: React.FC = () => {
           <button
             type="button"
             data-testid="stage-detach-float-btn"
-            aria-label="弹出为可拉动独立浮窗"
-            title="切换为可拖拽与自由缩放的独立浮窗"
+            aria-label="变成小窗"
+            title="变成可以拖动、改大小的小窗"
             onClick={() => setStageDisplayMode('floating')}
             className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
             <PictureInPicture2 className="w-3 h-3" />
-            <span className="hidden xl:inline">弹出浮窗</span>
+            <span className="hidden xl:inline">小窗</span>
           </button>
 
           <button
             type="button"
             data-testid="float-close-btn"
-            aria-label="关闭工作台浮窗"
-            title="收起工作台 (Esc)"
+            aria-label="收起工作台"
+            title="收起工作台（Esc）"
             onClick={closeStageFloat}
             className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
           >
@@ -283,8 +317,9 @@ export const FloatingWorkspaceWindow: React.FC = () => {
 
   const activeCount = useActiveThreadCount();
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(defaultFloatSize);
-  const viewTabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: () => {}, idPrefix: FLOAT_TABS_PREFIX, label: '浮窗视图' });
+  const area = useWorkspaceArea(stageFloatOpen && stageDisplayMode === 'floating');
+  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(() => defaultFloatSize());
+  const viewTabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: () => {}, idPrefix: FLOAT_TABS_PREFIX, label: '换视图' });
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -295,17 +330,11 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     }
   }, [stageFloatOpen, stageDisplayMode, stageFloatMaximized]);
 
-  // 窗口变化时自动钳制浮窗宽高，保证始终处于视口范围内
-  useEffect(() => {
-    const clampToViewport = () => {
-      setFloatSize((prev) => ({
-        width: Math.min(Math.max(480, window.innerWidth - 32), Math.max(480, prev.width)),
-        height: Math.min(Math.max(360, window.innerHeight - 32), Math.max(360, prev.height)),
-      }));
-    };
-    window.addEventListener('resize', clampToViewport);
-    return () => window.removeEventListener('resize', clampToViewport);
-  }, []);
+  // The size as shown: never bigger than the workspace (window resized, rail unfolded).
+  const size = {
+    width: Math.min(Math.max(480, area.width - 32), Math.max(480, floatSize.width)),
+    height: Math.min(Math.max(360, area.height - 32), Math.max(360, floatSize.height)),
+  };
 
   useEffect(() => {
     return () => {
@@ -354,9 +383,9 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     e.stopPropagation();
     const startX = e.clientX;
     const startY = e.clientY;
-    const originSize = { ...floatSize };
-    const maxW = Math.max(520, window.innerWidth - 32);
-    const maxH = Math.max(400, window.innerHeight - 32);
+    const originSize = { ...size };
+    const maxW = Math.max(480, area.width - 32);
+    const maxH = Math.max(360, area.height - 32);
 
     const onMove = (moveEvt: PointerEvent) => {
       const nextW = Math.max(480, Math.min(maxW, Math.round(originSize.width + (moveEvt.clientX - startX))));
@@ -380,27 +409,28 @@ export const FloatingWorkspaceWindow: React.FC = () => {
 
   return (
     <div
-      className={`fixed inset-0 z-40 pointer-events-none flex items-center justify-center ${
-        stageFloatMaximized ? 'p-3' : 'p-4'
-      }`}
+      data-testid="floating-workspace-area"
+      style={{ top: area.top, left: area.left, width: area.width, height: area.height }}
+      className={`fixed z-40 pointer-events-none flex items-center justify-center ${stageFloatMaximized ? '' : 'p-4'}`}
     >
       <section
         id="stage-floating-window"
         data-testid="floating-workspace-window"
+        data-maximized={stageFloatMaximized ? 'true' : 'false'}
         role="dialog"
-        aria-label="工作台与办公室浮窗"
+        aria-label={`工作台小窗：${VIEW_NAMES[viewMode]}`}
         style={
           stageFloatMaximized
             ? undefined
             : {
-                width: `${floatSize.width}px`,
-                height: `${floatSize.height}px`,
+                width: `${size.width}px`,
+                height: `${size.height}px`,
                 transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
               }
         }
         className={
           stageFloatMaximized
-            ? 'pointer-events-auto relative w-full h-full rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
+            ? 'pointer-events-auto relative w-full h-full bg-ao-surface flex flex-col overflow-hidden'
             : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
         }
       >
@@ -417,11 +447,11 @@ export const FloatingWorkspaceWindow: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <GripHorizontal className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span className="text-ao-body font-semibold text-ao-primary truncate">
-              工作台 · 独立浮窗
+              工作台 · 小窗
             </span>
             {activeCount > 0 && (
               <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
-                {activeCount} 线程执行中
+                {activeCount} 件在做
               </span>
             )}
           </div>
@@ -433,20 +463,20 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             <button
               type="button"
               data-testid="stage-dock-side-btn"
-              aria-label="停靠回侧边铺满展示"
-              title="收回到侧边自适应铺满展示"
+              aria-label="放回侧边"
+              title="放回对话右边"
               onClick={() => setStageDisplayMode('docked')}
               className="h-6 px-2 rounded-md text-ao-secondary hover:text-ao-primary text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
               <PanelRight className="w-3 h-3" />
-              <span className="hidden sm:inline">停靠侧边</span>
+              <span className="hidden sm:inline">放回侧边</span>
             </button>
 
             <button
               type="button"
               data-testid="float-maximize-btn"
-              aria-label={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
-              title={stageFloatMaximized ? '还原浮窗尺寸' : '最大化浮窗'}
+              aria-label={stageFloatMaximized ? '还原小窗大小' : '铺满工作区'}
+              title={stageFloatMaximized ? '还原小窗大小（也可以双击标题栏）' : '铺满工作区（也可以双击标题栏）'}
               onClick={toggleStageFloatMaximized}
               className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer ao-btn"
             >
@@ -460,8 +490,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             <button
               type="button"
               data-testid="float-close-btn"
-              aria-label="关闭工作台浮窗"
-              title="关闭浮窗 (Esc)"
+              aria-label="收起工作台"
+              title="收起工作台（Esc）"
               onClick={closeStageFloat}
               className="h-6 px-2 rounded-md hover:bg-red-500/15 hover:border-red-500/40 text-ao-secondary hover:text-red-500 text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ao-btn"
             >
@@ -478,14 +508,14 @@ export const FloatingWorkspaceWindow: React.FC = () => {
           <button
             type="button"
             data-testid="float-resize-handle"
-            aria-label={`调整浮窗大小，现在 ${floatSize.width} × ${floatSize.height}。方向键改宽高，回车恢复默认`}
-            data-width={floatSize.width}
-            data-height={floatSize.height}
-            title="按住拖动缩放浮窗大小；聚焦后也可以用方向键调整，回车恢复"
+            aria-label={`调整小窗大小，现在 ${size.width} × ${size.height}。方向键改宽高，回车恢复默认`}
+            data-width={size.width}
+            data-height={size.height}
+            title="按住拖动改小窗大小；聚焦后也可以用方向键调整，回车恢复"
             onPointerDown={handleCornerResizeDown}
             onKeyDown={(e) => {
-              const limits = floatLimits();
-              const next = cornerSizeForKey(e.key, e.shiftKey, floatSize, limits.width, limits.height);
+              const limits = floatLimits(area);
+              const next = cornerSizeForKey(e.key, e.shiftKey, size, limits.width, limits.height);
               if (next === null) return;
               e.preventDefault();
               setFloatSize(next);
