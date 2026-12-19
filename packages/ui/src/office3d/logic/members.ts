@@ -3,6 +3,7 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
+import { leaderAwaitsTeam } from '../../utils/teamVoice.ts';
 import type { ZoneId } from './officePlan.ts';
 
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
@@ -267,16 +268,35 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         doing: `${quote(thread.title)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, detail: null, threadId: thread.id });
       continue;
     }
-    if (isSupervisor && planStatus === 'EXECUTING' && threads.some(t => t.agentId !== id && ACTIVE.has(t.status))) {
+    // Same rule as the roster (utils/teamVoice.ts memberPresence): others still have work, the supervisor none.
+    // It used to also need planStatus EXECUTING, so the roster said 「在等大家交差」 while the tag said 歇着.
+    if (isSupervisor && leaderAwaitsTeam(id, threads)) {
       members.push({ ...base, activity: 'waitingColleague', line: '等大家做完', doing: '方案在执行，等大家做完再验收', detail: null, threadId: thread?.id });
       continue;
     }
     const finished = own.some(t => t.status === 'DONE');
-    members.push({ ...base, activity: 'resting', line: finished ? '做完了，歇着' : '歇着',
+    // The line never repeats the state word next to it (歇着): only what it adds.
+    members.push({ ...base, activity: 'resting', line: finished ? '做完了' : null,
       doing: finished && thread ? `${quote(thread.title)}做完了，手上没有别的活` : '手上没有活', detail: null, threadId: thread?.id });
   }
 
   return members.sort((a, b) => Number(b.isSupervisor) - Number(a.isSupervisor) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The line shown next to the state word, without repeating it: null when the line is only that word, and the
+ * word cut off when the line starts or ends with it (「做完了，歇着」 beside 歇着 is 「做完了」).
+ */
+export function lineBesideStatus(m: Pick<OfficeMember, 'activity' | 'phase' | 'line'>): string | null {
+  const line = trimmed(m.line);
+  if (!line) return null;
+  const word = memberStatus(m).label;
+  if (line === word) return null;
+  for (const sep of ['，', ',', ' ', '·']) {
+    if (line.endsWith(sep + word)) return trimmed(line.slice(0, -(sep.length + word.length)));
+    if (line.startsWith(word + sep)) return trimmed(line.slice(word.length + sep.length));
+  }
+  return line;
 }
 
 /** Sentence for a screen reader: who is where. */
