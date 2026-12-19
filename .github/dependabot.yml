@@ -1,13 +1,15 @@
 # Dependency update pull requests. Security updates additionally need
 # "Dependabot security updates" switched on in the repository settings.
 version: 2
+# At most two open update PRs per ecosystem: each one runs the full CI,
+# including the macOS job, which is the scarcest runner.
 updates:
   - package-ecosystem: npm
     # pnpm workspace root; promo-video has its own lockfile and is not covered.
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -17,7 +19,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       actions:
         patterns: ['*']
