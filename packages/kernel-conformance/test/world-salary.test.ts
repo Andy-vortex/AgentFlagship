@@ -287,10 +287,17 @@ describe('salaries', { skip }, () => {
         const from = f.events.events.length;
         await plan(f, r, { plan: { tasks: tiers }, workers: tiers.map(t => writes(t.id)) }, ['MERGED']);
         await merged(f, r, from);
-        const latest = (await waitForDelivery(f.kernel, sessionId, r.runId, ['MERGED']));
-        const check = await f.kernel.api<any>('POST /api/sessions/{id}/deliveries/{runId}/check', {
-          params: { id: sessionId, runId: r.runId }, body: { revision: latest.revision, candidate: latest.candidate } });
-        r.extra.check = { status: check.status, body: check.body };
+        // The run is settled (its stored state written) shortly after those events, with nothing on the
+        // socket to say so. Until then the check answers 409 DELIVERY_CONFLICT; wait (60 s at most)
+        // for it to answer, with the latest receipt each time, and accept no other answer meanwhile.
+        const check = await until(async () => {
+          const latest = await waitForDelivery(f.kernel, sessionId, r.runId, ['MERGED']);
+          const answer = await f.kernel.api<any>('POST /api/sessions/{id}/deliveries/{runId}/check', {
+            params: { id: sessionId, runId: r.runId }, body: { revision: latest.revision, candidate: latest.candidate } });
+          if (answer.status === 409 && answer.body.code === 'DELIVERY_CONFLICT') return undefined;
+          return { status: answer.status, body: answer.body };
+        }, 'the delivery check of the settled run', 60_000);
+        r.extra.check = check;
         await close(f, r, from);
         r.extra.afterCheck = await worldState(f.kernel);
       });
@@ -434,8 +441,8 @@ describe('salaries', { skip }, () => {
     assert.equal(r.ledgerEvents.length, 1, 'one LEDGER_APPENDED for the run');
     assert.equal(r.anyLedgerEvents, 1, 'and no other');
     const [event] = r.ledgerEvents;
-    const byId = (list: LedgerEntry[]) => [...list].sort((a, b) => a.id - b.id);
-    assert.deepEqual(byId(event.entries), byId(added(r)), 'the event carries the entries as the ledger lists them (the contract fixes no order)');
+    // ws.md: an event lists its entries oldest first (ascending id); the ledger pages list them newest first.
+    assert.deepEqual(event.entries, [...added(r)].reverse(), 'the event carries the entries as the ledger has them, oldest first');
     assert.equal(event.acquired, undefined, 'a salary acquires nothing');
     assert.deepEqual(event.balances, r.after.world.balances);
     // The delivery check, once the run settled, saves the merged run again (a new revision).

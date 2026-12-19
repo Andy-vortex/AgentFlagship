@@ -304,16 +304,18 @@ describe('purchases and equipment', { skip }, () => {
     assert.deepEqual(await state(kernel), before);
   });
 
-  it('a retired item cannot be bought (ITEM_RETIRED)', { timeout: 120_000 }, async t => {
+  // The built-in catalog is the only one and has no retired item; the kernel offers no way to swap it
+  // for a test (and gets none for this). Listed in uncovered.json.
+  it('a retired item cannot be bought (ITEM_RETIRED)', {
+    timeout: 120_000, skip: 'catalog 2027.1 has no retired item; covered by the unit tests of world/purchase.rs',
+  }, async t => {
     const { kernel } = await world(t);
     const retired = catalog.items.filter(i => i.retired);
-    // A first catalog retires nothing (design 6.2: items are only ever retired later); then there is nothing to try.
-    if (!retired.length) t.diagnostic('the catalog has no retired item; ITEM_RETIRED cannot be reached from outside');
+    assert.ok(retired.length, 'the catalog has a retired item');
     for (const item of retired) {
       const answer = await buy(kernel, item.id, item.payer === 'member' ? memberPayer() : TREASURY);
       assert.deepEqual({ status: answer.status, code: answer.body.code }, { status: 409, code: 'ITEM_RETIRED' }, item.id);
     }
-    assert.ok((await kernel.api('GET /api/world')).status === 200);
   });
 
   it('a second copy of a non-stackable item is ALREADY_OWNED; an item at its owned limit is OWNED_LIMIT', { timeout: 300_000 }, async t => {
