@@ -367,6 +367,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
     let providers = state.db.call(move |conn| repo::routing_providers(conn, &secrets)).await.unwrap_or_default();
     let agents = state.agents(Some(run.supervisor_id.clone())).await.unwrap_or_default();
     let registry = state.orchestrator.registry();
+    let mut unstarted = false;
     for id in next {
         let Some(task) = run.tasks.iter().find(|t| t["id"] == id.as_str()).cloned() else { continue };
         let locked = run.locks.get(&id).and_then(Value::as_str).map(str::to_string);
@@ -411,9 +412,15 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 continue;
             }
             end_unstarted(state, &mut run, &id, "没有符合当前配置的可用执行成员").await;
+            unstarted = true;
             continue;
         }
-        let free: Vec<Value> = pool.iter().filter(|a| !registry.busy(a["id"].as_str().unwrap_or_default())).map(|a| (*a).clone()).collect();
+        // `isBusy(agent.id, agent.providerId)`: one member per provider at a time.
+        let free: Vec<Value> = pool
+            .iter()
+            .filter(|a| !registry.busy_with(a["id"].as_str().unwrap_or_default(), a["providerId"].as_str()))
+            .map(|a| (*a).clone())
+            .collect();
         if free.is_empty() {
             continue;
         }
@@ -435,22 +442,28 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             .or_else(|| task["agentId"].as_str().map(str::to_string));
         let free_providers: Vec<Value> = providers.iter().filter(|p| free.iter().any(|a| a["providerId"] == p["id"])).cloned().collect();
         let route = routing::worker_route(&run.supervisor_id, &free, &free_providers, &policy, preferred.as_deref(), &HashSet::new());
-        let Some(agent) = free.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).cloned() else {
+        // A route whose candidate is exhausted (usage limits) starts nothing, as an unknown member.
+        let exhausted = routing::route_exhausted(&route, &free, &free_providers, &policy);
+        let found = free.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).filter(|_| !exhausted);
+        let Some(agent) = found.cloned() else {
             if locked.is_some() {
                 let line = wait_line("模型配置或额度不可用");
-                update_thread(state, &tid, json!({"latestLine": line})).await;
+                if get_thread(state, &tid).await.is_none_or(|t| t["latestLine"] != line.as_str()) {
+                    update_thread(state, &tid, json!({"latestLine": line})).await;
+                }
                 continue;
             }
             if pool.len() != free.len() {
                 continue;
             }
             end_unstarted(state, &mut run, &id, "当前路由暂无可用模型，请检查成员配置或模型额度").await;
+            unstarted = true;
             continue;
         };
         let agent_id = agent["id"].as_str().unwrap_or_default().to_string();
         let repository = run.integration.as_ref().map(|i| i.repository.clone()).unwrap_or_default();
         let limit = policy_now["workerConcurrency"].as_i64().unwrap_or(3);
-        let Some(slot) = registry.try_acquire(&repository, &agent_id, limit) else { continue };
+        let Some(slot) = registry.try_acquire(&repository, &agent_id, limit, agent["providerId"].as_str()) else { continue };
         let base = run.candidate_sha.clone();
         let mut deps = Vec::new();
         let mut missing = None;
@@ -475,6 +488,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         if missing.is_some() {
             drop(slot);
             end_unstarted(state, &mut run, &id, "工位启动失败，未交付").await;
+            unstarted = true;
             continue;
         }
         let model = route["modelId"].as_str().unwrap_or("default-model").to_string();
@@ -527,6 +541,21 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             schedule(&state2);
         });
         registry.track(handle);
+    }
+    if unstarted {
+        let (mut more, mut blocked) = ready(&run);
+        while !blocked.is_empty() {
+            for id in &blocked {
+                end_unstarted(state, &mut run, id, "前置任务未交付，本任务未派发").await;
+            }
+            (more, blocked) = ready(&run);
+        }
+        if !more.is_empty() {
+            drop(run);
+            schedule(state);
+            registry.prune();
+            return;
+        }
     }
     if !run.finalizing && !run.feedback_emitted && run.states.values().all(|s| matches!(s, TaskState::Done | TaskState::Failed)) {
         drop(run);

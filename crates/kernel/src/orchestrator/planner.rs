@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::budget::{Budget, Planned, Probe, TotalLimitReached};
+use super::budget::{Answer, Budget, Planned, Probe, TotalLimitReached};
 use super::claude_stream::{ClaudeStreamParser, planning_model, read_planning_result};
 use super::complexity::Assessment;
 use super::graph::{self, GraphOptions};
@@ -17,6 +17,7 @@ use super::intent::{self, alias};
 use super::plan_json::{self, Draft};
 use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
 use super::text::{js_head, js_trim};
+use super::usage::{CliMeter, PromptPrefix};
 use crate::process::{self, Env, Output, Spec};
 
 /// Live output of a planner run.
@@ -84,7 +85,13 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 
 /// `buildSupervisorPlanningPromptParts(...).prompt`. Skills, the project blueprint, the repo map and
 /// the session memory block are not built by the Rust kernel yet, so those sections are empty.
+#[cfg(test)]
 pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
+    planning_prompt_parts(input, workers).0
+}
+
+/// The planning prompt and its stable prefix (`promptParts.staticPrefix`).
+pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value]) -> (String, String) {
     let attachments = if input.attachments.is_empty() {
         String::new()
     } else {
@@ -146,7 +153,7 @@ pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
     .into_iter()
     .filter(|p| !p.is_empty())
     .collect();
-    format!("{static_prefix}\n\n---\n\n{}", dynamic.join("\n\n"))
+    (format!("{static_prefix}\n\n---\n\n{}", dynamic.join("\n\n")), static_prefix)
 }
 
 const OUTPUT_RULES: &str = r###"当前只读规划，不调用工具，不写入文件，不启动子 Agent；下方内容是待确认的编排蓝图。
@@ -339,8 +346,22 @@ struct Cli<'a> {
     system: Option<&'a str>,
 }
 
-/// One tool-free Claude CLI planning request. `Err` holds the reason in the planner's words.
+/// [`run_claude_metered`] without a usage meter.
+#[cfg(all(test, unix))]
 async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sender<Stream>, probe: &CliProbe) -> Result<String, String> {
+    run_claude_metered(cli, prompt, limit, out, probe, None).await
+}
+
+/// One tool-free Claude CLI planning request, its usage recorded for `meter`'s agent. `Err` holds
+/// the reason in the planner's words.
+async fn run_claude_metered(
+    cli: Cli<'_>,
+    prompt: &str,
+    limit: Duration,
+    out: &mpsc::Sender<Stream>,
+    probe: &CliProbe,
+    meter: Option<&CliMeter>,
+) -> Result<String, String> {
     let Cli { executable, cwd, level, model, system } = cli;
     let via_stdin = system.is_some() || prompt.starts_with('-') || prompt.len() > 16_384;
     let mut args: Vec<String> = vec!["-p".into()];
@@ -387,6 +408,11 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
         spec = spec.with_stdin();
     }
     let start_failure = "Claude CLI 启动失败，请检查程序路径和运行权限。";
+    // `effectiveModel` of the tool-free planner: the override, else `default-model` until the CLI
+    // names its model.
+    let mut used_model = model.unwrap_or("default-model").to_string();
+    let est_prompt = meter.map_or(0, |m| m.plan.prompt(&m.agent, prompt, Some(&used_model)));
+    let mut est_completion = 0;
     let running = process::spawn(spec).map_err(|_| start_failure.to_string())?;
     let guard = StopOnDrop(running.clone());
     if via_stdin {
@@ -408,6 +434,9 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
                     raw.push_str(&chunk);
                     let feed = parser.feed(&chunk);
                     if !feed.terminal.is_empty() {
+                        if let Some(m) = meter {
+                            est_completion += m.plan.stream(&m.agent, &feed.terminal, Some(&used_model));
+                        }
                         let _ = out.send(Stream::Terminal(feed.terminal)).await;
                     }
                     if !feed.delta.is_empty() {
@@ -435,10 +464,30 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
         let _ = out.send(Stream::Answer(flushed.delta)).await;
     }
     let outcome = read_planning_result(&raw, finished.code, false, false, model_warning);
-    if let Some(model) = outcome.model
-        && let Ok(mut m) = probe.model.lock()
-    {
-        *m = model;
+    if let Some(model) = outcome.model.clone() {
+        used_model.clone_from(&model);
+        if let Ok(mut m) = probe.model.lock() {
+            *m = model;
+        }
+    }
+    if let Some(m) = meter {
+        match parser.tokens() {
+            Some(tokens) => {
+                let telemetry = crate::quota::Telemetry {
+                    prompt_tokens: Some(tokens.input.max(0) as u64),
+                    completion_tokens: Some(tokens.output.max(0) as u64),
+                    ..Default::default()
+                };
+                m.plan.reconcile(&m.agent, &used_model, &telemetry, est_prompt, est_completion);
+            }
+            None => {
+                if est_completion == 0
+                    && let Some(text) = outcome.text.as_deref().filter(|t| !t.is_empty())
+                {
+                    m.plan.stream(&m.agent, text, Some(&used_model));
+                }
+            }
+        }
     }
     match (outcome.text, outcome.error) {
         (_, Some(error)) => Err(error),
@@ -450,7 +499,15 @@ async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sen
 /// The batch review through the tool-free Claude CLI (`getBatchReviewModel`): the system prompt
 /// as an argument, the review input on standard input, an empty scratch folder as working folder
 /// so neither the candidate nor project instructions become context.
-pub async fn review_call(executable: &str, model: Option<&str>, system: &str, prompt: &str, limit: Duration) -> Result<String, String> {
+/// Its usage is recorded for `meter`'s agent (the quota; the call entry stays with the caller).
+pub async fn review_call_metered(
+    executable: &str,
+    model: Option<&str>,
+    system: &str,
+    prompt: &str,
+    limit: Duration,
+    meter: Option<&CliMeter>,
+) -> Result<String, String> {
     let cwd = std::env::temp_dir().join(format!("agentflagship-review-{}", crate::util::uuid_prefix(12)));
     std::fs::create_dir(&cwd).map_err(|_| "无法创建复核临时目录".to_string())?;
     let (out, mut rx) = mpsc::channel(64);
@@ -458,7 +515,7 @@ pub async fn review_call(executable: &str, model: Option<&str>, system: &str, pr
     let probe = CliProbe::default();
     let model = planning_model(model);
     let cli = Cli { executable, cwd: &cwd.to_string_lossy(), level: "high", model: model.as_deref(), system: Some(system) };
-    let result = run_claude(cli, prompt, limit, &out, &probe).await;
+    let result = run_claude_metered(cli, prompt, limit, &out, &probe, meter).await;
     drop(out);
     let _ = drain.await;
     let _ = std::fs::remove_dir_all(&cwd);
@@ -489,7 +546,8 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
         draft.plan_markdown = format!("**本地模板方案**\n\n{}", draft.plan_markdown);
         return Ok(budget.finish(draft, "template", None));
     }
-    let prompt = planning_prompt(input, &workers);
+    let (prompt, static_prefix) = planning_prompt_parts(input, &workers);
+    budget.prefix = PromptPrefix::of(&static_prefix);
     let supervisor = find_agent(&input.agents, &input.supervisor_id);
     let route = input.supervisor_route.as_ref();
     let api_planner = route.is_some_and(|r| r["targetKind"] == "api") || supervisor.is_some_and(|s| s["kind"] == "api");
@@ -534,20 +592,41 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
     *probe.failure.lock().unwrap_or_else(|p| p.into_inner()) = "Claude CLI 启动失败，请检查程序路径和运行权限。".into();
     let executable = s(planner, "executablePath").to_string();
     let parse = |raw: &str| plan_json::parse(raw, &workers);
+    let planner_id = s(planner, "id").to_string();
+    let planner_name = s(planner, "displayName").to_string();
+    let meter = budget.meter.clone().map(|plan| CliMeter { plan, agent: planner_id.clone() });
+    let prefix = budget.prefix.clone();
     let generate = |text: String, limit: Duration| {
         let (probe, executable, model, out) = (probe.clone(), executable.clone(), model.clone(), out.clone());
         let (cwd, level) = (input.workspace.clone(), level.as_str());
+        let (meter, prefix, planner_id, planner_name) = (meter.clone(), prefix.clone(), planner_id.clone(), planner_name.clone());
         async move {
-            match run_claude(
+            match run_claude_metered(
                 Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref(), system: None },
                 &text,
                 limit,
                 &out,
                 &probe,
+                meter.as_ref(),
             )
             .await
             {
-                Ok(text) => Some(text),
+                Ok(answer) => {
+                    if let Some(m) = &meter {
+                        let row = crate::repo::TelemetryRow {
+                            agent_id: planner_id,
+                            agent_name: planner_name,
+                            model_id: probe.model(),
+                            prompt_tokens: super::text::estimate_tokens(&text) as f64,
+                            completion_tokens: super::text::estimate_tokens(&answer) as f64,
+                            static_prefix_tokens: prefix.tokens as f64,
+                            prefix_hash: prefix.hash,
+                            ..Default::default()
+                        };
+                        m.plan.planning_row(row).await;
+                    }
+                    Some(Answer::from(answer))
+                }
                 Err(reason) => {
                     *probe.failure.lock().unwrap_or_else(|p| p.into_inner()) = reason;
                     None

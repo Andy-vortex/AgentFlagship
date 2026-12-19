@@ -245,6 +245,133 @@ pub fn token_efficiency(conn: &Connection, session: Option<&str>) -> ApiResult<V
     Ok(Value::Object(out))
 }
 
+/// Stored dispatch transcripts kept (`MAX_DISPATCH_TRANSCRIPTS`).
+const MAX_DISPATCH_TRANSCRIPTS: i64 = 50;
+/// UTF-16 units of a transcript's prompt and system prompt kept (`MAX_TRANSCRIPT_*_CHARS`).
+const MAX_TRANSCRIPT_PROMPT_CHARS: usize = 4_000;
+const MAX_TRANSCRIPT_SYSTEM_CHARS: usize = 1_500;
+
+fn truncated(text: &str, units: usize) -> String {
+    if crate::orchestrator::text::js_len(text) > units {
+        format!("{}\n...(truncated)", crate::orchestrator::text::js_head(text, units))
+    } else {
+        text.to_string()
+    }
+}
+
+/// `addDispatchTranscript`: stores one transcript (a `DispatchTranscriptItem`; `id` and
+/// `timestamp` are made when missing) and keeps the latest 50. Answers the item as stored.
+pub fn add_dispatch_transcript(conn: &Connection, item: &Value) -> ApiResult<Value> {
+    let s = |k: &str| item[k].as_str().unwrap_or_default().to_string();
+    let id = item["id"].as_str().filter(|i| !i.is_empty()).map_or_else(|| format!("disp_{}", util::uuid_prefix(8)), str::to_string);
+    let timestamp = item["timestamp"].as_i64().unwrap_or_else(util::now_ms);
+    let prompt = truncated(&s("dispatchedPrompt"), MAX_TRANSCRIPT_PROMPT_CHARS);
+    let system = item["systemPrompt"].as_str().filter(|p| !p.is_empty()).map(|p| truncated(p, MAX_TRANSCRIPT_SYSTEM_CHARS));
+    let skills = item.get("prerequisiteSkills").filter(|v| v.is_array()).cloned().unwrap_or(json!([]));
+    let stage = item["routeStage"].as_str().filter(|r| !r.is_empty());
+    let mention = item["isDirectMention"] == true;
+    conn.execute(
+        "INSERT OR REPLACE INTO dispatch_transcripts (id, session_id, thread_id, timestamp, supervisor_id, supervisor_name, \
+         worker_agent_id, worker_agent_name, model_id, route_stage, task_title, dispatched_prompt, system_prompt, \
+         prerequisite_skills_json, is_direct_mention) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            id,
+            s("sessionId"),
+            s("threadId"),
+            timestamp,
+            s("supervisorId"),
+            s("supervisorName"),
+            s("workerAgentId"),
+            s("workerAgentName"),
+            s("modelId"),
+            stage,
+            s("taskTitle"),
+            prompt,
+            system,
+            skills.to_string(),
+            i64::from(mention)
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM dispatch_transcripts WHERE id NOT IN (SELECT id FROM dispatch_transcripts ORDER BY timestamp DESC LIMIT ?)",
+        [MAX_DISPATCH_TRANSCRIPTS],
+    )?;
+    let mut stored = item.as_object().cloned().unwrap_or_default();
+    stored.insert("id".into(), json!(id));
+    stored.insert("timestamp".into(), json!(timestamp));
+    stored.insert("dispatchedPrompt".into(), json!(prompt));
+    match system {
+        Some(system) => stored.insert("systemPrompt".into(), json!(system)),
+        None => stored.remove("systemPrompt"),
+    };
+    stored.insert("prerequisiteSkills".into(), skills);
+    Ok(Value::Object(stored))
+}
+
+/// One row of `task_token_telemetry` (`recordTelemetryMetric`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TelemetryRow {
+    pub session_id: String,
+    pub thread_id: Option<String>,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub model_id: String,
+    /// `planning`, `worker` or `rework`.
+    pub phase: String,
+    pub attempt: i64,
+    pub prompt_tokens: f64,
+    pub completion_tokens: f64,
+    pub cached_prompt_tokens: f64,
+    pub static_prefix_tokens: f64,
+    pub context_pack_tokens: f64,
+    pub saved_diag_chars: f64,
+    pub prefix_hash: String,
+}
+
+/// `Math.max(0, Math.round(n))`.
+fn tokens(n: f64) -> i64 {
+    if n.is_finite() { (n + 0.5).floor().max(0.0) as i64 } else { 0 }
+}
+
+/// `recordTelemetryMetric` with `recordTaskTokenTelemetry`: id `tel_` + 12 characters, the
+/// model `default-model` when blank, a rework row's whole usage as rework waste; only the latest
+/// 500 rows are kept. Answers the id.
+pub fn record_telemetry(conn: &Connection, row: &TelemetryRow) -> ApiResult<String> {
+    let id = format!("tel_{}", util::uuid_prefix(12));
+    let (prompt, completion) = (tokens(row.prompt_tokens), tokens(row.completion_tokens));
+    let waste = if row.phase == "rework" { prompt + completion } else { 0 };
+    let model = if row.model_id.is_empty() { "default-model" } else { row.model_id.as_str() };
+    conn.execute(
+        "INSERT OR REPLACE INTO task_token_telemetry (id, session_id, thread_id, agent_id, agent_name, model_id, phase, attempt, \
+         prompt_tokens, completion_tokens, cached_prompt_tokens, static_prefix_tokens, context_pack_tokens, rework_waste_tokens, \
+         saved_diag_chars, prefix_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            id,
+            row.session_id,
+            row.thread_id,
+            row.agent_id,
+            row.agent_name,
+            model,
+            row.phase,
+            row.attempt,
+            prompt,
+            completion,
+            tokens(row.cached_prompt_tokens),
+            tokens(row.static_prefix_tokens),
+            tokens(row.context_pack_tokens),
+            waste,
+            tokens(row.saved_diag_chars),
+            row.prefix_hash,
+            util::now_ms()
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM task_token_telemetry WHERE id NOT IN (SELECT id FROM task_token_telemetry ORDER BY created_at DESC LIMIT 500)",
+        [],
+    )?;
+    Ok(id)
+}
+
 // ---------------------------------------------------------------------------------------------
 // 3D office settings
 
@@ -413,6 +540,73 @@ pub fn save_office3d_config(conn: &Connection, input: &Value) -> ApiResult<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telemetry_rows_are_written_rounded_and_pruned_to_500() {
+        let conn = util::test_conn("telemetry-write");
+        let row = TelemetryRow {
+            session_id: "s1".into(),
+            thread_id: Some("t1".into()),
+            agent_id: "codex".into(),
+            agent_name: "Codex CLI".into(),
+            phase: "rework".into(),
+            attempt: 2,
+            prompt_tokens: 10.6,
+            completion_tokens: -4.0,
+            static_prefix_tokens: 3.0,
+            prefix_hash: "abc".into(),
+            ..TelemetryRow::default()
+        };
+        let id = record_telemetry(&conn, &row).unwrap();
+        assert!(id.starts_with("tel_") && id.len() == 16, "{id}");
+        let summary = token_efficiency(&conn, Some("s1")).unwrap();
+        let recent = &summary["recent"][0];
+        assert_eq!(
+            (recent["modelId"].as_str(), recent["phase"].as_str(), recent["attempt"].as_i64()),
+            (Some("default-model"), Some("rework"), Some(2))
+        );
+        assert_eq!(
+            (recent["promptTokens"].as_i64(), recent["completionTokens"].as_i64(), recent["reworkWasteTokens"].as_i64()),
+            (Some(11), Some(0), Some(11))
+        );
+        assert_eq!(recent["threadId"], "t1");
+        let worker = TelemetryRow { phase: "worker".into(), model_id: "o4".into(), thread_id: None, ..row };
+        for _ in 0..505 {
+            record_telemetry(&conn, &worker).unwrap();
+        }
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM task_token_telemetry", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 500);
+        let waste: i64 =
+            conn.query_row("SELECT MAX(rework_waste_tokens) FROM task_token_telemetry WHERE phase = 'worker'", [], |r| r.get(0)).unwrap();
+        assert_eq!(waste, 0, "only rework rows count as waste");
+    }
+
+    #[test]
+    fn dispatch_transcripts_are_written_trimmed_and_pruned_to_50() {
+        let conn = util::test_conn("transcript-write");
+        let long = "长".repeat(4_100);
+        let item = json!({"sessionId": "s1", "threadId": "t1", "supervisorId": "claude", "supervisorName": "Claude Code",
+            "workerAgentId": "codex", "workerAgentName": "Codex CLI", "modelId": "o4-mini", "routeStage": "worker-cheap",
+            "taskTitle": "写入", "dispatchedPrompt": long, "systemPrompt": "", "prerequisiteSkills": ["tdd"], "isDirectMention": true});
+        let stored = add_dispatch_transcript(&conn, &item).unwrap();
+        assert!(stored["id"].as_str().unwrap().starts_with("disp_"));
+        assert!(stored.get("systemPrompt").is_none(), "an empty system prompt is left out");
+        let listed = list_dispatch_transcripts(&conn, 10, Some("s1")).unwrap();
+        assert_eq!(listed.len(), 1);
+        let first = &listed[0];
+        assert_eq!(first["dispatchedPrompt"].as_str().unwrap(), format!("{}\n...(truncated)", "长".repeat(4_000)));
+        assert_eq!((first["routeStage"].as_str(), first["isDirectMention"].as_bool()), (Some("worker-cheap"), Some(true)));
+        assert_eq!(first["prerequisiteSkills"], json!(["tdd"]));
+        for i in 0..55 {
+            let mut next = item.clone();
+            next["threadId"] = json!(format!("t{i}"));
+            next["timestamp"] = json!(1_000 + i);
+            next["dispatchedPrompt"] = json!("短");
+            add_dispatch_transcript(&conn, &next).unwrap();
+        }
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM dispatch_transcripts", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 50);
+    }
 
     #[test]
     fn office_items_are_sanitized_like_the_typescript_kernel() {

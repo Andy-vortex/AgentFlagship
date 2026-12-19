@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::complexity::Level;
 use super::plan_json::Draft;
 use super::text::estimate_tokens;
+use crate::accounting::{self, Counts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -45,6 +46,13 @@ pub struct Budget {
     pub started: Instant,
     pub diagnostics: Vec<String>,
     pub attempts: Vec<Value>,
+    /// Records the planner's usage (quota, telemetry); none in unit tests.
+    pub meter: Option<super::usage::PlanMeter>,
+    /// The stable prefix of the planning prompt, for the telemetry rows.
+    pub prefix: super::usage::PromptPrefix,
+    /// The prompt estimate a generator records before it sends a request (`meter.input`), kept for
+    /// the attempt's call entry even when the request fails; -1 for none.
+    pub sent_input: std::sync::Arc<std::sync::atomic::AtomicI64>,
     repair_used: bool,
 }
 
@@ -58,7 +66,17 @@ pub trait Probe: Sync {
 
 impl Budget {
     pub fn new(limits: Limits, level: Level) -> Budget {
-        Budget { limits, level, started: Instant::now(), diagnostics: Vec::new(), attempts: Vec::new(), repair_used: false }
+        Budget {
+            limits,
+            level,
+            started: Instant::now(),
+            diagnostics: Vec::new(),
+            attempts: Vec::new(),
+            meter: None,
+            prefix: Default::default(),
+            sent_input: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            repair_used: false,
+        }
     }
 
     pub fn elapsed_ms(&self) -> i64 {
@@ -102,7 +120,7 @@ impl Budget {
     ) -> Result<Option<Planned>, TotalLimitReached>
     where
         G: FnMut(String, Duration) -> Fut,
-        Fut: Future<Output = Option<String>>,
+        Fut: Future<Output = Option<Answer>>,
         P: Fn(&str) -> Result<Draft, String>,
     {
         let mut text = prompt.to_string();
@@ -122,15 +140,32 @@ impl Budget {
                 json!({"source": source, "model": probe.model(), "repair": repair, "elapsedMs": 0, "result": "failed", "usage": usage}),
             );
             let limit = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(u64::MAX));
+            self.sent_input.store(-1, std::sync::atomic::Ordering::SeqCst);
             let answer = tokio::time::timeout(limit, generate(text.clone(), limit)).await;
             let timed_out = answer.is_err();
+            let sent = self.sent_input.load(std::sync::atomic::Ordering::SeqCst);
+            if sent >= 0 {
+                self.attempts[index]["usage"]["input"] = json!(sent);
+            }
             let raw = answer.ok().flatten();
             let elapsed = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
             let mut outcome = None;
             let mut result = "failed";
             match raw {
-                Some(raw) if !timed_out => {
-                    self.attempts[index]["usage"]["output"] = json!(estimate_tokens(&raw));
+                Some(answer) if !timed_out => {
+                    let usage = &mut self.attempts[index]["usage"];
+                    if let Some(input) = answer.input {
+                        usage["input"] = json!(input);
+                    }
+                    accounting::set_rate(usage, answer.rate);
+                    if let Some(counts) = &answer.counts {
+                        accounting::measure(usage, counts, "estimated");
+                    }
+                    // `meter.output ??= estimateTokenCount(raw)`.
+                    if usage.get("output").is_none_or(Value::is_null) {
+                        usage["output"] = json!(estimate_tokens(&answer.text));
+                    }
+                    let raw = answer.text;
                     match parse(&raw) {
                         Ok(draft) => {
                             result = "ok";
@@ -180,6 +215,26 @@ impl Budget {
     }
 }
 
+/// What one planning request answered: the text, and what the generator measured for the
+/// attempt's call entry (`meter` of `PlanningBudget.request`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    /// The prompt estimate the generator recorded (system prompt included), replacing the
+    /// budget's own estimate of the prompt.
+    pub input: Option<i64>,
+    /// The provider's figures (`measure(meter, telemetry, 'estimated')`).
+    pub counts: Option<Counts>,
+    /// The unit rate at the time of the call (`snapshotRate`).
+    pub rate: Option<Value>,
+}
+
+impl From<String> for Answer {
+    fn from(text: String) -> Answer {
+        Answer { text, ..Answer::default() }
+    }
+}
+
 /// A drafted plan with its diagnostics and `planningInfo`.
 #[derive(Debug, Clone)]
 pub struct Planned {
@@ -224,7 +279,7 @@ mod tests {
                 |text, _| {
                     prompts.borrow_mut().push(text);
                     let next = answers.borrow_mut().remove(0);
-                    async move { Some(next.to_string()) }
+                    async move { Some(Answer::from(next.to_string())) }
                 },
                 parse,
             )
@@ -248,6 +303,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_call_entry_takes_what_the_generator_measured() {
+        let mut budget = Budget::new(limits(), Level::Medium);
+        let measured = Answer {
+            text: "ok".into(),
+            input: Some(40),
+            counts: Some(Counts { prompt_tokens: Some(17), completion_tokens: Some(5), measurement: Some("api".into()) }),
+            rate: Some(json!({"asOf": "2026-01-01", "currency": "USD", "inputPerMillion": 1, "outputPerMillion": 2})),
+        };
+        let planned = budget
+            .request(
+                "api",
+                "P",
+                &Fixed("x"),
+                |_, _| {
+                    let answer = measured.clone();
+                    async move { Some(answer) }
+                },
+                parse,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let usage = &planned.info["attempts"][0]["usage"];
+        assert_eq!((usage["input"].as_i64(), usage["output"].as_i64(), usage["source"].as_str()), (Some(17), Some(5), Some("api")));
+        assert_eq!(usage["rate"]["currency"], "USD");
+
+        // Without figures: the generator's prompt estimate, the answer's estimate, no rate.
+        let mut budget = Budget::new(limits(), Level::Medium);
+        let planned = budget
+            .request("cli", "P", &Fixed("x"), |_, _| async { Some(Answer { input: Some(9), ..Answer::from("ok".to_string()) }) }, parse)
+            .await
+            .unwrap()
+            .unwrap();
+        let usage = &planned.info["attempts"][0]["usage"];
+        assert_eq!((usage["input"].as_i64(), usage["output"].as_i64(), usage["source"].as_str()), (Some(9), Some(1), Some("estimated")));
+        assert!(usage.get("rate").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_the_prompt_estimate_the_generator_recorded() {
+        let mut budget = Budget::new(limits(), Level::Medium);
+        let sent = budget.sent_input.clone();
+        let planned = budget
+            .request(
+                "api",
+                "P",
+                &Fixed("x"),
+                |_, _| {
+                    sent.store(42, std::sync::atomic::Ordering::SeqCst);
+                    async { None }
+                },
+                parse,
+            )
+            .await
+            .unwrap();
+        assert!(planned.is_none());
+        assert_eq!(budget.attempts[0]["usage"]["input"], json!(42));
+        assert_eq!(budget.attempts[0]["usage"]["status"], json!("failed"));
+        assert!(budget.attempts[0]["usage"].get("output").is_none());
+    }
+
+    #[tokio::test]
     async fn a_slow_request_times_out() {
         let mut budget = Budget::new(Limits { low: 1, ..limits() }, Level::Low);
         let planned = budget
@@ -257,7 +374,7 @@ mod tests {
                 &Fixed("x"),
                 |_, _| async {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    Some("ok".to_string())
+                    Some(Answer::from("ok".to_string()))
                 },
                 parse,
             )
