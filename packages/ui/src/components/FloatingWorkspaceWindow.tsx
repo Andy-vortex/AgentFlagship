@@ -16,7 +16,7 @@ import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
-import { VIEW_NAMES, VIEW_ORDER } from './uiNames.ts';
+import { VIEW_NAMES, VIEW_ORDER, workspaceActiveBadge } from './uiNames.ts';
 
 import { OfficeDirectoryView } from './OfficeDirectoryView';
 
@@ -188,6 +188,8 @@ export const DockedWorkspacePanel: React.FC = () => {
   const closeStageFloat = useOfficeStore((s) => s.closeStageFloat);
 
   const activeCount = useActiveThreadCount();
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
+  const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
   const [resizing, setResizing] = useState(false);
 
   if (!stageFloatOpen || stageDisplayMode !== 'docked') {
@@ -263,9 +265,15 @@ export const DockedWorkspacePanel: React.FC = () => {
           <span className="text-ao-body font-semibold text-ao-primary truncate">
             工作台 · 侧边
           </span>
-          {activeCount > 0 && (
-            <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
-              {activeCount} 件在做
+          {activeBadge && (
+            <span
+              className={`px-1 py-0.5 rounded-full border text-ao-caption font-mono-tabular shrink-0 ${
+                activeBadge.live
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                  : 'bg-ao-canvas border-ao-hairline text-ao-secondary'
+              }`}
+            >
+              {activeBadge.text}
             </span>
           )}
         </div>
@@ -316,6 +324,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
   const toggleStageFloatMaximized = useOfficeStore((s) => s.toggleStageFloatMaximized);
 
   const activeCount = useActiveThreadCount();
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
+  const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const area = useWorkspaceArea(stageFloatOpen && stageDisplayMode === 'floating');
   const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(() => defaultFloatSize());
@@ -449,9 +459,15 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             <span className="text-ao-body font-semibold text-ao-primary truncate">
               工作台 · 小窗
             </span>
-            {activeCount > 0 && (
-              <span className="px-1 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-ao-caption font-mono-tabular text-emerald-500 shrink-0">
-                {activeCount} 件在做
+            {activeBadge && (
+              <span
+                className={`px-1 py-0.5 rounded-full border text-ao-caption font-mono-tabular shrink-0 ${
+                  activeBadge.live
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                    : 'bg-ao-canvas border-ao-hairline text-ao-secondary'
+                }`}
+              >
+                {activeBadge.text}
               </span>
             )}
           </div>

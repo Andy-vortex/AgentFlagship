@@ -10,7 +10,8 @@ import { headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
-import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, shortcutLabel } from './uiNames.ts';
+import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER } from './uiNames.ts';
+import { shortcutLabel } from '../utils/shortcutLabel.ts';
 import { isMacPlatform } from '../utils/desktop';
 
 const VIEW_ICONS: Record<ViewMode, React.ComponentType<{ className?: string }>> = { '2d': Network, '3d': Box, list: Users, split: Columns2 };
@@ -127,7 +128,7 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
           }
         }}
         onBlur={() => finish('blur')}
-        className={`min-w-0 w-full rounded-md bg-ao-canvas border outline-none text-ao-primary ${
+        className={`min-w-0 w-full rounded-md bg-ao-canvas border outline-none focus-visible:outline-offset-[-2px] text-ao-primary ${
           error ? 'border-red-500/60' : 'border-ao-strong'
         } ${inputClassName}`}
       />
@@ -186,7 +187,7 @@ export const ConversationHeader: React.FC = () => {
         )}
         {session && editing ? (
           <div className="min-w-0 flex-1">
-            <SessionTitleEditor session={session} surface="header" inputClassName="h-6 px-1 -ml-1 text-ao-title font-semibold" />
+            <SessionTitleEditor session={session} surface="header" inputClassName="h-6 px-1.5 text-ao-title font-semibold" />
           </div>
         ) : (
           <div className="min-w-0 group">
@@ -276,7 +277,7 @@ export const ConversationHeader: React.FC = () => {
         aria-label="看过程：终端输出和改动的代码"
         aria-expanded={inspectorOpen}
         onClick={toggleInspector}
-        title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('j', isMacPlatform())}）`}
+        title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('Mod+J', isMacPlatform())}）`}
         className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
           inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
         }`}

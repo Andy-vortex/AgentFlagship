@@ -118,6 +118,13 @@ test('shortcuts: a dialog around the whole view (the floating workspace window) 
   assert.equal(keyIsForSomethingElse(el('INPUT', { inside: ['[role="dialog"]'] }), () => false), true);
 });
 
+test('shortcuts: Esc description matches the top-layer-first rule', () => {
+  const esc = SHORTCUTS.find(s => s.id === 'close');
+  assert.ok(esc);
+  assert.match(esc.description, /每次只关最上面的一层/);
+  assert.match(esc.description, /收起工作台/);
+});
+
 test('shortcuts: a locked zone says so in words', () => {
   assert.match(zoneLockedNote('meeting'), /会议区还没解锁/);
   assert.match(zoneLockedNote('meeting'), /镜头先不动/);
