@@ -205,6 +205,212 @@ pub fn seal_legacy_keys(conn: &Connection, secrets: &SecretBox) -> ApiResult<usi
     Ok(changed)
 }
 
+/// Minimum age before an abandoned `history.db.schema-v<N>.bak.<8-hex>.tmp` file is removed.
+/// The MCP process (`mcp/mod.rs`) also calls `open_database` and may be writing a backup temp
+/// file via `take_backup` concurrently; a single `VACUUM INTO` takes seconds, so 10 minutes
+/// cleanly separates an active write from a crash leftover.
+const STALE_BACKUP_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Seals legacy plaintext provider keys left inside pre-upgrade backups (`history.db.schema-v<N>.bak`).
+/// Returns the number of backup files sealed. Any failure leaves the original backup untouched,
+/// logs a warning without key material, and continues to the next file.
+pub fn seal_backups(data_dir: &std::path::Path, secrets: &SecretBox) -> usize {
+    clean_stale_backup_temps(data_dir);
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return 0;
+    };
+    let mut sealed_files = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !is_schema_backup_name(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        match seal_one_backup(&path, secrets) {
+            Ok(true) => sealed_files += 1,
+            Ok(false) => {}
+            Err(error) => {
+                crate::logging::warn(
+                    "SECRETS",
+                    "升级前备份中的旧版明文 API Key 未能加密，下次启动重试",
+                    json!({ "file": name_str, "error": error }),
+                );
+            }
+        }
+    }
+    sealed_files
+}
+
+fn is_schema_backup_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
+    let Some(digits) = rest.strip_suffix(".bak") else { return false };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_stale_backup_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
+    let Some(rest) = rest.strip_suffix(".tmp") else { return false };
+    let Some((digits, tag)) = rest.split_once(".bak.") else { return false };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && tag.len() == 8
+        && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn clean_stale_backup_temps(data_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !is_stale_backup_temp_name(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        let Ok(age) = now.duration_since(modified) else { continue };
+        if age < STALE_BACKUP_TEMP_AGE {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            crate::logging::warn(
+                "SECRETS",
+                "未能清理升级备份的残留临时文件，下次启动重试",
+                json!({ "file": name_str, "error": error.to_string() }),
+            );
+        }
+    }
+}
+
+fn table_row_counts(conn: &Connection) -> Result<Vec<(String, i64)>, String> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut counts = Vec::with_capacity(tables.len());
+    for table in tables {
+        let quoted = table.replace('"', "\"\"");
+        let count: i64 = conn.query_row(&format!(r#"SELECT COUNT(*) FROM "{quoted}""#), [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        counts.push((table, count));
+    }
+    Ok(counts)
+}
+
+fn seal_one_backup(backup: &std::path::Path, secrets: &SecretBox) -> Result<bool, String> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let source = Connection::open_with_flags(backup, flags).map_err(|e| e.to_string())?;
+    source.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let orig_version: i64 = source.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let has_providers: bool = source
+        .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'providers'", [], |_| Ok(()))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .is_some();
+    if !has_providers {
+        return Ok(false);
+    }
+    let orig_rows: Vec<(String, String)> = source
+        .prepare("SELECT id, api_key FROM providers ORDER BY id")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if !orig_rows.iter().any(|(_, key)| !key.is_empty() && !crate::secret::is_sealed(key)) {
+        return Ok(false);
+    }
+    let orig_counts = table_row_counts(&source)?;
+
+    let temp = crate::db::sibling(backup, &format!(".{}.tmp", util::uuid_prefix(8)));
+    let result = (|| -> Result<(), String> {
+        source.execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
+        drop(source);
+        crate::fsutil::make_file_private(&temp, &mut |m| crate::logging::warn("SECRETS", &m, json!({})));
+
+        let temp_conn = Connection::open(&temp).map_err(|e| e.to_string())?;
+        temp_conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        temp_conn.execute_batch("PRAGMA journal_mode = MEMORY;").map_err(|e| e.to_string())?;
+        seal_legacy_keys(&temp_conn, secrets).map_err(|e| e.message)?;
+        temp_conn.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
+
+        // Verify the sealed copy before replacing the original backup.
+        let check: String = temp_conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if check != "ok" {
+            return Err("quick_check 未通过".into());
+        }
+        let copied_version: i64 = temp_conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if copied_version != orig_version {
+            return Err(format!("user_version 不一致: 期望 {orig_version}，实际 {copied_version}"));
+        }
+        let new_counts = table_row_counts(&temp_conn)?;
+        if new_counts != orig_counts {
+            return Err("表行数与原备份不一致".into());
+        }
+        let new_rows: Vec<(String, String)> = temp_conn
+            .prepare("SELECT id, api_key FROM providers ORDER BY id")
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        if new_rows.len() != orig_rows.len() {
+            return Err("providers 行数不一致".into());
+        }
+        for ((orig_id, orig_key), (new_id, new_key)) in orig_rows.iter().zip(new_rows.iter()) {
+            if orig_id != new_id {
+                return Err("providers 主键顺序不一致".into());
+            }
+            if orig_key.is_empty() {
+                if !new_key.is_empty() {
+                    return Err("原本为空的 api_key 变为非空".into());
+                }
+            } else {
+                if !crate::secret::is_sealed(new_key) {
+                    return Err("非空 api_key 未完成加密".into());
+                }
+                if crate::secret::is_sealed(orig_key) {
+                    if new_key != orig_key {
+                        return Err("已加密的 api_key 发生意外变化".into());
+                    }
+                } else {
+                    match secrets.open(new_key) {
+                        crate::secret::Opened::Value(opened) if opened == *orig_key => {}
+                        crate::secret::Opened::Value(_) => return Err("加密后的 api_key 解密结果与原文不一致".into()),
+                        _ => return Err("加密后的 api_key 无法解密校验".into()),
+                    }
+                }
+            }
+        }
+        drop(temp_conn);
+
+        crate::db::sync_file(&temp).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, backup).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(dir) = backup.parent() {
+            std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(true)
+}
+
 /// Attempts of [`truncate_wal`] and the pause between two of them: at most 200 ms in all.
 const TRUNCATE_ATTEMPTS: u32 = 5;
 const TRUNCATE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
@@ -634,5 +840,161 @@ mod tests {
         assert_eq!(provider_with_key(&conn, &wrong_key, &id).unwrap().unwrap()["apiKey"], "");
         upsert_provider(&conn, &wrong_key, input(Some(&id), KEY, "https://api.example.invalid/v1")).unwrap();
         assert_eq!(provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap()["apiKey"], KEY);
+    }
+
+    fn set_modified_ago(path: &Path, ago: Duration) {
+        let target = std::time::SystemTime::now() - ago;
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(target).unwrap();
+    }
+
+    fn any_file_contains(root: &Path, needle: &[u8]) -> Option<PathBuf> {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+                if meta.is_dir() {
+                    stack.push(path);
+                } else if meta.is_file()
+                    && let Ok(bytes) = fs::read(&path)
+                    && bytes.windows(needle.len()).any(|w| w == needle)
+                {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    // PF1-R: 崩溃残留的临时文件
+    #[test]
+    fn a_stale_backup_temp_with_plaintext_is_removed_on_start() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let dir = util::test_dir("providers-stale-backup-temp");
+        let stale = dir.join("history.db.schema-v6.bak.0123abcd.tmp");
+        fs::write(&stale, format!("partial backup containing {KEY}")).unwrap();
+        set_modified_ago(&stale, Duration::from_secs(3600));
+
+        // Same startup sequence as main.rs: open_database -> seal_legacy_keys -> seal_backups.
+        let opened = crate::db::open_database(&dir).unwrap();
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_legacy_keys(&opened.conn, &secrets).unwrap();
+        drop(opened);
+        seal_backups(&dir, &secrets);
+
+        assert!(!stale.exists(), "stale backup temp file should be removed on start");
+        assert_eq!(any_file_contains(&dir, KEY.as_bytes()), None, "plaintext key must not remain anywhere in data dir");
+    }
+
+    #[test]
+    fn a_fresh_backup_temp_is_left_alone() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let dir = util::test_dir("providers-fresh-backup-temp");
+        let fresh = dir.join("history.db.schema-v6.bak.0123abcd.tmp");
+        let payload = format!("in-progress backup {KEY}").into_bytes();
+        fs::write(&fresh, &payload).unwrap();
+
+        let opened = crate::db::open_database(&dir).unwrap();
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_legacy_keys(&opened.conn, &secrets).unwrap();
+        drop(opened);
+        seal_backups(&dir, &secrets);
+
+        assert!(fresh.exists(), "fresh backup temp file must not be removed");
+        assert_eq!(fs::read(&fresh).unwrap(), payload, "fresh backup temp file bytes must stay unchanged");
+    }
+
+    #[test]
+    fn lookalike_names_are_never_removed() {
+        let dir = util::test_dir("providers-lookalike-backup-temp");
+        let file_names = [
+            "history.db.schema-v6.bak.tmp",
+            "history.db.schema-v.bak.abcdefgh.tmp",
+            "history.db.schema-v6.bak.abcdefg.tmp",
+            "history.db.schema-v6.bak.abcdefghi.tmp",
+            "history.db.pre-1.7.0.bak.abcdefgh.tmp",
+            "other.db.schema-v6.bak.abcdefgh.tmp",
+            "history.db.schema-v6.bak.0123456g.tmp",
+            "history.db.schema-v6.bak.0123ABCD.tmp",
+        ];
+        for name in file_names {
+            let p = dir.join(name);
+            fs::write(&p, format!("keep:{name}")).unwrap();
+            set_modified_ago(&p, Duration::from_secs(3600));
+        }
+        let matching_dir = dir.join("history.db.schema-v6.bak.deadbeef.tmp");
+        fs::create_dir(&matching_dir).unwrap();
+
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_backups(&dir, &secrets);
+
+        for name in file_names {
+            let p = dir.join(name);
+            assert!(p.exists(), "lookalike file must remain: {name}");
+            assert_eq!(fs::read(&p).unwrap(), format!("keep:{name}").into_bytes(), "lookalike file bytes changed: {name}");
+        }
+        assert!(fs::symlink_metadata(&matching_dir).unwrap().is_dir(), "matching-name directory must remain untouched");
+        assert!(is_stale_backup_temp_name("history.db.schema-v6.bak.0123abcd.tmp"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp"));
+        for name in file_names {
+            assert!(!is_stale_backup_temp_name(name), "must not match lookalike: {name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_with_backup_temp_name_is_never_removed() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let dir = util::test_dir("providers-symlink-backup-temp");
+        let target = dir.join("outside-target.txt");
+        let payload = format!("target {KEY}").into_bytes();
+        fs::write(&target, &payload).unwrap();
+        set_modified_ago(&target, Duration::from_secs(3600));
+
+        let link = dir.join("history.db.schema-v6.bak.cafe1234.tmp");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_backups(&dir, &secrets);
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must not be removed");
+        assert_eq!(fs::read(&target).unwrap(), payload, "symlink target must not be modified");
+    }
+
+    // PF1-R2: 反例 — 只差长度或数字段的十六进制名字
+    #[test]
+    fn hex_lookalikes_that_differ_only_in_length_or_digits_are_kept() {
+        let dir = util::test_dir("providers-hex-lookalike-backup-temp");
+        let kept_names = [
+            "history.db.schema-v6.bak.0123abc.tmp",
+            "history.db.schema-v6.bak.0123abcde.tmp",
+            "history.db.schema-v6.bak..tmp",
+            "history.db.schema-v.bak.0123abcd.tmp",
+            "history.db.schema-v6x.bak.0123abcd.tmp",
+            "history.db.schema-v-6.bak.0123abcd.tmp",
+            "history.db.schema-v6.bak.0123abcd.tmp.tmp",
+            "history.db.schema-v6.bak.bak.0123abcd.tmp",
+        ];
+        for name in kept_names {
+            let p = dir.join(name);
+            fs::write(&p, format!("keep:{name}")).unwrap();
+            set_modified_ago(&p, Duration::from_secs(3600));
+        }
+        let valid = dir.join("history.db.schema-v6.bak.0123abcd.tmp");
+        fs::write(&valid, b"stale valid temp").unwrap();
+        set_modified_ago(&valid, Duration::from_secs(3600));
+
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_backups(&dir, &secrets);
+
+        assert!(!valid.exists(), "valid stale backup temp must be removed in the same seal_backups call");
+        for name in kept_names {
+            let p = dir.join(name);
+            assert!(p.exists(), "hex lookalike file must remain: {name}");
+            assert_eq!(fs::read(&p).unwrap(), format!("keep:{name}").into_bytes(), "hex lookalike file bytes changed: {name}");
+            assert!(!is_stale_backup_temp_name(name), "must not match hex lookalike: {name}");
+        }
     }
 }
