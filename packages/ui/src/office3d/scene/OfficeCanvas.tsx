@@ -8,13 +8,14 @@ import type { RoomPlan, Spot } from '../logic/layout.ts';
 import type { LightState } from '../logic/lighting.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
-import type { TagInput } from '../logic/tags.ts';
+import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Room, type DeskView } from './Room';
+import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
@@ -49,6 +50,8 @@ export interface OfficeCanvasProps {
   activityToken: string;
   onPick: (id: string) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
+  /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
+  roomBoundsReaderRef?: { current: (() => Rect | null) | null };
   onContextLost: () => void;
   onRenderer: (info: { software: boolean }) => void;
   onFrameTiming: (averageMs: number) => void;
@@ -236,10 +239,118 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
 }
 
 /** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
-function TagProjector({ onAnchors }: { onAnchors: OfficeCanvasProps['onAnchors'] }) {
+function TagProjector({
+  plan,
+  onAnchors,
+  roomBoundsReaderRef,
+}: {
+  plan: RoomPlan;
+  onAnchors: OfficeCanvasProps['onAnchors'];
+  roomBoundsReaderRef?: OfficeCanvasProps['roomBoundsReaderRef'];
+}) {
   const runtime = useSceneRuntime();
+  const initialCamera = useThree(s => s.camera);
+  const initialSize = useThree(s => s.size);
   const scratch = useRef(new THREE.Vector3());
+  const stateRef = useRef({ camera: initialCamera, size: initialSize, plan });
+  useEffect(() => {
+    stateRef.current.camera = initialCamera;
+    stateRef.current.size = initialSize;
+    stateRef.current.plan = plan;
+  }, [initialCamera, initialSize, plan]);
+
+  const roomCache = useRef({
+    vp: new THREE.Matrix4(),
+    prevVp: new THREE.Matrix4(),
+    corner: new THREE.Vector3(),
+    width: -1,
+    height: -1,
+    halfW: -1,
+    halfD: -1,
+    hasCache: false,
+    valid: false,
+    rect: { left: 0, top: 0, right: 0, bottom: 0 } as Rect,
+  });
+
+  useEffect(() => {
+    if (!roomBoundsReaderRef) return;
+    const read = (): Rect | null => {
+      const { camera, size, plan: curPlan } = stateRef.current;
+      if (size.width <= 0 || size.height <= 0) return null;
+      const c = roomCache.current;
+      c.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      let changed = !c.hasCache
+        || c.width !== size.width
+        || c.height !== size.height
+        || c.halfW !== curPlan.halfW
+        || c.halfD !== curPlan.halfD;
+      if (!changed) {
+        const a = c.vp.elements;
+        const b = c.prevVp.elements;
+        for (let i = 0; i < 16; i++) {
+          if (a[i] !== b[i]) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (!changed) return c.valid ? c.rect : null;
+
+      c.prevVp.copy(c.vp);
+      c.width = size.width;
+      c.height = size.height;
+      c.halfW = curPlan.halfW;
+      c.halfD = curPlan.halfD;
+      c.hasCache = true;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const hw = curPlan.halfW;
+      const hd = curPlan.halfD;
+      const v = c.corner;
+      for (let yi = 0; yi < 2; yi++) {
+        const y = yi === 0 ? 0 : WALL_H;
+        for (let xi = 0; xi < 2; xi++) {
+          const x = xi === 0 ? -hw : hw;
+          for (let zi = 0; zi < 2; zi++) {
+            const z = zi === 0 ? -hd : hd;
+            v.set(x, y, z).applyMatrix4(c.vp);
+            if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || v.z < -1 || v.z > 1) continue;
+            const px = ((v.x + 1) / 2) * size.width;
+            const py = ((1 - v.y) / 2) * size.height;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+        }
+      }
+      const left = Math.max(0, Math.min(size.width, Math.round(minX)));
+      const right = Math.max(0, Math.min(size.width, Math.round(maxX)));
+      const top = Math.max(0, Math.min(size.height, Math.round(minY)));
+      const bottom = Math.max(0, Math.min(size.height, Math.round(maxY)));
+      if (!Number.isFinite(minX) || right <= left || bottom <= top) {
+        c.valid = false;
+        return null;
+      }
+      c.rect.left = left;
+      c.rect.top = top;
+      c.rect.right = right;
+      c.rect.bottom = bottom;
+      c.valid = true;
+      return c.rect;
+    };
+    roomBoundsReaderRef.current = read;
+    return () => {
+      if (roomBoundsReaderRef.current === read) roomBoundsReaderRef.current = null;
+    };
+  }, [roomBoundsReaderRef]);
+
   useFrame(({ camera, size }) => {
+    stateRef.current.camera = camera;
+    stateRef.current.size = size;
     const v = scratch.current;
     const list: TagInput[] = [];
     for (const [id, handle] of runtime.people) {
@@ -311,7 +422,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
-      <TagProjector onAnchors={props.onAnchors} />
+      <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>
   );

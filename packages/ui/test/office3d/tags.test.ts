@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anyOverlap, estimateRoomRect, layoutTags, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement } from '../../src/office3d/logic/tags.ts';
+import { anyOverlap, estimateRoomRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
 
 const view = { viewWidth: 800, viewHeight: 600 };
@@ -450,4 +450,172 @@ test('U-P4a1: estimateRoomRect stays strictly between top toolbar and bottom inb
   assert.ok(r.left >= 8 && r.right <= 552);
   assert.ok(r.top >= 92 && r.bottom <= 552);
   assert.ok(r.right > r.left && r.bottom > r.top);
+});
+
+// ---- U-P4d: projected room bounds, 30% coverage cap, 16px head keepout, >= 70% normal minimal in crowds ----
+
+const anyOtherHeadCovered = (placements: readonly TagPlacement[], tags: readonly TagInput[], radius = 16): string | null => {
+  const heads = tags.filter(t => t.visible).map(t => ({ id: t.id, x: Math.round(t.x), y: Math.round(t.y) }));
+  for (const p of placements) {
+    if (!p.visible) continue;
+    const box = placedBox(p);
+    for (const h of heads) {
+      if (h.id !== p.id && rectHitsCircle(box, h.x, h.y, radius)) {
+        return `${p.id} covers ${h.id}'s head at (${h.x},${h.y})`;
+      }
+    }
+  }
+  return null;
+};
+
+test('U-P4d: 20 members in a half-canvas projected room stay <= 30% coverage, >= 70% normal minimal, urgent >= short, and clear of heads', () => {
+  // 1440-wide dock pane (~800x760); projected room covers ~49% of canvas (600x500 = 300,000 / 608,000).
+  const dock1440 = { viewWidth: 800, viewHeight: 760 };
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 800, bottom: 92 },
+    { left: 12, top: 712, right: 788, bottom: 750 },
+  ];
+  const roomRect: Rect = { left: 100, top: 210, right: 700, bottom: 710 };
+  const tags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 180 + col * 110 + (row % 2) * 16;
+    const y = 280 + row * 95;
+    const priority = i === 0
+      ? TAG_PRIORITY.active
+      : i === 1
+        ? TAG_PRIORITY.selected
+        : i < 4
+          ? TAG_PRIORITY.waiting
+          : TAG_PRIORITY.normal;
+    return memberTag('m' + String(i).padStart(2, '0'), x, y, priority);
+  });
+
+  const out = layoutTags(tags, { ...dock1440, obstacles, roomRect });
+  assert.ok(out.every(p => p.visible), 'all 20 tags stay visible');
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no two tags overlap');
+  for (const p of out) {
+    const box = placedBox(p);
+    assert.ok(box.left >= 8 && box.top >= 8 && box.right <= dock1440.viewWidth - 8 && box.bottom <= dock1440.viewHeight - 8);
+    for (const o of obstacles) assert.ok(!hits(box, o), `${p.id} stays out of obstacles`);
+  }
+  const cov = roomCoverage(out, roomRect);
+  assert.ok(cov <= 0.30, `room coverage ${cov.toFixed(3)} must be <= 0.30`);
+
+  const normals = out.filter(p => Number(p.id.slice(1)) >= 4);
+  const minimalNormals = normals.filter(p => p.size === 'minimal').length;
+  assert.ok(minimalNormals / normals.length >= 0.70, `normal minimal ratio ${minimalNormals}/${normals.length} must be >= 70%`);
+
+  assert.equal(out.find(p => p.id === 'm00')?.size, 'full', 'hovered/focused tag stays full');
+  for (const id of ['m01', 'm02', 'm03']) {
+    const p = out.find(x => x.id === id)!;
+    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${id} stays at least short, got ${p.size}`);
+  }
+  assert.equal(anyOtherHeadCovered(out, tags, 16), null, 'no tag covers another member head');
+});
+
+test('U-P4d: tags move within anchor distance or degrade to avoid covering another member head (16px radius)', () => {
+  const opts = {
+    viewWidth: 600,
+    viewHeight: 600,
+    roomRect: { left: 60, top: 120, right: 540, bottom: 520 },
+  };
+  // Case 1: front member's default full tag [210,390]x[260,300] would cover back member's head at (300,275).
+  const pair = [memberTag('back', 300, 275), memberTag('front', 300, 300)];
+  const pairOut = layoutTags(pair, opts);
+  assert.equal(anyPlacedOverlap(pairOut, 2), false);
+  assert.equal(anyOtherHeadCovered(pairOut, pair, 16), null, 'front tag moves clear of back head');
+
+  // Case 2: surrounding heads + top/bottom obstacles leave a 118px-wide clear band (241..359) so a 180x40
+  // full tag cannot fit clear of heads within 96px, forcing mid to degrade to short/minimal without covering any head.
+  const boxed = [
+    memberTag('mid', 300, 300),
+    memberTag('leftWall', 225, 290),
+    memberTag('rightWall', 375, 290),
+    memberTag('leftWall2', 225, 330),
+    memberTag('rightWall2', 375, 330),
+  ];
+  const boxedOut = layoutTags(boxed, {
+    ...opts,
+    obstacles: [
+      { left: 0, top: 0, right: 600, bottom: 250 },
+      { left: 0, top: 355, right: 600, bottom: 600 },
+    ],
+  });
+  assert.equal(anyPlacedOverlap(boxedOut, 2), false);
+  assert.equal(anyOtherHeadCovered(boxedOut, boxed, 16), null, 'degraded tag clears all surrounding heads');
+  const mid = boxedOut.find(p => p.id === 'mid')!;
+  assert.notEqual(mid.size, 'full', `expected mid to degrade from full when boxed in by heads, got ${mid.size}`);
+});
+
+test('U-P4d: minimal tag keeps its natural position when even a minimal badge cannot clear surrounding heads', () => {
+  // Surround 'trapped' with a dense ring of heads + ceiling so full/short degrade to minimal (maxDist=24)
+  // and even minimal (30x30) cannot clear all 16px head circles within 24px -> stays at natural anchor.
+  const ring: TagInput[] = [memberTag('trapped', 300, 300, TAG_PRIORITY.selected)];
+  const offsets = [
+    [-22, -22], [0, -24], [22, -22],
+    [-26, 0], [26, 0],
+    [-22, 22], [0, 24], [22, 22],
+  ];
+  offsets.forEach(([dx, dy], i) => {
+    ring.push(memberTag(`h${i}`, 300 + dx, 300 + dy, TAG_PRIORITY.normal));
+  });
+  const out = layoutTags(ring, {
+    viewWidth: 600,
+    viewHeight: 600,
+    obstacles: [
+      { left: 0, top: 0, right: 600, bottom: 240 },
+      { left: 0, top: 340, right: 600, bottom: 600 },
+    ],
+    roomRect: { left: 60, top: 240, right: 540, bottom: 340 },
+  });
+  const trapped = out.find(p => p.id === 'trapped')!;
+  assert.equal(trapped.visible, true, 'trapped minimal tag stays visible');
+  assert.equal(trapped.size, 'minimal', 'trapped tag degrades to minimal');
+  assert.equal(trapped.lift, 0, 'trapped minimal tag keeps its natural vertical position');
+  assert.equal(trapped.shift, 0, 'trapped minimal tag keeps its natural horizontal position');
+});
+
+test('U-P4d: falling back to estimateRoomRect when room projection is unavailable matches explicit estimate', () => {
+  const { dock, obstacles, tags } = make20In560();
+  const readRoomRect: (() => Rect | null) | undefined = () => null;
+  const fallbackRoom = readRoomRect() ?? estimateRoomRect(dock.viewWidth, dock.viewHeight, obstacles);
+  const directRoom = estimateRoomRect(dock.viewWidth, dock.viewHeight, obstacles);
+  assert.deepEqual(fallbackRoom, directRoom);
+
+  const a = layoutTags(tags, { ...dock, obstacles, roomRect: fallbackRoom });
+  const b = layoutTags(tags, { ...dock, obstacles, roomRect: directRoom });
+  assert.deepEqual(a, b, 'fallback room layout matches direct estimateRoomRect');
+  assert.equal(anyPlacedOverlap(a, 2), false);
+  assert.ok(roomCoverage(a, directRoom) <= 0.30, 'fallback coverage still respects 30% cap');
+});
+
+test('U-P4d: 7 members stay at least short and 3 members stay all full in half-canvas projected room', () => {
+  const dock1440 = { viewWidth: 800, viewHeight: 760 };
+  const obstacles: Rect[] = [
+    { left: 0, top: 0, right: 800, bottom: 92 },
+    { left: 12, top: 712, right: 788, bottom: 750 },
+  ];
+  const roomRect: Rect = { left: 100, top: 210, right: 700, bottom: 710 };
+
+  const sevenCoords = [
+    [210, 310], [390, 290], [560, 310],
+    [230, 440], [410, 420], [580, 445],
+    [400, 560],
+  ];
+  const seven = sevenCoords.map(([x, y], i) => memberTag(`s${i}`, x, y, i === 0 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal));
+  const sevenOut = layoutTags(seven, { ...dock1440, obstacles, roomRect });
+  assert.equal(anyPlacedOverlap(sevenOut, 2), false);
+  assert.equal(anyOtherHeadCovered(sevenOut, seven, 16), null);
+  assert.ok(roomCoverage(sevenOut, roomRect) <= 0.30);
+  for (const p of sevenOut) {
+    assert.ok(p.size === 'full' || p.size === 'short', `7-member tag ${p.id} should be at least short, got ${p.size}`);
+  }
+
+  const three = [memberTag('a', 240, 340), memberTag('b', 420, 390), memberTag('c', 560, 470)];
+  const threeOut = layoutTags(three, { ...dock1440, obstacles, roomRect });
+  assert.equal(anyPlacedOverlap(threeOut, 2), false);
+  assert.equal(anyOtherHeadCovered(threeOut, three, 16), null);
+  assert.ok(roomCoverage(threeOut, roomRect) <= 0.30);
+  assert.ok(threeOut.every(p => p.size === 'full'), 'all 3 members stay full');
 });
