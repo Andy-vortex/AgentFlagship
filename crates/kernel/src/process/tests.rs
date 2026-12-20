@@ -828,10 +828,8 @@ async fn dropping_spawn_in_async_mid_flight_ends_child_and_clears_known() {
     let mut cx = std::task::Context::from_waker(waker);
     assert!(spawn_fut.as_mut().poll(&mut cx).is_pending());
 
-    let (pid, watched) = tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10)))
-        .await
-        .unwrap()
-        .expect("child should start");
+    let (pid, watched) =
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10))).await.unwrap().expect("child should start");
     assert!(watched.alive());
     assert!(crate::containment::is_known_child(pid));
 
