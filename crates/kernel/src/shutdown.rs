@@ -89,8 +89,12 @@ mod trace {
         LifecycleShortCircuitedUnconfirmed,
         /// `shut_down` / `settle`: no tracked lifecycles to wait on.
         LifecycleNoTracked,
-        /// `shut_down` / `settle`: waited for at least one non-unconfirmed lifecycle.
-        LifecycleWaited,
+        /// `shut_down` / `settle`: entered `timeout` and all waitable lifecycles finished before deadline.
+        LifecycleWaitedCompleted,
+        /// `shut_down` / `settle`: entered `timeout` and hit the deadline before lifecycles finished.
+        LifecycleWaitedTimedOut,
+        /// `shut_down` / `settle`: had waitable lifecycles, but `limit` was zero so `timeout` was skipped.
+        LifecycleBudgetExhausted,
         /// `stop_children`: executed child stop closure.
         ChildrenRan,
         /// `close_http`: HTTP server finished within `http_limit`.
@@ -318,6 +322,127 @@ pub async fn run_http_shutdown(state: &Shared, shutdown_sender: oneshot::Sender<
     .await;
 }
 
+#[cfg(test)]
+fn observe_lifecycle<F: Future>(state: &Shared, budget: &ShutdownBudget, step: &'static str, fut: F) -> impl Future<Output = F::Output> {
+    let state = state.clone();
+    let recorder_id = budget.recorder_id;
+    let _ = orchestrator::exit_confirm::take_lifecycle_waits_for_test(&state);
+    let _ = trace::take_grants(recorder_id);
+    async move {
+        let started = tokio::time::Instant::now();
+        let out = fut.await;
+        let actual = started.elapsed();
+        let granted = trace::take_grants(recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
+        let waits = orchestrator::exit_confirm::take_lifecycle_waits_for_test(&state);
+        let branch = match waits.last() {
+            None => trace::StepBranch::LifecycleNoTracked,
+            Some(w) if w.entered_timeout && !w.timed_out => trace::StepBranch::LifecycleWaitedCompleted,
+            Some(w) if w.entered_timeout && w.timed_out => trace::StepBranch::LifecycleWaitedTimedOut,
+            Some(w) if w.waitable == 0 && w.skipped > 0 => trace::StepBranch::LifecycleShortCircuitedUnconfirmed,
+            Some(w) if w.waitable == 0 && w.skipped == 0 => trace::StepBranch::LifecycleNoTracked,
+            Some(_) => trace::StepBranch::LifecycleBudgetExhausted,
+        };
+        trace::record_step(recorder_id, step, granted, actual, branch);
+        out
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn observe_lifecycle<F: Future>(_state: &Shared, _budget: &ShutdownBudget, _step: &'static str, fut: F) -> F {
+    fut
+}
+
+#[cfg(test)]
+fn observe_children<F: Future>(budget: &ShutdownBudget, step: &'static str, fut: F) -> impl Future<Output = F::Output> {
+    let recorder_id = budget.recorder_id;
+    let granted = trace::take_grants(recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
+    async move {
+        let started = tokio::time::Instant::now();
+        let out = fut.await;
+        let actual = started.elapsed();
+        trace::record_step(recorder_id, step, granted, actual, trace::StepBranch::ChildrenRan);
+        out
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn observe_children<F: Future>(_budget: &ShutdownBudget, _step: &'static str, fut: F) -> F {
+    fut
+}
+
+#[cfg(test)]
+fn observe_http<F: Future>(budget: &ShutdownBudget, step: &'static str, fut: F) -> impl Future<Output = F::Output> {
+    let recorder_id = budget.recorder_id;
+    let granted = trace::take_grants(recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
+    async move {
+        let started = tokio::time::Instant::now();
+        let out = fut.await;
+        let actual = started.elapsed();
+        let branch = trace::take_http_branch(recorder_id).unwrap_or(trace::StepBranch::HttpOther);
+        trace::record_step(recorder_id, step, granted, actual, branch);
+        out
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn observe_http<F: Future>(_budget: &ShutdownBudget, _step: &'static str, fut: F) -> F {
+    fut
+}
+
+#[cfg(test)]
+fn observe_abandon<F: Future>(state: &Shared, budget: &ShutdownBudget, step: &'static str, fut: F) -> impl Future<Output = F::Output> {
+    let state = state.clone();
+    let recorder_id = budget.recorder_id;
+    let _ = trace::take_grants(recorder_id);
+    async move {
+        let started = tokio::time::Instant::now();
+        let out = fut.await;
+        let actual = started.elapsed();
+        let _ = trace::take_grants(recorder_id);
+        let abandon_waits = orchestrator::exit_confirm::abandon_waits_for_test(&state);
+        let (granted, branch) = if abandon_waits.is_empty() {
+            (Duration::ZERO, trace::StepBranch::AbandonEmpty)
+        } else if abandon_waits.iter().all(|w| w.kind == orchestrator::exit_confirm::AbandonWaitKind::Unconfirmed) {
+            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
+            (max_wait, trace::StepBranch::AbandonUnconfirmedWait)
+        } else {
+            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
+            (max_wait, trace::StepBranch::AbandonNormalWait)
+        };
+        trace::record_step(recorder_id, step, granted, actual, branch);
+        out
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn observe_abandon<F: Future>(_state: &Shared, _budget: &ShutdownBudget, _step: &'static str, fut: F) -> F {
+    fut
+}
+
+#[cfg(test)]
+fn observe_finish<F: Future>(budget: &ShutdownBudget, step: &'static str, fut: F) -> impl Future<Output = F::Output> {
+    let recorder_id = budget.recorder_id;
+    let _ = trace::take_grants(recorder_id);
+    async move {
+        let started = tokio::time::Instant::now();
+        let out = fut.await;
+        let actual = started.elapsed();
+        let granted = trace::take_grants(recorder_id).into_iter().map(|g| g.granted).max().unwrap_or(Duration::ZERO);
+        trace::record_step(recorder_id, step, granted, actual, trace::StepBranch::FinishRan);
+        out
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn observe_finish<F: Future>(_budget: &ShutdownBudget, _step: &'static str, fut: F) -> F {
+    fut
+}
+
 /// Core shutdown orchestration shared by [`run_http_shutdown`] and deterministic unit tests.
 pub(crate) async fn run_http_shutdown_with<StopChildren, StopChildrenFut, CloseHttp, CloseHttpFut, Finish, FinishFut>(
     state: &Shared,
@@ -336,122 +461,29 @@ pub(crate) async fn run_http_shutdown_with<StopChildren, StopChildrenFut, CloseH
 {
     state.orchestrator.shut_down();
     state.code_index.cancel();
-
-    #[cfg(test)]
-    let lifecycles = {
-        let _ = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
-        let _ = trace::take_grants(budget.recorder_id);
-        let started = tokio::time::Instant::now();
-        let lifecycles = orchestrator::control::shut_down_with_budget(state, budget).await;
-        let actual = started.elapsed();
-        let granted = trace::take_grants(budget.recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
-        let checks = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
-        let branch = if checks.is_empty() {
-            trace::StepBranch::LifecycleNoTracked
-        } else if checks.iter().all(|c| c.is_unconfirmed) {
-            trace::StepBranch::LifecycleShortCircuitedUnconfirmed
-        } else {
-            trace::StepBranch::LifecycleWaited
-        };
-        trace::record_step(budget.recorder_id, "shut_down", granted, actual, branch);
-        lifecycles
-    };
-    #[cfg(not(test))]
-    let lifecycles = orchestrator::control::shut_down_with_budget(state, budget).await;
+    let lifecycles = observe_lifecycle(state, &budget, "shut_down", orchestrator::control::shut_down_with_budget(state, budget)).await;
 
     state.hub.close_all();
     signal_http_shutdown();
 
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)
     // while the HTTP server closes; neither may hold the exit past its deadline.
-    #[cfg(test)]
-    {
-        let stop_limit = budget.for_wait(CHILD_STOP_DEADLINE);
-        let http_limit = budget.for_wait(HTTP_SHUTDOWN_DEADLINE);
-        let _ = trace::take_grants(budget.recorder_id);
-        let children = async {
-            let started = tokio::time::Instant::now();
-            stop_children(stop_limit).await;
-            started.elapsed()
-        };
-        let http = async {
-            let started = tokio::time::Instant::now();
-            close_http(http_limit).await;
-            started.elapsed()
-        };
-        let (children_actual, http_actual) = tokio::join!(children, http);
-        trace::record_step(budget.recorder_id, "stop_children", stop_limit, children_actual, trace::StepBranch::ChildrenRan);
-        let http_branch = trace::take_http_branch(budget.recorder_id).unwrap_or(trace::StepBranch::HttpOther);
-        trace::record_step(budget.recorder_id, "close_http", http_limit, http_actual, http_branch);
-    }
-    #[cfg(not(test))]
-    {
-        let children = stop_children(budget.for_wait(CHILD_STOP_DEADLINE));
-        let http = close_http(budget.for_wait(HTTP_SHUTDOWN_DEADLINE));
-        tokio::join!(children, http);
-    }
+    let children = observe_children(&budget, "stop_children", stop_children(budget.for_wait(CHILD_STOP_DEADLINE)));
+    let http = observe_http(&budget, "close_http", close_http(budget.for_wait(HTTP_SHUTDOWN_DEADLINE)));
+    tokio::join!(children, http);
 
     // A worker whose process exited during the stop above records that exit before the database closes.
-    #[cfg(test)]
-    {
-        let _ = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
-        let _ = trace::take_grants(budget.recorder_id);
-        let started = tokio::time::Instant::now();
-        orchestrator::control::settle_with_budget(state, lifecycles, budget).await;
-        let actual = started.elapsed();
-        let granted = trace::take_grants(budget.recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
-        let checks = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
-        let branch = if checks.is_empty() {
-            trace::StepBranch::LifecycleNoTracked
-        } else if checks.iter().all(|c| c.is_unconfirmed) {
-            trace::StepBranch::LifecycleShortCircuitedUnconfirmed
-        } else {
-            trace::StepBranch::LifecycleWaited
-        };
-        trace::record_step(budget.recorder_id, "settle", granted, actual, branch);
-    }
-    #[cfg(not(test))]
-    orchestrator::control::settle_with_budget(state, lifecycles, budget).await;
+    observe_lifecycle(state, &budget, "settle", orchestrator::control::settle_with_budget(state, lifecycles, budget)).await;
 
     // Workers whose exit is still unconfirmed get a last kill; survivors are quarantined.
-    #[cfg(test)]
-    {
-        let _ = trace::take_grants(budget.recorder_id);
-        let started = tokio::time::Instant::now();
-        orchestrator::exit_confirm::abandon_all_with_budget(state, budget).await;
-        let actual = started.elapsed();
-        let _ = trace::take_grants(budget.recorder_id);
-        let abandon_waits = orchestrator::exit_confirm::abandon_waits_for_test(state);
-        let (granted, branch) = if abandon_waits.is_empty() {
-            (Duration::ZERO, trace::StepBranch::AbandonEmpty)
-        } else if abandon_waits.iter().all(|w| w.kind == orchestrator::exit_confirm::AbandonWaitKind::Unconfirmed) {
-            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
-            (max_wait, trace::StepBranch::AbandonUnconfirmedWait)
-        } else {
-            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
-            (max_wait, trace::StepBranch::AbandonNormalWait)
-        };
-        trace::record_step(budget.recorder_id, "abandon_all", granted, actual, branch);
-    }
-    #[cfg(not(test))]
-    orchestrator::exit_confirm::abandon_all_with_budget(state, budget).await;
+    observe_abandon(state, &budget, "abandon_all", orchestrator::exit_confirm::abandon_all_with_budget(state, budget)).await;
 
     // Usage the meter has not written yet is written before the database closes.
     orchestrator::usage::flush_on_exit(state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
 
-    #[cfg(test)]
-    {
-        let _ = trace::take_grants(budget.recorder_id);
-        let started = tokio::time::Instant::now();
-        finish_containment(budget).await;
-        let actual = started.elapsed();
-        let granted = trace::take_grants(budget.recorder_id).into_iter().map(|g| g.granted).max().unwrap_or(Duration::ZERO);
-        trace::record_step(budget.recorder_id, "finish_containment", granted, actual, trace::StepBranch::FinishRan);
-    }
-    #[cfg(not(test))]
-    finish_containment(budget).await;
+    observe_finish(&budget, "finish_containment", finish_containment(budget)).await;
 }
 
 #[cfg(test)]
@@ -616,7 +648,7 @@ mod tests {
         let abandon_all = trace.step("abandon_all");
         let finish = trace.step("finish_containment");
 
-        assert_eq!(shut_down.branch, StepBranch::LifecycleWaited, "non-unconfirmed worker must wait in shut_down");
+        assert_eq!(shut_down.branch, StepBranch::LifecycleWaitedTimedOut, "non-unconfirmed worker must wait until timeout in shut_down");
         assert_eq!(abandon_all.branch, StepBranch::AbandonNormalWait, "non-unconfirmed worker must use normal abandon wait");
         let abandon_waits = exit_confirm::abandon_waits_for_test(&state);
         assert_eq!(abandon_waits.len(), 1);
@@ -752,8 +784,16 @@ mod tests {
             abandon_all.granted
         );
 
-        // Sum of granted waits that actually waited (abandon + finish) must stay within total minus tail reserve.
-        let waited_grants = abandon_all.granted + finish.granted;
+        // Sum of granted waits across shut_down, settle, abandon, and finish (short-circuited
+        // lifecycle steps contribute 0, verified by the LifecycleShortCircuitedUnconfirmed branch
+        // recorded directly by `control::wait_for_tracked`).
+        let effective_granted = |step: &trace::StepRecord| -> Duration {
+            match step.branch {
+                StepBranch::LifecycleShortCircuitedUnconfirmed | StepBranch::LifecycleNoTracked => Duration::ZERO,
+                _ => step.granted,
+            }
+        };
+        let waited_grants = effective_granted(&shut_down) + effective_granted(&settle) + abandon_all.granted + finish.granted;
         assert!(
             waited_grants <= TOTAL_SHUTDOWN_BUDGET - MANDATORY_TAIL_RESERVE,
             "granted waits {waited_grants:?} exceeded TOTAL_SHUTDOWN_BUDGET - MANDATORY_TAIL_RESERVE ({:?})",
@@ -809,7 +849,7 @@ mod tests {
         });
         state.orchestrator.registry().track_thread(tid.into(), lifecycle);
 
-        let budget = ShutdownBudget::start();
+        let (budget, trace) = ShutdownBudget::start().with_trace();
         run_http_shutdown_with(
             &state,
             budget,
@@ -822,7 +862,18 @@ mod tests {
 
         let elapsed = budget.elapsed();
         assert!(elapsed >= Duration::from_millis(750), "must wait for the normal exit confirmation, took {elapsed:?}");
-        assert!(elapsed < Duration::from_secs(3), "must return promptly once confirmed, took {elapsed:?}");
+        assert!(elapsed < HANG_GUARD, "normal exit confirmation hit HANG_GUARD ({HANG_GUARD:?}), took {elapsed:?}");
+
+        let shut_down = trace.step("shut_down");
+        let settle = trace.step("settle");
+        let abandon_all = trace.step("abandon_all");
+        assert_eq!(
+            shut_down.branch,
+            StepBranch::LifecycleWaitedCompleted,
+            "normal descendant exit must enter lifecycle timeout and complete before deadline"
+        );
+        assert_eq!(settle.branch, StepBranch::LifecycleNoTracked, "confirmed worker must not remain for settle");
+        assert_eq!(abandon_all.branch, StepBranch::AbandonEmpty, "confirmed worker must not be left for abandon_all");
         assert!(!last_kill_sent.load(Ordering::SeqCst), "confirmed worker must not be abandoned");
         assert!(state.db.call(|_| Ok(())).await.is_err(), "db.close() must have executed");
 

@@ -122,10 +122,12 @@ pub(crate) struct AbandonWaitRecord {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnconfirmedCheck {
-    pub thread_id: String,
-    pub is_unconfirmed: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifecycleWaitRecord {
+    pub waitable: usize,
+    pub skipped: usize,
+    pub entered_timeout: bool,
+    pub timed_out: bool,
 }
 
 struct ActiveRecord {
@@ -151,7 +153,7 @@ struct Store {
     #[cfg(test)]
     abandon_waits: HashMap<u64, Vec<AbandonWaitRecord>>,
     #[cfg(test)]
-    unconfirmed_checks: HashMap<u64, Vec<UnconfirmedCheck>>,
+    lifecycle_waits: HashMap<u64, Vec<LifecycleWaitRecord>>,
 }
 
 impl Store {
@@ -175,7 +177,7 @@ impl Store {
             #[cfg(test)]
             {
                 self.abandon_waits.remove(id);
-                self.unconfirmed_checks.remove(id);
+                self.lifecycle_waits.remove(id);
             }
         }
         self.active.retain(|(inst, _), _| !dead.contains(inst));
@@ -267,10 +269,7 @@ pub(crate) fn register_pending_for_test(
 pub fn is_unconfirmed(state: &Shared, thread_id: &str) -> bool {
     let mut store = lock_store();
     let Some(inst) = store.find_instance_id(state) else { return false };
-    let result = store.active.get(&(inst, thread_id.to_string())).is_some_and(|r| r.since_ms.is_some());
-    #[cfg(test)]
-    store.unconfirmed_checks.entry(inst).or_default().push(UnconfirmedCheck { thread_id: thread_id.to_string(), is_unconfirmed: result });
-    result
+    store.active.get(&(inst, thread_id.to_string())).is_some_and(|r| r.since_ms.is_some())
 }
 
 /// Records an `Unconfirmed` transition for `(thread_id, generation)` and updates the memory
@@ -508,18 +507,8 @@ async fn abandon_all_with_waits(state: &Shared, normal_wait: Duration, unconfirm
     }
     let results = futures_util::future::join_all(remaining.into_iter().map(|(tid, rec)| {
         let state = state.clone();
-        let is_unconfirmed = rec.since_ms.is_some();
-        let wait = if is_unconfirmed { unconfirmed_wait } else { normal_wait };
-        #[cfg(test)]
-        {
-            let mut store = lock_store();
-            let inst = store.instance_id(&state);
-            store.abandon_waits.entry(inst).or_default().push(AbandonWaitRecord {
-                thread_id: tid.clone(),
-                kind: if is_unconfirmed { AbandonWaitKind::Unconfirmed } else { AbandonWaitKind::Normal },
-                wait,
-            });
-        }
+        let wait = if rec.since_ms.is_some() { unconfirmed_wait } else { normal_wait };
+        record_abandon_wait(&state, &tid, rec.since_ms.is_some(), wait);
         async move {
             #[cfg(test)]
             let test_watched = rec.test_watched;
@@ -605,6 +594,21 @@ async fn abandon_all_with_waits(state: &Shared, normal_wait: Duration, unconfirm
     let _ = results;
 }
 
+#[cfg(test)]
+fn record_abandon_wait(state: &Shared, thread_id: &str, is_unconfirmed: bool, wait: Duration) {
+    let mut store = lock_store();
+    let inst = store.instance_id(state);
+    store.abandon_waits.entry(inst).or_default().push(AbandonWaitRecord {
+        thread_id: thread_id.to_string(),
+        kind: if is_unconfirmed { AbandonWaitKind::Unconfirmed } else { AbandonWaitKind::Normal },
+        wait,
+    });
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn record_abandon_wait(_state: &Shared, _thread_id: &str, _is_unconfirmed: bool, _wait: Duration) {}
+
 /// Returns the per-record wait kinds and durations recorded by `abandon_all_with_waits` for this `AppState`.
 #[cfg(test)]
 pub(crate) fn abandon_waits_for_test(state: &Shared) -> Vec<AbandonWaitRecord> {
@@ -613,12 +617,20 @@ pub(crate) fn abandon_waits_for_test(state: &Shared) -> Vec<AbandonWaitRecord> {
     store.abandon_waits.get(&inst).cloned().unwrap_or_default()
 }
 
-/// Drains and returns the `is_unconfirmed` queries recorded since the last drain for this `AppState`.
+/// Records the actual outcome of `control::wait_for_tracked` for this `AppState`.
 #[cfg(test)]
-pub(crate) fn take_unconfirmed_checks_for_test(state: &Shared) -> Vec<UnconfirmedCheck> {
+pub(crate) fn record_lifecycle_wait_for_test(state: &Shared, waitable: usize, skipped: usize, entered_timeout: bool, timed_out: bool) {
+    let mut store = lock_store();
+    let inst = store.instance_id(state);
+    store.lifecycle_waits.entry(inst).or_default().push(LifecycleWaitRecord { waitable, skipped, entered_timeout, timed_out });
+}
+
+/// Drains and returns the `control::wait_for_tracked` records since the last drain for this `AppState`.
+#[cfg(test)]
+pub(crate) fn take_lifecycle_waits_for_test(state: &Shared) -> Vec<LifecycleWaitRecord> {
     let mut store = lock_store();
     let Some(inst) = store.find_instance_id(state) else { return Vec::new() };
-    store.unconfirmed_checks.remove(&inst).unwrap_or_default()
+    store.lifecycle_waits.remove(&inst).unwrap_or_default()
 }
 
 /// Drops test-only records for a given `AppState` (keeps tests isolated without leaking `STATE`).
@@ -630,7 +642,7 @@ pub(crate) fn clear_for_test(state: &Shared) {
     store.overlays.retain(|(i, _), _| *i != inst);
     store.shutdown_states.remove(&inst);
     store.abandon_waits.remove(&inst);
-    store.unconfirmed_checks.remove(&inst);
+    store.lifecycle_waits.remove(&inst);
     store.instances.retain(|(i, _)| *i != inst);
 }
 
