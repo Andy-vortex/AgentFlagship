@@ -220,17 +220,27 @@ export function isSameProcessAlive(
 /**
  * Polls until `identity` is no longer alive (by PID + startToken), or throws on timeout.
  *
- * Timing rule: `timeoutMs` is the budget given to the process to exit, NOT to our helper probe.
- * We accumulate only the non-probe wait time (`waitedMs`, i.e. the sleep intervals between probes)
- * against `timeoutMs`, excluding the synchronous time spent inside `isSameProcessAlive` (such as a
- * slow PowerShell cold start on Windows).
+ * Wall-clock timing rule:
+ * - `deadline = startedAt + timeoutMs`.
+ * - Each round records `probeStart = now()` before calling `isSameProcessAlive`.
+ * - If the probe observes `!alive`, return immediately.
+ * - If the probe observes `alive`:
+ *   - Only fail when `probeStart >= deadline`, which proves the process was still alive at or
+ *     after the wall-clock deadline.
+ *   - If `probeStart < deadline` but the probe finished at or after `deadline`, do not fail yet
+ *     (the probe may have sampled before `deadline`) and do not sleep—immediately run one final
+ *     probe whose `probeStart >= deadline` to decide.
+ *   - Otherwise sleep at most until `deadline` (`Math.min(stepMs, deadline - probeEnd)`) so a
+ *     sleep never overshoots the deadline.
  *
- * Why this does not turn a failing test into a passing one:
- * - The only way to return successfully is `!isSameProcessAlive(identity)` (the process is actually gone).
- * - If the kernel failed to kill a long-lived descendant, every probe keeps returning `true` and
- *   `waitedMs` advances monotonically by `stepMs` per round until it reaches `timeoutMs` and throws.
- * - If the helper itself hangs or errors (second ETIMEDOUT, non-zero exit, malformed output),
- *   `isSameProcessAlive` throws immediately rather than extending the wait.
+ * Final-probe boundary note:
+ * The first probe with `probeStart >= deadline` is the final verdict. If it reports `alive`, we
+ * fail; if it reports `!alive`, the process exited between the previous alive sample and this
+ * final sample, so we cannot tell whether exit occurred just before or just after `deadline`. We
+ * treat that ambiguous case as success, and keep the ambiguity window tight by clamping the last
+ * sleep to end right at `deadline` so the final probe starts immediately—bounding the ambiguity
+ * window to the final probe's own duration, and bounding total wall time to `timeoutMs` plus at
+ * most two probe durations (rather than scaling with probe count).
  */
 export async function waitForProcessGone(
   identity: ProcessIdentity,
@@ -243,15 +253,33 @@ export async function waitForProcessGone(
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const stepMs = platform === 'win32' ? 150 : 50;
-  let waitedMs = 0;
+  const startedAt = now();
+  const deadline = startedAt + timeoutMs;
+  let probes = 0;
+  let slowestProbeMs = 0;
+
   for (;;) {
-    if (!isSameProcessAlive(identity, platform, deps)) return;
-    if (waitedMs >= timeoutMs) {
-      throw new Error(`timed out waiting for process ${identity.pid} (${label}) to exit (waited ${waitedMs}ms excluding probe overhead)`);
+    const probeStart = now();
+    const alive = isSameProcessAlive(identity, platform, deps);
+    const probeEnd = now();
+    probes++;
+    const probeMs = Math.max(0, probeEnd - probeStart);
+    if (probeMs > slowestProbeMs) slowestProbeMs = probeMs;
+
+    if (!alive) return;
+
+    if (probeStart >= deadline) {
+      const elapsedMs = Math.max(0, probeEnd - startedAt);
+      throw new Error(
+        `timed out waiting for process ${identity.pid} (${label}) to exit after ${elapsedMs}ms wall time ` +
+        `(timeout ${timeoutMs}ms, probes=${probes}, slowestProbe=${slowestProbeMs}ms)`,
+      );
     }
-    const sleepStart = now();
-    await sleep(stepMs);
-    waitedMs += Math.max(0, now() - sleepStart);
+
+    const remainingMs = deadline - probeEnd;
+    if (remainingMs > 0) {
+      await sleep(Math.min(stepMs, remainingMs));
+    }
   }
 }
 

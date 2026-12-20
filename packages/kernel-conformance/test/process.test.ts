@@ -175,17 +175,15 @@ describe('process identity helpers', () => {
     assert.equal(execCalls, 0);
   });
 
-  it('waitForProcessGone excludes PowerShell probe duration from the exit timeout budget', async () => {
+  it('waitForProcessGone succeeds when the process exits within the wall-clock timeout', async () => {
     let clock = 0;
     let probeCalls = 0;
     let alive = true;
 
-    // Timeout is 500ms, yet the first PowerShell probe takes 12_000ms.
-    // Because probe overhead is excluded from waitedMs, the loop gets to poll again and observe exit.
     await waitForProcessGone(
       { pid: 9001, startToken: '100' },
-      'slow-probe-exit',
-      500,
+      'exits-in-time',
+      1_000,
       {
         platform: 'win32',
         deps: {
@@ -196,8 +194,8 @@ describe('process identity helpers', () => {
           },
           execFile: () => {
             probeCalls++;
-            clock += 12_000;
-            alive = false;
+            clock += 50;
+            if (probeCalls === 2) alive = false;
             return '100|node.exe\r\n';
           },
           sleep: async ms => {
@@ -206,36 +204,186 @@ describe('process identity helpers', () => {
         },
       },
     );
-    assert.equal(probeCalls, 1);
 
-    // A process that truly never exits still times out once waitedMs reaches timeoutMs.
-    let stuckClock = 0;
-    let sleeps = 0;
+    assert.equal(probeCalls, 2);
+    assert.ok(clock <= 1_000, `expected exit within 1000ms, got ${clock}ms`);
+  });
+
+  it('waitForProcessGone times out at the wall-clock deadline when probes are fast without oversleeping', async () => {
+    let clock = 0;
+    let probeCalls = 0;
+    const probeDuration = 10;
+    const timeoutMs = 500;
+    const sleepCalls: Array<{ at: number; ms: number; after: number }> = [];
+
     await assert.rejects(
       () => waitForProcessGone(
         { pid: 9002, startToken: '100' },
-        'never-exits',
-        300,
+        'fast-probes-stuck',
+        timeoutMs,
         {
           platform: 'win32',
           deps: {
-            now: () => stuckClock,
+            now: () => clock,
             writeStderr: () => {},
             kill: aliveKill,
             execFile: () => {
-              stuckClock += 5_000;
+              probeCalls++;
+              clock += probeDuration;
               return '100|node.exe\r\n';
             },
             sleep: async ms => {
-              sleeps++;
-              stuckClock += ms;
+              const at = clock;
+              clock += ms;
+              sleepCalls.push({ at, ms, after: clock });
             },
           },
         },
       ),
-      /timed out waiting for process 9002 \(never-exits\) to exit/,
+      err => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /timed out waiting for process 9002 \(fast-probes-stuck\) to exit/);
+        assert.match(err.message, /after 510ms wall time/);
+        assert.match(err.message, /timeout 500ms/);
+        assert.match(err.message, new RegExp(`probes=${probeCalls}`));
+        assert.match(err.message, /slowestProbe=10ms/);
+        return true;
+      },
     );
-    assert.equal(sleeps, 2);
+
+    assert.ok(clock >= timeoutMs, `expected wall time >= ${timeoutMs}ms, got ${clock}ms`);
+    assert.ok(
+      clock <= timeoutMs + 2 * probeDuration,
+      `expected wall time <= ${timeoutMs + 2 * probeDuration}ms, got ${clock}ms`,
+    );
+    assert.ok(sleepCalls.length > 0);
+    for (const s of sleepCalls) {
+      assert.ok(s.after <= timeoutMs, `sleep overshot deadline: started at ${s.at}, slept ${s.ms}, ended at ${s.after}`);
+    }
+    assert.equal(sleepCalls[sleepCalls.length - 1].after, timeoutMs);
+  });
+
+  it('waitForProcessGone bounds wall-clock time to timeout plus at most two probes even when probes are slow', async () => {
+    let clock = 0;
+    let probeCalls = 0;
+    const probeDuration = 3_000;
+    const timeoutMs = 10_000;
+    const sleepCalls: Array<{ at: number; ms: number; after: number }> = [];
+
+    await assert.rejects(
+      () => waitForProcessGone(
+        { pid: 9003, startToken: '100' },
+        'slow-probes-stuck',
+        timeoutMs,
+        {
+          platform: 'win32',
+          deps: {
+            now: () => clock,
+            writeStderr: () => {},
+            kill: aliveKill,
+            execFile: () => {
+              probeCalls++;
+              clock += probeDuration;
+              return '100|node.exe\r\n';
+            },
+            sleep: async ms => {
+              const at = clock;
+              clock += ms;
+              sleepCalls.push({ at, ms, after: clock });
+            },
+          },
+        },
+      ),
+      err => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /timed out waiting for process 9003 \(slow-probes-stuck\) to exit/);
+        assert.match(err.message, /timeout 10000ms/);
+        assert.match(err.message, new RegExp(`probes=${probeCalls}`));
+        assert.match(err.message, /slowestProbe=3000ms/);
+        assert.match(err.message, new RegExp(`after ${clock}ms wall time`));
+        return true;
+      },
+    );
+
+    assert.ok(clock >= timeoutMs, `expected wall time >= ${timeoutMs}ms, got ${clock}ms`);
+    assert.ok(
+      clock <= timeoutMs + 2 * probeDuration,
+      `expected wall time <= ${timeoutMs + 2 * probeDuration}ms, got ${clock}ms`,
+    );
+    for (const s of sleepCalls) {
+      assert.ok(s.after <= timeoutMs, `sleep overshot deadline: started at ${s.at}, slept ${s.ms}, ended at ${s.after}`);
+    }
+  });
+
+  it('waitForProcessGone runs an immediate final probe without sleeping when a pre-deadline probe finishes past the deadline', async () => {
+    // Case A: probe starts before deadline, returns alive after deadline; immediate final probe sees process gone -> succeeds.
+    let clockA = 0;
+    let probesA = 0;
+    let sleepsA = 0;
+    let aliveA = true;
+
+    await waitForProcessGone(
+      { pid: 9004, startToken: '100' },
+      'straddling-then-gone',
+      500,
+      {
+        platform: 'win32',
+        deps: {
+          now: () => clockA,
+          writeStderr: () => {},
+          kill: () => {
+            if (!aliveA) throw makeErrno('ESRCH', 'gone');
+          },
+          execFile: () => {
+            probesA++;
+            clockA += 600;
+            aliveA = false;
+            return '100|node.exe\r\n';
+          },
+          sleep: async ms => {
+            sleepsA++;
+            clockA += ms;
+          },
+        },
+      },
+    );
+
+    assert.equal(probesA, 1);
+    assert.equal(sleepsA, 0);
+
+    // Case B: probe starts before deadline, returns alive after deadline; immediate final probe also returns alive -> fails.
+    let clockB = 0;
+    let probesB = 0;
+    let sleepsB = 0;
+
+    await assert.rejects(
+      () => waitForProcessGone(
+        { pid: 9005, startToken: '100' },
+        'straddling-still-alive',
+        500,
+        {
+          platform: 'win32',
+          deps: {
+            now: () => clockB,
+            writeStderr: () => {},
+            kill: aliveKill,
+            execFile: () => {
+              probesB++;
+              clockB += 600;
+              return '100|node.exe\r\n';
+            },
+            sleep: async ms => {
+              sleepsB++;
+              clockB += ms;
+            },
+          },
+        },
+      ),
+      /timed out waiting for process 9005 \(straddling-still-alive\) to exit after 1200ms wall time \(timeout 500ms, probes=2, slowestProbe=600ms\)/,
+    );
+
+    assert.equal(probesB, 2);
+    assert.equal(sleepsB, 0);
   });
 
   it('parses platform snapshot lines and rejects zombies/malformed output', () => {
