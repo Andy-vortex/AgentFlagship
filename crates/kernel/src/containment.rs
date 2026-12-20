@@ -26,7 +26,9 @@ pub fn divert_shim_args(argv: &[OsString]) -> Option<i32> {
 /// kept and reported later (for example from `start`). Runs in `--mcp-stdio` mode too.
 ///
 /// Empty until K4.
-pub fn init_process() {}
+pub fn init_process() {
+    let _ = contain::harden_current_process(); // outcome kept for contain::hardening_outcome(), to log once logging is up
+}
 
 /// Kernel-side containment services, started once the app state exists and before any worker
 /// terminal can start: on Linux the control socket the shims connect back to (2.2.1, falls back to

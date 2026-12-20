@@ -33,3 +33,23 @@ pub mod windows;
 
 #[cfg(windows)]
 pub mod shim_windows;
+
+/// Makes the kernel process hard to reach for the processes it contains (Windows: a narrowed
+/// process DACL, see [`windows::harden_current_process`]; elsewhere nothing to do). Call once, as
+/// early as possible. A failure is also kept for [`hardening_outcome`], for callers that cannot
+/// log yet.
+#[cfg(windows)]
+pub use windows::{harden_current_process, hardening_outcome};
+
+/// Nothing to do outside Windows: POSIX containment does not rely on the kernel's own handles.
+#[cfg(not(windows))]
+pub fn harden_current_process() -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Always `Some(Ok(()))` outside Windows: there is nothing to harden.
+#[cfg(not(windows))]
+pub fn hardening_outcome() -> Option<&'static Result<(), String>> {
+    static DONE: Result<(), String> = Ok(());
+    Some(&DONE)
+}

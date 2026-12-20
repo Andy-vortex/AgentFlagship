@@ -13,16 +13,21 @@
 //!   it sees itself alone in a kill-on-close Job.
 //! - **Quarantine and reclaim** (K6): [`probe_folder`].
 //! - If assigning fails: [`degraded::kill_tree`] (log a warning, report `degraded`).
+//! - **Kernel start**: [`harden_current_process`] (through [`crate::harden_current_process`]) so
+//!   members cannot reach the kernel to steal its Job handles or start processes with it as the
+//!   parent.
 //!
 //! Every handle is an `OwnedHandle` inside these types and is closed on drop.
 
 pub mod degraded;
+mod harden;
 mod job;
 mod occupancy;
 mod process;
 mod sys;
 pub mod toolhelp;
 
+pub use harden::{USER_RIGHTS, harden_current_process, hardening_outcome};
 pub(crate) use job::own_job_is_ours_alone;
 pub use job::{Job, TERMINATED_EXIT_CODE};
 pub use occupancy::probe_folder;
