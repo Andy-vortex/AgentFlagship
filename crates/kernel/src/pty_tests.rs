@@ -646,3 +646,64 @@ async fn containment_finish_with_budget_selects_cap_from_all_unconfirmed() {
     assert!(until(Duration::from_secs(10), || !state.pty.has("t-cap-a") && !state.pty.has("t-cap-b")).await);
     crate::orchestrator::exit_confirm::clear_for_test(&state);
 }
+
+struct BrokenPipeWriter;
+
+impl std::io::Write for BrokenPipeWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+#[tokio::test]
+async fn pty_write_error_closes_input_and_leaves_manager_usable() {
+    let (manager, data, _, _) = manager();
+    let (_, watched) = manager.create_watched(node("t-err", "process.stdout.write('ready\\n');setInterval(()=>{},1000)", &[])).unwrap();
+    assert!(wait_for_output(&data, "t-err", "ready").await, "{}", output(&data, "t-err"));
+
+    let _real_writer = lock(&watched.0.writer).replace(Box::new(BrokenPipeWriter));
+
+    assert!(!manager.write("t-err", "x"), "a broken pipe returns false");
+    assert!(lock(&watched.0.writer).is_none(), "writer is cleared after a write error");
+    assert!(watched.0.input_closed_logged.load(Ordering::SeqCst), "first write error is logged");
+    assert!(!manager.write("t-err", "y"), "subsequent writes still return false");
+    assert!(manager.has("t-err"), "a write error does not end the terminal");
+
+    let script = "process.stdout.write('ready\\n');\
+                  process.stdin.setRawMode(true);process.stdin.on('data',d=>{const s=String(d);process.stdout.write('got '+s.toUpperCase()+'\\n');if(s.includes('q'))process.exit(0)})";
+    let (_, alive) = manager.create_watched(node("t-alive", script, &[])).unwrap();
+    assert!(wait_for_output(&data, "t-alive", "ready").await, "{}", output(&data, "t-alive"));
+    assert!(manager.write("t-alive", "ab"));
+    assert!(wait_for_output(&data, "t-alive", "got AB").await, "{}", output(&data, "t-alive"));
+    assert!(manager.write("t-alive", "q"));
+    let (exit, _) = alive.wait().await;
+    assert_eq!(exit.code, Some(0));
+
+    assert!(manager.stop("t-err").await.unwrap().stopped);
+}
+
+#[tokio::test]
+async fn writing_while_terminal_exits_and_after_exit_leaves_manager_usable() {
+    let (manager, data, _, _) = manager();
+    let (_, watched) = manager.create_watched(node("t-exiting", "setTimeout(()=>process.exit(0),100)", &[])).unwrap();
+
+    loop {
+        if watched.0.done.borrow().is_some() || !manager.write("t-exiting", "input after exit\r") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let (exit, _) = watched.wait().await;
+    assert_eq!(exit.code, Some(0));
+    assert!(!manager.write("t-exiting", "input after exit\r"), "writing after exit must return false");
+
+    let (_, after) = manager.create_watched(node("t-after", "console.log('survived');process.exit(0)", &[])).unwrap();
+    let (after_exit, _) = after.wait().await;
+    assert_eq!(after_exit.code, Some(0));
+    assert!(output(&data, "t-after").contains("survived"), "{}", output(&data, "t-after"));
+}
