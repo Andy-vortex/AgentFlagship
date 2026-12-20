@@ -172,6 +172,8 @@ export interface StartOptions {
   env?: Record<string, string>;
   /** Reuse a previous kernel's folders (restart on an existing database). */
   reuse?: { root: string; home: string; workspace: string };
+  /** When reusing an externally created root folder, stop all kernels in it and remove it on test teardown. */
+  ownsRoot?: boolean;
   /** How often to look for the ready file; the benchmark uses a short interval. */
   readyPollMs?: number;
   /** CLI names that run the scripted stub (see stubs/scripted-cli.mjs) instead of the plain one. */
@@ -200,6 +202,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     mkdirSync(home);
     mkdirSync(workspace);
     writeFileSync(path.join(workspace, 'README.md'), '# fixture\n');
+  }
+  if (!options.reuse || options.ownsRoot) {
     // After hooks run in the order they were added, and one that fails skips the rest. So this
     // one stops every kernel of the folder first (a restart may have added one): on Windows a
     // running kernel's open database and working folder cannot be removed, and a kernel left

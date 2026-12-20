@@ -45,9 +45,9 @@ interface TempFolders {
   workspace: string;
 }
 
-function copyFixture(t: { after(fn: () => unknown): void }, name: string): TempFolders {
+function copyFixture(t: { after(fn: () => unknown): void }, name: string, cleanWithoutKernel = false): TempFolders {
   const root = mkdtempSync(path.join(os.tmpdir(), `af-legacy-${name}-`));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  if (cleanWithoutKernel) t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
   mkdirSync(home, { recursive: true });
@@ -114,7 +114,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const before = schema(folders.home);
     const data = rows(folders.home);
     assert.equal(userVersion(folders.home), 6);
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
     await checkBasic(two, meta.written, meta.workspace);
     await two.stop();
     const after = schema(folders.home);
@@ -131,7 +131,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
   });
 
   it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
-    const basicCopy = copyFixture(t, 'basic');
+    const basicCopy = copyFixture(t, 'basic', true);
     const legacySchema = schema(basicCopy.home);
     const other = await startKernel(t, { ...stopOptions() });
     await other.stop();
@@ -308,7 +308,7 @@ describe('legacy TS v6 database: drafts, uploads, skills, settings, code index',
     const counts = rowCounts(folders.home);
     for (const table of FILLED_TABLES) assert.ok(counts[table] > 0, `${table} holds rows: ${JSON.stringify(counts)}`);
     assert.equal(userVersion(folders.home), 6);
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
     await checkBasic(two, meta.basic, meta.workspace);
     await checkMore(two, meta.more, meta.workspace);
     await two.stop();
@@ -321,7 +321,7 @@ describe('legacy TS v6 database: drafts, uploads, skills, settings, code index',
     const meta = readMeta<{ workspace: string; more: MoreData }>('more');
     const targetWorkspace = relocateMoreCodeIndexCopy(folders, meta.workspace);
     assert.equal(userVersion(folders.home), 6);
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
     await checkMoreCodeIndex(two, meta.more, targetWorkspace);
     await two.stop();
     checkWorldUpgraded(folders.home);
@@ -461,7 +461,7 @@ interface RunKernel extends Kernel {
 
 async function startRunKernel(t: { after(fn: () => unknown): void }, folders: TempFolders): Promise<RunKernel> {
   const kernel = await startKernel(t, {
-    scripted: RUN_AGENTS, ...stopOptions(), reuse: folders,
+    scripted: RUN_AGENTS, ...stopOptions(), reuse: folders, ownsRoot: true,
     prepare(f) {
       for (const name of RUN_AGENTS) {
         writeFileSync(path.join(f.root, `script-${name}.json`), '{}');
@@ -657,7 +657,7 @@ function contents(home: string): Record<string, unknown[]> {
 
 describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', () => {
   it('Rust upgrades v1.2.0 to the same version 6 schema and rows (plus version 7) and keeps its history readable', { timeout: 120_000 }, async t => {
-    const frozenTsCopy = copyFixture(t, 'v120');
+    const frozenTsCopy = copyFixture(t, 'v120', true);
     const frozenTsHome = frozenTsCopy.home;
     const kernel = await startKernel(t, { ...stopOptions(), prepare: ({ home }) => writeV120(home) });
     const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
@@ -708,7 +708,7 @@ describe('legacy TS v6 database: usage recorded by the legacy TS kernel', () => 
       codex: { usedTokens: number };
     }>('usage');
     const usageFile = path.join(folders.home, '.agenthub', 'quota-usage.json');
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
     const read = (await two.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId: meta.sessionId } })).body;
     const ids = (list: Array<{ id: string }>) => list.map(r => r.id).sort();
     for (const row of meta.written.recent as Array<{ id: string }>) {
