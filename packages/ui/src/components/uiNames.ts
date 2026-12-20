@@ -39,6 +39,13 @@ export const UI_TERMS = Object.freeze({
   defaultModel: '默认模型',
   /** Chinese unit for token usage (was 「Token」). */
   usageUnit: '词元',
+  /** Composer footer hint phrases (kept as segments so narrow columns wrap between phrases, never mid-word). */
+  composerHintNoLeader: '还没有能带队的成员，先去添加一位',
+  composerHintApprovalLead: '动手前，',
+  composerHintApprovalAction: '先出方案，',
+  composerHintApprovalConfirm: '你点头再做',
+  composerHintDirectLead: '动手前不出方案，',
+  composerHintDirectAction: '直接分派',
 });
 
 /** Shared connection check for live indicators across the rail, header and workspace bar. */

@@ -6,7 +6,8 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { useEnabledSkills } from '../store/useEnabledSkills';
 import { formatBytes } from '../utils/format';
 import { MOTION_BASE } from '../utils/motion';
-import { sendHint } from '../utils/teamVoice';
+import { sendHintSegments } from '../utils/teamVoice';
+import { joinWithName } from './uiNames.ts';
 import { ComposerMenu, THINKING_WORDS } from './ComposerMenu';
 import { MemberAvatar } from './MemberAvatar';
 import { keyLabel } from '../utils/shortcutLabel.ts';
@@ -215,9 +216,10 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
     }
   };
 
-  const notes = [sendHint(leader?.installed ? leader.displayName : undefined, session?.requirePlanApproval ?? true)];
-  if (thinkingMode !== 'auto') notes.push(`思考：${THINKING_WORDS[thinkingMode].title}`);
-  if (prerequisiteSkills.length > 0 && !prerequisitesActive) notes.push('这次不带团队规范');
+  const hintSegments = sendHintSegments(leader?.installed ? leader.displayName : undefined, session?.requirePlanApproval ?? true);
+  const extraNotes: string[] = [];
+  if (thinkingMode !== 'auto') extraNotes.push(`思考：${THINKING_WORDS[thinkingMode].title}`);
+  if (prerequisiteSkills.length > 0 && !prerequisitesActive) extraNotes.push('这次不带团队规范');
 
   return (
     <div className="relative">
@@ -361,7 +363,22 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
             preview={complexity}
           />
           <p id="composer-hint" className="flex-1 min-w-0 line-clamp-2 leading-snug text-ao-caption text-ao-muted">
-            {notes.join(' · ')}
+            {hintSegments.map((seg, i) => {
+              const prev = i > 0 ? hintSegments[i - 1] : '';
+              const pad = prev && joinWithName([prev, seg]) !== `${prev}${seg}` ? ' ' : '';
+              return (
+                <React.Fragment key={i}>
+                  {pad}
+                  <span className="inline-block whitespace-nowrap">{seg}</span>
+                </React.Fragment>
+              );
+            })}
+            {extraNotes.length > 0 && (
+              <>
+                {' · '}
+                <span className="inline-block whitespace-nowrap">{extraNotes.join(' · ')}</span>
+              </>
+            )}
           </p>
           <button
             type="button"

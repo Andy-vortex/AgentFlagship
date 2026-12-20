@@ -24,8 +24,10 @@ import {
   SPLIT_FLOW_MIN_PERCENT,
   clampFloatRect,
   defaultFloatRect,
+  dockedStageWidthPx,
   floatingPlayfield,
   floatingWindowTitle,
+  inspectorDrawerLayout,
   splitFlowHeightPercent,
   type Rect,
 } from '../utils/layoutBounds.ts';
@@ -283,6 +285,8 @@ export const DockedWorkspacePanel: React.FC = () => {
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
   const stageDockedWidthPercent = useOfficeStore((s) => s.stageDockedWidthPercent);
   const viewMode = useOfficeStore((s) => s.viewMode);
+  const inspectorOpen = useOfficeStore((s) => s.inspectorOpen);
+  const inspectorWidthPx = useOfficeStore((s) => s.inspectorWidthPx);
 
   const setStageDisplayMode = useOfficeStore((s) => s.setStageDisplayMode);
   const setStageDockedWidthPercent = useOfficeStore((s) => s.setStageDockedWidthPercent);
@@ -292,6 +296,24 @@ export const DockedWorkspacePanel: React.FC = () => {
   const wsStatus = useOfficeStore((s) => s.wsStatus);
   const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
   const [resizing, setResizing] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const inspectorYieldPx = inspectorOpen
+    ? inspectorDrawerLayout({
+        viewportWidth,
+        inspectorWidthPx,
+        stageDocked: true,
+        stageWidthPx: dockedStageWidthPx(viewportWidth, stageDockedWidthPercent),
+      }).stageYieldWidth
+    : 0;
 
   if (!stageFloatOpen || stageDisplayMode !== 'docked') {
     return null;
@@ -406,7 +428,17 @@ export const DockedWorkspacePanel: React.FC = () => {
         </div>
       </div>
 
-      <WorkspaceStageContent viewMode={viewMode} />
+      <div className="flex-1 min-h-0 w-full flex overflow-hidden">
+        <WorkspaceStageContent viewMode={viewMode} />
+        {inspectorYieldPx > 0 && (
+          <div
+            aria-hidden="true"
+            data-testid="docked-stage-inspector-yield"
+            style={{ width: `${inspectorYieldPx}px` }}
+            className="shrink-0 h-full pointer-events-none"
+          />
+        )}
+      </div>
     </section>
   );
 };

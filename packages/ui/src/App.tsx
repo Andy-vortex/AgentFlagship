@@ -26,7 +26,11 @@ import {
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
-import { shouldAutoCollapseLeftRail as computeAutoCollapseLeftRail } from './utils/layoutBounds.ts';
+import {
+  dockedStageWidthPx,
+  inspectorDrawerLayout,
+  shouldAutoCollapseLeftRail as computeAutoCollapseLeftRail,
+} from './utils/layoutBounds.ts';
 import { useWorldSync } from './world/hooks';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
@@ -102,6 +106,12 @@ export const App: React.FC = () => {
     viewportWidth >= INSPECTOR_DOCK_MIN_WIDTH &&
     !isStageDocked &&
     viewportWidth - leftRailOccupiedPx - inspectorWidthPx >= MIN_CENTER_CHAT_WIDTH;
+  const drawerLayout = inspectorDrawerLayout({
+    viewportWidth,
+    inspectorWidthPx,
+    stageDocked: isStageDocked,
+    stageWidthPx: isStageDocked ? dockedStageWidthPx(viewportWidth, stageDockedWidthPercent) : null,
+  });
   const isMobileLeftRailOverlay = viewportWidth < 768 && leftRailExpanded;
 
   useEffect(() => {
@@ -363,11 +373,11 @@ export const App: React.FC = () => {
               placement="right"
               as="aside"
               testId="docked-telemetry-inspector"
-              layerClassName="z-40 top-10"
+              layerClassName={isStageDocked ? 'z-40 top-[82px]' : 'z-40 top-10'}
               backdropClassName="ao-dim"
               className="h-full max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
             >
-              <div data-mode="drawer" style={{ width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px` }} className="max-w-full h-full flex flex-col min-h-0">
+              <div data-mode="drawer" style={{ width: `${drawerLayout.drawerWidth}px` }} className="max-w-full h-full flex flex-col min-h-0">
                 <InspectorPane />
               </div>
             </Dialog>

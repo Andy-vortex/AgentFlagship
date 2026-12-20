@@ -659,6 +659,42 @@ select:focus-visible {
   border-radius: 999px;
 }
 
+/* U-P5b: 窄宽下（如 1024 宽打开商店/换装面板时）底部「等你处理」条不把标题截成「等你处…」 */
+.o3d .o3d-inbox {
+  container-type: inline-size;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.o3d .o3d-inbox__title {
+  flex: 0 0 auto;
+  text-overflow: clip;
+}
+@container (max-width: 240px) {
+  .o3d .o3d-inbox__title {
+    padding: 0 2px;
+    font-size: var(--ao-fs-caption);
+    line-height: 24px;
+  }
+  .o3d .o3d-inbox__items {
+    flex: 0 0 1px;
+    width: 1px;
+    margin: 0 -4px;
+    overflow: hidden;
+  }
+  .o3d .o3d-inbox[data-expanded] .o3d-inbox__items {
+    flex: 1 0 100%;
+    width: 100%;
+    order: 3;
+    margin: 0;
+  }
+  .o3d .o3d-inbox__more {
+    margin-left: auto;
+    height: 24px;
+    padding: 0 6px;
+    font-size: var(--ao-fs-caption);
+  }
+}
+
 /* 禁用态按钮的悬停/聚焦说明气泡（如花名册未安装成员的「@ 点名调用」） */
 .ao-disabled-tip::after {
   content: attr(data-disabled-tip);

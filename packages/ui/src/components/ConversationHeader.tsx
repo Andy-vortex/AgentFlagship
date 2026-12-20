@@ -6,7 +6,7 @@ import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
 import { checkSessionTitle, type RenameSurface } from '../store/sessionRename';
 import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
-import { headerLayout } from '../utils/headerLayout';
+import { headerAvatarSlice, headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
@@ -167,7 +167,8 @@ export const ConversationHeader: React.FC = () => {
   const startRename = useOfficeStore((s) => s.startRename);
   const editing = !!session && renaming?.surface === 'header' && renaming.sessionId === session.id;
   const [headerRef, headerWidth] = useElementWidth();
-  const layout = headerLayout(headerWidth);
+  const layout = headerLayout(headerWidth, present.length);
+  const avatarSlice = headerAvatarSlice(present.length);
   const title = session?.title || '新对话';
   const who = present.length > 0 ? `你和 ${present.length} 位成员` : '还没有成员';
 
@@ -181,9 +182,18 @@ export const ConversationHeader: React.FC = () => {
       <div className={`min-w-0 flex-1 flex items-center ${layout.tight ? 'gap-2' : 'gap-3'}`}>
         {layout.avatars && present.length > 0 && (
           <span className="flex items-center -space-x-1.5 shrink-0" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
-            {present.slice(0, 4).map((m) => (
+            {present.slice(0, avatarSlice.shown).map((m) => (
               <MemberAvatar key={m.agent.id} agent={m.agent} size="sm" className="ring-2 ring-[color:var(--ao-bg-canvas)] rounded-full" />
             ))}
+            {avatarSlice.overflow > 0 && (
+              <span
+                data-testid="conversation-avatar-overflow"
+                title={`另外还有 ${avatarSlice.overflow} 位成员`}
+                className="h-5 min-w-5 px-1 rounded-full bg-ao-elevated text-ao-secondary text-[10px] font-medium font-mono-tabular inline-flex items-center justify-center ring-2 ring-[color:var(--ao-bg-canvas)]"
+              >
+                +{avatarSlice.overflow}
+              </span>
+            )}
           </span>
         )}
         {session && editing ? (

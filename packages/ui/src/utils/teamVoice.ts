@@ -5,7 +5,7 @@ import type {
   ThreadNode,
   ThreadStatus,
 } from '@agent-office/shared';
-import { UI_TERMS } from '../components/uiNames.ts';
+import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
 
 /**
@@ -279,12 +279,22 @@ export function threadEvent(t: ThreadNode): { text: string; state: string } {
   return { text: picked ? `${t.agentName} 接手了「${t.title}」` : `${t.agentName} 负责「${t.title}」`, state: state[t.status] };
 }
 
+/** 输入框下方的一句提示（按词组分段，便于窄栏在词组间折行而不拆词） */
+export function sendHintSegments(leaderName: string | undefined, requireApproval: boolean): readonly string[] {
+  if (!leaderName) return [UI_TERMS.composerHintNoLeader];
+  return requireApproval
+    ? [
+        UI_TERMS.composerHintApprovalLead,
+        leaderName,
+        UI_TERMS.composerHintApprovalAction,
+        UI_TERMS.composerHintApprovalConfirm,
+      ]
+    : [UI_TERMS.composerHintDirectLead, leaderName, UI_TERMS.composerHintDirectAction];
+}
+
 /** 输入框下方的一句提示：说清楚发出去之后会发生什么 */
 export function sendHint(leaderName: string | undefined, requireApproval: boolean): string {
-  if (!leaderName) return '还没有能带队的成员，先去添加一位';
-  return requireApproval
-    ? `动手前，${leaderName} 先出方案，你点头再做`
-    : `动手前不出方案，${leaderName} 直接分派`;
+  return joinWithName(sendHintSegments(leaderName, requireApproval));
 }
 
 /**
