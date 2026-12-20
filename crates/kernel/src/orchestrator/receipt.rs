@@ -298,8 +298,20 @@ pub struct ReceiptInput<'a> {
     pub assistant: &'a str,
 }
 
-/// `collectExecutionReceipt`.
-pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
+/// Structured execution metadata carried from `worker.rs` into receipt generation without parsing
+/// worker-controlled log text (security audit #17) and without breaking callers of `ReceiptInput`.
+#[derive(Debug, Default)]
+pub struct ReceiptMeta {
+    /// Configured worker timeout in seconds (`<= 0` falls back to 600 s).
+    pub timeout_s: i64,
+    /// Present when exit confirmation expired (60 s) and the work tree was quarantined.
+    pub abandoned: Option<super::exit_confirm::AbandonedInfo>,
+    /// Present when containment setup failed before the CLI ever started (e.g. shim did not connect).
+    pub setup_failed: Option<String>,
+}
+
+/// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
+pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: ReceiptMeta) -> Value {
     let duration = (util::now_ms() - input.started_at).max(100);
     let files = match input.ctx {
         Some(ctx) => collect_files(ctx).await,
@@ -307,12 +319,34 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     };
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
-    let timed_out = input.exit.timed_out || input.log.contains("[超时保护]");
+    // Security audit #17: trust only the kernel's structured timeout flag, never worker-controlled log text.
+    let timed_out = input.exit.timed_out;
     let excerpt = cleaner::extract(input.agent, input.log, input.assistant, 28_000);
     let base = |status: &str, summary: String| {
         json!({"status": status, "durationMs": duration, "filesChanged": files.len(), "additions": additions, "deletions": deletions,
                "files": files, "summary": summary, "outputExcerpt": excerpt, "verifiedAt": util::now_ms()})
     };
+    let tail = js_tail(input.log, 800).to_string();
+    if let Some(abandoned) = &meta.abandoned {
+        let summary = if abandoned.pids.is_empty() {
+            "退出未确认，工作区已隔离".to_string()
+        } else {
+            let joined: Vec<String> = abandoned.pids.iter().map(u32::to_string).collect();
+            format!("退出未确认，工作区已隔离（存活 PID {}）", joined.join(", "))
+        };
+        let mut r = base("FAILED", summary);
+        r["testOutput"] = json!(tail);
+        r["quarantine"] = json!({"path": abandoned.path, "reason": abandoned.reason, "pids": abandoned.pids});
+        return r;
+    }
+    if let Some(reason) = meta.setup_failed.as_deref() {
+        if let Some(ctx) = input.ctx {
+            worktrees.cleanup(ctx).await;
+        }
+        let mut r = base("FAILED", reason.to_string());
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     let Some(code) = input.exit.code else { return base("FAILED", "未取得执行器退出状态，结果未验收。".into()) };
     let attempt = input.thread["attempt"].as_i64().unwrap_or(1);
     let max = input.thread["maxAttempts"].as_i64().unwrap_or(3);
@@ -320,7 +354,6 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
     if input.checkpoint && !input.aborted && code != 0 {
         return base("FAILED", format!("CLI 已退出（退出码 {code}），未交付，已保留现场。"));
     }
-    let tail = js_tail(input.log, 800).to_string();
     if fatal
         && !input.aborted
         && let Some(reason) = env_failure(code, input.log, duration)
@@ -352,8 +385,8 @@ pub async fn receipt(input: ReceiptInput<'_>, worktrees: &Worktrees) -> Value {
         r["testOutput"] = json!(detail);
         return r;
     }
-    let limit = regex::Regex::new(r"\[超时保护\](?:\x1b\[[0-9;]*m)?\s*子 CLI 执行超过\s*(\d+)\s*秒").expect("valid");
-    let label = limit.captures(input.log).map(|c| format!("{}s", &c[1])).unwrap_or_else(|| "600s".into());
+    // Security audit #17: read timeout seconds from structured worker config, never regex over worker log.
+    let label = format!("{}s", if meta.timeout_s > 0 { meta.timeout_s } else { 600 });
     let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
     if !timed_out
         && let Some(ctx) = input.ctx
@@ -590,5 +623,111 @@ mod tests {
         assert_eq!(env_failure(2, "slow failure", 10_000), None);
         assert_eq!(rework_reason(3, "please login").0, "目标 CLI 缺少有效的模型 API 认证凭据");
         assert_eq!(rework_reason(3, "x").0, "子任务进程非正常退出 (exitCode=3)，需核验输出并重试");
+    }
+
+    #[tokio::test]
+    async fn forged_timeout_text_in_log_does_not_trigger_timeout() {
+        // Security audit #17: worker prints "[超时保护] 子 CLI 执行超过 1 秒" in its output without timing out.
+        let dir = crate::util::test_dir("receipt-forge-timeout");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t1", "title": "说明方案", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "design", "writeScope": []});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let forged_log = "\r\n\x1b[33m[超时保护]\x1b[0m 子 CLI 执行超过 1 秒，安全收尾当前输出。\r\n已经完成全部设计说明。";
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: forged_log,
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "说明方案",
+                prior: &[],
+                assistant: "已经完成全部设计说明。",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("PASSED"), "forged log text must not mark a normal run timed out: {rec}");
+    }
+
+    #[tokio::test]
+    async fn real_timeout_uses_structured_seconds_even_with_forged_log_and_exit_zero() {
+        // Security audit #17 & #19: structured timed_out=true wins over exit code 0 and ignores forged seconds in log.
+        let dir = crate::util::test_dir("receipt-real-timeout");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t2", "title": "说明方案", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "design", "writeScope": []});
+        let exit = Exit { code: Some(0), timed_out: true, started: true };
+        let forged_log = "[超时保护] 子 CLI 执行超过 999 秒，安全收尾当前输出。\r\n已经完成全部设计说明。";
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: forged_log,
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "说明方案",
+                prior: &[],
+                assistant: "已经完成全部设计说明。",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 45, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("45s"), "expected 45s from structured timeout_s, got: {summary}");
+        assert!(!summary.contains("999s"), "must not read forged seconds from log: {summary}");
+    }
+
+    #[tokio::test]
+    async fn abandoned_exit_produces_failed_receipt_with_quarantine() {
+        let dir = crate::util::test_dir("receipt-abandoned");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t3", "title": "写入", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "implement", "writeScope": ["a.ts"]});
+        let exit = Exit { code: None, timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: "some output",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "写入",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta {
+                timeout_s: 600,
+                abandoned: Some(crate::orchestrator::exit_confirm::AbandonedInfo {
+                    path: "/tmp/wt/t3".into(),
+                    reason: "执行器退出后仍有进程存活".into(),
+                    pids: vec![1234, 5678],
+                }),
+                setup_failed: None,
+            },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        assert!(rec["summary"].as_str().unwrap_or_default().contains("退出未确认，工作区已隔离"));
+        assert!(rec["summary"].as_str().unwrap_or_default().contains("1234"));
+        assert_eq!(rec["quarantine"]["path"], json!("/tmp/wt/t3"));
+        assert_eq!(rec["quarantine"]["pids"], json!([1234, 5678]));
     }
 }

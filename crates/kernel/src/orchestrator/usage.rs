@@ -127,12 +127,13 @@ pub fn thread_usage(thread_id: &str) -> Option<ThreadUsage> {
 }
 
 /// Lays the thread's usage over a `ThreadNode` the way `emit` of ops-context.ts does for
-/// `THREAD_UPDATED`. For the thread overlay of `managed.rs` (block K5).
-#[allow(dead_code)]
+/// `THREAD_UPDATED`. Called by `exit_confirm::overlay_thread`.
 pub fn overlay_thread(thread: &mut Value) {
     let Some(usage) = thread["id"].as_str().and_then(thread_usage) else { return };
     if let Some(t) = thread.as_object_mut() {
-        t.insert("tokenSource".into(), json!(usage.source));
+        if !usage.source.is_empty() {
+            t.insert("tokenSource".into(), json!(usage.source));
+        }
         t.insert("usedTokens".into(), json!(usage.used));
         t.insert("promptTokens".into(), json!(usage.prompt));
         t.insert("completionTokens".into(), json!(usage.completion));
