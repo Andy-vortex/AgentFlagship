@@ -304,12 +304,18 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     let sender = if reviewed { run.supervisor_id.clone() } else { "system".into() };
     let feedback_id = util::uuid_prefix(36);
     run.evidence.insert("feedbackId".into(), json!(feedback_id));
+    if !success {
+        run.evidence.insert("settled".into(), json!(true));
+    }
     let (sid, first, rid) = (run.session_id.clone(), run.thread_ids.first().cloned(), run.run_id.clone());
     let mut snapshot = run.snapshot(phase, Some(&result));
     let content = result.clone();
     // Commit EXECUTION_FEEDBACK and the terminal run phase in one transaction before closing the
     // candidate work tree, so no observer can see a terminal phase before its feedback message
     // exists, and a crash during work-tree cleanup still preserves the merged/terminal outcome.
+    // Non-success terminal phases carry `settled: true` in this same transaction so no observer
+    // can see the terminal phase or `MESSAGE_ADDED` while `settled` is false or before the final
+    // revision is persisted.
     let saved = state
         .db
         .call(move |conn| {
@@ -348,34 +354,46 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));
         result.push_str(&format!("\n\n候选工作树仍保留：`{}`。", c.execution_path.to_string_lossy()));
-        if let Some(mid) = message["id"].as_str().map(str::to_string) {
-            let updated_content = result.clone();
-            match state
-                .db
-                .call(move |conn| {
-                    super::store::update_message(
-                        conn,
+        let mid = message["id"].as_str().map(str::to_string);
+        let updated_content = result.clone();
+        let rid = run.run_id.clone();
+        let updated_snapshot = (!success).then(|| run.snapshot(phase, Some(&result)));
+        match state
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let updated = match mid {
+                    Some(mid) => super::store::update_message(
+                        &tx,
                         &mid,
                         super::store::MessagePatch { content: Some(updated_content), ..Default::default() },
-                    )
-                })
-                .await
-            {
-                Ok(Some(updated)) => message = updated,
-                Ok(None) => {}
-                Err(e) => logging::error("REVIEW", "状态写入失败", json!({"error": e.message})),
-            }
+                    )?,
+                    None => None,
+                };
+                if let Some(snap) = updated_snapshot {
+                    super::runs::save_run(&tx, &rid, &snap)?;
+                }
+                tx.commit()?;
+                Ok(updated)
+            })
+            .await
+        {
+            Ok(Some(updated)) => message = updated,
+            Ok(None) => {}
+            Err(e) => logging::error("REVIEW", "状态写入失败", json!({"error": e.message})),
         }
     }
     emit(state, "MESSAGE_ADDED", "message", message);
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
     recompute(state, &session, Some((&run_id, success))).await;
-    if success && !run.aborted() {
-        super::stages::offer_next(state, &session, &run_id, &sha).await;
-    }
-    run.evidence.insert("settled".into(), json!(true));
-    if let Err(e) = persist(state, &run, phase, Some(&result)).await {
-        logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+    if success {
+        if !run.aborted() {
+            super::stages::offer_next(state, &session, &run_id, &sha).await;
+        }
+        run.evidence.insert("settled".into(), json!(true));
+        if let Err(e) = persist(state, &run, phase, Some(&result)).await {
+            logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+        }
     }
 }
 
