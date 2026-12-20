@@ -37,6 +37,7 @@ export const FILE_SECONDS = {
   'consent.test.ts': 8,
   'consent-runs.test.ts': 90,
   'contract-coverage.test.ts': 1,
+  'dev-ui.test.ts': 10,
   'flow-answers.test.ts': 25,
   'mcp-stdio.test.ts': 58,
   'flow-api-worker.test.ts': 29,

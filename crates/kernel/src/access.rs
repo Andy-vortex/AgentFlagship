@@ -8,6 +8,7 @@ use subtle::ConstantTimeEq;
 
 pub const SOCKET_PROTOCOL: &str = "agentflagship.v1";
 const LOOPBACK: [&str; 2] = ["127.0.0.1", "localhost"];
+pub const DEV_UI_PORT: u16 = 5173;
 pub const ALLOW_METHODS: &str = "GET,HEAD,POST,PATCH,PUT,DELETE";
 pub const ALLOW_HEADERS: &str = "Authorization,Content-Type,X-Delivery-View";
 
@@ -50,9 +51,9 @@ impl Access {
     }
 
     pub fn allowed_origin(&self, origin: &str) -> bool {
-        LOOPBACK
-            .iter()
-            .any(|name| origin == format!("http://{name}:{}", self.port) || (self.dev_ui && origin == format!("http://{name}:5173")))
+        LOOPBACK.iter().any(|name| {
+            origin == format!("http://{name}:{}", self.port) || (self.dev_ui && origin == format!("http://{name}:{DEV_UI_PORT}"))
+        })
     }
 
     /// Exactly one Host header, on the loopback list, and an Origin (when present) of this server.
@@ -99,7 +100,11 @@ impl Access {
             (Some(host), None) => host.to_str().map(|h| self.allowed_host(h)).unwrap_or(false),
             _ => false,
         };
-        let origin_ok = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_some_and(|o| self.allowed_origin(o));
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        let origin_ok = match (origins.next(), origins.next()) {
+            (Some(origin), None) => origin.to_str().map(|o| self.allowed_origin(o)).unwrap_or(false),
+            _ => false,
+        };
         if !host_ok || !origin_ok {
             return Upgrade::Refuse(403);
         }
@@ -196,5 +201,71 @@ mod tests {
         assert_eq!(access.check_upgrade("/ws", &foreign), Upgrade::Refuse(403));
         let bad_host = headers(&[("host", "example.invalid"), ("origin", "http://127.0.0.1:4000"), ("sec-websocket-protocol", &good)]);
         assert_eq!(access.check_upgrade("/ws", &bad_host), Upgrade::Refuse(403));
+        let dup_origin = headers(&[
+            ("host", "127.0.0.1:4000"),
+            ("origin", "http://127.0.0.1:4000"),
+            ("origin", "https://example.invalid"),
+            ("sec-websocket-protocol", &good),
+        ]);
+        assert_eq!(access.check_upgrade("/ws", &dup_origin), Upgrade::Refuse(403));
+    }
+
+    #[test]
+    fn dev_ui_allows_only_loopback_5173_origins_and_keeps_host_and_token_rules() {
+        let plain = Access::with_token(TOKEN, 4000, false);
+        let dev = Access::with_token(TOKEN, 4000, true);
+        for origin in ["http://localhost:5173", "http://127.0.0.1:5173"] {
+            let h = headers(&[("host", "127.0.0.1:4000"), ("origin", origin)]);
+            assert!(!plain.guard_allows(&h), "plain refuses {origin}");
+            assert_eq!(plain.cors_origin(&h), None);
+            assert!(dev.guard_allows(&h), "dev allows {origin}");
+            assert_eq!(dev.cors_origin(&h), Some(HeaderValue::from_str(origin).unwrap()));
+        }
+        for origin in [
+            "https://localhost:5173",
+            "https://127.0.0.1:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5174",
+            "http://example.invalid:5173",
+            "https://example.invalid",
+            "null",
+        ] {
+            let h = headers(&[("host", "127.0.0.1:4000"), ("origin", origin)]);
+            assert!(!dev.guard_allows(&h), "dev refuses {origin}");
+            assert_eq!(dev.cors_origin(&h), None);
+        }
+        for host in ["localhost:5173", "127.0.0.1:5173"] {
+            assert!(!dev.guard_allows(&headers(&[("host", host), ("origin", "http://localhost:5173")])), "{host}");
+        }
+        assert!(!dev.authorized(&headers(&[("origin", "http://localhost:5173")])));
+        assert!(!dev.authorized(&headers(&[("origin", "http://localhost:5173"), ("authorization", "Bearer wrong")])));
+        assert!(dev.authorized(&headers(&[("origin", "http://localhost:5173"), ("authorization", &format!("Bearer {TOKEN}"))])));
+    }
+
+    #[test]
+    fn dev_ui_upgrade_allows_5173_and_refuses_foreign_or_duplicate_origin() {
+        let plain = Access::with_token(TOKEN, 4000, false);
+        let dev = Access::with_token(TOKEN, 4000, true);
+        let good = format!("{SOCKET_PROTOCOL}, auth.{TOKEN}");
+        for origin in ["http://localhost:5173", "http://127.0.0.1:5173"] {
+            let h = headers(&[("host", "127.0.0.1:4000"), ("origin", origin), ("sec-websocket-protocol", &good)]);
+            assert_eq!(plain.check_upgrade("/ws", &h), Upgrade::Refuse(403), "plain refuses {origin}");
+            assert_eq!(dev.check_upgrade("/ws", &h), Upgrade::Accept, "dev accepts {origin}");
+            let no_token = headers(&[("host", "127.0.0.1:4000"), ("origin", origin), ("sec-websocket-protocol", SOCKET_PROTOCOL)]);
+            assert_eq!(dev.check_upgrade("/ws", &no_token), Upgrade::Refuse(401));
+        }
+        for origin in ["https://localhost:5173", "http://localhost:5174", "https://example.invalid"] {
+            let h = headers(&[("host", "127.0.0.1:4000"), ("origin", origin), ("sec-websocket-protocol", &good)]);
+            assert_eq!(dev.check_upgrade("/ws", &h), Upgrade::Refuse(403), "{origin}");
+        }
+        let bad_host = headers(&[("host", "localhost:5173"), ("origin", "http://localhost:5173"), ("sec-websocket-protocol", &good)]);
+        assert_eq!(dev.check_upgrade("/ws", &bad_host), Upgrade::Refuse(403));
+        let dup = headers(&[
+            ("host", "127.0.0.1:4000"),
+            ("origin", "http://localhost:5173"),
+            ("origin", "https://example.invalid"),
+            ("sec-websocket-protocol", &good),
+        ]);
+        assert_eq!(dev.check_upgrade("/ws", &dup), Upgrade::Refuse(403));
     }
 }

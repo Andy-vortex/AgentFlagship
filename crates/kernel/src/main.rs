@@ -154,6 +154,40 @@ fn workspace_from_env() -> String {
     std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into())
 }
 
+/// Temporary `af-dev-*/session` directory for `--dev-ui`, removed when dropped.
+struct DevSessionDir(PathBuf);
+
+impl Drop for DevSessionDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Creates a new owner-only `af-dev-*/session` file under `base_tmp` holding only the token.
+fn create_dev_session_file(base_tmp: &Path, token: &str) -> std::io::Result<(DevSessionDir, PathBuf)> {
+    for _ in 0..32 {
+        let dir = base_tmp.join(format!("af-dev-{}", util::hex(&util::random_bytes::<6>())));
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(fsutil::PRIVATE_DIR_MODE).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::DirBuilder::new().create(&dir);
+        match created {
+            Ok(()) => {
+                let guard = DevSessionDir(dir);
+                let file = guard.0.join("session");
+                fsutil::write_new_private_file(&file, token.as_bytes())?;
+                return Ok((guard, file));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "无法生成唯一的开发凭据目录"))
+}
+
 /// Writes the ready message next to `file` (owner-only) and renames it into place.
 fn write_ready_file(file: &Path, port: u16, token: &str) -> std::io::Result<()> {
     let message = json!({ "type": "kernel-ready", "port": port, "token": token }).to_string();
@@ -253,10 +287,6 @@ fn main() {
     containment::init_process();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
-    if args.dev_ui && !args.mcp_stdio {
-        eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --dev-ui（网页开发模式），请使用 TypeScript 内核");
-        std::process::exit(1);
-    }
     install_panic_hook();
 
     let home = fsutil::home_dir();
@@ -325,7 +355,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Err(error) => fail_start(&format!("无法监听 127.0.0.1:{port}: {error}")),
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    let access = access::Access::new(port, false);
+    let access = access::Access::new(port, args.dev_ui);
     logging::add_secret(access.token());
 
     if let Err(error) = mcp::write_supervisor_config(&data_dir) {
@@ -410,9 +440,23 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             .await
     });
 
+    let dev_session = if args.dev_ui {
+        match create_dev_session_file(&std::env::temp_dir(), state.access.token()) {
+            Ok((guard, file)) => {
+                println!("[AgentFlagship] 本机开发凭据文件（请勿分享）: {}", file.display());
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                Some(guard)
+            }
+            Err(error) => fail_start(&format!("无法创建本机开发凭据文件: {error}")),
+        }
+    } else {
+        None
+    };
+
     if let Some(file) = &args.ready_file
         && let Err(error) = write_ready_file(file, port, state.access.token())
     {
+        drop(dev_session);
         fail_start(&format!("无法写入就绪文件: {error}"));
     }
     logging::info("KERNEL", "内核已启动", json!({ "port": port }));
@@ -457,6 +501,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     // Adopted orphans that carry one of our tokens are killed last.
     containment::finish(&state).await;
+    drop(dev_session);
     if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }
 }
 
@@ -490,5 +535,25 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn dev_session_file_is_private_and_removed_on_drop() {
+        let root = util::test_dir("dev-session");
+        let token = "t".repeat(43);
+        let (guard, file) = create_dev_session_file(&root, &token).unwrap();
+        let dir = guard.0.clone();
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("af-dev-"));
+        assert_eq!(file, dir.join("session"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), token);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(guard);
+        assert!(!file.exists());
+        assert!(!dir.exists());
     }
 }

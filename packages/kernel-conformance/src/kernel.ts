@@ -213,7 +213,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const stdinPipe = options.stdinPipe || stdinStop;
   // This repository's TypeScript kernel (no AO_KERNEL_CMD) stops cleanly when its IPC channel
   // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
-  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD;
+  // Under --dev-ui the TypeScript kernel ignores IPC disconnect on purpose, so skip IPC there.
+  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD && !args.includes('--dev-ui');
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
     cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(ipcStop ? ['ipc' as const] : [])], windowsHide: true,
