@@ -203,8 +203,6 @@ async fn parent_gone() {
 
 /// How long the process must have been idle, after the end of stdin, before it ends.
 const IDLE_BEFORE_EXIT: Duration = Duration::from_secs(3);
-/// Upper bound for stopping the child process groups on exit (as `main`).
-const CHILD_STOP_DEADLINE: Duration = Duration::from_secs(3);
 
 /// Whether work this process started is still going: a worker's lifecycle, a child process (git,
 /// an approved check) or a step of a run that holds the run (scheduling, the finish).
@@ -233,15 +231,16 @@ async fn settle_runs(state: &server::Shared) {
 
 /// The orchestrator part of `main`'s shutdown: runs are aborted, workers and child processes
 /// stopped, and exits recorded before the database closes. Nothing to do when no run was started.
-async fn stop_runs(state: &server::Shared) {
+async fn stop_runs(state: &server::Shared, budget: crate::shutdown::ShutdownBudget) {
     if state.orchestrator.registry().all().is_empty() {
         return;
     }
     state.orchestrator.shut_down();
-    let lifecycles = orchestrator::control::shut_down(state).await;
-    tokio::join!(state.pty.stop_all(CHILD_STOP_DEADLINE), crate::process::Registry::global().stop_all(CHILD_STOP_DEADLINE));
-    orchestrator::control::settle(lifecycles).await;
-    orchestrator::exit_confirm::abandon_all(state).await;
+    let lifecycles = orchestrator::control::shut_down_with_budget(state, budget).await;
+    let stop_limit = budget.for_wait(crate::shutdown::CHILD_STOP_DEADLINE);
+    tokio::join!(state.pty.stop_all(stop_limit), crate::process::Registry::global().stop_all(stop_limit));
+    orchestrator::control::settle_with_budget(state, lifecycles, budget).await;
+    orchestrator::exit_confirm::abandon_all_with_budget(state, budget).await;
     orchestrator::usage::flush_on_exit(state).await;
 }
 
@@ -400,17 +399,18 @@ where
             };
         }
     }
+    let budget = crate::shutdown::ShutdownBudget::start();
     state.code_index.cancel();
     calls.abort_all();
     drop(frames);
     if let Some(writer) = writer {
-        let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+        let _ = tokio::time::timeout(budget.for_wait(crate::shutdown::MCP_WRITER_DRAIN_DEADLINE), writer).await;
     }
-    stop_runs(&state).await;
+    stop_runs(&state, budget).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     // Terminals `dispatch_worker` started that are still confirming are released (K4).
-    crate::containment::finish(&state).await;
+    crate::containment::finish_with_budget(&state, budget).await;
     logging::info("MCP", "MCP stdio 服务已退出", json!({ "signal": by_signal }));
     0
 }

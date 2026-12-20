@@ -130,32 +130,81 @@ pub async fn stop_session(state: &Shared, session_id: &str) {
 /// `shutdown`: aborts every run and worker, then gives the workers up to two seconds to record
 /// their exits. The worker lifecycles still running then are returned: the caller hands them to
 /// `settle` once every terminal has stopped, before the database closes.
+#[cfg(test)]
 pub async fn shut_down(state: &Shared) -> Vec<JoinHandle<()>> {
+    let lifecycles = shut_down_with_budget(state, crate::shutdown::ShutdownBudget::start()).await;
+    lifecycles.0.into_iter().map(|(_, h)| h).collect()
+}
+
+/// Remaining worker lifecycles between `shut_down_with_budget` and `settle_with_budget`.
+pub struct Lifecycles(Vec<(Option<String>, JoinHandle<()>)>);
+
+/// Budgeted `shut_down`: skips waiting for workers already known to be `Unconfirmed`, and bounds
+/// the wait by `budget.for_wait(SHUTDOWN_LIFECYCLE_WAIT)`.
+pub async fn shut_down_with_budget(state: &Shared, budget: crate::shutdown::ShutdownBudget) -> Lifecycles {
     let registry = state.orchestrator.registry();
     for (_, ctl) in registry.all() {
         let _ = ctl.abort.send(true);
     }
     for rt in registry.runtimes() {
         rt.cancel();
-        let (st, id) = (state.clone(), rt.thread_id.clone());
-        tokio::spawn(async move { st.pty.stop(&id).await });
+        if !super::exit_confirm::is_unconfirmed(state, &rt.thread_id) {
+            let (st, id) = (state.clone(), rt.thread_id.clone());
+            tokio::spawn(async move { st.pty.stop(&id).await });
+        }
     }
-    let mut lifecycles = registry.take_lifecycles();
-    wait_for(&mut lifecycles, Duration::from_secs(2)).await;
-    lifecycles
+    let mut lifecycles = registry.take_tracked_lifecycles();
+    let limit = budget.for_wait(crate::shutdown::SHUTDOWN_LIFECYCLE_WAIT);
+    wait_for_tracked(state, &mut lifecycles, limit).await;
+    Lifecycles(lifecycles)
 }
 
 /// How long the shutdown waits, after the terminals have stopped, for workers to record their exits.
-const SETTLE: Duration = Duration::from_secs(2);
+const SETTLE: Duration = crate::shutdown::SETTLE_WAIT;
 
 /// A worker whose process exited while the terminals were being stopped records that exit (the
 /// attempt's `exitedAt`, which recovery needs before it offers a resume) before the database
 /// closes. A worker whose exit is still not confirmed after `SETTLE` stays unknown, as before.
+#[cfg(test)]
 pub async fn settle(mut lifecycles: Vec<JoinHandle<()>>) {
     wait_for(&mut lifecycles, SETTLE).await;
 }
 
+/// Budgeted `settle`: skips workers already known to be `Unconfirmed`, and bounds the wait by
+/// `budget.for_wait(SETTLE_WAIT)`.
+pub async fn settle_with_budget(state: &Shared, mut lifecycles: Lifecycles, budget: crate::shutdown::ShutdownBudget) {
+    let limit = budget.for_wait(SETTLE);
+    wait_for_tracked(state, &mut lifecycles.0, limit).await;
+}
+
+/// Waits up to `limit` for tracked `handles` that are not already `Unconfirmed`; keeps those still running.
+async fn wait_for_tracked(state: &Shared, handles: &mut Vec<(Option<String>, JoinHandle<()>)>, limit: Duration) {
+    handles.retain(|(_, h)| !h.is_finished());
+    let mut waitable = Vec::new();
+    let mut skipped = Vec::new();
+    for (tid, handle) in std::mem::take(handles) {
+        if tid.as_deref().is_some_and(|id| super::exit_confirm::is_unconfirmed(state, id)) {
+            skipped.push((tid, handle));
+        } else {
+            waitable.push((tid, handle));
+        }
+    }
+    if !waitable.is_empty() && !limit.is_zero() {
+        let _ = tokio::time::timeout(limit, async {
+            for (_, handle) in waitable.iter_mut() {
+                let _ = handle.await;
+            }
+        })
+        .await;
+    }
+    waitable.retain(|(_, h)| !h.is_finished());
+    skipped.retain(|(_, h)| !h.is_finished());
+    handles.extend(waitable);
+    handles.extend(skipped);
+}
+
 /// Waits up to `limit` for `handles`; keeps those still running.
+#[cfg(test)]
 async fn wait_for(handles: &mut Vec<JoinHandle<()>>, limit: Duration) {
     if handles.is_empty() {
         return;

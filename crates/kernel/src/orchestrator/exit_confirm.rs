@@ -30,7 +30,7 @@ pub const EXIT_CONFIRM_RETRY: Duration = contain::common::EXIT_CONFIRM_RETRY;
 /// Maximum time spent in `Unconfirmed` before abandoning and quarantining (60 s, TS `EXIT_CONFIRM_TIMEOUT_MS`).
 pub const EXIT_CONFIRM_LIMIT: Duration = contain::common::EXIT_CONFIRM_LIMIT;
 /// Upper bound `abandon_all` waits for each terminal's last forced kill and member list.
-const ABANDON_WAIT: Duration = Duration::from_secs(2);
+const ABANDON_WAIT: Duration = crate::shutdown::ABANDON_WAIT;
 /// Reason written to the quarantine list when shutdown abandons an unconfirmed worker.
 const SHUTDOWN_REASON: &str = "关机时执行器退出仍未确认";
 
@@ -100,10 +100,18 @@ pub fn build_overlay(fields: OverlayFields<'_>) -> Value {
 // ---------------------------------------------------------------------------------------------
 // Process-wide registry & thread overlay
 
+#[cfg(test)]
+struct TestWatched {
+    done: tokio::sync::watch::Receiver<Option<Arc<crate::pty::PtyExit>>>,
+    abandoned: Arc<std::sync::atomic::AtomicBool>,
+}
+
 struct ActiveRecord {
     generation: u64,
     target: Target,
     watched: Option<Arc<Watched>>,
+    #[cfg(test)]
+    test_watched: Option<TestWatched>,
     containment: Option<Containment>,
     since_ms: Option<i64>,
     last_reason: String,
@@ -178,9 +186,57 @@ pub fn register(state: &Shared, thread_id: &str, target: Target, watched: Option
     store.overlays.remove(&key);
     store.active.insert(
         key,
-        ActiveRecord { generation, target, watched, containment: None, since_ms: None, last_reason: String::new(), last_pids: Vec::new() },
+        ActiveRecord {
+            generation,
+            target,
+            watched,
+            #[cfg(test)]
+            test_watched: None,
+            containment: None,
+            since_ms: None,
+            last_reason: String::new(),
+            last_pids: Vec::new(),
+        },
     );
     generation
+}
+
+/// Registers a test-only active record backed by a virtual watch channel instead of a real PTY.
+#[cfg(test)]
+pub(crate) fn register_pending_for_test(
+    state: &Shared,
+    thread_id: &str,
+    target: Target,
+    done: tokio::sync::watch::Receiver<Option<Arc<crate::pty::PtyExit>>>,
+    abandoned: Arc<std::sync::atomic::AtomicBool>,
+) -> u64 {
+    let mut store = lock_store();
+    let inst = store.instance_id(state);
+    store.next_gen = store.next_gen.wrapping_add(1).max(1);
+    let generation = store.next_gen;
+    let key = (inst, thread_id.to_string());
+    store.overlays.remove(&key);
+    store.active.insert(
+        key,
+        ActiveRecord {
+            generation,
+            target,
+            watched: None,
+            test_watched: Some(TestWatched { done, abandoned }),
+            containment: None,
+            since_ms: None,
+            last_reason: String::new(),
+            last_pids: Vec::new(),
+        },
+    );
+    generation
+}
+
+/// Whether `(state, thread_id)` is already in the `Unconfirmed` state.
+pub fn is_unconfirmed(state: &Shared, thread_id: &str) -> bool {
+    let mut store = lock_store();
+    let Some(inst) = store.find_instance_id(state) else { return false };
+    store.active.get(&(inst, thread_id.to_string())).is_some_and(|r| r.since_ms.is_some())
 }
 
 /// Records an `Unconfirmed` transition for `(thread_id, generation)` and updates the memory
@@ -368,11 +424,26 @@ pub fn overlay_session(state: &Shared, detail: &mut Value) {
 ///
 /// Note (ruling 3): `ShutdownAbandoned` never blocks a worker from recording `exitedAt` on its
 /// run attempt before the database closes.
+#[cfg(test)]
 pub async fn abandon_all(state: &Shared) {
-    abandon_all_with_wait(state, ABANDON_WAIT).await;
+    abandon_all_with_waits(state, ABANDON_WAIT, crate::shutdown::ABANDON_UNCONFIRMED_WAIT).await;
 }
 
+/// Budgeted shutdown step 4: bounds waiting by `budget.for_abandon(...)`, uses the short wait
+/// (`ABANDON_UNCONFIRMED_WAIT`) for workers already known to be `Unconfirmed`, and never skips
+/// the last kill, quarantine write, or marking records finished.
+pub async fn abandon_all_with_budget(state: &Shared, budget: crate::shutdown::ShutdownBudget) {
+    let normal_wait = budget.for_abandon(ABANDON_WAIT);
+    let unconfirmed_wait = budget.for_abandon(crate::shutdown::ABANDON_UNCONFIRMED_WAIT);
+    abandon_all_with_waits(state, normal_wait, unconfirmed_wait).await;
+}
+
+#[cfg(test)]
 async fn abandon_all_with_wait(state: &Shared, wait: Duration) {
+    abandon_all_with_waits(state, wait, wait).await;
+}
+
+async fn abandon_all_with_waits(state: &Shared, normal_wait: Duration, unconfirmed_wait: Duration) {
     let remaining: Vec<(String, ActiveRecord)> = {
         let mut store = lock_store();
         let inst = store.instance_id(state);
@@ -393,36 +464,75 @@ async fn abandon_all_with_wait(state: &Shared, wait: Duration) {
         if let Some(watched) = &rec.watched {
             watched.abandon();
         } else {
+            #[cfg(test)]
+            if let Some(tw) = &rec.test_watched {
+                tw.abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
+                continue;
+            }
             state.pty.abandon(tid);
         }
     }
     let results = futures_util::future::join_all(remaining.into_iter().map(|(tid, rec)| {
         let state = state.clone();
+        let wait = if rec.since_ms.is_some() { unconfirmed_wait } else { normal_wait };
         async move {
-            let (confirmed, pids) = if let Some(watched) = &rec.watched {
-                match tokio::time::timeout(wait, watched.wait()).await {
-                    Ok((exit, _)) if !exit.abandoned => (true, Vec::new()),
-                    Ok((exit, _)) => {
-                        let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
-                        (false, pids)
+            #[cfg(test)]
+            let test_watched = rec.test_watched;
+            let (confirmed, pids) = {
+                #[cfg(test)]
+                let from_test = if let Some(mut tw) = test_watched {
+                    let outcome = tokio::time::timeout(wait, async {
+                        loop {
+                            if let Some(exit) = tw.done.borrow().clone() {
+                                return Some(exit);
+                            }
+                            if tw.done.changed().await.is_err() {
+                                return tw.done.borrow().clone();
+                            }
+                        }
+                    })
+                    .await;
+                    Some(match outcome {
+                        Ok(Some(exit)) if !exit.abandoned => (true, Vec::new()),
+                        Ok(Some(exit)) => {
+                            let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
+                            (false, pids)
+                        }
+                        _ => (false, rec.last_pids.clone()),
+                    })
+                } else {
+                    None
+                };
+                #[cfg(not(test))]
+                let from_test: Option<(bool, Vec<u32>)> = None;
+
+                if let Some(pair) = from_test {
+                    pair
+                } else if let Some(watched) = &rec.watched {
+                    match tokio::time::timeout(wait, watched.wait()).await {
+                        Ok((exit, _)) if !exit.abandoned => (true, Vec::new()),
+                        Ok((exit, _)) => {
+                            let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
+                            (false, pids)
+                        }
+                        Err(_) => (false, rec.last_pids.clone()),
                     }
-                    Err(_) => (false, rec.last_pids.clone()),
-                }
-            } else if state.pty.has(&tid) {
-                match tokio::time::timeout(wait, state.pty.wait(&tid)).await {
-                    Ok(Some(exit)) if !exit.abandoned => (true, Vec::new()),
-                    Ok(Some(exit)) => {
-                        let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
-                        (false, pids)
+                } else if state.pty.has(&tid) {
+                    match tokio::time::timeout(wait, state.pty.wait(&tid)).await {
+                        Ok(Some(exit)) if !exit.abandoned => (true, Vec::new()),
+                        Ok(Some(exit)) => {
+                            let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
+                            (false, pids)
+                        }
+                        Ok(None) => (rec.since_ms.is_none(), rec.last_pids.clone()),
+                        Err(_) => (false, rec.last_pids.clone()),
                     }
-                    Ok(None) => (rec.since_ms.is_none(), rec.last_pids.clone()),
-                    Err(_) => (false, rec.last_pids.clone()),
+                } else {
+                    // Terminal handle is already gone from `pty`: if this record never entered
+                    // `Unconfirmed`, it already finished cleanly; only quarantine if it was known
+                    // unconfirmed.
+                    (rec.since_ms.is_none(), rec.last_pids.clone())
                 }
-            } else {
-                // Terminal handle is already gone from `pty`: if this record never entered
-                // `Unconfirmed`, it already finished cleanly; only quarantine if it was known
-                // unconfirmed.
-                (rec.since_ms.is_none(), rec.last_pids.clone())
             };
             if !confirmed {
                 let reason = if rec.last_reason.is_empty() { SHUTDOWN_REASON.to_string() } else { rec.last_reason.clone() };

@@ -547,6 +547,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             run_id: run.run_id.clone(),
         };
         let (state2, run2) = (state.clone(), run_ref.clone());
+        let tracked_tid = tid.clone();
         let handle = tokio::spawn(async move {
             super::worker_tap::register(tapped);
             worker::lifecycle(&state2, run2.clone(), job).await;
@@ -565,7 +566,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             }
             schedule(&state2);
         });
-        registry.track(handle);
+        registry.track_thread(tracked_tid, handle);
     }
     if unstarted {
         let (mut more, mut blocked) = ready(&run);

@@ -624,11 +624,31 @@ impl PtyManager {
         true
     }
 
+    /// Whether every remaining terminal is already in `Unconfirmed` or `Abandoned`.
+    pub fn all_unconfirmed(&self) -> bool {
+        lock(&self.terminals)
+            .values()
+            .all(|t| matches!(*t.confirmation.borrow(), Confirmation::Unconfirmed { .. } | Confirmation::Abandoned { .. }))
+    }
+
     /// Stops every terminal; returns how many were still running at `deadline`.
+    /// Terminals already in `Unconfirmed` or `Abandoned` are signalled if needed, but not waited
+    /// on here (shutdown's `abandon_all` handles them right after).
     pub async fn stop_all(&self, deadline: Duration) -> usize {
-        let ids: Vec<String> = lock(&self.terminals).keys().cloned().collect();
-        let stops = ids.iter().map(|id| self.stop(id));
-        let _ = tokio::time::timeout(deadline, futures_util::future::join_all(stops)).await;
+        let all: Vec<Arc<Terminal>> = lock(&self.terminals).values().cloned().collect();
+        let mut waitable = Vec::new();
+        for terminal in all {
+            if let Some(sender) = lock(&terminal.stop).take() {
+                let _ = sender.send(());
+            }
+            if !matches!(*terminal.confirmation.borrow(), Confirmation::Unconfirmed { .. } | Confirmation::Abandoned { .. }) {
+                waitable.push(terminal);
+            }
+        }
+        if !waitable.is_empty() && !deadline.is_zero() {
+            let waits = waitable.iter().map(|t| wait_done(t));
+            let _ = tokio::time::timeout(deadline, futures_util::future::join_all(waits)).await;
+        }
         lock(&self.terminals).len()
     }
 
@@ -643,8 +663,10 @@ impl PtyManager {
                 let _ = sender.send(());
             }
         }
-        let waits = all.iter().map(|t| wait_done(t));
-        let _ = tokio::time::timeout(deadline, futures_util::future::join_all(waits)).await;
+        if !all.is_empty() && !deadline.is_zero() {
+            let waits = all.iter().map(|t| wait_done(t));
+            let _ = tokio::time::timeout(deadline, futures_util::future::join_all(waits)).await;
+        }
         lock(&self.terminals).len()
     }
 }
