@@ -926,8 +926,8 @@
       "properties": {
         "kind": {
           "enum": [
-            "text",
             "image",
+            "text",
             "link",
             "html_svg",
             "file"
@@ -967,8 +967,8 @@
           "type": "array",
           "items": {
             "enum": [
-              "text",
               "image",
+              "text",
               "link",
               "html_svg",
               "file"
@@ -1632,8 +1632,8 @@
                   },
                   "result": {
                     "enum": [
-                      "ok",
                       "failed",
+                      "ok",
                       "invalid",
                       "timeout"
                     ]
@@ -2042,8 +2042,8 @@
         },
         "baseTier": {
           "enum": [
-            2,
             1,
+            2,
             3
           ]
         },
@@ -2052,8 +2052,8 @@
         },
         "finalTier": {
           "enum": [
-            2,
             1,
+            2,
             3
           ]
         }

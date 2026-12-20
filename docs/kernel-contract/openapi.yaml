@@ -1,9 +1,9 @@
-# Generated file. Refresh: pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write
+# Normative specification, maintained by hand since D1 (commit 5cd67ea); routes are implemented and verified by Rust CONTRACT_OPERATIONS in crates/kernel/src/server.rs.
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
   version: "1"
-  description: "Generated from packages/kernel/src/server.ts (and the route modules it registers) by packages/kernel/test/support/contract/generate.ts. Operations marked x-kernel: rust-only come from docs/kernel-contract/world-operations.json; only the Rust kernel serves them. Do not edit by hand. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
+  description: "Normative HTTP interface specification, frozen from the legacy TypeScript kernel and maintained by hand since D1 (commit 5cd67ea). Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
     variables:
