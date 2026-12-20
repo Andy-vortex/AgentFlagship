@@ -269,6 +269,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
   // Under --dev-ui the TypeScript kernel ignores IPC disconnect on purpose, so skip IPC there.
   const ipcStop = process.platform === 'win32' && !options.command && tsFallback && !args.includes('--dev-ui');
+  const useIpcStop = process.platform === 'win32' && (ipcStop || Boolean(options.ipc)) && !args.includes('--dev-ui');
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
     cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(options.ipc || ipcStop ? ['ipc' as const] : [])], windowsHide: true,
@@ -276,15 +277,57 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
   child.stderr!.on('data', b => { output = (output + b).slice(-20000); });
-  const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
   let alive = true;
-  void exited.then(() => { alive = false; });
+  const releaseChildHandles = () => {
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    if (child.connected) {
+      try { child.disconnect(); } catch { /* already closed */ }
+    }
+    child.unref();
+  };
+  const exited = new Promise<number | null>(resolve => {
+    let done = false;
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
+      alive = false;
+      releaseChildHandles();
+      resolve(code);
+    };
+    child.once('exit', code => finish(code));
+    child.once('error', err => {
+      output = (output + '\nspawn error: ' + err.message).slice(-20000);
+      finish(null);
+    });
+  });
+  const waitExitOrFail = async (label: string, timeoutMs = 10_000): Promise<number | null> => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const res = await Promise.race([
+        exited.then(code => ({ done: true as const, code })),
+        new Promise<{ done: false }>(resolve => {
+          timer = setTimeout(() => resolve({ done: false }), timeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (res.done) return res.code;
+      releaseChildHandles();
+      throw new Error(`timed out waiting for ${label} (pid=${child.pid ?? 'none'}) after ${timeoutMs} ms\n` + output);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
   // Until it is ready, stopping means killing, so a kernel that never got ready is not left
   // behind. A command that could not be started has no pid and never exits.
   let stopThis: () => Promise<unknown> = async () => {
-    if (!alive || child.pid === undefined) return;
+    if (!alive || child.pid === undefined) {
+      releaseChildHandles();
+      return;
+    }
     child.kill('SIGKILL');
-    await exited;
+    await waitExitOrFail('unready kernel to exit after SIGKILL');
   };
   kernels.add(() => stopThis());
 
@@ -313,13 +356,20 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       // Windows has no SIGTERM (see above): a kernel there is stopped cleanly only by closing its
       // stdin, when it was started to exit on that, or (this repository's kernel) its IPC channel.
       if (process.platform === 'win32' && stdinPipe && args.includes('--exit-when-stdin-closes')) child.stdin?.end();
-      else if (ipcStop && child.connected) child.disconnect();
+      else if (useIpcStop && child.connected) child.disconnect();
       else child.kill('SIGTERM');
-      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
-      const code = await exited;
-      clearTimeout(timer);
-      return code;
+      const timer = setTimeout(() => {
+        if (alive) child.kill('SIGKILL');
+      }, 10_000);
+      timer.unref();
+      try {
+        return await waitExitOrFail('kernel to exit during stop()', 20_000);
+      } finally {
+        clearTimeout(timer);
+        releaseChildHandles();
+      }
     }
+    releaseChildHandles();
     return exited;
   };
   stopThis = stop;
@@ -348,9 +398,20 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
         headers['Content-Type'] ??= 'application/json';
         body = JSON.stringify(opts.body);
       }
-      const response = await fetch(base + url, { method: op.method, headers, body });
+      let response: Response;
+      let parsed: unknown;
+      const apiTimeoutMs = 60_000;
+      try {
+        response = await fetch(base + url, { method: op.method, headers, body, signal: AbortSignal.timeout(apiTimeoutMs) });
+        const type = response.headers.get('content-type');
+        parsed = type?.includes('application/json') ? await response.json() : await response.arrayBuffer();
+      } catch (error) {
+        if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+          throw new Error(`timed out waiting for HTTP ${op.method} ${url} (${key}) after ${apiTimeoutMs} ms`, { cause: error });
+        }
+        throw error;
+      }
       const type = response.headers.get('content-type');
-      const parsed = type?.includes('application/json') ? await response.json() : await response.arrayBuffer();
       if (!opts.unchecked) checkResponse(key, response.status, type, parsed);
       return { status: response.status, body: parsed as T, headers: response.headers };
     },

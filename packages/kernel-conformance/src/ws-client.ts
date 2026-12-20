@@ -19,7 +19,9 @@ export class WsConnection {
   readonly closed: Promise<void>;
 
   constructor(private readonly socket: Socket, head: Buffer) {
-    this.closed = new Promise(resolve => socket.once('close', () => resolve()));
+    this.closed = socket.destroyed
+      ? Promise.resolve()
+      : new Promise(resolve => socket.once('close', () => resolve()));
     socket.on('data', chunk => this.receive(chunk));
     socket.on('error', () => {});
     if (head.length) this.receive(head);
@@ -39,11 +41,23 @@ export class WsConnection {
   }
 
   close(): Promise<void> {
-    if (!this.socket.destroyed) {
-      try { this.frame(0x8, Buffer.from([0x03, 0xe8])); } catch { /* already gone */ }
-      setTimeout(() => this.socket.destroy(), 500).unref();
-    }
-    return this.closed;
+    if (this.socket.destroyed) return Promise.resolve();
+    try { this.frame(0x8, Buffer.from([0x03, 0xe8])); } catch { /* already gone */ }
+    const destroyTimer = setTimeout(() => this.socket.destroy(), 500);
+    destroyTimer.unref();
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(destroyTimer);
+        clearTimeout(fallbackTimer);
+        resolve();
+      };
+      const fallbackTimer = setTimeout(() => {
+        this.socket.destroy();
+        done();
+      }, 2_000);
+      fallbackTimer.unref();
+      void this.closed.then(done);
+    });
   }
 
   private frame(opcode: number, payload: Buffer): void {
@@ -92,8 +106,10 @@ export class WsConnection {
   }
 }
 
-export function upgrade(port: number, options: { path?: string; origin?: string; protocols?: string[]; host?: string }): Promise<UpgradeResult> {
+export function upgrade(port: number, options: { path?: string; origin?: string; protocols?: string[]; host?: string; timeoutMs?: number }): Promise<UpgradeResult> {
   const key = randomBytes(16).toString('base64');
+  const reqPath = options.path ?? '/ws';
+  const timeoutMs = options.timeoutMs ?? 15_000;
   const headers: Record<string, string> = {
     Connection: 'Upgrade',
     Upgrade: 'websocket',
@@ -104,23 +120,36 @@ export function upgrade(port: number, options: { path?: string; origin?: string;
   if (options.origin) headers.Origin = options.origin;
   if (options.protocols) headers['Sec-WebSocket-Protocol'] = options.protocols.join(', ');
   return new Promise((resolve, reject) => {
-    const request = http.request({ host: '127.0.0.1', port, path: options.path ?? '/ws', headers, setHost: false });
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const request = http.request({ host: '127.0.0.1', port, path: reqPath, headers, setHost: false });
+    const timer = setTimeout(() => {
+      const err = new Error(`timed out waiting for WebSocket upgrade on 127.0.0.1:${port}${reqPath} after ${timeoutMs} ms`);
+      request.destroy(err);
+      finish(() => reject(err));
+    }, timeoutMs);
+    timer.unref();
     request.once('upgrade', (response, socket, head) => {
       const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       if (response.headers['sec-websocket-accept'] !== accept) {
         socket.destroy();
-        reject(new Error('bad Sec-WebSocket-Accept: status ' + response.statusCode + ' ' + JSON.stringify(response.headers)));
+        finish(() => reject(new Error('bad Sec-WebSocket-Accept: status ' + response.statusCode + ' ' + JSON.stringify(response.headers))));
         return;
       }
-      resolve({ status: 101, protocol: response.headers['sec-websocket-protocol'], socket: new WsConnection(socket, head) });
+      finish(() => resolve({ status: 101, protocol: response.headers['sec-websocket-protocol'], socket: new WsConnection(socket, head) }));
     });
     request.once('response', response => {
       response.resume();
-      resolve({ status: response.statusCode ?? 0 });
+      finish(() => resolve({ status: response.statusCode ?? 0 }));
     });
     request.once('error', error => {
       // The kernel answers a refused upgrade with a bare status line and closes the socket.
-      reject(error);
+      finish(() => reject(error));
     });
     request.end();
   });
