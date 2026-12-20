@@ -67,11 +67,10 @@ impl Token {
     /// Returns the value if [`TOKEN_ENV`] is present and well formed.
     pub fn find_in_environ<'a>(entries: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
         let prefix = format!("{TOKEN_ENV}=");
-        entries
-            .into_iter()
-            .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .and_then(Self::parse)
+        entries.into_iter().find_map(|entry| {
+            let value = entry.strip_prefix(prefix.as_bytes())?;
+            std::str::from_utf8(value).ok().and_then(Self::parse)
+        })
     }
 }
 
@@ -141,6 +140,10 @@ mod tests {
         assert_eq!(Token::find_in_environ(env), Some(token));
         let other: Vec<&[u8]> = vec![b"AGENT_OFFICE_CONTAIN_TOKEN=nothex", b"X_AGENT_OFFICE_CONTAIN_TOKEN=00"];
         assert_eq!(Token::find_in_environ(other), None);
+        // A malformed earlier entry (e.g. an argv item in macOS KERN_PROCARGS2) must not shadow a
+        // later well-formed environment entry.
+        let shadowed: Vec<&[u8]> = vec![b"AGENT_OFFICE_CONTAIN_TOKEN=bad", b"AGENT_OFFICE_CONTAIN_TOKEN=\xff", entry.as_bytes()];
+        assert_eq!(Token::find_in_environ(shadowed), Some(token));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use contain::common::protocol::{KernelMessage, ShimMessage, TreeSignal, read_message, write_message};
+use contain::common::protocol::{KernelMessage, PROTOCOL_VERSION, ShimMessage, TreeSignal, read_message, write_message};
 use contain::common::{SHIM_ADDR_ENV, SHIM_KEY_ENV, ShimArgs, ShimKey, ShimMode, TOKEN_ENV, Token};
 use contain::linux::control::{Address, ControlServer, ControlSocket, Placement};
 
@@ -40,7 +40,7 @@ fn shim_entry() {
         let key = parts.next().unwrap().to_string();
         let pid: u32 = parts.next().unwrap().parse().unwrap();
         let mut stream = address.connect().unwrap();
-        write_message(&mut stream, &ShimMessage::Hello { key, pid }).unwrap();
+        write_message(&mut stream, &ShimMessage::Hello { key, pid, version: PROTOCOL_VERSION }).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         let answer: Option<KernelMessage> = read_message(&mut BufReader::new(&stream)).unwrap_or(None);
         println!("IMPOSTOR-ANSWER {}", serde_json::to_string(&answer).unwrap());
@@ -161,7 +161,7 @@ fn the_cli_runs_after_go_without_the_shim_variables_and_with_default_signals() {
     assert!(!env.contains(SHIM_ADDR_ENV) && !env.contains(SHIM_KEY_ENV), "{env}");
     assert!(env.lines().any(|l| l == token.env_entry()), "{env}");
 
-    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 3 });
+    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 3, drained: true, remaining: 0 });
     assert_eq!(wait_with_limit(&mut shim, LIMIT).code(), Some(3), "the shim leaves with the CLI's code");
     fs::remove_dir_all(&out).unwrap();
 }
@@ -200,7 +200,7 @@ fn a_setsid_orphan_is_adopted_by_the_shim_listed_and_killed() {
         ),
         "the subtree is empty"
     );
-    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 0 });
+    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 0, drained: true, remaining: 0 });
     assert_eq!(wait_with_limit(&mut shim, LIMIT).code(), Some(0));
     fs::remove_dir_all(&out).unwrap();
 }
@@ -246,7 +246,7 @@ fn d3_a_kernel_that_never_says_go_means_exit_125_and_no_cli() {
     // Accept and read the hello, then stay silent.
     let (stream, _) = socket.listener().accept().unwrap();
     let hello: Option<ShimMessage> = read_message(&mut BufReader::new(&stream)).unwrap();
-    assert_eq!(hello, Some(ShimMessage::Hello { key: key.to_hex(), pid: shim.id() }));
+    assert_eq!(hello, Some(ShimMessage::Hello { key: key.to_hex(), pid: shim.id(), version: PROTOCOL_VERSION }));
     let status = wait_with_limit(&mut shim, Duration::from_secs(20));
     assert_eq!(status.code(), Some(125), "{}", stderr_of(&mut shim));
     assert!(!out.join("started").exists());

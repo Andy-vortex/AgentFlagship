@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use contain::common::protocol::{KernelMessage, ShimMessage, read_message, write_message};
+use contain::common::protocol::{KernelMessage, PROTOCOL_VERSION, ShimMessage, read_message, write_message};
 use contain::linux::control::{Address, ControlServer, ControlSocket, Placement, clean_stale_sockets, peer_credentials};
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -106,7 +106,7 @@ fn the_server_hands_an_authenticated_link_to_its_waiter() {
     // A client in this process: SO_PEERCRED shows our pid, so bind the key to it.
     assert!(server.gate().bind_pid(&key, me));
     let mut client = server.address().connect().unwrap();
-    write_message(&mut client, &ShimMessage::Hello { key: key.to_hex(), pid: me }).unwrap();
+    write_message(&mut client, &ShimMessage::Hello { key: key.to_hex(), pid: me, version: PROTOCOL_VERSION }).unwrap();
     let mut reader = BufReader::new(client.try_clone().unwrap());
     let go: Option<KernelMessage> = read_message(&mut reader).unwrap();
     assert_eq!(go, Some(KernelMessage::Go));
@@ -130,4 +130,38 @@ fn the_server_hands_an_authenticated_link_to_its_waiter() {
     // Nobody connects for another shim: the wait times out.
     let err = server.wait_for(4_000_000, Duration::from_millis(200)).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn idle_connections_beyond_the_handshake_limit_are_closed_and_the_server_recovers() {
+    use contain::linux::control::MAX_HANDSHAKES;
+    use std::io::Read;
+    let server = ControlServer::start(ControlSocket::bind_with(&Placement::Abstract).unwrap()).unwrap();
+    // Connections that never say hello each hold one handshake.
+    let idle: Vec<_> = (0..MAX_HANDSHAKES).map(|_| server.address().connect().unwrap()).collect();
+    let deadline = Instant::now() + LIMIT;
+    while server.handshakes_in_flight() < MAX_HANDSHAKES {
+        assert!(Instant::now() < deadline, "only {} handshakes started", server.handshakes_in_flight());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // One more is closed at once: end of file, long before the 10 s handshake limit.
+    let mut extra = server.address().connect().unwrap();
+    extra.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut byte = [0u8; 1];
+    assert_eq!(extra.read(&mut byte).unwrap(), 0, "closed without a handshake");
+    assert!(server.take_log().iter().any(|l| l.contains("handshakes already in flight")));
+
+    drop(idle);
+    let deadline = Instant::now() + LIMIT;
+    while server.handshakes_in_flight() > 0 {
+        assert!(Instant::now() < deadline, "{} handshakes still running", server.handshakes_in_flight());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let key = server.gate().issue().unwrap();
+    let me = std::process::id();
+    server.gate().bind_pid(&key, me);
+    let mut client = server.address().connect().unwrap();
+    write_message(&mut client, &ShimMessage::Hello { key: key.to_hex(), pid: me, version: PROTOCOL_VERSION }).unwrap();
+    let go: Option<KernelMessage> = read_message(&mut BufReader::new(&client)).unwrap();
+    assert_eq!(go, Some(KernelMessage::Go), "a real shim gets in once the idle ones are gone");
 }
