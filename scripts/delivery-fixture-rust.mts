@@ -549,7 +549,7 @@ async function seedScenario(
   workspace: string,
   scenario: string,
 ): Promise<void> {
-  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') return;
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -1407,7 +1407,7 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const installedClis =
     scenario === 'CROWD'
       ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
-      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART'].includes(scenario)
+      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART', 'PLUGINS'].includes(scenario)
         ? []
         : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
           ? ['claude', 'codex']
@@ -1423,9 +1423,32 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   });
 
   let stopping = false;
+  let mcpChild: ChildProcess | undefined;
+  const stopMcp = async () => {
+    if (!mcpChild || mcpChild.exitCode !== null || mcpChild.signalCode !== null) return;
+    const child = mcpChild;
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }, 5000);
+    await exited;
+    clearTimeout(timer);
+  };
   const shutdown = async (exitCode: number) => {
     if (stopping) return;
     stopping = true;
+    await stopMcp();
     await kernel.stop();
     process.exit(exitCode);
   };
@@ -1509,6 +1532,92 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
               await insertSilentMessages(items);
               console.log(`STORED_BATCH ${count}`);
             }
+          })
+          .catch((err) => {
+            console.error(err);
+            void shutdown(1);
+          });
+      });
+    }
+    if (scenario === 'PLUGINS') {
+      // Spawn a real isolated `--mcp-stdio` child process sharing the same temporary HOME/DB.
+      const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
+      if (boot.status !== 200) throw new Error(`PLUGINS GET /api/bootstrap failed (${boot.status})`);
+      const sid = boot.body.activeSession.session.id;
+      const bin = resolveRustKernelBin();
+      const mcpEnv = buildIsolatedEnv({
+        homeDir: home,
+        workspace,
+        uiDist: path.resolve(REPO_ROOT, 'packages', 'ui', 'dist'),
+        port: 0,
+        pathDirs: prepareIsolatedBin(path.join(home, 'bin'), []),
+      });
+      mcpChild = spawn(bin, ['--mcp-stdio'], {
+        cwd: workspace,
+        env: mcpEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let mcpStderr = '';
+      mcpChild.stderr?.on('data', (chunk: Buffer) => {
+        mcpStderr = (mcpStderr + chunk.toString('utf8')).slice(-8000);
+      });
+      const pendingRpc = new Map<number, (msg: { result?: { isError?: boolean }; error?: unknown }) => void>();
+      let rpcBuf = '';
+      mcpChild.stdout?.on('data', (chunk: Buffer) => {
+        rpcBuf += chunk.toString('utf8');
+        let nl: number;
+        while ((nl = rpcBuf.indexOf('\n')) >= 0) {
+          const line = rpcBuf.slice(0, nl).trim();
+          rpcBuf = rpcBuf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line) as { id?: number; result?: { isError?: boolean }; error?: unknown };
+            if (typeof msg.id === 'number') {
+              const fn = pendingRpc.get(msg.id);
+              if (fn) {
+                pendingRpc.delete(msg.id);
+                fn(msg);
+              }
+            }
+          } catch {
+            // ignore non-JSON lines
+          }
+        }
+      });
+      let nextRpcId = 1;
+      const rpc = (method: string, params: unknown) =>
+        new Promise<{ result?: { isError?: boolean }; error?: unknown }>((resolve, reject) => {
+          const id = nextRpcId++;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error(`MCP ${method} timed out\n${mcpStderr}`));
+          }, 30_000);
+          pendingRpc.set(id, (msg) => {
+            clearTimeout(timer);
+            resolve(msg);
+          });
+          mcpChild!.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        });
+      await rpc('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'plugin-selftest', version: '1.0.0' },
+      });
+      mcpChild.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      let chain = Promise.resolve();
+      rl.on('line', (line) => {
+        if (!line.trim()) return;
+        chain = chain
+          .then(async () => {
+            const resp = await rpc('tools/call', {
+              name: 'search_conversation_history',
+              arguments: { session_id: sid, query: 'private-search-needle' },
+            });
+            const denied = Boolean(resp.error || resp.result?.isError);
+            console.log(denied ? 'PLUGIN_DENIED' : 'PLUGIN_OK');
           })
           .catch((err) => {
             console.error(err);

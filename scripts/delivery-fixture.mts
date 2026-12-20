@@ -20,7 +20,7 @@ mkdirSync(workspace, { recursive: true });
 // 挂在未安装成员上的线程只会显示为不在场，桌面核对就找不到名牌。只改目录里的安装标记，不启动任何 CLI。
 // EMPTY / INSIGHTS 没有线程，保持“没有成员”；QUALITY / QUALITY_PASS / RELAY 自带成员（见下方 getAgents）。
 const installed=['claude','codex','gemini'];
-if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY','HISTORY','RC','WORKBENCH_RESTART'].includes(scenario)){
+if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY','HISTORY','RC','WORKBENCH_RESTART','PLUGINS'].includes(scenario)){
   const cached=CliScanner.prototype.getCachedCliStore;
   CliScanner.prototype.getCachedCliStore=function(){return cached.call(this).map(tool=>
     installed.includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
@@ -167,7 +167,7 @@ if(scenario==='ADVICE' || scenario==='TEAM'){
   repo.persistPlanMessage({sessionId:session.id, supervisorId:session.supervisorAgentId, supervisorName:'主控',
     plan:{planId:'pending-old', status:'PENDING', revisionCount:0, planMarkdown:'待确认的早期任务', proposedTasks:[]}});
   for(let i=1;i<=5000;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:'HISTORY-'+i,attachments:[]});
-} else if (scenario === 'RC' || scenario === 'WORKBENCH_RESTART') {
+} else if (scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') {
   // Empty session (or reopened lab.db) with optional stdin control channel below.
 } else if (scenario !== 'EMPTY' && scenario !== 'INSIGHTS') {
   const effectiveScenario = scenario === 'WORKBENCH' ? 'AWAITING_MERGE' : scenario;
@@ -246,6 +246,19 @@ if(scenario==='HISTORY' || scenario==='RC'){
       for(let i=1;i<=count;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:prefix+i,attachments:[]});
       console.log('STORED_BATCH '+count);
     }
+  });
+}
+if(scenario==='PLUGINS'){
+  const {Client}=await import('../packages/kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
+  const {InMemoryTransport}=await import('../packages/kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js');
+  const [clientT,serverT]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'plugin-selftest',version:'1.0.0'});
+  await kernel.mcpServer.mcp.connect(serverT);await client.connect(clientT);
+  const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
+  rl.on('line',async(line)=>{
+    if(!line.trim()) return;
+    const response=await client.callTool({name:'search_conversation_history',arguments:{session_id:session.id,query:'private-search-needle'}});
+    console.log(response.isError?'PLUGIN_DENIED':'PLUGIN_OK');
   });
 }
 writeFileSync(join(homedir(), 'fixture-session'), kernel.sessionToken, { mode: 0o600, flag: 'wx' });
