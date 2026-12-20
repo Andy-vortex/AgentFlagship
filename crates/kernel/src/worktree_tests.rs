@@ -871,3 +871,36 @@ async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_outsider_a
     assert!(!busy_dir.exists());
     db.close();
 }
+
+#[test]
+fn setup_argv_keeps_quoted_spaces_and_refuses_shell_syntax() {
+    assert_eq!(setup_argv(r#"node write.js "two words""#).unwrap(), ["node", "write.js", "two words"]);
+    // Intentional difference from the TS kernel (docs/kernel-contract/open-questions.md #17):
+    // Rust splits setup commands into argv without a shell and rejects shell metacharacters like `()`.
+    assert!(setup_argv(r#"node -e "require('fs')""#).is_err());
+}
+
+#[tokio::test]
+async fn approved_setup_command_preserves_quoted_argument_with_spaces() {
+    let ws = repo("wt-repo-quoted").await;
+    std::fs::write(ws.join("write.js"), "require('fs').writeFileSync('quoted.txt', process.argv[2]);\n").unwrap();
+    assert!(git(&ws, &["add", "write.js"]).await.ok);
+    assert!(git(&ws, &["commit", "-q", "-m", "add write.js"]).await.ok);
+    std::fs::write(ws.join(".agentoffice.json"), r#"{"worktree":{"setupCommands":["node write.js \"two words\""]}}"#).unwrap();
+
+    let data_dir = test_dir("wt-data-quoted");
+    let worktrees = Worktrees::new(&data_dir);
+    let (db, _db_dir) = db("wt-db-quoted");
+
+    let refused = worktrees.prepare(&db, &ws, "s1", "t1", None).await;
+    let Err(WorktreeError::NotApproved { request, refused: false }) = refused else { panic!("{refused:?}") };
+    let (id, hash) = (request["id"].as_str().unwrap().to_string(), request["contentHash"].as_str().unwrap().to_string());
+    db.call(move |conn| consent::decide(conn, &id, true, &hash)).await.unwrap();
+
+    let context = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert!(context.setup_notes[0].starts_with("setup OK"), "{:?}", context.setup_notes);
+    assert_eq!(std::fs::read_to_string(context.execution_path.join("quoted.txt")).unwrap(), "two words");
+
+    worktrees.cleanup(&context).await;
+    db.close();
+}

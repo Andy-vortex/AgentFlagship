@@ -831,4 +831,24 @@ mod tests {
         assert!(drive.ends_with(':'), "{cwd:?}");
         assert!(resolve_download(&data, "s1", &format!("{drive}Cargo.toml")).is_none());
     }
+
+    #[tokio::test]
+    async fn an_unwritable_staging_directory_fails_only_that_upload() {
+        let dir = util::test_dir("uploads-missing-staging");
+        let missing = dir.join("missing");
+        let err = receive(form(&[(r#"form-data; name="file"; filename="a.txt""#, b"hello")]), &missing)
+            .await
+            .err()
+            .expect("upload to a missing staging dir must fail");
+        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.code, Some("INTERNAL_ERROR"));
+        assert!(!missing.exists(), "missing staging dir must not be created");
+        assert!(listed(&dir).iter().all(|n| !n.starts_with(".incoming-")), "{:?}", listed(&dir));
+
+        let staged = receive(form(&[(r#"form-data; name="file"; filename="a.txt""#, b"hello")]), &dir)
+            .await
+            .expect("a subsequent upload to an existing dir must succeed");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].size, 5);
+    }
 }
