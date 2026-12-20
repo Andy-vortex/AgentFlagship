@@ -3,7 +3,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { parseLinuxStatus, parsePsRss, parseTasklistCsv } from '../src/bench/process-info.js';
+import {
+  anonymizeMachineInfo,
+  parseLinuxStatus,
+  parsePsRss,
+  parseTasklistCsv,
+  parseWindowsWorkingSet,
+  residentBytes,
+  residentMethod,
+} from '../src/bench/process-info.js';
 import { percentile, summarize } from '../src/bench/stats.js';
 import { DEFAULT_SYNTHETIC_REPO, prng, summarizeFiles, syntheticFiles, writeSyntheticRepo } from '../src/bench/synthetic-repo.js';
 
@@ -76,9 +84,98 @@ describe('benchmark helpers', () => {
   it('memory readers parse each platform\'s output', () => {
     assert.equal(parseLinuxStatus('Name:\tnode\nVmPeak:\t  999 kB\nVmRSS:\t   51200 kB\nThreads: 11\n'), 51200 * 1024);
     assert.equal(parsePsRss('  83456\n'), 83456 * 1024);
+    assert.equal(parsePsRss('1048576\r\n'), 1048576 * 1024);
+    assert.equal(parseWindowsWorkingSet('46774272\r\n'), 46774272);
+    assert.equal(parseWindowsWorkingSet('  25165824  \n'), 25165824);
     assert.equal(parseTasklistCsv('"node.exe","4321","Console","1","123,456 K"\r\n'), 123456 * 1024);
     assert.equal(parseTasklistCsv('"node.exe","4321","Console","1","123.456 K"\r\n'), 123456 * 1024);
+    assert.equal(parseTasklistCsv('"agentflagship-kernel.exe","9001","Console","1","14\u00a0320 Ko"\r\n'), 14320 * 1024);
     assert.throws(() => parseLinuxStatus('Name: node\n'));
+    assert.throws(() => parsePsRss(''));
+    assert.throws(() => parsePsRss('   \n'));
+    assert.throws(() => parsePsRss('0\n'));
+    assert.throws(() => parsePsRss('-42\n'));
+    assert.throws(() => parsePsRss('12.5\n'));
+    assert.throws(() => parsePsRss('0x100\n'));
+    assert.throws(() => parsePsRss('  RSS\n  83456\n'));
+    assert.throws(() => parsePsRss('123\n456\n'));
+    assert.throws(() => parseWindowsWorkingSet(''));
+    assert.throws(() => parseWindowsWorkingSet('0\r\n'));
+    assert.throws(() => parseWindowsWorkingSet('-100\r\n'));
+    assert.throws(() => parseWindowsWorkingSet('Get-Process : Cannot find a process with the process identifier 999999.'));
     assert.throws(() => parseTasklistCsv('INFO: No tasks are running which match the specified criteria.'));
+    assert.throws(() => parseTasklistCsv('信息: 没有运行的任务匹配指定标准。'));
+    assert.throws(() => parseTasklistCsv('"node.exe","4321","Console","1","0 K"\r\n'));
+    assert.throws(() => parseTasklistCsv('"node.exe","4321"\r\n'));
+  });
+
+  it('residentBytes dispatches by platform with hidden windows and reports each method', () => {
+    const calls: Array<{ kind: 'read' | 'exec'; target: string; args?: readonly string[]; windowsHide?: boolean }> = [];
+
+    const linuxBytes = residentBytes(1234, 'linux', {
+      readFile: (file) => {
+        calls.push({ kind: 'read', target: file });
+        return 'Name:\tkernel\nVmRSS:\t   20480 kB\n';
+      },
+      execFile: () => { throw new Error('linux should not exec'); },
+    });
+    assert.equal(linuxBytes, 20480 * 1024);
+    assert.deepEqual(calls.at(-1), { kind: 'read', target: '/proc/1234/status' });
+
+    const darwinBytes = residentBytes(5678, 'darwin', {
+      readFile: () => { throw new Error('darwin should not read /proc'); },
+      execFile: (file, args, options) => {
+        calls.push({ kind: 'exec', target: file, args, windowsHide: options.windowsHide });
+        return '  65536\n';
+      },
+    });
+    assert.equal(darwinBytes, 65536 * 1024);
+    assert.deepEqual(calls.at(-1), { kind: 'exec', target: 'ps', args: ['-o', 'rss=', '-p', '5678'], windowsHide: true });
+
+    const winBytes = residentBytes(9012, 'win32', {
+      readFile: () => { throw new Error('win32 should not read /proc'); },
+      execFile: (file, args, options) => {
+        calls.push({ kind: 'exec', target: file, args, windowsHide: options.windowsHide });
+        return '25165824\r\n';
+      },
+    });
+    assert.equal(winBytes, 25165824);
+    assert.deepEqual(calls.at(-1), {
+      kind: 'exec',
+      target: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id 9012).WorkingSet64'],
+      windowsHide: true,
+    });
+
+    assert.throws(() => residentBytes(1234, 'freebsd'), /no resident memory reader for freebsd/);
+    assert.throws(() => residentBytes(0, 'linux'), /invalid pid/);
+    assert.throws(() => residentBytes(-1, 'win32'), /invalid pid/);
+
+    assert.equal(residentMethod('linux'), 'VmRSS from /proc/<pid>/status');
+    assert.equal(residentMethod('darwin'), 'ps -o rss= -p <pid>');
+    assert.equal(residentMethod('win32'), 'WorkingSet64 via Get-Process');
+    assert.equal(residentMethod('freebsd'), 'none');
+  });
+
+  it('residentBytes measures the current process on this host platform', () => {
+    const bytes = residentBytes(process.pid);
+    assert.ok(Number.isSafeInteger(bytes) && bytes > 1024 * 1024, `expected > 1 MiB, got ${bytes}`);
+  });
+
+  it('anonymizeMachineInfo strips CPU model and rounds RAM to GiB magnitude', () => {
+    const anon = anonymizeMachineInfo({
+      date: '2026-12-19T00:00:00.000Z',
+      os: 'Windows_NT 10.0.26100',
+      platform: 'win32',
+      arch: 'x64',
+      cpuModel: 'Example Secret CPU 9999X',
+      logicalCores: 16,
+      totalMemoryBytes: Math.round(63.6 * 1024 ** 3),
+      node: 'v24.18.0',
+      loadAverage: null,
+    });
+    assert.equal(anon.cpuModel, null);
+    assert.equal(anon.logicalCores, 16);
+    assert.equal(anon.totalMemoryBytes, 64 * 1024 ** 3);
   });
 });

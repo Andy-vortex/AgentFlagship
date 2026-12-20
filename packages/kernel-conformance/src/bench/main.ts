@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { repoRoot } from '../contract.js';
 import { kernelCommand, startKernel, type Kernel } from '../kernel.js';
-import { gitCommit, machineInfo, residentBytes, residentMethod } from './process-info.js';
+import { anonymizeMachineInfo, gitCommit, machineInfo, residentBytes, residentMethod } from './process-info.js';
 import { rounded, summarize, type Summary } from './stats.js';
 import { DEFAULT_SYNTHETIC_REPO, writeSyntheticRepo, type SyntheticRepoSummary } from './synthetic-repo.js';
 
@@ -29,6 +29,7 @@ const { values: args } = parseArgs({
     'no-index': { type: 'boolean', default: false },
     out: { type: 'string' },
     note: { type: 'string', default: '' },
+    'anonymize-machine': { type: 'boolean', default: false },
     render: { type: 'string' },
   },
 });
@@ -136,7 +137,15 @@ async function oneRun(run: number): Promise<{ result: RunResult; repo: Synthetic
 
 /** The kernel command as shown in the report, without this machine's paths. */
 function displayCommand(): string[] {
-  return kernelCommand().argv.map(a => a === process.execPath ? 'node' : a.startsWith(repoRoot) ? '<repo>' + a.slice(repoRoot.length).replace(/\\/g, '/') : a);
+  const rootSlash = repoRoot.replace(/\\/g, '/').replace(/\/$/, '');
+  const rootKey = process.platform === 'win32' ? rootSlash.toLowerCase() : rootSlash;
+  return kernelCommand().argv.map(a => {
+    if (a === process.execPath) return 'node';
+    const normalized = a.replace(/\\/g, '/');
+    const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    if (key === rootKey || key.startsWith(rootKey + '/')) return '<repo>' + normalized.slice(rootSlash.length);
+    return a;
+  });
 }
 
 const mib = (bytes: number) => bytes / (1024 * 1024);
@@ -146,12 +155,15 @@ function markdown(report: Report): string {
   const s = report.summary;
   const row = (label: string, x: Summary, unit: string) =>
     `| ${label} | ${x.median} | ${x.p95} | ${x.min} – ${x.max} | ${x.stdev} | ${x.count} | ${unit} |`;
+  const machineLine = m.cpuModel
+    ? `- Machine: ${m.cpuModel}, ${m.logicalCores} logical cores, ${(m.totalMemoryBytes / 1024 ** 3).toFixed(1)} GiB RAM, ${m.os} (${m.platform}/${m.arch})`
+    : `- Machine: local machine (model omitted), ${m.logicalCores} logical cores, ~${Math.round(m.totalMemoryBytes / 1024 ** 3)} GiB RAM, ${m.os} (${m.platform}/${m.arch})`;
   const lines = [
     `# Kernel benchmark: ${report.kernel.command.join(' ')}`,
     '',
     ...(report.note ? [report.note, ''] : []),
     `- Date: ${m.date}`,
-    `- Machine: ${m.cpuModel}, ${m.logicalCores} logical cores, ${(m.totalMemoryBytes / 1024 ** 3).toFixed(1)} GiB RAM, ${m.os} (${m.platform}/${m.arch})`,
+    machineLine,
     `- Node: ${m.node}; load average at start: ${m.loadAverage?.join(' / ') ?? 'n/a'}, at end: ${report.loadAverageAtEnd?.join(' / ') ?? 'n/a'}`,
     `- Kernel command: \`${report.kernel.command.join(' ')}\`; git commit ${report.kernel.gitCommit ?? 'unknown'}${report.kernel.gitDirty ? ' (with local changes)' : ''}`,
     `- Settings: ${report.settings.runs} run(s) × ${report.settings.starts} cold starts; ${report.settings.indexRepeats ? report.settings.indexRepeats + ' forced index builds per run' : 'no index builds (--no-index)'}; ${report.settings.requests} requests per route after ${report.settings.warmup} warm-up requests, one at a time`,
@@ -222,7 +234,7 @@ async function main() {
     console.log(markdown(report));
     return;
   }
-  const machine = machineInfo();
+  const machine = args['anonymize-machine'] ? anonymizeMachineInfo(machineInfo()) : machineInfo();
   const git = gitCommit(repoRoot);
   const results: RunResult[] = [];
   let repo: SyntheticRepoSummary | undefined;
