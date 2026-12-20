@@ -768,6 +768,7 @@ async fn run_point_test(point: Point) {
     f.wait_for_feedback_and_phase("REVIEWED").await;
     let snap = f.snapshot().await;
     assert_eq!(snap["phase"], "REVIEWED", "summary={}", snap["summary"]);
+    assert_eq!(snap["settled"], true, "settled must be true once feedback and REVIEWED are visible: {snap}");
     assert_eq!(f.reflog(), original_history, "reflog unchanged before publish");
     assert_eq!(f.worker_calls(), expected_calls);
     assert_eq!(snap["attempts"].as_array().map(Vec::len), Some(f.tasks.len()));
@@ -1043,6 +1044,7 @@ async fn resumed_run_is_still_held_by_workspace_command_consent_gate() {
 
     f.wait_for_feedback_and_phase("BLOCKED").await;
     let snap = f.snapshot().await;
+    assert_eq!(snap["settled"], true, "settled must be true once feedback and BLOCKED are visible: {snap}");
     assert_eq!(snap["blockReason"], "CHECK_PERMISSION", "snap={snap}");
 
     let feedback = f.messages().await.into_iter().rfind(|m| m["type"] == "EXECUTION_FEEDBACK").expect("EXECUTION_FEEDBACK message");
@@ -1101,4 +1103,54 @@ async fn legacy_snapshot_without_schema_version_is_refused() {
     });
     assert!(recovery_ops::confirm(&state, &f.session_id, "old", &req).await.is_err());
     f.shutdown_current().await;
+}
+
+// -----------------------------------------------------------------------------------------------
+// Non-success terminal finish invariant: settled is true and revision is final at MESSAGE_ADDED.
+// -----------------------------------------------------------------------------------------------
+
+async fn assert_non_success_settled_at_feedback_event(approve_checks: bool, expected_phase: &str) {
+    let mut f = Fixture::setup(Point::Reviewing, approve_checks).await;
+    let state = f.restart().await;
+    let preview = f.preview(&state).await;
+    let mut events = state.hub.tap_for_test();
+    recovery_ops::confirm(&state, &f.session_id, RUN_ID, &recovery_request(&preview, "resume")).await.unwrap();
+
+    let deadline = Instant::now() + RECOVERY_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for EXECUTION_FEEDBACK event ({expected_phase})");
+        let ev = tokio::time::timeout(remaining, events.recv())
+            .await
+            .expect("timed out waiting for hub event")
+            .expect("hub event channel closed");
+        if ev["type"] == "MESSAGE_ADDED" && ev["message"]["type"] == "EXECUTION_FEEDBACK" {
+            break;
+        }
+    }
+
+    let at_event = f.snapshot().await;
+    assert_eq!(at_event["phase"], expected_phase, "phase at MESSAGE_ADDED: {at_event}");
+    assert_eq!(at_event["settled"], true, "settled must already be true at MESSAGE_ADDED ({expected_phase}): {at_event}");
+    let rev_at_event = at_event["revision"].as_i64().expect("revision at MESSAGE_ADDED");
+
+    // finish() holds the run lock from start to return, so acquiring it waits until finish() exits.
+    if let Some((run_ref, _)) = state.orchestrator.registry().run(RUN_ID) {
+        let _guard = run_ref.lock().await;
+    }
+
+    let after_finish = f.snapshot().await;
+    assert_eq!(
+        after_finish["revision"].as_i64(),
+        Some(rev_at_event),
+        "revision must not advance after MESSAGE_ADDED ({expected_phase}): before={at_event}, after={after_finish}"
+    );
+    assert_eq!(after_finish["settled"], true, "settled after finish ({expected_phase}): {after_finish}");
+    f.shutdown_current().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_success_finish_is_settled_and_revision_stable_at_feedback_event() {
+    assert_non_success_settled_at_feedback_event(true, "REVIEWED").await;
+    assert_non_success_settled_at_feedback_event(false, "BLOCKED").await;
 }
