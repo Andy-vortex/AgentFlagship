@@ -573,4 +573,66 @@ mod tests {
         .unwrap();
         assert_eq!(upsert_custom_agent(&conn, agent(Some("old one"))).unwrap()["id"], "old one");
     }
+
+    #[test]
+    fn n11_seal_legacy_keys_is_idempotent_and_leaves_no_plaintext_in_db_or_wal() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let conn = util::test_conn("providers-seal-legacy");
+        let db_path = PathBuf::from(conn.path().unwrap());
+        let wal_path = PathBuf::from(format!("{}-wal", conn.path().unwrap()));
+        let secrets = SecretBox::new(conn.dir().join("secret.key"));
+
+        conn.execute(
+            "INSERT INTO providers (id, name, type, base_url, api_key, models_json, is_verified, updated_at) VALUES (?, 'legacy', 'openai-compatible', 'https://api.example.invalid/v1', ?, '[]', 1, 1)",
+            params!["prov_legacy", KEY],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, name, type, base_url, api_key, models_json, is_verified, updated_at) VALUES (?, 'empty', 'openai-compatible', 'https://api.example.invalid/v1', '', '[]', 1, 1)",
+            params!["prov_empty"],
+        )
+        .unwrap();
+
+        let contains_key = |path: &Path| fs::read(path).map(|bytes| bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes())).unwrap_or(false);
+        assert!(contains_key(&db_path) || contains_key(&wal_path), "plaintext should be on disk before sealing");
+
+        assert_eq!(seal_legacy_keys(&conn, &secrets).unwrap(), 1);
+        let sealed = stored_key(&conn, "prov_legacy");
+        assert!(sealed.starts_with(crate::secret::PREFIX_V1));
+        assert!(!sealed.contains(KEY));
+        assert_eq!(stored_key(&conn, "prov_empty"), "");
+        assert_eq!(provider_with_key(&conn, &secrets, "prov_legacy").unwrap().unwrap()["apiKey"], KEY);
+
+        // Idempotent: a second call does not re-encrypt.
+        assert_eq!(seal_legacy_keys(&conn, &secrets).unwrap(), 0);
+        assert_eq!(stored_key(&conn, "prov_legacy"), sealed);
+
+        assert!(!contains_key(&db_path), "no plaintext left in the database file");
+        assert!(!contains_key(&wal_path), "no plaintext left in the WAL");
+    }
+
+    #[test]
+    fn n11_missing_or_wrong_key_file_yields_empty_key_without_crash_and_allows_retyping() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let conn = util::test_conn("providers-wrong-key");
+        let file = conn.dir().join("secret.key");
+        let id = upsert_provider(&conn, &SecretBox::new(file.clone()), input(None, KEY, "https://api.example.invalid/v1")).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Missing key file: empty key, no crash, stored ciphertext preserved.
+        fs::remove_file(&file).unwrap();
+        let no_key = SecretBox::new(file.clone());
+        assert_eq!(provider_with_key(&conn, &no_key, &id).unwrap().unwrap()["apiKey"], "");
+        assert_eq!(list_providers(&conn, &no_key).unwrap()[0]["apiKey"], "");
+        assert!(stored_key(&conn, &id).starts_with(crate::secret::PREFIX_V1));
+
+        // Wrong 32-byte key file: empty key, then retyping stores under current key.
+        fs::write(&file, [7u8; 32]).unwrap();
+        let wrong_key = SecretBox::new(file.clone());
+        assert_eq!(provider_with_key(&conn, &wrong_key, &id).unwrap().unwrap()["apiKey"], "");
+        upsert_provider(&conn, &wrong_key, input(Some(&id), KEY, "https://api.example.invalid/v1")).unwrap();
+        assert_eq!(provider_with_key(&conn, &SecretBox::new(file), &id).unwrap().unwrap()["apiKey"], KEY);
+    }
 }

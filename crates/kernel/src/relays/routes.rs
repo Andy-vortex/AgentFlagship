@@ -173,3 +173,62 @@ async fn cli_override(State(state): State<Shared>, headers: HeaderMap, body: Bod
     let snapshot = snapshot(&state, false).await?;
     ok(json!({ "cliModelOverrides": overrides, "agents": agents, "pool": pool, "snapshot": snapshot }))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, RwLock};
+
+    use super::*;
+
+    fn test_state(data: &std::path::Path) -> Shared {
+        let hub = Arc::new(crate::server::Hub::default());
+        Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db: crate::db::Db::start(crate::db::open_database(data).unwrap().conn),
+            secrets: Arc::new(crate::secret::SecretBox::new(data.join("secret.key"))),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+            hub,
+            installs: crate::install::Installs::default(),
+            home: data.to_path_buf(),
+            data_dir: data.to_path_buf(),
+            workspace: data.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(data),
+            skills: crate::skills::Library::open(data),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn n15_import_blocks_ccswitch_channel_without_consent() {
+        let data = crate::util::test_dir("relay-import-consent");
+        let db_path = ccswitch::db_path(&data);
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, is_current INTEGER);
+             INSERT INTO providers VALUES ('ch1', 'claude', 'LocalCh', '{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9/v1\",\"ANTHROPIC_AUTH_TOKEN\":\"cc-secret\"}}', 1);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let state = test_state(&data);
+        let body = json!({ "relayId": "cc-switch", "channelId": "ch1" });
+        // Without cc-switch grant, import_payload refuses (returns Ok(None) -> 404).
+        let blocked = import_payload(&state, &body, "cc-switch").await.unwrap();
+        assert!(blocked.is_none(), "cc-switch import must be blocked without consent");
+
+        // After granting cc-switch, import_payload succeeds.
+        state.db.call(|conn| repo::set_source_granted(conn, "cc-switch", true)).await.unwrap();
+        state.relays.forget();
+        let allowed = import_payload(&state, &body, "cc-switch").await.unwrap();
+        assert!(allowed.is_some(), "cc-switch import should succeed once granted");
+        assert_eq!(allowed.unwrap().api_key, "cc-secret");
+
+        state.db.close();
+    }
+}

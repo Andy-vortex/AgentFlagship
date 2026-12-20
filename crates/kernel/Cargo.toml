@@ -1,6 +1,6 @@
 [package]
 name = "agentflagship-kernel"
-version = "0.1.0"
+version = "2.0.0"
 description = "Rust kernel for AgentFlagship (stage 4): local HTTP and WebSocket server over the same SQLite database as the TypeScript kernel, with its process layer and plan approval gate."
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,12 @@ publish = false
 [[bin]]
 name = "agentflagship-kernel"
 path = "src/main.rs"
+
+[features]
+# Test-only fault injection hooks for `tests/fatal_exit.rs`. Must stay disabled in release builds
+# and packaged binaries.
+default = []
+fault-injection = []
 
 [dependencies]
 aes-gcm = "0.10.3"

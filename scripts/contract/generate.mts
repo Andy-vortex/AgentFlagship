@@ -2,16 +2,16 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { WORLD_ERROR_CODES, WORLD_ROUTES } from '@agent-office/shared';
-import { TypeSchemas, type JsonSchema } from './type-schema.js';
-import { toYaml } from './yaml.js';
+import { WORLD_ERROR_CODES, WORLD_ROUTES } from '../../packages/shared/src/world.js';
+import { TypeSchemas, type JsonSchema } from './type-schema.mjs';
+import { toYaml } from './yaml.mjs';
 
 /**
  * Derives the machine-readable kernel contract from the kernel's own source: every route
  * registered in server.ts or in a `register...Routes(app, ...)` module it calls (method, path,
  * query, headers, request body type, each c.json/error-helper status and type) and the WebSocket message unions in the shared protocol. The prose parts of the
  * contract live in docs/kernel-contract/*.md. Run with --write to refresh the committed files;
- * test/kernel-contract-drift.test.ts fails while they are stale.
+ * packages/kernel/test/kernel-contract-drift.test.ts fails while they are stale.
  *
  * Operations only the Rust kernel serves cannot be read from server.ts. They are declared in
  * docs/kernel-contract/world-operations.json with types from @agent-office/shared, merged into
@@ -19,12 +19,12 @@ import { toYaml } from './yaml.js';
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const kernelDir = path.resolve(here, '../../..');
-export const repoRoot = path.resolve(kernelDir, '../..');
+export const repoRoot = path.resolve(here, '../..');
+export const kernelDir = path.join(repoRoot, 'packages', 'kernel');
 export const contractDir = path.join(repoRoot, 'docs', 'kernel-contract');
 const serverFile = path.join(kernelDir, 'src', 'server.ts');
 const protocolFile = path.join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts');
-const virtualFile = path.join(here, '__contract_types__.ts');
+const virtualFile = path.join(kernelDir, '__contract_types__.ts');
 const worldFile = path.join(contractDir, 'world-operations.json');
 const RUST_ONLY = 'rust-only';
 

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
@@ -10,14 +10,35 @@ export function buildChannel(version) {
   return match[4] ? 'dev' : 'stable';
 }
 
+export function readCargoPackageVersion(tomlText, file = 'Cargo.toml') {
+  let inPackage = false;
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      inPackage = line === '[package]';
+      continue;
+    }
+    if (inPackage) {
+      const match = /^version\s*=\s*"([^"]+)"(?:\s*#.*)?$/.exec(line);
+      if (match) return match[1];
+    }
+  }
+  assert.fail(file + ' 缺少 [package] version 字段');
+}
+
 export function verifyVersion(root = fileURLToPath(new URL('../', import.meta.url))) {
   const read = file => readFileSync(resolve(root, file), 'utf8');
   const { version } = JSON.parse(read('package.json'));
   const channel = buildChannel(version);
-  for (const name of ['desktop', 'kernel', 'shared', 'ui']) {
+  const jsPackages = ['desktop', 'shared', 'ui'];
+  if (existsSync(resolve(root, 'packages/kernel/package.json'))) jsPackages.splice(1, 0, 'kernel');
+  for (const name of jsPackages) {
     const file = 'packages/' + name + '/package.json';
     assert.equal(JSON.parse(read(file)).version, version, file + ' 版本与根包不一致');
   }
+  const cargoFile = 'crates/kernel/Cargo.toml';
+  assert.equal(readCargoPackageVersion(read(cargoFile), cargoFile), version, cargoFile + ' 版本与根包不一致');
   const notes = 'docs/releases/v' + version + '.md';
   const heading = '# AgentFlagship · v' + version;
   const readme = read('README.md');
@@ -26,7 +47,8 @@ export function verifyVersion(root = fileURLToPath(new URL('../', import.meta.ur
   assert.ok(latest.includes('](./' + notes + ')'), '最新变更记录缺少版本说明链接');
   assert.ok(readme.startsWith(heading + ' ') && readme.includes('](./' + notes + ')'), 'README 版本或链接不一致');
   assert.ok(read(notes).startsWith('# AgentFlagship v' + version + ' '), '版本说明标题不一致');
-  console.log('Version verified:', version, channel, '5 packages + README + CHANGELOG + release notes');
+  const totalPackages = 1 + jsPackages.length + 1;
+  console.log('Version verified:', version, channel, totalPackages + ' packages + README + CHANGELOG + release notes');
   return { version, channel };
 }
 

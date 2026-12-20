@@ -287,4 +287,30 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn n15_unattributed_failure_lists_evidence_without_leaking_raw_log() {
+        let tasks = tasks();
+        let rows = rows();
+        let locks = Map::new();
+        let exits = HashMap::new();
+        let agents = [cli("worker", json!({}))];
+        let result = suggest(Adjust {
+            tasks: &tasks,
+            rows: &rows,
+            locks: &locks,
+            agents: &agents,
+            invalidated: &[],
+            failure: Some("secret-log: retry D".into()),
+            exit_models: &exits,
+        })
+        .unwrap();
+        assert_eq!(result["kind"], "evidence");
+        assert_eq!(result["affected"], json!([]));
+        assert_eq!(result["preserved"], json!(["A", "D"]));
+        assert_eq!(result["alternatives"], json!([]));
+        let reason = result["reason"].as_str().unwrap();
+        assert!(reason.contains("检查"), "{reason}");
+        assert!(!reason.contains("secret-log"), "raw failure must not leak: {reason}");
+    }
 }
