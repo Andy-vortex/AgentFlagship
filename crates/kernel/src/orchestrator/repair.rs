@@ -354,4 +354,38 @@ mod tests {
             });
         assert!(got.is_empty());
     }
+
+    // PF1: 反例 — 非 Windows 模式下检出目录与文件名之间的反斜杠不算分隔符
+    #[test]
+    fn non_windows_mode_does_not_treat_backslash_as_separator() {
+        let attempts = vec![
+            json!({"taskId": "api", "after": "s1", "receipt": "PASSED", "files": ["api.cjs"]}),
+            json!({"taskId": "core", "after": "s2", "receipt": "PASSED", "files": ["src/core.ts"]}),
+        ];
+        let tasks = vec![
+            json!({"id": "api", "role": "implement", "writeScope": ["api.cjs"]}),
+            json!({"id": "core", "role": "implement", "writeScope": ["src/core.ts"]}),
+        ];
+        for log in [
+            "TypeError\n    at f (/work\\tree\\api.cjs:2:9)",
+            "TypeError\n    at f (/work\\tree/api.cjs:2:9)",
+            "TypeError\n    at f (/work/tree/src\\core.ts:1:1)",
+            "TypeError\n    at f (src\\core.ts:1:1)",
+        ] {
+            let got = reasons_on(&[check("test", 1, log)], "abc", &attempts, &tasks, "/work/tree", false, |p| Some(p.to_string()));
+            assert!(got.is_empty(), "non-Windows mode must not attribute backslash path: {log}");
+        }
+        // Positive control: the same inputs with windows=true and Windows paths attribute to `core`.
+        let control = reasons_on(
+            &[check("test", 1, "TypeError\n    at f (C:\\work\\tree\\src\\core.ts:1:1)")],
+            "abc",
+            &attempts,
+            &tasks,
+            r"C:\work\tree",
+            true,
+            |p| Some(p.to_string()),
+        );
+        assert_eq!(control.len(), 1);
+        assert_eq!(control[0].tasks, ["core"]);
+    }
 }
