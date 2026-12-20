@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, planAndApprove, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type WorkerRule } from '../src/flow.js';
-import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
+import { type EventSocket } from '../src/kernel.js';
 
 // The forced read-back of a worker's delivery and the delivery check of its receipt (D24, D27):
 // a file the worker wrote that cannot be accepted (broken JSON, a script with a literal `\n`,
@@ -163,11 +163,7 @@ describe('worker delivery: forced read-back and delivery check', () => {
   });
 });
 
-// New black-box case, required of the Rust kernel only: the TypeScript kernel still persists the
-// terminal phase before closing the candidate work tree and writing EXECUTION_FEEDBACK.
-const rustOnly = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
-
-describe('run finish ordering: EXECUTION_FEEDBACK before terminal state', { skip: rustOnly }, () => {
+describe('run finish ordering: EXECUTION_FEEDBACK before terminal state', () => {
   it('EXECUTION_FEEDBACK is already stored when recoveries first reports CHECK_PERMISSION or MERGED', { timeout: 300_000 }, async t => {
     const kernel = await startFlowKernel(t, {
       script: {

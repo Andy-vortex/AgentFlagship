@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { GOAL, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanCardEvent, type Script } from '../src/flow.js';
-import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
+import { type EventSocket } from '../src/kernel.js';
 
 // Plan approval guards, through HTTP and WebSocket only (moved from the TypeScript kernel's
 // atomic-plan and planning-approval unit tests): concurrent approvals dispatch one run, an approved
@@ -27,11 +27,7 @@ interface Card {
     originalGoal?: string; attachmentIds?: string[]; proposedTasks: Array<{ id: string; agentId: string }> };
 }
 
-// New black-box cases are required of the Rust kernel only (skipped when explicitly running
-// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
-const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
-
-describe('plan approval guards', { skip }, () => {
+describe('plan approval guards', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let sessionId: string;

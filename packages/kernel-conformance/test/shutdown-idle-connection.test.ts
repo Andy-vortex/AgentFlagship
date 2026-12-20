@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { describe, it } from 'node:test';
-import { isTypeScriptKernel, kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
+import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 import { upgrade } from '../src/ws-client.js';
 
 // A clean stop (process.md, Shutdown) finishes in bounded time whatever clients still hold open:
@@ -11,29 +11,24 @@ import { upgrade } from '../src/ws-client.js';
 // the clients to close them.
 //
 // The clean stop each platform has:
-// - POSIX: SIGTERM, for every kernel.
-// - Windows, a kernel under test that announces exit-when-stdin-closes: its stdin is closed.
-// - Windows, the repository's TypeScript kernel: its Node IPC channel is disconnected (the parent
-//   went away), as the desktop app's channel does; kill() there would end it at once without any
-//   clean-up and prove nothing.
+// - POSIX: SIGTERM.
+// - Windows: closing stdin (--exit-when-stdin-closes).
 
 const STOP_WITHIN_MS = 5000;
 
 const windows = process.platform === 'win32';
 const features = kernelFeatures();
-const underTest = !isTypeScriptKernel();
-const stdinStop = underTest && features.includes('exit-when-stdin-closes');
-const stopPath = !windows ? 'SIGTERM' : stdinStop ? 'stdin closed' : underTest ? undefined : 'IPC disconnect';
+const stdinStop = features.includes('exit-when-stdin-closes');
+const stopPath = !windows ? 'SIGTERM' : stdinStop ? 'stdin closed' : undefined;
 const skip = stopPath ? false : 'on Windows a kernel under test needs exit-when-stdin-closes for a clean stop';
 
 function start(t: Parameters<typeof startKernel>[0]): Promise<Kernel> {
-  return startKernel(t, { ipc: stopPath === 'IPC disconnect' });
+  return startKernel(t);
 }
 
 function requestStop(kernel: Kernel): void {
   if (stopPath === 'SIGTERM') process.kill(kernel.pid, 'SIGTERM');
-  else if (stopPath === 'stdin closed') kernel.closeStdin();
-  else kernel.disconnect();
+  else kernel.closeStdin();
 }
 
 /** Requests a clean stop and resolves with the exit code and the time it took, or 'timeout'. */

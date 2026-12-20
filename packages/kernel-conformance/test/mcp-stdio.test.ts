@@ -6,7 +6,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { contractDir } from '../src/contract.js';
 import { kernelLogTail, policyFor, startFlowKernel, until, WORKER, type FlowKernel } from '../src/flow.js';
-import { isTypeScriptKernel, kernelCommand, makeBin } from '../src/kernel.js';
+import { kernelCommand, makeBin } from '../src/kernel.js';
 
 const toolsFile = path.join(contractDir, 'mcp-tools.json');
 
@@ -152,14 +152,6 @@ function startMcp(kernel: FlowKernel): McpClient {
 // The run is the orchestrator's ordinary one, started in the MCP process beside the running kernel
 // and sharing its database, so the kernel's HTTP routes show it.
 describe('--mcp-stdio dispatch_worker', () => {
-  // The case of the workspace-command gate (PR #9, "work dispatched through the MCP dispatch tool is
-  // held by the same gate") is required of the kernel AO_KERNEL_CMD names only: the TypeScript kernel
-  // of this line predates that gate and runs approved checks without asking.
-  const rustOnly = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
-  // A member that really works is needed for the plain dispatch case; on Windows the TypeScript kernel of
-  // this line cannot start the npm cmd-shim stubs (see cross-kernel-db in rust-kernel-progress.json).
-  const memberRuns = isTypeScriptKernel() && process.platform === 'win32'
-    ? 'the TypeScript kernel of this line cannot start an npm cmd-shim CLI on Windows' : false;
   const CHECK = 'node check.cjs';
   let kernel: FlowKernel;
   let mcp: McpClient;
@@ -255,7 +247,7 @@ describe('--mcp-stdio dispatch_worker', () => {
     assert.deepEqual(answer, { isError: true, text: '当前会话要求先提出方案并由用户确认' });
   });
 
-  it('dispatches a task of its own to the named member and answers its thread', { skip: memberRuns, timeout: 180_000 }, async () => {
+  it('dispatches a task of its own to the named member and answers its thread', { timeout: 180_000 }, async () => {
     const known = await runIds();
     const answer = await dispatch(free);
     assert.equal(answer.isError, false, answer.text);
@@ -282,7 +274,7 @@ describe('--mcp-stdio dispatch_worker', () => {
     assert.equal(readFileSync(quotaFile, 'utf8'), QUOTA, 'the MCP process does not write quota-usage.json');
   });
 
-  it('a dispatched run is held by the workspace-command gate', { skip: rustOnly, timeout: 180_000 }, async () => {
+  it('a dispatched run is held by the workspace-command gate', { timeout: 180_000 }, async () => {
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
     const known = await runIds();
     const answer = await dispatch(free);
@@ -294,7 +286,7 @@ describe('--mcp-stdio dispatch_worker', () => {
     assert.deepEqual(requests.map(r => [r.status, r.source, r.commands]), [['pending', 'package.json', [{ name: 'test', command: CHECK }]]]);
   });
 
-  it('after the end of stdin the process ends once its runs are over', { skip: rustOnly, timeout: 60_000 }, async () => {
+  it('after the end of stdin the process ends once its runs are over', { timeout: 60_000 }, async () => {
     assert.deepEqual(mcp.stray, [], 'stdout carries only MCP frames');
     assert.equal(await mcp.close(30_000), 0);
   });

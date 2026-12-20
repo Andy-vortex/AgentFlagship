@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
-import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
+import { type EventSocket } from '../src/kernel.js';
 
 // The workspace-command gate in real runs, through HTTP and WebSocket only (moved from the
 // TypeScript kernel's workspace-command-consent unit tests): a run stops before an unapproved
@@ -16,16 +16,12 @@ import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
 // The project's `test` script appends a line to a file outside the repository, so every time it
 // ran is visible without changing the repository.
 
-// New black-box cases are required of the Rust kernel only (skipped when explicitly running
-// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
-const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
-
 const CHECK = 'node check.cjs';
 const OFFLINE = 'aider';
 
 interface CommandRequest { id: string; status: string; source: string; contentHash: string; commands: Array<{ name: string; command: string }> }
 
-describe('workspace commands gate real runs', { skip }, () => {
+describe('workspace commands gate real runs', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let sessionId: string;
