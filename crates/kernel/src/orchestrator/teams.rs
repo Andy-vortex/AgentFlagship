@@ -614,4 +614,57 @@ mod tests {
             resolve(&p, &json!({"stamp": stamp, "choices": [{"taskId": "api", "action": "change", "member": "gemini"}]})).unwrap();
         assert_eq!(changed[0]["member"], "gemini");
     }
+
+    // TS: team.test.ts — missing role, unavailable member, self-review, lost check approval and stale preview block dispatch
+    #[test]
+    fn team_confirm_rejects_stale_preview_when_project_evidence_changes() {
+        let agents = ["claude", "codex", "gemini"]
+            .into_iter()
+            .map(|id| {
+                json!({
+                    "id": id, "isSupervisor": id == "claude", "installed": true, "kind": "cli",
+                    "name": id, "displayName": id, "status": "IDLE", "executablePath": format!("/fixture/{id}")
+                })
+            })
+            .collect::<Vec<_>>();
+        let tasks = vec![json!({"id": "code", "role": "implement"}), json!({"id": "guide", "role": "docs"})];
+        let make_ctx = |n: i64| {
+            let sample = json!({"role": "implement", "member": "codex", "tasks": n, "first": n, "returned": n, "retried": 0, "timed": 0, "medianMs": null});
+            let dispatch = preview_dispatch(&["session".into(), "repo".into(), "card".into(), "0".into()], &tasks, &agents, &[sample]);
+            Context {
+                dispatch,
+                tasks: tasks.clone(),
+                checks: vec!["test".into(), "typecheck".into(), "build".into()],
+                reviewer: "claude".into(),
+                review_ready: true,
+                concurrency: 3,
+            }
+        };
+        let template = catalog(&make_ctx(4))["builtins"][0]["template"].clone();
+        let preview = preview_team(&make_ctx(4), &template).unwrap();
+        let err = confirm(&make_ctx(5), &json!({"template": template, "stamp": preview["stamp"]})).unwrap_err();
+        assert!(err.contains("变化"), "{err}");
+    }
+
+    // TS: dispatch-advice.test.ts — 推荐 · 证据、项目或候选发生变化，旧选择不能继续
+    #[test]
+    fn dispatch_advice_stamp_changes_and_rejects_old_choice_on_evidence_context_or_candidate_change() {
+        let mk_agent = |id: &str| json!({"id": id, "installed": true, "kind": "cli", "status": "IDLE", "executablePath": "/fixture"});
+        let members = vec![mk_agent("codex"), mk_agent("gemini")];
+        let task = json!({"id": "api", "role": "implement"});
+        let prof = |member: &str, first: i64, tasks: i64| json!({"member": member, "first": first, "tasks": tasks, "role": "implement"});
+
+        let base = preview_dispatch(&["current".into()], std::slice::from_ref(&task), &members, &[prof("codex", 5, 5)]);
+        let changed_evidence = preview_dispatch(&["current".into()], std::slice::from_ref(&task), &members, &[prof("codex", 4, 5)]);
+        let changed_context = preview_dispatch(&["other".into()], std::slice::from_ref(&task), &members, &[prof("codex", 5, 5)]);
+        let changed_candidates = preview_dispatch(&["current".into()], std::slice::from_ref(&task), &members[..1], &[prof("codex", 5, 5)]);
+
+        let base_stamp = base["stamp"].as_str().unwrap();
+        let accept = json!({"taskId": "api", "action": "accept", "member": "codex"});
+        for (label, updated) in [("evidence", changed_evidence), ("context", changed_context), ("candidates", changed_candidates)] {
+            assert_ne!(updated["stamp"].as_str().unwrap(), base_stamp, "{label} must produce a distinct stamp");
+            let err = resolve(&updated, &json!({"stamp": base_stamp, "choices": [accept]})).unwrap_err();
+            assert!(err.contains("变化"), "{label}: {err}");
+        }
+    }
 }

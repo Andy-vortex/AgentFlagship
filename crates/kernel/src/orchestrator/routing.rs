@@ -879,4 +879,12 @@ mod tests {
             assert_eq!(run(vec![json!({"taskId": "api", "action": "change", "member": "gemini"})]).unwrap()[0]["member"], "gemini");
         }
     }
+
+    // TS: planning-approval.test.ts — 规划仅修复一次，保留跨阶段依赖、全部任务和诊断
+    #[test]
+    fn default_planning_timeouts_match_four_tiers() {
+        let expected = json!({"low": 15, "medium": 60, "high": 120, "total": 180});
+        assert_eq!(default_timeouts(), expected);
+        assert_eq!(default_policy()["planningTimeoutSeconds"], expected);
+    }
 }

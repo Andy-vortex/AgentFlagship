@@ -384,4 +384,58 @@ mod tests {
         assert_eq!(budget.diagnostics, vec!["API 规划超时。"]);
         assert_eq!(budget.attempts[0]["result"], json!("timeout"));
     }
+
+    // TS: planning-approval.test.ts — 规划仅修复一次，保留跨阶段依赖、全部任务和诊断
+    #[test]
+    fn twenty_five_task_plan_reports_three_stages() {
+        let workers = vec![json!({"id": "codex", "name": "codex", "displayName": "Codex CLI", "installed": true})];
+        let tasks: Vec<Value> = (1..=25)
+            .map(|i| {
+                json!({
+                    "id": format!("t{i}"),
+                    "role": "implement",
+                    "agentId": "codex",
+                    "title": format!("任务 {i}"),
+                    "executionSpec": "实现",
+                    "targetFiles": [format!("src/t{i}.ts")],
+                    "writeScope": [format!("src/t{i}.ts")],
+                    "dependsOn": [],
+                    "acceptanceCriteria": ["完成"]
+                })
+            })
+            .collect();
+        let raw = json!({"planMarkdown": "## 25 任务", "proposedTasks": tasks}).to_string();
+        let draft = super::super::plan_json::parse(&raw, &workers).unwrap();
+        assert_eq!(draft.proposed_tasks.len(), 12);
+        let rest = draft.remaining_stages.as_ref().unwrap();
+        assert_eq!(rest.len(), 2);
+        assert_eq!((rest[0].len(), rest[1].len()), (12, 1));
+        let planned = Budget::new(limits(), Level::Medium).finish(draft, "cli", Some("sonnet".into()));
+        assert_eq!(planned.info["stageCount"], 3);
+    }
+
+    // TS: planning-approval.test.ts — 设置的规划时限持久化并约束模型与修复调用
+    #[tokio::test]
+    async fn configured_planning_limits_constrain_initial_and_repair_calls() {
+        let mut budget = Budget::new(Limits { low: 15, medium: 20, high: 31, total: 29 }, Level::High);
+        let seen = RefCell::new(Vec::<u128>::new());
+        let planned = budget
+            .request(
+                "api",
+                "P",
+                &Fixed("bad"),
+                |_, limit| {
+                    seen.borrow_mut().push(limit.as_millis());
+                    async { Some(Answer::from("{invalid".to_string())) }
+                },
+                |_| Err("JSON 不完整或无法解析".into()),
+            )
+            .await
+            .unwrap();
+        assert!(planned.is_none());
+        let recorded = seen.borrow();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0] > 15_000 && recorded[0] <= 29_000, "first={}", recorded[0]);
+        assert_eq!(recorded[1], 15_000, "repair limit must be capped at 15s");
+    }
 }

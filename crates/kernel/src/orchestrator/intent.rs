@@ -254,4 +254,37 @@ mod tests {
         assert!(!should_split_verification("短句", 0, 0));
         assert_eq!(file_paths("改 src/a.ts 和 src/a.ts 以及 packages/x/y.json"), vec!["src/a.ts", "packages/x/y.json"]);
     }
+
+    // TS: planning-approval.test.ts — 显式规划采用常用自然语言变体，不启动工作线程
+    #[test]
+    fn natural_language_plan_only_variant_is_detected() {
+        assert!(read_plan_intent("请只给出一个方案：怎么改设置页？").0);
+    }
+
+    // TS: planning-approval.test.ts — UI 给出 targetAgentId 时，点名后的 /plan 仍先规划
+    #[test]
+    fn directed_plan_command_with_ui_target_stays_plan_only() {
+        let agents = [json!({"id": "worker", "name": "worker", "displayName": "Worker"})];
+        let d = parse(&Request { content: "@worker /plan 实现设置页", target_agent_id: Some("worker"), ..Request::default() }, &agents);
+        assert!(d.plan_only);
+        assert_eq!(d.target_agent_id, None);
+        assert_eq!(d.clean_content, "实现设置页");
+    }
+
+    // TS: planning-approval.test.ts — characterization: directed messages, skill and attachment never become implicit approval
+    #[test]
+    fn directed_messages_plan_and_chinese_skill_never_become_implicit_approval() {
+        let agents = [json!({"id": "codex", "name": "codex", "displayName": "Codex"})];
+
+        let directed = parse(&Request { content: "@codex 确认方案", ..Request::default() }, &agents);
+        assert!(!directed.confirm_plan);
+
+        let plan = parse(&Request { content: "/plan @codex 修复接口", ..Request::default() }, &agents);
+        assert!(plan.plan_only);
+        assert_eq!(plan.target_agent_id, None);
+
+        let skill = parse(&Request { content: "/skill:审查 检查接口", ..Request::default() }, &agents);
+        assert_eq!(skill.explicit_skill_name.as_deref(), Some("审查"));
+        assert!(!skill.confirm_plan);
+    }
 }

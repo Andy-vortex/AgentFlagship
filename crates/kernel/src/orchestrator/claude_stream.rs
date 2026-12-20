@@ -531,4 +531,24 @@ mod tests {
         assert_eq!(partial_plan_markdown("{\"proposedTasks\":[]}"), "");
         assert_eq!(partial_plan_markdown("{\"planMarkdown\":\"end\\"), "end");
     }
+
+    // TS: planning-approval.test.ts — Claude 规划仅加载用户配置，保留工具隔离，拒绝错误和残缺结果
+    #[test]
+    fn partial_stream_without_result_is_rejected_and_short_model_name_is_allowed() {
+        let assistant_only =
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"{\"planMarkdown\":\"ok\"}"}]}}).to_string() + "\n";
+        let outcome = read_planning_result(&assistant_only, Some(0), false, false, false);
+        assert!(outcome.text.is_none());
+        assert!(outcome.error.as_deref().is_some_and(|e| e.contains("未返回完整的成功结果")), "{outcome:?}");
+        assert_eq!(planning_model(Some("sonnet")).as_deref(), Some("sonnet"));
+    }
+
+    // TS: planning-approval.test.ts — 超时、取消和模型错误不能派发任务
+    #[test]
+    fn aborted_planning_result_reports_cancellation() {
+        let ok = stream("{\"planMarkdown\":\"x\"}");
+        let outcome = read_planning_result(&ok, Some(0), false, true, false);
+        assert!(outcome.text.is_none());
+        assert_eq!(outcome.error.as_deref(), Some("规划已取消。"));
+    }
 }
