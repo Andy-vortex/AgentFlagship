@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type WorkerRule } from '../src/flow.js';
+import { kernelLogTail, planAndApprove, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type WorkerRule } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // The forced read-back of a worker's delivery and the delivery check of its receipt (D24, D27):
@@ -160,5 +160,70 @@ describe('worker delivery: forced read-back and delivery check', () => {
 
   it('no event seen on the socket broke the schema', () => {
     assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});
+
+// New black-box case, required of the Rust kernel only: the TypeScript kernel still persists the
+// terminal phase before closing the candidate work tree and writing EXECUTION_FEEDBACK.
+const rustOnly = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the Rust kernel only';
+
+describe('run finish ordering: EXECUTION_FEEDBACK before terminal state', { skip: rustOnly }, () => {
+  it('EXECUTION_FEEDBACK is already stored when recoveries first reports CHECK_PERMISSION or MERGED', { timeout: 300_000 }, async t => {
+    const kernel = await startFlowKernel(t, {
+      script: {
+        plan: { markdown: '## 方案\n\n写入 src/hello.ts。', tasks: [task('core', 'src/hello.ts', { acceptanceCriteria: ['src/hello.ts 导出 hello'] })] },
+        review: { verdict: 'PASS' },
+        workers: [{ write: { 'src/hello.ts': 'export const hello = 1;\n' }, lines: ['已写入 src/hello.ts'] }],
+      },
+    });
+    const events = await kernel.ws<any>();
+    const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
+
+    const pollReason = async (runId: string, expected: string, timeoutMs = 120_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const view = await kernel.api<{ deliveries: Array<{ runId: string; reason: string }> }>('GET /api/sessions/{id}/recoveries', {
+          params: { id: sessionId },
+          headers: { 'X-Delivery-View': '1' },
+        });
+        const hit = view.body.deliveries.find(d => d.runId === runId && d.reason === expected);
+        if (hit) return hit;
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      throw new Error(`timed out waiting for ${runId} to reach ${expected}${kernelLogTail(kernel)}`);
+    };
+
+    const feedbacks = async () => {
+      const detail = await kernel.api<{ session: { messages: Array<{ id: string; type: string; timestamp: number }> } }>('GET /api/sessions/{id}', {
+        params: { id: sessionId },
+      });
+      assert.equal(detail.status, 200);
+      return detail.body.session.messages.filter(m => m.type === 'EXECUTION_FEEDBACK');
+    };
+
+    // Round 1: blocked at CHECK_PERMISSION before the workspace test command is approved.
+    const gatedRun = await planAndApprove(kernel, events, sessionId);
+    await pollReason(gatedRun, 'CHECK_PERMISSION');
+    const afterGate = await feedbacks();
+    assert.equal(afterGate.length, 1, 'EXECUTION_FEEDBACK must exist when CHECK_PERMISSION first appears');
+
+    // Approve the workspace test command so round 2 can run checks, pass review, and merge.
+    const commands = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>('GET /api/workspace-commands', {
+      query: { workspacePath: kernel.workspace },
+    });
+    const pending = (commands.body.requests ?? []).filter(r => r.status === 'pending');
+    assert.equal(pending.length, 1, 'one pending workspace command: ' + JSON.stringify(commands.body));
+    const decided = await kernel.api<unknown>('POST /api/workspace-commands/{id}/decision', {
+      params: { id: pending[0].id },
+      body: { decision: 'approve', contentHash: pending[0].contentHash },
+    });
+    assert.equal(decided.status, 200);
+
+    // Round 2: normal merge to PUBLISHED / MERGED.
+    const mergedRun = await planAndApprove(kernel, events, sessionId);
+    await pollReason(mergedRun, 'MERGED');
+    const afterMerge = await feedbacks();
+    assert.equal(afterMerge.length, 2, 'EXECUTION_FEEDBACK must exist when MERGED first appears');
   });
 });

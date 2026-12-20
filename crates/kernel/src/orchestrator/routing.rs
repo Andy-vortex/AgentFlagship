@@ -1,6 +1,8 @@
 //! Model routing policy (queries-settings.ts `getModelRoutingPolicy`/`saveModelRoutingPolicy`) and
-//! the routing pool and route choices of shared/model-routing.ts. Agents carry no quota figures in
-//! the Rust kernel (no quota tracker yet), so usage limits never mark a candidate exhausted.
+//! the routing pool and route choices of shared/model-routing.ts. A candidate is exhausted when a
+//! request failed on it (the `exhausted` keys) or its agent's usage reached the policy's limits
+//! (`isCandidateExhaustedByUsage`: `maxTokensPerModel`, or a live balance at or below
+//! `exhaustedThresholdPercent`).
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -260,7 +262,42 @@ fn put(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
 }
 
 fn model_of(agent: &Value) -> String {
-    js_trim(agent["modelId"].as_str().unwrap_or_default()).to_string()
+    let quota = agent["quota"]["modelId"].as_str().filter(|m| !m.is_empty());
+    js_trim(quota.or_else(|| agent["modelId"].as_str()).unwrap_or_default()).to_string()
+}
+
+/// `isCandidateExhaustedByUsage`: the reason a candidate's usage exhausts it, if it does.
+pub fn exhausted_by_usage(quota: &Value, policy: &Value) -> Option<String> {
+    let max = finite(policy.get("maxTokensPerModel")).unwrap_or(0.0).max(0.0);
+    let used = quota["usedTokens"].as_f64().unwrap_or(0.0);
+    if max > 0.0 && used >= max {
+        return Some(format!("已用 {} tokens，触及切流上限 ({})", js_number(used), js_number(max)));
+    }
+    let threshold = finite(policy.get("exhaustedThresholdPercent")).unwrap_or(0.0).max(0.0);
+    let percent = finite(quota.get("remainingPercent"));
+    if quota["source"] == "live-api" && threshold > 0.0 && percent.is_some_and(|p| p <= threshold) {
+        return Some("实时服务商余额已触及耗尽阈值".into());
+    }
+    None
+}
+
+/// Whether the candidate a route names is exhausted (`buildRoutingCandidates(...).some(c =>
+/// c.key === key && c.exhausted)` of the scheduler): such a route starts nothing.
+pub fn route_exhausted(route: &Value, agents: &[Value], providers: &[Value], policy: &Value) -> bool {
+    let key = format!(
+        "{}:{}:{}",
+        route["targetKind"].as_str().unwrap_or_default(),
+        route["agentId"].as_str().unwrap_or_default(),
+        route["modelId"].as_str().unwrap_or_default()
+    );
+    candidates(agents, providers, policy, &HashSet::new(), None).iter().any(|c| c["key"] == key.as_str() && c["exhausted"] == true)
+}
+
+/// `usedTokens` and `remainingPercent` of a candidate, and why its usage exhausts it.
+fn usage_fields(c: &mut Map<String, Value>, quota: &Value, policy: &Value) -> Option<String> {
+    c.insert("usedTokens".into(), quota.get("usedTokens").filter(|u| u.is_number()).cloned().unwrap_or(json!(0)));
+    put(c, "remainingPercent", quota.get("remainingPercent").filter(|p| p.is_number()).cloned());
+    exhausted_by_usage(quota, policy)
 }
 
 /// `buildRoutingCandidates`.
@@ -302,15 +339,17 @@ pub fn candidates(
         c.insert("modelId".into(), json!(model));
         c.insert("tier".into(), json!(tier));
         c.insert("thinkingRank".into(), json!(rank));
-        c.insert("available".into(), json!(installed && !failed));
-        c.insert("exhausted".into(), json!(failed));
-        c.insert("usedTokens".into(), json!(0));
+        let usage = exhausted_by_usage(&agent["quota"], policy);
+        let exhausted = failed || usage.is_some();
+        c.insert("available".into(), json!(installed && !exhausted));
+        c.insert("exhausted".into(), json!(exhausted));
+        usage_fields(&mut c, &agent["quota"], policy);
         let reason = if !installed {
-            Some("当前工具未安装或服务商不可用")
+            Some("当前工具未安装或服务商不可用".to_string())
         } else if failed {
-            Some("运行时请求失败或触发限流熔断")
+            Some("运行时请求失败或触发限流熔断".to_string())
         } else {
-            None
+            usage
         };
         put(&mut c, "reason", reason.map(|r| json!(r)));
         out.push(Value::Object(c));
@@ -345,10 +384,14 @@ pub fn candidates(
                 c.insert("modelId".into(), json!(model));
                 c.insert("tier".into(), json!(tier));
                 c.insert("thinkingRank".into(), json!(rank));
-                c.insert("available".into(), json!(!failed));
-                c.insert("exhausted".into(), json!(failed));
-                c.insert("usedTokens".into(), json!(0));
-                put(&mut c, "reason", failed.then(|| json!("接口调用失败或限流熔断")));
+                let quota = bound.map_or(&Value::Null, |a| &a["quota"]);
+                let usage = exhausted_by_usage(quota, policy);
+                let exhausted = failed || usage.is_some();
+                c.insert("available".into(), json!(!exhausted));
+                c.insert("exhausted".into(), json!(exhausted));
+                usage_fields(&mut c, quota, policy);
+                let reason = if failed { Some("接口调用失败或限流熔断".to_string()) } else { usage };
+                put(&mut c, "reason", reason.map(|r| json!(r)));
                 out.push(Value::Object(c));
             }
         }
@@ -510,6 +553,11 @@ pub fn worker_route(
                 .cmp(&pref(a))
                 .then_with(|| (b["agentId"] != supervisor).cmp(&(a["agentId"] != supervisor)))
                 .then_with(|| (b["targetKind"] == "cli").cmp(&(a["targetKind"] == "cli")))
+                // Lower usage first, spreading work over the members (`usedTokens` ascending).
+                .then_with(|| {
+                    let used = |c: &Value| c["usedTokens"].as_f64().unwrap_or(0.0);
+                    used(a).partial_cmp(&used(b)).unwrap_or(Ordering::Equal)
+                })
         });
         list
     };
@@ -656,5 +704,179 @@ mod tests {
         let summary = pool("claude", &agents, &[], &policy);
         assert_eq!(summary["manualFallbackSummary"], json!("尚未设置手工兜底模型"));
         assert_eq!(summary["cheapCandidates"].as_array().unwrap().len(), 1);
+    }
+
+    fn cli(id: &str, model: &str, quota: Value) -> Value {
+        json!({"id": id, "kind": "cli", "displayName": id, "installed": true, "modelId": model, "quota": quota})
+    }
+
+    #[test]
+    fn usage_limits_exhaust_candidates_like_the_typescript_kernel() {
+        let policy = json!({"enabled": true, "preferFreeForWorkers": true, "fallbackToCheapForWorkers": true, "workerCliOnly": true,
+            "maxTokensPerModel": 1000, "exhaustedThresholdPercent": 20});
+        let agents = vec![
+            cli("claude", "acme-large", json!({"modelId": "acme-large", "usedTokens": 10, "source": "cli-config"})),
+            cli("codex", "o4-mini", json!({"modelId": "o4-mini", "usedTokens": 5000, "source": "pty-parsed"})),
+            cli("gemini", "acme-small", json!({"modelId": "acme-small", "usedTokens": 1, "remainingPercent": 12.5, "source": "live-api"})),
+            cli("qwen", "qwen-turbo", json!({"modelId": "qwen-turbo", "usedTokens": 900, "remainingPercent": 50, "source": "live-api"})),
+        ];
+        let all = candidates(&agents, &[], &policy, &HashSet::new(), None);
+        let by = |id: &str| all.iter().find(|c| c["agentId"] == id).unwrap().clone();
+        let codex = by("codex");
+        assert_eq!(
+            (codex["exhausted"].clone(), codex["available"].clone(), codex["usedTokens"].clone()),
+            (json!(true), json!(false), json!(5000))
+        );
+        assert_eq!(codex["reason"], "已用 5000 tokens，触及切流上限 (1000)");
+        let gemini = by("gemini");
+        assert_eq!((gemini["exhausted"].clone(), gemini["remainingPercent"].clone()), (json!(true), json!(12.5)));
+        assert_eq!(gemini["reason"], "实时服务商余额已触及耗尽阈值");
+        let qwen = by("qwen");
+        assert_eq!((qwen["exhausted"].clone(), qwen["usedTokens"].clone(), qwen.get("reason")), (json!(false), json!(900), None));
+        // The cheap tier skips both exhausted members.
+        let route = worker_route("claude", &agents, &[], &policy, None, &HashSet::new());
+        assert_eq!((route["stage"].as_str(), route["agentId"].as_str()), (Some("worker-cheap"), Some("qwen")));
+        // A threshold only counts for a live balance; no limit means no usage exhaustion.
+        let open = json!({"enabled": true, "workerCliOnly": true});
+        assert!(candidates(&agents, &[], &open, &HashSet::new(), None).iter().all(|c| c["exhausted"] == false));
+        assert_eq!(exhausted_by_usage(&json!({"remainingPercent": 1, "source": "rate-limit-header"}), &policy), None);
+        assert_eq!(exhausted_by_usage(&Value::Null, &policy), None);
+    }
+
+    #[test]
+    fn a_route_to_an_exhausted_candidate_is_recognised() {
+        let policy = json!({"enabled": false, "workerCliOnly": true, "maxTokensPerModel": 1000});
+        let agents = vec![cli("codex", "o4-mini", json!({"modelId": "o4-mini", "usedTokens": 5000, "source": "pty-parsed"}))];
+        // With routing off the scheduler still routes to the member; its usage exhausts it.
+        let route = worker_route("claude", &agents, &[], &policy, Some("codex"), &HashSet::new());
+        assert_eq!(route["agentId"], "codex");
+        assert!(route_exhausted(&route, &agents, &[], &policy));
+        let open = json!({"enabled": false, "workerCliOnly": true, "maxTokensPerModel": 0});
+        assert!(!route_exhausted(&route, &agents, &[], &open));
+        assert!(!route_exhausted(&json!({"targetKind": "cli", "agentId": "gemini", "modelId": "x"}), &agents, &[], &policy));
+    }
+
+    #[test]
+    fn lower_usage_wins_among_equal_candidates() {
+        let policy = json!({"enabled": true, "preferFreeForWorkers": false, "fallbackToCheapForWorkers": true, "workerCliOnly": true});
+        let agents = vec![
+            cli("claude", "acme-large", json!({"modelId": "acme-large", "usedTokens": 0, "source": "cli-config"})),
+            cli("codex", "x-mini", json!({"modelId": "x-mini", "usedTokens": 700, "source": "cli-config"})),
+            cli("gemini", "y-mini", json!({"modelId": "y-mini", "usedTokens": 30, "source": "cli-config"})),
+        ];
+        assert_eq!(worker_route("claude", &agents, &[], &policy, None, &HashSet::new())["agentId"], "gemini");
+        assert_eq!(
+            worker_route("claude", &agents, &[], &policy, Some("codex"), &HashSet::new())["agentId"],
+            "codex",
+            "the preferred member first"
+        );
+        // The quota's model names the candidate, as `agent.quota?.modelId || agent.modelId`.
+        let overridden = vec![cli("codex", "stale", json!({"modelId": "fresh-mini", "source": "pty-parsed"}))];
+        assert_eq!(candidates(&overridden, &[], &policy, &HashSet::new(), None)[0]["key"], "cli:codex:fresh-mini");
+    }
+
+    // dispatch-advice.test.ts: the recommendation thresholds now that usage is metered.
+    mod dispatch_advice {
+        use super::super::super::teams::{preview_dispatch, resolve};
+        use serde_json::{Value, json};
+
+        fn agent(id: &str) -> Value {
+            json!({"id": id, "installed": true, "kind": "cli", "status": "IDLE", "executablePath": "/fixture"})
+        }
+        fn profile(member: &str, first: i64, tasks: i64) -> Value {
+            json!({"member": member, "first": first, "tasks": tasks, "role": "implement", "returned": first, "retried": 0, "timed": 0, "medianMs": null})
+        }
+        fn task() -> Value {
+            json!({"id": "api", "agentId": "codex", "targetFiles": ["a"], "title": "api", "role": "implement", "executionSpec": "write a", "writeScope": ["a"]})
+        }
+        fn members() -> Vec<Value> {
+            vec![agent("codex"), agent("gemini")]
+        }
+        fn propose(rows: &[Value]) -> Value {
+            preview_dispatch(&["current".into()], &[task()], &members(), rows)
+        }
+        fn accept() -> Value {
+            json!({"taskId": "api", "action": "accept", "member": "codex"})
+        }
+
+        #[test]
+        fn five_tasks_and_80_percent_are_the_floor_and_other_roles_do_not_count() {
+            assert!(propose(&[profile("codex", 4, 4)])["hints"][0].get("suggested").is_none());
+            assert!(propose(&[profile("codex", 3, 5)])["hints"][0].get("suggested").is_none());
+            let mut docs = profile("gemini", 5, 5);
+            docs["role"] = json!("docs");
+            assert_eq!(propose(&[profile("codex", 4, 5), docs])["hints"][0]["suggested"], "codex");
+            let mut untagged = task();
+            untagged.as_object_mut().unwrap().remove("role");
+            assert!(preview_dispatch(&[], &[untagged], &members(), &[profile("codex", 5, 5)])["hints"][0].get("suggested").is_none());
+        }
+
+        #[test]
+        fn a_tie_or_a_lead_under_10_points_is_not_recommended_and_exactly_10_is() {
+            for first in [19, 20] {
+                assert!(propose(&[profile("codex", 5, 5), profile("gemini", first, 20)])["hints"][0].get("suggested").is_none(), "{first}");
+            }
+            assert_eq!(propose(&[profile("codex", 5, 5), profile("gemini", 9, 10)])["hints"][0]["suggested"], "codex");
+        }
+
+        #[test]
+        fn supervisor_busy_unadapted_non_cli_and_exhausted_members_are_left_out() {
+            for patch in [
+                json!({"isSupervisor": true}),
+                json!({"installed": false}),
+                json!({"status": "BUSY"}),
+                json!({"executablePath": ""}),
+                json!({"kind": "api"}),
+                json!({"quota": {"remainingTokens": 0}}),
+                json!({"quota": {"remainingPercent": 0}}),
+                json!({"id": "unknown"}),
+            ] {
+                let mut a = agent("codex");
+                for (k, v) in patch.as_object().unwrap() {
+                    a[k] = v.clone();
+                }
+                let id = a["id"].as_str().unwrap().to_string();
+                assert_eq!(preview_dispatch(&[], &[task()], &[a], &[profile(&id, 5, 5)])["hints"][0]["candidates"], json!([]), "{patch}");
+            }
+        }
+
+        #[test]
+        fn changed_evidence_project_or_candidates_invalidate_an_old_choice() {
+            let p = propose(&[profile("codex", 5, 5)]);
+            for updated in [
+                propose(&[profile("codex", 4, 5)]),
+                preview_dispatch(&["other".into()], &[task()], &members(), &[profile("codex", 5, 5)]),
+                preview_dispatch(&["current".into()], &[task()], &members()[..1], &[profile("codex", 5, 5)]),
+            ] {
+                let err = resolve(&updated, &json!({"stamp": p["stamp"], "choices": [accept()]})).unwrap_err();
+                assert!(err.contains("变化"), "{err}");
+            }
+        }
+
+        #[test]
+        fn only_valid_choices_are_taken() {
+            let mut second = task();
+            second["id"] = json!("b");
+            let p = preview_dispatch(&[], &[task(), second], &members(), &[profile("codex", 5, 5)]);
+            let run = |choices: Vec<Value>| resolve(&p, &json!({"stamp": p["stamp"], "choices": choices}));
+            for patch in [
+                json!({"taskId": "none"}),
+                json!({"member": "gemini"}),
+                json!({"action": "change", "member": "claude"}),
+                json!({"action": "change"}),
+                json!({"action": "decline"}),
+                json!({"action": "invalid"}),
+            ] {
+                let mut choice = accept();
+                for (k, v) in patch.as_object().unwrap() {
+                    choice[k] = v.clone();
+                }
+                assert!(run(vec![choice]).is_err(), "{patch}");
+            }
+            assert!(run(vec![accept(), accept()]).is_err());
+            assert!(run(vec![]).is_err());
+            assert!(run(vec![json!({"taskId": "api", "action": "decline"})]).unwrap()[0].get("member").is_none());
+            assert_eq!(run(vec![json!({"taskId": "api", "action": "change", "member": "gemini"})]).unwrap()[0]["member"], "gemini");
+        }
     }
 }

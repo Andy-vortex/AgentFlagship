@@ -195,8 +195,10 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
                 .collect::<Vec<_>>();
             let user = user.join("\n\n");
             let estimate = state.quotas.record_prompt(&target.agent_id, &format!("{system}\n{user}"), Some(&target.model));
-            let reply = super::api_model::generate(&target, &target.model, &system, &user, API_LIMIT).await.ok()?;
-            state.quotas.reconcile(&target.agent_id, &target.model, None, None, estimate);
+            let reply = super::api_model::generate_with_usage(&target, &target.model, &system, &user, API_LIMIT).await.ok()?;
+            state.quotas.reconcile_telemetry(&target.agent_id, &target.model, &reply.usage, estimate, 0);
+            agents_updated(state, ask.supervisor).await;
+            let reply = reply.text;
             terminal(state, ask.session_id, &reply.replace('\n', "\r\n"), false);
             let clean = js_trim(&strip_model_thinking_tags(&reply)).to_string();
             live.push(&clean).await;
@@ -223,9 +225,11 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     let mcp = super::memory::supervisor_mcp_config(state);
     let args = cli_args(&id, &prompt, ask.workspace, mcp.is_file().then_some(mcp.as_path()))?;
     let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
-    state.quotas.record_prompt(&id, &prompt, None);
+    // `effectiveModel` of `tryRunCliPlanner`: the supervisor's quota model, else its configured one.
+    let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
+    let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
     agents_updated(state, ask.supervisor).await;
-    let out = run_cli(state, &id, executable, args, ask.workspace, limit, live).await;
+    let out = run_cli(state, &id, executable, args, live, &CliUsage { cwd: ask.workspace, limit, est_prompt, model }).await;
     agents_updated(state, ask.supervisor).await;
     let out = out?;
     let text = super::cleaner::extract(&id, &out, &out, 28_000);
@@ -288,10 +292,14 @@ pub(super) async fn run_cli(
     id: &str,
     executable: &str,
     args: Vec<String>,
-    cwd: &str,
-    limit: Duration,
     live: &mut Live<'_>,
+    usage: &CliUsage<'_>,
 ) -> Option<String> {
+    let (cwd, limit) = (usage.cwd, usage.limit);
+    // The streamed output is counted as it arrives, the CLI's own totals replace the estimates.
+    let model = usage.model.clone().or_else(|| state.quotas.model(id)).unwrap_or_else(|| format!("{id}-default"));
+    let est_prompt = usage.est_prompt;
+    let mut est_completion = 0u64;
     let mut env = vec![("AGENT_OFFICE_ROLE".to_string(), Some("supervisor".to_string()))];
     match id {
         "claude" => env.push(("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), Some("1".into()))),
@@ -321,6 +329,11 @@ pub(super) async fn run_cli(
                     match parser.as_mut() {
                         Some(parser) => {
                             let feed = parser.feed(&chunk);
+                            // Structured CLIs count their terminal text, Codex its answer deltas.
+                            let counted = if parser.structured() { &feed.terminal } else { &feed.delta };
+                            if !counted.is_empty() {
+                                est_completion += state.quotas.record_stream_delta(id, counted, Some(&model));
+                            }
                             // Codex's terminal text is the raw chunk, shown with CRLF line ends.
                             live.terminal(&if parser.structured() { feed.terminal } else { feed.terminal.replace('\n', "\r\n") });
                             live.push(&feed.delta).await;
@@ -340,7 +353,7 @@ pub(super) async fn run_cli(
         }
     }
     let finished = running.wait().await;
-    if finished.timed_out || finished.code != Some(0) {
+    if finished.timed_out {
         return None;
     }
     let text = match parser.as_mut() {
@@ -348,17 +361,71 @@ pub(super) async fn run_cli(
             let feed = parser.flush();
             live.terminal(&feed.terminal);
             live.push(&feed.delta).await;
-            // `effectiveModel`: the model the supervisor's quota shows, not a made-up name.
-            let model = state.quotas.model(id).unwrap_or_else(|| format!("{id}-default"));
-            if let Some(tokens) = parser.aggregated() {
-                state.quotas.reconcile(id, &model, tokens.input.map(|t| t as u64), tokens.output.map(|t| t as u64), 0);
+            let final_text = parser.final_text();
+            if parser.structured() {
+                // The stream's totals replace both estimates; without them an answer nobody counted
+                // is counted once.
+                match parser.aggregated() {
+                    Some(tokens) => {
+                        let telemetry = crate::quota::Telemetry {
+                            prompt_tokens: tokens.input.map(|t| t.max(0) as u64),
+                            completion_tokens: tokens.output.map(|t| t.max(0) as u64),
+                            total_tokens: tokens.total.map(|t| t.max(0) as u64),
+                            ..Default::default()
+                        };
+                        state.quotas.reconcile_telemetry(id, &model, &telemetry, est_prompt, est_completion);
+                    }
+                    None if !final_text.is_empty() && est_completion == 0 => {
+                        state.quotas.record_stream_delta(id, &final_text, Some(&model));
+                    }
+                    None => {}
+                }
+            } else if let Some(total) = reported_total(&raw) {
+                // Codex prints its total ("tokens used").
+                let telemetry = crate::quota::Telemetry { total_tokens: Some(total), ..Default::default() };
+                state.quotas.reconcile_telemetry(id, &model, &telemetry, est_prompt, est_completion);
             }
-            match parser.final_text() {
+            match final_text {
                 text if text.is_empty() && !parser.structured() => strip_model_thinking_tags(&raw),
                 text => text,
             }
         }
         None => strip_model_thinking_tags(&raw),
     };
+    if finished.code != Some(0) {
+        return None;
+    }
     (!js_trim(&text).is_empty()).then_some(text)
+}
+
+/// Where and how long a supervisor CLI runs, and how its prompt was metered before it ran.
+pub(super) struct CliUsage<'a> {
+    pub cwd: &'a str,
+    pub limit: Duration,
+    /// The prompt estimate the caller recorded (`recordPromptTokens`).
+    pub est_prompt: u64,
+    /// The model it was recorded under (`effectiveModel`); the quota's model when none.
+    pub model: Option<String>,
+}
+
+/// `tokens used` / `total tokens` and the number after it in Codex's output (`tokMatch` of
+/// `tryRunCliPlanner`); `None` when absent or not above 0.
+fn reported_total(raw: &str) -> Option<u64> {
+    static TOTAL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| super::text::re(r"(?i)(?:tokens?\s*used|total[_\s]*tokens?)\s*[:=]?\s*[\r\n]*([0-9,.]+)"));
+    let n: f64 = TOTAL.captures(raw)?[1].replace(',', "").parse().ok()?;
+    (n.is_finite() && n > 0.0).then(|| n.round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_reports_its_total_after_tokens_used() {
+        assert_eq!(reported_total("codex\n答案\ntokens used\n1,234\n"), Some(1234));
+        assert_eq!(reported_total("Total tokens: 56"), Some(56));
+        assert_eq!(reported_total("tokens used\n0"), None);
+        assert_eq!(reported_total("没有数字"), None);
+    }
 }

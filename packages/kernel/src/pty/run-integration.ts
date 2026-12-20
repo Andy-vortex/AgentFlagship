@@ -1,5 +1,7 @@
-import { withWorktreeMetadata } from './worktree-queue.js';
+import { isRegisteredWorktree } from './git-paths.js';
+import { deleteBranch, withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +15,26 @@ export class DeliveryChangedError extends Error {
     super('Delivered files changed in a subsequent Git integration');
     this.name = 'DeliveryChangedError';
   }
+}
+
+/**
+ * 移除候选工作树之前的占用检查：目录内仍有进程停留时只报告、不结束，并隔离该目录。
+ * 返回 true 表示目录已被隔离，不得移除。
+ */
+export type CandidateRemovalGuard = (target: { executionPath: string; workspacePath: string }) => Promise<boolean>;
+
+const CANDIDATE_SCRATCH_PREFIX = 'agentoffice-run-';
+
+/** 判断路径是否为 RunIntegration 创建的候选工作树（系统临时目录下 agentoffice-run-*\/checkout）。 */
+export function isRunCandidatePath(target: string): boolean {
+  const resolved = path.resolve(target);
+  const scratch = path.dirname(resolved);
+  if (path.basename(resolved) !== 'checkout' || !path.basename(scratch).startsWith(CANDIDATE_SCRATCH_PREFIX)) return false;
+  const parent = path.dirname(scratch);
+  const tmp = os.tmpdir();
+  let realTmp = tmp;
+  try { realTmp = realpathSync(tmp); } catch { /* 临时目录不可解析时只比较原始路径 */ }
+  return parent === path.resolve(tmp) || parent === path.resolve(realTmp);
 }
 
 export interface RecoveryGitBase {
@@ -33,6 +55,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
     cwd,
     timeout: 30_000,
     maxBuffer: 10 * 1024 * 1024,
+    windowsHide: true,
   }));
   return stdout;
 }
@@ -115,10 +138,7 @@ async function registeredHead(input: Pick<RecoveryGitBase, 'workspace' | 'reposi
     commonDir(cwd), checkedOutBranch(cwd), head(cwd),
     git(input.workspace, 'worktree', 'list', '--porcelain', '-z'),
   ]);
-  const registered = worktrees.split('\0\0').some((block) => {
-    const fields = paths(block);
-    return fields[0] === `worktree ${cwd}` && fields.includes(`branch ${ref}`) && fields.includes(`HEAD ${sha}`);
-  });
+  const registered = isRegisteredWorktree(worktrees, cwd, [`branch ${ref}`, `HEAD ${sha}`]);
   if (repository !== input.repository || !registered || branch !== ref || !ref.startsWith('refs/heads/')) {
     throw new Error('Git repository, worktree or branch does not match the recovery record');
   }
@@ -144,7 +164,7 @@ async function attemptPreview(cwd: string, base: string, untracked: string[]): P
   try {
     const { stdout } = await execFileAsync('git', [
       '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', base, '--',
-    ], { cwd, timeout: 30_000, maxBuffer: limit });
+    ], { cwd, timeout: 30_000, maxBuffer: limit, windowsHide: true });
     const preview = stdout + untracked.map((file) => `?? ${JSON.stringify(file)}\n`).join('');
     return Buffer.byteLength(preview) > limit ? tooLarge : preview;
   } catch (error) {
@@ -180,7 +200,7 @@ export class RunIntegration {
       checkedOutBranch(workspace).catch((error) => { throw new Error(`Cannot start on a detached Git HEAD: ${detail(error)}`); }),
       head(workspace),
     ]);
-    const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'agentoffice-run-')));
+    const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), CANDIDATE_SCRATCH_PREFIX)));
     const executionPath = path.join(scratch, 'checkout');
     const safeId = runId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32) || 'run';
     const candidateBranch = `agentoffice/run-${safeId}-${path.basename(scratch).slice(-6)}`;
@@ -329,10 +349,7 @@ export class RunIntegration {
       head(cwd),
       git(this.workspace, 'worktree', 'list', '--porcelain', '-z'),
     ]);
-    const registered = worktrees.split('\0\0').some((block) => {
-      const fields = paths(block);
-      return fields[0] === `worktree ${cwd}` && fields.includes(`branch ${branch}`);
-    });
+    const registered = isRegisteredWorktree(worktrees, cwd, [`branch ${branch}`]);
     if (!registered || branch !== `refs/heads/${ctx.branchName}`) {
       throw new Error('Git child worktree or branch does not match the assigned context');
     }
@@ -461,12 +478,25 @@ export class RunIntegration {
     });
   }
 
-  close(keepCandidate = false): Promise<void> {
+  /**
+   * 移除候选工作树并（除非 keepCandidate）删除候选分支。
+   * 提供 guard 时先检查目录内是否仍有进程停留：有则只报告、不结束，目录被隔离而不移除，
+   * 候选分支随之保留，本次调用以错误结束以便上层报告现场位置。
+   */
+  close(keepCandidate = false, guard?: CandidateRemovalGuard): Promise<void> {
     return this.serialize(async () => {
       if (this.closed) return;
       if (!this.worktreeRemoved) {
         try {
           await this.assertCandidate();
+        } catch (error) {
+          throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`, { cause: error });
+        }
+        if (guard && await guard({ executionPath: this.executionPath, workspacePath: this.workspace })) {
+          this.closed = true;
+          throw new Error(`Git candidate worktree quarantined, not removed: processes remain inside (${this.executionPath}); branch ${this.candidateBranch} kept`);
+        }
+        try {
           await git(this.workspace, 'worktree', 'remove', this.executionPath);
         } catch (error) {
           throw new Error(`Git candidate worktree not removed (${this.executionPath}): ${detail(error)}`, { cause: error });
@@ -477,7 +507,7 @@ export class RunIntegration {
       if (!keepCandidate) {
         const sha = (await git(this.workspace, 'rev-parse', '--verify', `refs/heads/${this.candidateBranch}`)).trim();
         if (sha !== this.integratedSha) throw new Error(`Git candidate branch changed; not deleting ${this.candidateBranch}`);
-        await git(this.workspace, 'branch', '-D', '--', this.candidateBranch);
+        await deleteBranch(this.workspace, this.candidateBranch, { expectedSha: sha, timeoutMs: 30_000 });
       }
       this.closed = true;
     });

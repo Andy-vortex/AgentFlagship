@@ -31,18 +31,13 @@ jobs:
           - ${{ inputs.macos || 'macos-15-intel' }}
           - windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
     steps:
-      # Runner images default to CRLF checkouts on Windows; the tests compare file
-      # contents and build their own Git repositories, so keep LF everywhere.
-      - name: Keep LF line endings in Git
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -83,6 +78,21 @@ jobs:
         run: pnpm --filter @agent-office/desktop test:mac-image
 
   # The Rust kernel (crates/kernel). The TypeScript kernel above stays the one the app ships.
+  #
+  # Its checks run as two kinds of job, so that no job comes near the 30-minute limit (one job
+  # doing all of them was cancelled at 30 minutes on windows-2025 again and again, and a cancelled
+  # job is neither a pass nor a failure):
+  #   rust-kernel (<os>)                          fmt, clippy, the unit tests of crates/kernel and
+  #                                               crates/contain. One job per OS.
+  #   rust-kernel-conformance (<os>, <i>/<n>)     builds the release binary and runs part i of n of
+  #                                               the black-box files (pnpm test:kernel-rs --shard).
+  #                                               ubuntu and macOS run all files in one part (1/1);
+  #                                               windows-2025 runs six parts, split by the time
+  #                                               each file takes there (FILE_SECONDS in
+  #                                               scripts/kernel-rs.mjs).
+  # The Rust kernel is green on an OS only when rust-kernel (<os>) and every
+  # rust-kernel-conformance (<os>, ...) part are success. A part that fails names its files in the
+  # log ("shard i/n: ..."); `node scripts/kernel-rs.mjs --only <file>` runs one of them locally.
   rust-kernel:
     strategy:
       fail-fast: false
@@ -106,6 +116,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # Node and the workspace as before the split, so the unit tests see the same machine.
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -122,11 +133,80 @@ jobs:
           rustup toolchain install
           rustc --version
           cargo --version
+      # Downloaded crates and the debug build of the dependencies, keyed by Cargo.lock and the
+      # toolchain. A stale or missing cache only makes the build slower.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked -p agentflagship-kernel
       - run: cargo test --locked -p contain
-      # Builds the release binary and runs the conformance files listed as pass in
-      # docs/kernel-contract/rust-kernel-progress.json; fails if a not-yet file passes in full.
-      - run: pnpm test:kernel-rs
 
+  rust-kernel-conformance:
+    name: rust-kernel-conformance (${{ matrix.os }}, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            shard: 1/1
+          - os: ${{ inputs.macos || 'macos-15-intel' }}
+            shard: 1/1
+          - os: windows-2025
+            shard: 1/6
+          - os: windows-2025
+            shard: 2/6
+          - os: windows-2025
+            shard: 3/6
+          - os: windows-2025
+            shard: 4/6
+          - os: windows-2025
+            shard: 5/6
+          - os: windows-2025
+            shard: 6/6
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Keep LF line endings in Git
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      # Same as in rust-kernel, for the release build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # Builds the release binary and runs this part of the conformance files listed in
+      # docs/kernel-contract/rust-kernel-progress.json: a pass file must pass in full, a not-yet
+      # file must not (it fails as NOW PASS when it does).
+      - run: pnpm test:kernel-rs --shard ${{ matrix.shard }}

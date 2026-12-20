@@ -8,7 +8,8 @@ const root = fileURLToPath(new URL('../packages/ui/', import.meta.url));
 const ui = createRequire(`${root}package.json`);
 const { createElement } = ui('react');
 const { renderToStaticMarkup } = ui('react-dom/server');
-const { createServer } = await import(`${root}node_modules/vite/dist/node/index.js`);
+// A module address, not a file path: a Windows drive letter would read as a URL scheme.
+const { createServer } = await import(new URL('../packages/ui/node_modules/vite/dist/node/index.js', import.meta.url).href);
 const vite = await createServer({
   root, configFile: false, esbuild: { jsx: 'automatic' },
   server: { middlewareMode: true, hmr: false, watch: null },

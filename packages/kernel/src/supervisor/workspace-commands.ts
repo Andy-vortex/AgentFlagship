@@ -18,7 +18,7 @@ export async function trustedScriptCommandSet(
 ): Promise<WorkspaceCommandSet | null> {
   try {
     const { stdout } = await exec('git', ['-c', 'core.fsmonitor=false', 'cat-file', 'blob', `${baseSha}:package.json`], {
-      cwd, timeout: 10_000, maxBuffer: 1024 * 1024,
+      cwd, timeout: 10_000, maxBuffer: 1024 * 1024, windowsHide: true,
     });
     const commands = packageScriptCommands(stdout, names);
     return commands.length

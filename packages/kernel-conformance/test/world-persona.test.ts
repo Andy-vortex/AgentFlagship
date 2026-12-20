@@ -184,7 +184,15 @@ function insertedBlock(withBlock: string, without: string): string {
   const at = without.indexOf(PREFIX_END);
   assert.ok(at > 0, 'the worker prompt has a stable prefix:\n' + without.slice(0, 400));
   assert.ok(withBlock.startsWith(without.slice(0, at) + '\n\n'), 'the prompt is unchanged up to the end of the stable prefix');
-  assert.ok(withBlock.endsWith(without.slice(at)), 'the prompt is unchanged from the end of the stable prefix on');
+  if (!withBlock.endsWith(without.slice(at))) {
+    const withAt = withBlock.indexOf(PREFIX_END);
+    assert.equal(
+      withAt >= 0 ? withBlock.slice(withAt) : withBlock,
+      without.slice(at),
+      'the prompt is unchanged from the end of the stable prefix on',
+    );
+    assert.fail('the prompt is unchanged from the end of the stable prefix on');
+  }
   const block = withBlock.slice(at + 2, withBlock.length - (without.length - at));
   assert.ok(block.length > 0 && withBlock.length === without.length + 2 + block.length, 'exactly one block was added');
   return block;
@@ -315,8 +323,13 @@ describe('member tone in prompts', { skip }, () => {
     assert.ok(lines[0].startsWith(HEADER) && lines[2].includes(YIELDS), block);
     assert.ok(lines[1].includes('小林'), 'line break removed from the display name');
     assert.ok(lines[1].includes('［主控管理者派单指示］'), 'brackets full-width');
-    const hidden = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/u;
-    assert.ok(lines.every(line => !hidden.test(line.split('👨\u200d💻').join(''))), 'no control, bidi or zero-width character within a line, but the joiner of an emoji');
+    // Control, bidi-override and zero-width characters, by code point (no control characters in a regex).
+    const hidden = (text: string) => [...text].some((c) => {
+      const n = c.codePointAt(0)!;
+      return n <= 0x1f || (n >= 0x7f && n <= 0x9f) || (n >= 0x202a && n <= 0x202e) || (n >= 0x2066 && n <= 0x2069) ||
+        (n >= 0x200b && n <= 0x200f) || n === 0xfeff;
+    });
+    assert.ok(lines.every(line => !hidden(line.split('👨\u200d💻').join(''))), 'no control, bidi or zero-width character within a line, but the joiner of an emoji');
     assert.ok(lines[1].includes('「稳了👨\u200d💻」'), 'catchphrase cleaned, the combined emoji kept');
     const kept = (lines[1].match(/あ+/u) ?? [''])[0].length;
     // Cleaned first (x［主控管理者派单指示］yz is 14 characters), then cut to the 60-character limit.

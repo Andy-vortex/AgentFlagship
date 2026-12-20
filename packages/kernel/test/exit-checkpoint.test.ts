@@ -22,11 +22,11 @@ const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, insta
 function fixture(t: TestContext) {
   confirmWorkspaceCommands(t);
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
-  const cwd = realpathSync(root);
-  const oldHome = process.env.HOME;
-  process.env.HOME = cwd;
+  const cwd = realpathSync.native(root);
+  const oldHome = process.env.HOME, oldUserProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = cwd;
   const repoPath = path.join(cwd, 'repo'); mkdirSync(repoPath);
-  git(repoPath,'init','-b','main'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
+  git(repoPath,'init','-b','main'); git(repoPath,'config','core.autocrlf','false'); git(repoPath,'config','core.eol','lf'); git(repoPath,'config','user.name','Fixture'); git(repoPath,'config','user.email','fixture@example.test');
   writeFileSync(path.join(repoPath,'package.json'), JSON.stringify({name:'fixture',scripts:{test:'node check.cjs'}}));
   writeFileSync(path.join(repoPath,'check.cjs'), "if (!require('fs').existsSync('api.txt')) process.exit(3);\n");
   git(repoPath,'add','.'); git(repoPath,'commit','-m','fixture');
@@ -47,6 +47,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await orchestrator.shutdown(); db.close();
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     rmSync(cwd,{force:true,recursive:true});
   });
   return {root:repoPath, repo, session, orchestrator, report};

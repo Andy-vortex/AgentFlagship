@@ -26,7 +26,7 @@
     "flow-review-integrity.test.ts": { "status": "pass" },
     "flow-run.test.ts": { "status": "pass" },
     "flow-team.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
-    "flow-usage.test.ts": { "status": "not-yet" },
+    "flow-usage.test.ts": { "status": "pass" },
     "flow-workers.test.ts": { "status": "pass" },
     "flow-recovery.test.ts": { "status": "pass" },
     "parity.test.ts": { "status": "pass" },

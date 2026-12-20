@@ -2,10 +2,10 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { VerificationPlan } from '@agent-office/shared';
-import { runTrustedChecks, type RunTrustedChecksInput } from './run-review.js';
+import { npmCommand, runTrustedChecks, type RunTrustedChecksInput } from './run-review.js';
 
 const exec = promisify(execFile);
 const managers: Record<string,string> = {
@@ -15,7 +15,7 @@ const managers: Record<string,string> = {
 
 export async function preflight(cwd: string, base: string, sha: string, signal?: AbortSignal) {
   const plan: VerificationPlan = {sha, manager:'未知', scripts:[], locks:[], eligible:false, note:'缺少可核对的可信清单，需人工准备'};
-  const git = async (...args: string[]) => (await exec('git', args, {cwd,signal,timeout:8000,maxBuffer:2**21})).stdout;
+  const git = async (...args: string[]) => (await exec('git', args, {cwd,signal,timeout:8000,maxBuffer:2**21,windowsHide:true})).stdout;
   try {
     const files = (await git('ls-tree','-z','--name-only',base)).split('\0');
     plan.locks = files.filter(f => Object.hasOwn(managers,f));
@@ -44,6 +44,17 @@ export async function preflight(cwd: string, base: string, sha: string, signal?:
   return plan;
 }
 
+/**
+ * npm's own default cache directory, for runs that point HOME at a temporary directory but
+ * must still find packages the user already cached: `%LOCALAPPDATA%\npm-cache` on Windows,
+ * `~/.npm` elsewhere.
+ */
+export function defaultNpmCache(
+  platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir(),
+): string {
+  return platform === 'win32' ? win32.join(env.LOCALAPPDATA || home, 'npm-cache') : posix.join(home, '.npm');
+}
+
 // Keep package installation and the new checks outside all existing worktrees.
 export async function preparedChecks(input: RunTrustedChecksInput & {trustedBaseSha:string}, lockHash: string) {
   const {cwd, candidateSha:sha, trustedBaseSha:base, signal} = input;
@@ -52,14 +63,15 @@ export async function preparedChecks(input: RunTrustedChecksInput & {trustedBase
   try {
     const env = {PATH:process.env.PATH, HOME:home, USERPROFILE:home, TMPDIR:home, CI:'1',
       SYSTEMROOT:process.env.SYSTEMROOT, GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0',
-      npm_config_cache:join(homedir(),'.npm'), npm_config_update_notifier:'false'};
-    const opts = {cwd:copy, signal, env, timeout:90000};
+      npm_config_cache:defaultNpmCache(), npm_config_update_notifier:'false'};
+    const opts = {cwd:copy, signal, env, timeout:90000, windowsHide:true};
     await exec('git',['clone','--no-local','--no-checkout','--',cwd,copy],{...opts,cwd:home});
     await exec('git',['checkout','--detach',sha],opts);
     const plan = await preflight(copy,base,sha,signal);
     if (!plan.eligible || plan.lockHash !== lockHash) throw new Error('清单或锁已变化');
     await appendFile(join(copy,'.git/info/exclude'),'\n/node_modules/\n');
-    await exec('npm',['ci','--offline','--ignore-scripts','--no-audit','--no-fund','--no-workspaces'],opts);
+    const npm = npmCommand(['ci','--offline','--ignore-scripts','--no-audit','--no-fund','--no-workspaces']);
+    await exec(npm.file,npm.args,{...opts,windowsVerbatimArguments:npm.windowsVerbatimArguments});
     return await runTrustedChecks({...input,cwd:copy});
   } finally {
     await rm(home,{recursive:true,force:true});

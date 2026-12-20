@@ -286,6 +286,28 @@ export interface RunTrustedChecksInput {
   signal?: AbortSignal;
 }
 
+export interface NpmCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * How to start npm with the given arguments without handing anything else to a shell.
+ *
+ * On Windows npm is `npm.cmd`, which Node only starts through cmd.exe. The command line is
+ * built the way Node's own `shell: true` builds it, and only plain tokens are accepted so
+ * cmd.exe has nothing to expand, quote or redirect.
+ */
+export function npmCommand(
+  args: readonly string[], platform: NodeJS.Platform = process.platform, comspec = process.env.ComSpec,
+): NpmCommand {
+  if (platform !== 'win32') return { file: 'npm', args: [...args] };
+  const unsafe = args.find((arg) => !/^[\w.@/=+-]+$/.test(arg));
+  if (unsafe !== undefined) throw new Error(`npm argument cannot be passed through cmd.exe: ${JSON.stringify(unsafe)}`);
+  return { file: comspec || 'cmd.exe', args: ['/d', '/s', '/c', `"npm.cmd ${args.join(' ')}"`], windowsVerbatimArguments: true };
+}
+
 type ProcessResult = { exitCode: number | null; output: string; outputTruncated: boolean };
 
 function runProcess(
@@ -295,7 +317,12 @@ function runProcess(
     const noResult = { exitCode: null, output: '', outputTruncated: false };
     if (signal?.aborted) return resolve(noResult);
     const group = process.platform !== 'win32';
-    const child = spawn(bin, args, { cwd, env, shell: false, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });
+    let command: NpmCommand;
+    try { command = bin === 'npm' ? npmCommand(args) : { file: bin, args }; } catch { return resolve(noResult); }
+    const child = spawn(command.file, command.args, {
+      cwd, env, shell: false, detached: group, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: command.windowsVerbatimArguments,
+      windowsHide: true,
+    });
     const buffer = Buffer.alloc(MAX_CHECK_OUTPUT_BYTES);
     let used = 0;
     let truncated = false;
@@ -364,6 +391,30 @@ export function packageScriptCommands(manifest: string, names: readonly string[]
   });
 }
 
+const LINE_ENDING_SETTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['core.autocrlf', ['true', 'false', 'input']],
+  ['core.eol', ['lf', 'crlf', 'native']],
+];
+
+/**
+ * The line-ending settings the candidate was checked out with, as `-c` arguments for the checks'
+ * own git, which reads no system or global configuration. Git for Windows sets
+ * `core.autocrlf=true` in its system configuration, so the kernel's checkout has CRLF files;
+ * judged without that setting, files written just now read as modified and a clean candidate
+ * looked changed. Only these two settings, and only known values, are passed on: they convert
+ * line endings and run nothing.
+ */
+export async function checkoutLineEndings(cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<string[]> {
+  const args: string[] = [];
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const [key, allowed] of LINE_ENDING_SETTINGS) {
+    const got = await runProcess('git', ['-c', 'core.fsmonitor=false', 'config', '--get', key], cwd, env, timeoutMs, signal);
+    const value = got.output.trim().toLowerCase();
+    if (got.exitCode === 0 && !got.outputTruncated && allowed.includes(value)) args.push('-c', `${key}=${value}`);
+  }
+  return args;
+}
+
 export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<VerifiedCheck[]> {
   const { candidateSha, signal, trustedBaseSha } = input;
   const record = (name: string, output: string): VerifiedCheck => ({ name, sha: candidateSha, exitCode: null, output, outputTruncated: false });
@@ -399,7 +450,9 @@ export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<Ve
       npm_config_fund: 'false',
       npm_config_script_shell: process.platform === 'win32' ? undefined : '/bin/sh',
     };
-    const git = (args: string[]) => runProcess('git', ['-c', 'core.fsmonitor=false', ...args], cwd, env, Math.min(timeoutMs, 10_000), signal);
+    const gitTimeoutMs = Math.min(timeoutMs, 10_000);
+    const lineEndings = await checkoutLineEndings(cwd, gitTimeoutMs, signal);
+    const git = (args: string[]) => runProcess('git', ['-c', 'core.fsmonitor=false', ...lineEndings, ...args], cwd, env, gitTimeoutMs, signal);
     const matchesCandidate = async () => {
       const head = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
       if (head.exitCode !== 0 || head.output.trim() !== candidateSha) return false;

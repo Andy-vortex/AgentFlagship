@@ -119,7 +119,8 @@ pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Valu
     let secrets = state.secrets.clone();
     let (policy, providers) =
         state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
-    // No quota tracker in the Rust kernel yet, so no model is marked as exhausted.
+    // Models a failed request marked as exhausted (`markRouteExhausted`) are not kept by the Rust
+    // kernel; usage limits are checked by the routing candidates themselves.
     let exhausted = HashSet::new();
     let enabled = policy["enabled"] == true;
     let supervisor_route = (enabled && policy["supervisorUseBestThinking"] == true && level != Level::Low)
@@ -160,6 +161,13 @@ pub(super) fn forward_stream(state: Shared, session: String, message: Option<Str
 /// `generateExecutionPlanDraft`: `Ok(None)` when the planner was cancelled.
 pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, message: Option<String>) -> StepResult<Option<Planned>> {
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
+    let meter = super::usage::PlanMeter::new(state, session);
+    // `setAgentThinkingLevel` before planning (ops-directives.ts, ops-approval.ts): the planner
+    // the route picked, else the supervisor, with the route's model.
+    let route = input.supervisor_route.as_ref();
+    let planner = route.and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty()).unwrap_or(&input.supervisor_id);
+    meter.thinking(planner, input.assessment.level.as_str(), route.and_then(|r| r["modelId"].as_str()));
+    budget.meter = Some(meter);
     let total = budget.total();
     let (planner_id, mut cancel) = state.orchestrator.start_planner(session);
     let (tx, rx) = mpsc::channel(256);

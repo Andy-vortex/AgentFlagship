@@ -129,9 +129,15 @@ test('granting a source reads it; withdrawing stops further reads and forgets ca
 });
 
 test('consent routes list every source as not agreed, and grant and withdraw per source', async (t) => {
-  const { root, home } = fakeHome(t);
-  const db = initDatabase(join(root, 'state.sqlite'));
-  t.after(() => db.close());
+  const { home } = fakeHome(t);
+  // Its own folder, closed before it is removed: Windows refuses to delete an open database file,
+  // and the fake home's cleanup hook runs first.
+  const state = realpathSync(mkdtempSync(join(tmpdir(), 'af-consent-state-')));
+  const db = initDatabase(join(state, 'state.sqlite'));
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(state, { recursive: true, force: true });
+  });
   const store = new ConsentStore(db);
   const changed: ExternalSourceId[] = [];
   const app = new Hono();

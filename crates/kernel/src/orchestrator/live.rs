@@ -223,6 +223,26 @@ pub fn on_worker_exit(state: &Shared, worker: &Worker, _exit: &PtyExit) {
     }
 }
 
+/// Whether the terminal's exit event of the thread's attempt has been handled (or nothing is
+/// parsed for it): all its output has then passed through [`on_worker_chunk`].
+pub fn exit_seen(thread_id: &str) -> bool {
+    lock(&ATTEMPTS).get(thread_id).is_none_or(|a| a.exited || a.finished)
+}
+
+/// Ends the attempt's stream now (`finalizeCliOutputs` in `onExit`), before its exit is metered:
+/// the totals the stream read reach the usage meter first. The answer stays for
+/// [`assistant_text`]; the exit event that follows finds the stream ended and does nothing.
+pub fn end_stream(state: &Shared, thread_id: &str) {
+    let ending = {
+        let mut attempts = lock(&ATTEMPTS);
+        let Some(attempt) = attempts.get_mut(thread_id) else { return };
+        attempt.finish().map(|ending| (ending, attempt.worker.clone()))
+    };
+    if let Some((ending, worker)) = ending {
+        ended(state, &worker, ending);
+    }
+}
+
 /// The thread's output is no longer tapped (`worker_tap::unregister`).
 pub fn released(_state: &Shared, worker: &Worker) {
     lock(&ATTEMPTS).remove(&worker.thread_id);
