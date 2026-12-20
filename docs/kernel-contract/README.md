@@ -15,15 +15,15 @@ The kernel (`packages/kernel`) is the local server behind the desktop app. It is
 | [`platforms.md`](./platforms.md) | macOS / Windows / Linux requirements | written |
 | [`open-questions.md`](./open-questions.md) | Behaviour that looks accidental; neither fixed nor frozen | written |
 | [`parity.md`](./parity.md) | Parity ledger: every user-visible behaviour of the TypeScript kernel and its status in the Rust kernel | written |
-| [`uncovered.json`](./uncovered.json) | Routes, events and process behaviour without a full conformance case, each with its reason | written, checked by the drift guard |
+| [`uncovered.json`](./uncovered.json) | Routes, events and process behaviour without a full conformance case, each with its reason | written, checked by `packages/kernel-conformance/test/contract-coverage.test.ts` |
 
 The generated files must not be edited by hand. After changing a route, a returned type or the protocol:
 
 ```sh
-pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write
+pnpm --filter @agent-office/kernel exec tsx ../../scripts/contract/generate.mts --write
 ```
 
-`packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while they are stale, when the running app registers a route the contract lacks (or the reverse; operations marked `x-kernel: rust-only` are the only ones the TypeScript app need not register), and when a route or event has neither a conformance case nor a reason in `uncovered.json`. Rust-only operations need a case or a reason like every other route.
+The generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`, `yaml.mts`). `packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while the generated files are stale or when the running app registers a route the contract lacks (or the reverse; operations marked `x-kernel: rust-only` are the only ones the TypeScript app need not register). `packages/kernel-conformance/test/contract-coverage.test.ts` (part of both `pnpm test` and `pnpm test:kernel-rs`) fails when a route or event has neither a conformance case nor a reason in `uncovered.json`. Rust-only operations need a case or a reason like every other route.
 
 `mcp-tools.json` comes from the MCP SDK's own JSON Schema output, so it is recorded from a real `--mcp-stdio` run instead: `AO_CONTRACT_WRITE=1 pnpm --filter @agent-office/kernel-conformance exec tsx --test test/mcp-stdio.test.ts`.
 
@@ -114,7 +114,7 @@ Stages 2 and 3 add world and member profiles, a ledger with salaries and purchas
 - All of it is additive, so `PROTOCOL_VERSION` stays 1. That relies on clients ignoring event types they do not know.
 - Status: the Rust kernel serves all eight world routes and sends all three events. The `test/world-*.test.ts` files run when `AO_KERNEL_FEATURES` lists `world` (the Rust kernel's progress file does); their status is in `rust-kernel-progress.json`. Money moves only after the kernel's start-up check of the ledger has run and found it sound: before that, or when the check finds the ledger corrupt, purchases answer `503 WORLD_LEDGER_CORRUPT` (the message says which of the two) and salaries wait for the next sound check; the routes that move no money keep working. A check that cannot run to the end (for example a locked database) is tried again in the background after about 5 s, 15 s and 60 s, then every 5 minutes, until one runs to the end; a check that finds the ledger corrupt is not retried.
 - Session titles, the same in both kernels and in the UI: `PATCH /api/sessions/{id}` and `POST /api/sessions` trim a `title` at both ends (the set `String.prototype.trim` uses: U+FEFF is trimmed, U+0085 is not), then refuse it with `400 INVALID_SESSION` when it is empty, contains a control character (category Cc: U+0000–U+001F, U+007F–U+009F, so line breaks and tabs too) or is longer than 100 Unicode code points; the trimmed title is stored. On `POST`, an absent title or one that trims to nothing still gets the default title. `crates/kernel/src/repo/session_title_cases.json` pins the rule for both kernels.
-- When the generator moves out of the TypeScript kernel, the reading of `world-operations.json` moves with it.
+- The generator in `scripts/contract/` reads `world-operations.json` together with the TypeScript kernel routes.
 
 ## Benchmark
 
