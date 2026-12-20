@@ -38,7 +38,10 @@ function check(c,folder){
     if(c.rustFile && !existsSync(join(repoRoot,c.rustFile))){
       return {ok:false,status:1,pending:true,reason:'等待上游分支合入测试文件：'+c.rustFile};
     }
-    const r=spawnSync('cargo',['test','--locked','-p','agentflagship-kernel','--','--exact',c.rustTest],{
+    const targetArgs=c.rustFile?.startsWith('crates/kernel/tests/')
+      ? ['--test',c.rustFile.slice('crates/kernel/tests/'.length).replace(/\.rs$/,'')]
+      : ['--bin','agentflagship-kernel'];
+    const r=spawnSync('cargo',['test','--locked','-p','agentflagship-kernel',...targetArgs,'--','--exact',c.rustTest],{
       cwd:repoRoot,encoding:'utf8',timeout:c.timeoutMs,
       env:{...process.env,CI:'true',TZ:'UTC',GIT_CONFIG_NOSYSTEM:'1',CARGO_TERM_COLOR:'never'},
     });
