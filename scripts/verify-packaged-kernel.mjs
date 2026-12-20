@@ -100,7 +100,7 @@ export function resolvePackagedLayout(targetDir, options = {}) {
   };
 }
 
-function isProcessAlive(pid) {
+export function isProcessAlive(pid) {
   if (typeof pid !== 'number' || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -110,7 +110,7 @@ function isProcessAlive(pid) {
   }
 }
 
-function httpGet(port, pathname, token, timeoutMs = 3000) {
+export function httpGet(port, pathname, token, timeoutMs = 3000) {
   return new Promise((resolve, reject) => {
     const req = http.get(
       {
@@ -140,7 +140,7 @@ function httpGet(port, pathname, token, timeoutMs = 3000) {
   });
 }
 
-function readReadyFile(file) {
+export function readReadyFile(file) {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');

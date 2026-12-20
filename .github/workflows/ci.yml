@@ -217,6 +217,14 @@ jobs:
       - name: Desktop launcher smoke test with the real Rust kernel
         if: startsWith(matrix.shard, '1/')
         run: node --experimental-strip-types --test packages/desktop/test/kernel-launch.rust-smoke.mjs
+      # The upgrade rehearsal with the release binary: the verify job has no Rust build and runs
+      # these tests against a stand-in.
+      - name: Upgrade rehearsal with the real Rust kernel
+        if: startsWith(matrix.shard, '1/')
+        run: node --experimental-strip-types --test packages/desktop/test/package-mac.test.mjs
+      - name: Isolated macOS disk image with the real Rust kernel
+        if: runner.os == 'macOS' && startsWith(matrix.shard, '1/')
+        run: pnpm --filter @agent-office/desktop test:mac-image
 
   # Builds the unpacked desktop app (no installer) with the Rust kernel inside and starts that
   # kernel from the packaged layout: binary present and executable, health, UI with CSP, token
