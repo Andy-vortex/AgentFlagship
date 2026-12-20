@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -46,7 +46,9 @@ interface TempFolders {
 }
 
 function copyFixture(t: { after(fn: () => unknown): void }, name: string): TempFolders {
-  const root = mkdtempSync(path.join(os.tmpdir(), `af-legacy-${name}-`));
+  // Use realpathSync.native so symlinks (macOS /var -> /private/var) AND Windows 8.3 short names
+  // are resolved identically to Rust's std::fs::canonicalize() used by git_run::common_dir().
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), `af-legacy-${name}-`)));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
@@ -399,13 +401,17 @@ function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForw
   return out;
 }
 
-/** Relocates frozen git worktree pointers and SQLite path strings in the temp copy (never in the repo). */
-function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): void {
+/** Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo). */
+function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string, origTmp?: string): void {
+  const targetTmp = path.join(folders.root, 'tmp');
+  const srcTmp = path.join(FIXTURE_ROOT, 'runs', 'tmp');
+  assert.ok(existsSync(srcTmp), 'runs fixture must include frozen candidate worktrees under runs/tmp');
+  cpSync(srcTmp, targetTmp, { recursive: true });
   for (const w of WORKSPACES) {
     cpSync(path.join(FIXTURE_ROOT, 'runs', 'ws-' + w), wsPath(folders.root, w), { recursive: true });
   }
   restoreDotGit(folders.root);
-  // Rewrite gitdir files in ws-*/.git/worktrees/*/gitdir and .git pointer files in .agenthub/worktrees/*
+  // Rewrite gitdir files in ws-*/.git/worktrees/*/gitdir and .git pointer files in .agenthub/worktrees/* and tmp/agentoffice-run-*/checkout/.git
   const rewriteGitPointers = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
@@ -414,6 +420,7 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
       } else if (entry.name === 'gitdir' || entry.name === '.git') {
         const raw = readFileSync(full, 'utf8');
         let next = rewritePathPrefix(raw, origHome, folders.home, true);
+        if (origTmp) next = rewritePathPrefix(next, origTmp, targetTmp, true);
         next = rewritePathPrefix(next, origRoot, folders.root, true);
         if (next !== raw) {
           // On Windows, a copied .git pointer file may keep FILE_ATTRIBUTE_HIDDEN, causing EPERM on in-place overwrite.
@@ -429,6 +436,7 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
   try {
     const rewriteValue = (v: string) => {
       let s = rewritePathPrefix(v, origHome, folders.home, false);
+      if (origTmp) s = rewritePathPrefix(s, origTmp, targetTmp, false);
       s = rewritePathPrefix(s, origRoot, folders.root, false);
       return s;
     };
@@ -447,9 +455,22 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
         db.prepare('UPDATE thread_nodes SET worktree_path = ?, receipt_json = ? WHERE id = ?').run(wt, rc, row.id);
       }
     }
-    for (const row of db.prepare('SELECT id, workspace_key FROM workspace_command_approvals WHERE workspace_key IS NOT NULL').all() as Array<{ id: string; workspace_key: string }>) {
+    for (const row of db.prepare('SELECT id, workspace_key, source, commands_json, status, content_hash FROM workspace_command_approvals WHERE workspace_key IS NOT NULL').all() as Array<{ id: string; workspace_key: string; source: string; commands_json: string; status: string; content_hash: string }>) {
       const next = rewriteValue(row.workspace_key);
-      if (next !== row.workspace_key) db.prepare('UPDATE workspace_command_approvals SET workspace_key = ? WHERE id = ?').run(next, row.id);
+      if (next !== row.workspace_key) {
+        // command_hash binds workspace_key; recompute it for already-approved rows so resumed runs
+        // keep their pre-switch approval after relocation (pending rows keep their frozen hash for
+        // the gate-request assertion).
+        let nextHash = row.content_hash;
+        if (row.status === 'approved') {
+          const cmds = JSON.parse(row.commands_json) as Array<{ name: string; command: string }>;
+          const pairs = cmds.map(c => [c.name, c.command]);
+          nextHash = createHash('sha256')
+            .update(JSON.stringify(['agentoffice-workspace-commands/v1', next, row.source, pairs]))
+            .digest('hex');
+        }
+        db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, nextHash, row.id);
+      }
     }
   } finally { db.close(); }
 }
@@ -523,16 +544,17 @@ const doneThread = (kernel: Kernel, sessionId: string, title: string) =>
 
 type Outcome = { state: string; phase: string; actions: string[]; tasks: string; result: string };
 
-async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskIds: string[], beforeResume: () => void,
+async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskIds: string[], expectedActions: readonly string[], beforeResume: () => void,
   carriedOn: () => Promise<unknown>): Promise<Outcome> {
   const preview = await until(async () => (await previews(kernel, run.sessionId)).find(p => p.runId === run.runId),
     `${state}: a recovery entry`, 30_000).catch(async error => { throw new Error((error as Error).message + kernelLogTail(kernel)); });
   assert.equal(preview.phase, 'INTERRUPTED', `${state}: ${JSON.stringify(preview)}`);
   assert.deepEqual(preview.tasks.map(t => t.id), taskIds, state);
   assert.ok(preview.actions.includes('end'), `${state}: an interrupted run can always be ended; ${JSON.stringify(preview)}`);
+  assert.deepEqual([...preview.actions].sort(), [...expectedActions].sort(), `${state}: expected recovery actions ${JSON.stringify(expectedActions)}; got ${JSON.stringify(preview)}`);
   assert.match(preview.expectedSha, /^[0-9a-f]{40}$/);
   const outcome: Outcome = { state, phase: preview.phase, actions: [...preview.actions].sort(), tasks: preview.tasks.map(t => `${t.id}=${t.status}`).join(' '), result: '' };
-  const action = preview.actions.includes('resume') ? 'resume' : 'end';
+  const action = expectedActions.includes('resume') ? 'resume' : 'end';
   if (action === 'resume') beforeResume();
   const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: `cross-${action}-${run.runId}` };
   const done = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: run.sessionId, runId: run.runId }, body });
@@ -551,8 +573,8 @@ async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskId
 describe('legacy TS v6 database in the middle of supervised runs', () => {
   it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
     const folders = copyFixture(t, 'runs');
-    const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
-    relocateRunsCopy(folders, meta.origRoot, meta.origHome);
+    const meta = readMeta<{ origRoot: string; origHome: string; origTmp?: string; driven: Driven }>('runs');
+    relocateRunsCopy(folders, meta.origRoot, meta.origHome, meta.origTmp);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
     t.after(() => killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root));
@@ -600,14 +622,15 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     const outcomes: Outcome[] = [];
     const reviews = () => two.calls().filter(c => c.event === 'review').length;
     const reviewsBefore = reviews();
-    outcomes.push(await carryOn(two, 'reviewing', d.reviewing, ['reviewed'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
+    outcomes.push(await carryOn(two, 'reviewing', d.reviewing, ['reviewed'], ['end', 'resume'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
       await until(async () => (await receipt(two, d.reviewing.sessionId, d.reviewing.runId))?.review === 'passed', 'the resumed review passing', 120_000);
       assert.ok(reviews() > reviewsBefore, 'the review ran again');
     }));
-    outcomes.push(await carryOn(two, 'second task running', d.second, ['first', 'later'],
+    outcomes.push(await carryOn(two, 'second task running', d.second, ['first', 'later'], ['end', 'resume'],
       () => two.setScript('codex', { workers: [{ match: '[执行单] later ', write: { 'src/later.ts': 'export const later = 1;\n' } }] }),
       () => doneThread(two, d.second.sessionId, '写入 src/later.ts')));
-    outcomes.push(await carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'],
+    // Baseline (5cd67ea cross-kernel-db.test.ts): TS clean shutdown terminates the hanging qwen worker and records exitedAt, so Rust inspects the dirty worktree and offers ['end', 'resume'] (dirty=retry) rather than blocking.
+    outcomes.push(await carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'], ['end', 'resume'],
       () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
       () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts')));
     for (const o of outcomes) t.diagnostic(`TS->Rust · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
