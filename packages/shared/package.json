@@ -14,6 +14,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "test": "node ../kernel-conformance/node_modules/tsx/dist/cli.mjs --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }
