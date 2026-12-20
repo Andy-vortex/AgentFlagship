@@ -19,6 +19,7 @@ import {
   until,
   waitForDelivery,
   waitForProcessGone,
+  withFlowDiagnostics,
   type FlowKernel,
   type OutsiderHandle,
   type PlanTask,
@@ -540,21 +541,25 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
         200,
       );
 
-      const running = await ev.waitFor(
-        'THREAD_UPDATED',
-        e => e.thread.sessionId === sid && e.thread.title === '写入 src/d1.ts' && e.thread.status === 'RUNNING' && e.thread.worktreePath,
-        45_000,
+      const running = await withFlowDiagnostics(k, () =>
+        ev.waitFor(
+          'THREAD_UPDATED',
+          e => e.thread.sessionId === sid && e.thread.title === '写入 src/d1.ts' && e.thread.status === 'RUNNING' && e.thread.worktreePath,
+          45_000,
+        ),
       );
       const wtPath = String(running.thread.worktreePath);
 
       if (useSudo) {
-        await ev.waitFor(
-          'THREAD_UPDATED',
-          e => e.thread.id === running.thread.id && e.thread.exitConfirmation?.state === 'unconfirmed',
-          45_000,
+        await withFlowDiagnostics(k, () =>
+          ev.waitFor(
+            'THREAD_UPDATED',
+            e => e.thread.id === running.thread.id && e.thread.exitConfirmation?.state === 'unconfirmed',
+            45_000,
+          ),
         );
       } else {
-        await until(() => k.calls().some(c => c.event === 'hang'), 'D1 worker hanging', 30_000);
+        await withFlowDiagnostics(k, () => until(() => k.calls().some(c => c.event === 'hang'), 'D1 worker hanging', 30_000));
         outsider = await spawnOutsider(wtPath, path.join(k.root, 'probes', 'd1-outsider.log'), 100);
       }
 

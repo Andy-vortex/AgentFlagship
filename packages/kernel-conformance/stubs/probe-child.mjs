@@ -32,6 +32,31 @@ for (const sig of Array.isArray(cfg.ignore) ? cfg.ignore : []) {
   } catch { /* unsupported signal on this platform */ }
 }
 
+function readDarwinSid() {
+  // macOS BSD `ps` has no `sid` column (`ps -o sid=` fails with "keyword not found", and
+  // `ps -o sess=` prints a kernel pointer that modern macOS zeroes out for unprivileged callers).
+  // Call POSIX getsid(0) from a child in our same session: /usr/bin/ruby is part of base macOS
+  // (no Xcode CLT prompt), with python3 as fallback.
+  const probes = [
+    ['/usr/bin/ruby', ['-e', 'print Process.getsid']],
+    ['python3', ['-c', 'import os; print(os.getsid(0))']],
+  ];
+  for (const [bin, probeArgs] of probes) {
+    try {
+      const out = execFileSync(bin, probeArgs, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5_000,
+      }).trim();
+      if (/^\d+$/.test(out)) {
+        const sid = Number(out);
+        if (sid > 0) return sid;
+      }
+    } catch { /* try next probe */ }
+  }
+  return undefined;
+}
+
 function readSelfMeta() {
   if (process.platform === 'linux') {
     try {
@@ -50,17 +75,22 @@ function readSelfMeta() {
     return { pgid: undefined, sid: undefined, startTime: null };
   }
   if (process.platform === 'darwin') {
+    let pgid;
+    let startTime = null;
     try {
-      const out = execFileSync('ps', ['-o', 'pgid=,sid=,lstart=', '-p', String(process.pid)], {
+      const out = execFileSync('ps', ['-o', 'pgid=,lstart=', '-p', String(process.pid)], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5_000,
       }).trim();
-      const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(out);
+      const match = /^(\d+)\s+(.+)$/.exec(out);
       if (match) {
-        return { pgid: Number(match[1]), sid: Number(match[2]), startTime: match[3].trim() };
+        pgid = Number(match[1]);
+        startTime = match[2].trim();
       }
     } catch { /* ignore */ }
-    return { pgid: undefined, sid: undefined, startTime: null };
+    const sid = readDarwinSid();
+    return { pgid, sid, startTime };
   }
   // Windows: query own Win32_Process.CreationDate ticks (same token format as src/process.ts).
   try {

@@ -248,6 +248,34 @@ export function kernelLogTail(kernel: { home: string }, lines = 30): string {
   return '\nkernel log:\n' + readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
 }
 
+/**
+ * Formats diagnostic context for timeout/assertion failures on platforms that cannot be run
+ * locally: the scripted stub calls recorded so far plus the tail of the kernel log.
+ */
+export function flowDiagnostics(kernel: FlowKernel, logLines = 40): string {
+  let callsText: string;
+  try {
+    const calls = kernel.calls();
+    callsText = calls.length ? calls.map(c => JSON.stringify(c)).join('\n') : '(none)';
+  } catch (err) {
+    callsText = `(failed to read stub calls: ${String(err)})`;
+  }
+  return `\nstub calls:\n${callsText}${kernelLogTail(kernel, logLines)}`;
+}
+
+/**
+ * Wraps a `waitFor` / `until` promise so timeout failures include both the stub call log and
+ * the kernel log tail, without changing the underlying timeout or assertion.
+ */
+export async function withFlowDiagnostics<T>(kernel: FlowKernel, wait: () => Promise<T>): Promise<T> {
+  try {
+    return await wait();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(message + flowDiagnostics(kernel), { cause: error });
+  }
+}
+
 function runGit(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
