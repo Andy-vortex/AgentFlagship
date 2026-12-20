@@ -227,4 +227,42 @@ mod tests {
         pending.as_object_mut().unwrap().remove("planningInfo");
         assert!(next_payload(&pending, "p", "s").unwrap().is_none());
     }
+
+    // TS: recovery-repository.test.ts — 两次写入同一前序方案的下一张卡，持久层拒绝第二张
+    #[test]
+    fn stage_offers_rejects_duplicate_previous_plan_id() {
+        let dir = crate::util::test_dir("mt2a-stage-offers");
+        let conn = crate::db::open_database(&dir).unwrap().conn;
+        let session = repo::create_session(
+            &conn,
+            repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+            "/w",
+            "supervisor",
+        )
+        .unwrap();
+        let sid = session["id"].as_str().unwrap();
+
+        conn.execute(
+            "INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)",
+            rusqlite::params![sid, "approved", "next1"],
+        )
+        .unwrap();
+        let err = conn
+            .execute(
+                "INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)",
+                rusqlite::params![sid, "approved", "next2"],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("UNIQUE") || err.contains("PRIMARY KEY"), "{err}");
+
+        let rows: Vec<String> = conn
+            .prepare("SELECT next_plan_id FROM stage_offers WHERE session_id = ? AND previous_plan_id = ?")
+            .unwrap()
+            .query_map(rusqlite::params![sid, "approved"], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, ["next1"]);
+    }
 }
