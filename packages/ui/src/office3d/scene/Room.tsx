@@ -12,7 +12,7 @@ import type { LightState } from '../logic/lighting.ts';
 import { BoardSigns, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { SLAB_T, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
-import { roomPalette, type RoomPalette, type RoomTheme } from './palette.ts';
+import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
 export type { ScreenState } from './instancing.ts';
 
@@ -33,8 +33,8 @@ interface RoomProps {
 }
 
 /** The colour and glow of each desk's screen, one per desk in order (the instanced screens take these). */
-function deskScreens(desks: readonly DeskView[]): ScreenLook[] {
-  return desks.map(d => screenLook(d.screen, d.color));
+function deskScreens(desks: readonly DeskView[], theme: RoomTheme): ScreenLook[] {
+  return desks.map(d => themedScreenLook(screenLook(d.screen, d.color), d.screen, theme));
 }
 
 type Draw = (ctx: CanvasRenderingContext2D, size: number) => void;
@@ -126,7 +126,7 @@ function Floor({ plan, palette }: { plan: RoomPlan; palette: Readonly<RoomPalett
 }
 
 export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light' }: RoomProps) {
-  const screens = useMemo(() => deskScreens(desks), [desks]);
+  const screens = useMemo(() => deskScreens(desks, theme), [desks, theme]);
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
   const invalidate = useThree(s => s.invalidate);
@@ -138,11 +138,17 @@ export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light'
       if (!mesh.isMesh) return;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
-        if (m instanceof THREE.MeshStandardMaterial) m.color.set(palette.shellTint);
+        if (m instanceof THREE.MeshStandardMaterial) {
+          m.color.set(shellMeshTint(palette, {
+            roughness: m.roughness,
+            castShadow: mesh.castShadow,
+            receiveShadow: mesh.receiveShadow,
+          }));
+        }
       }
     });
     invalidate();
-  }, [palette.shellTint, plan, invalidate]);
+  }, [palette, plan, invalidate]);
   return (
     <group>
       <FloatShadow plan={plan} />

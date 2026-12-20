@@ -94,11 +94,26 @@
   right: var(--o3d-space-3);
   z-index: 10;
   display: flex;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   gap: var(--o3d-space-2);
   pointer-events: none;
 }
 .o3d-toolbar > * { pointer-events: auto; }
+.o3d-toolbar__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--o3d-space-2);
+  pointer-events: none;
+}
+.o3d-toolbar__main > * { pointer-events: auto; }
+.o3d-toolbar__help {
+  flex: none;
+  margin-top: 5px;
+}
 .o3d-toolbar__group {
   display: flex;
   align-items: center;
@@ -114,15 +129,21 @@
   border-color: var(--ao-border-strong);
   box-shadow: var(--ao-card-shadow);
 }
-.o3d-toolbar > .o3d-btn:hover:not(:disabled) {
+.o3d-toolbar__main > .o3d-btn {
+  background: var(--ao-bg-surface);
+  border-color: var(--ao-border-strong);
+  box-shadow: var(--ao-card-shadow);
+}
+.o3d-toolbar > .o3d-btn:hover:not(:disabled),
+.o3d-toolbar__main > .o3d-btn:hover:not(:disabled) {
   background: var(--ao-bg-elevated);
   border-color: var(--ao-border-accent);
 }
-.o3d-toolbar__group .o3d-btn { border-color: transparent; box-shadow: none; }
+.o3d-toolbar__group .o3d-btn { padding: 0 9px; border-color: transparent; box-shadow: none; }
 .o3d-toolbar__group .o3d-btn:hover:not(:disabled),
 .o3d-toolbar__group .o3d-btn[aria-pressed='true'],
 .o3d-btn[aria-checked='true'] { border-color: var(--ao-border-accent); }
-.o3d-toolbar__count { padding: 0 var(--o3d-space-2); color: var(--ao-text-secondary); font-size: var(--ao-fs-body); }
+.o3d-toolbar__count { padding: 0 6px; color: var(--ao-text-secondary); font-size: var(--ao-fs-body); }
 .o3d-spacer { flex: 1; }
 
 /* ---------- name tags (frosted) ---------- */
@@ -372,7 +393,6 @@
 
 /* ---------- camera keys: the view takes focus on a click so its keys work; the ring is for Tab only ---------- */
 .o3d:focus { outline: none; }
-.o3d-toolbar { flex-wrap: wrap; }
 .o3d-btn[aria-disabled='true'] { color: var(--ao-text-muted); cursor: not-allowed; }
 .o3d-btn--tip { position: relative; }
 .o3d-btn--tip::after {

@@ -100,3 +100,75 @@ export function activeCameraZone(
   if (lockedZones?.has(zone)) return null;
   return zone;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Toolbar row & side-panel top-edge layout (pure, tested in darkRoomAndToolbar.test.ts)
+
+export interface ToolbarMetrics {
+  /** Left action group width (px) at full button count (count + reset + arrange + shop + wardrobe). */
+  actionsWidth: number;
+  /** Right camera zone group width (px) including 「商店区」. */
+  zonesWidth: number;
+  /** Width of the pinned 「?」 icon button (px). */
+  helpWidth: number;
+  /** Horizontal and vertical gap between groups / rows (px). */
+  gap: number;
+  /** Height of one toolbar group row (px): 28px btn + 2*4px padding + 2*1px border. */
+  rowHeight: number;
+  /** Top inset of `.o3d-toolbar` from the view top edge (px). */
+  topOffset: number;
+}
+
+/**
+ * Measured layout budget of the 3D toolbar after tightening group button horizontal padding to 9px:
+ * actions (~428px) + gap (8px) + zones (~272px) + gap (8px) + help (28px) = 744px, so 1440px dock
+ * (~780px inner width) stays on a single row while 1024/1280 dock wrap the zone group as a whole.
+ */
+export const TOOLBAR_DEFAULT_METRICS: Readonly<ToolbarMetrics> = Object.freeze({
+  actionsWidth: 428,
+  zonesWidth: 272,
+  helpWidth: 28,
+  gap: 8,
+  rowHeight: 38,
+  topOffset: 12,
+});
+
+export interface ToolbarLayoutResult {
+  /** Total rows occupied by the toolbar groups (1 or 2). */
+  rows: 1 | 2;
+  /** Row of the 「?」 button: always 1 (pinned to top-right, never wraps alone to row 2). */
+  helpRow: 1;
+  /** Row of the camera zone group (1 when it fits beside actions + 「?」, else 2). */
+  zonesRow: 1 | 2;
+  /** Actual toolbar height (px). */
+  toolbarHeight: number;
+  /** Top edge (--o3d-top, px) for side panels (.o3d-panel, .o3d-card). */
+  panelTop: number;
+}
+
+/** Computes `--o3d-top` from the toolbar's top inset and rendered height. */
+export function toolbarTopOffset(offsetTop: number, offsetHeight: number, gap = 8): number {
+  return Math.ceil(offsetTop + offsetHeight + gap);
+}
+
+/**
+ * Computes the two-column toolbar layout: `.o3d-toolbar__main` holds the action and zone groups
+ * (wrapping the zone group as a unit when narrow), while the 「?」 button stays pinned at the right
+ * end of row 1 and never drops onto row 2 by itself.
+ */
+export function toolbarLayout(
+  availableWidth: number,
+  metrics: Readonly<ToolbarMetrics> = TOOLBAR_DEFAULT_METRICS,
+): ToolbarLayoutResult {
+  const mainAvailable = Math.max(0, availableWidth - metrics.helpWidth - metrics.gap);
+  const fitsOneRow = metrics.actionsWidth + metrics.gap + metrics.zonesWidth <= mainAvailable;
+  const rows: 1 | 2 = fitsOneRow ? 1 : 2;
+  const toolbarHeight = rows === 1 ? metrics.rowHeight : metrics.rowHeight * 2 + metrics.gap;
+  return {
+    rows,
+    helpRow: 1,
+    zonesRow: rows,
+    toolbarHeight,
+    panelTop: toolbarTopOffset(metrics.topOffset, toolbarHeight, metrics.gap),
+  };
+}

@@ -14,7 +14,7 @@ export interface LightingPreset {
 
 export const LIGHTING_PRESET: Readonly<Record<LightingTheme, Readonly<LightingPreset>>> = Object.freeze({
   light: Object.freeze({ lampScale: 1, lampColor: '#ffc98a' }),
-  dark: Object.freeze({ lampScale: 1.55, lampColor: '#ffbe73' }),
+  dark: Object.freeze({ lampScale: 1.75, lampColor: '#ffc47c' }),
 });
 
 export function lightingPreset(theme: LightingTheme = 'light'): Readonly<LightingPreset> {
@@ -57,17 +57,17 @@ const KEYS: readonly Key[] = [
   { at: h(24), sun: 0, sunColor: '#ffd9a8', elevation: 0.35, fill: 1.75, sky: '#d6dbef', ground: '#d8c6ae', windows: 0 },
 ];
 
-/** Dark-theme lighting keyframes: softer ambient fill, warm evening mood, subdued windows. */
+/** Dark-theme lighting keyframes: lit evening office with cool slate fill, neutral floor bounce, and warm lamps. */
 const DARK_KEYS: readonly Key[] = [
-  { at: h(0), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
-  { at: h(6, 0), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
-  { at: h(7, 30), sun: 0.72, sunColor: '#ffd9ad', elevation: 0.85, fill: 1.12, sky: '#b8c2d6', ground: '#a69178', windows: 0.38 },
-  { at: h(12), sun: 0.85, sunColor: '#ffe2bd', elevation: 1.05, fill: 1.18, sky: '#c2cadb', ground: '#ad977d', windows: 0.45 },
-  { at: h(16, 30), sun: 0.78, sunColor: '#ffd3a0', elevation: 0.9, fill: 1.14, sky: '#bebac9', ground: '#a48d72', windows: 0.4 },
-  { at: h(18, 0), sun: 0.52, sunColor: '#ffb878', elevation: 0.55, fill: 1.02, sky: '#b6a9b3', ground: '#9c8367', windows: 0.22 },
-  { at: h(19, 30), sun: 0.08, sunColor: '#ffa868', elevation: 0.4, fill: 0.94, sky: '#a2a7bf', ground: '#917a60', windows: 0.05 },
-  { at: h(22, 30), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
-  { at: h(24), sun: 0, sunColor: '#ffc88a', elevation: 0.35, fill: 0.92, sky: '#9ba7c2', ground: '#8c765d', windows: 0 },
+  { at: h(0), sun: 0, sunColor: '#ffd4a3', elevation: 0.35, fill: 1.38, sky: '#b8c6de', ground: '#9e958b', windows: 0 },
+  { at: h(6, 0), sun: 0, sunColor: '#ffd4a3', elevation: 0.35, fill: 1.38, sky: '#b8c6de', ground: '#9e958b', windows: 0 },
+  { at: h(7, 30), sun: 0.95, sunColor: '#ffe3c4', elevation: 0.85, fill: 1.58, sky: '#cad6ea', ground: '#b0a79c', windows: 0.44 },
+  { at: h(12), sun: 1.1, sunColor: '#ffebd4', elevation: 1.05, fill: 1.66, sky: '#d4deee', ground: '#b8afa3', windows: 0.5 },
+  { at: h(16, 30), sun: 1.0, sunColor: '#ffdfb8', elevation: 0.9, fill: 1.6, sky: '#cdd5e5', ground: '#afa599', windows: 0.45 },
+  { at: h(18, 0), sun: 0.68, sunColor: '#ffc892', elevation: 0.55, fill: 1.48, sky: '#c4cadc', ground: '#a69b90', windows: 0.25 },
+  { at: h(19, 30), sun: 0.1, sunColor: '#ffb87e', elevation: 0.4, fill: 1.4, sky: '#bcc7de', ground: '#a0968c', windows: 0.06 },
+  { at: h(22, 30), sun: 0, sunColor: '#ffd4a3', elevation: 0.35, fill: 1.38, sky: '#b8c6de', ground: '#9e958b', windows: 0 },
+  { at: h(24), sun: 0, sunColor: '#ffd4a3', elevation: 0.35, fill: 1.38, sky: '#b8c6de', ground: '#9e958b', windows: 0 },
 ];
 
 /** Minimum warm-lamp floor in dark-theme auto mode so desks and pendants glow softly like early evening. */
