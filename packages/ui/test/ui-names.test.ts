@@ -5,7 +5,7 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, flowPlanStatusLabel, flowThreadStatusLabel, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
 import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
 import { confirmText, SHOP_TABS } from '../src/components/world/shopModel.ts';
 import { formatShortModelName, formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
@@ -225,4 +225,43 @@ test('copy (U-P4c1 #19 & #22): tightened copy without awkward phrasing or single
 
   const delivery = stripComments(read('components/DeliveryBoard.tsx'));
   assert.doesNotMatch(delivery, /重新规划并验收。/);
+});
+
+test('flowchart nodes (U-P5c #3): member display name from shared source, model demoted, and 2-char Chinese status from UI_TERMS', () => {
+  for (const [status, expected] of [
+    ['IDLE', UI_TERMS.flowStatusIdle],
+    ['PLANNING', UI_TERMS.flowStatusPlanning],
+    ['AWAITING_PLAN_APPROVAL', UI_TERMS.flowStatusWaiting],
+    ['EXECUTING', UI_TERMS.flowStatusWorking],
+    ['COMPLETED', UI_TERMS.flowStatusDone],
+  ] as const) {
+    const label = flowPlanStatusLabel(status);
+    assert.equal(label, expected);
+    assert.equal([...label].length, 2, `plan status ${status} label "${label}" must be 2 Chinese chars`);
+  }
+  for (const [status, expected] of [
+    ['PENDING', UI_TERMS.flowStatusPending],
+    ['DISPATCHING', UI_TERMS.flowStatusDispatching],
+    ['RUNNING', UI_TERMS.flowStatusWorking],
+    ['REVIEWING', UI_TERMS.flowStatusReviewing],
+    ['REWORKING', UI_TERMS.flowStatusReworking],
+    ['DONE', UI_TERMS.flowStatusDone],
+    ['FAILED', UI_TERMS.flowStatusFailed],
+  ] as const) {
+    const label = flowThreadStatusLabel(status);
+    assert.equal(label, expected);
+    assert.equal([...label].length, 2, `thread status ${status} label "${label}" must be 2 Chinese chars`);
+  }
+
+  const flow = stripComments(read('components/Flow2DView.tsx'));
+  assert.match(flow, /useMemberNames\(\)/, 'Flow2DView uses shared world member display name hook');
+  assert.match(flow, /data-testid="supervisor-node-title"[\s\S]{0,120}\{data\.displayName\}/, 'SupervisorNode main title shows member displayName, not modelName');
+  assert.match(flow, /data-testid="supervisor-node-status"[\s\S]{0,360}\{data\.planStatusShort\}/, 'SupervisorNode shows 2-char Chinese status next to dot');
+  assert.match(flow, /flowPlanStatusLabel\(/, 'Flow2DView derives status label from flowPlanStatusLabel');
+
+  const taskNode = stripComments(read('components/AgentTaskNode.tsx'));
+  assert.match(taskNode, /useMemberDisplayName\(/, 'AgentTaskNode uses shared world member display name hook');
+  assert.match(taskNode, /data-testid=\{`node-member-name-\$\{thread\.id\}`\}[\s\S]{0,160}\{memberDisplayName\}/, 'AgentTaskNode main title shows member display name');
+  assert.match(taskNode, /data-testid=\{`node-status-\$\{thread\.id\}`\}[\s\S]{0,360}\{statusShortLabel\}/, 'AgentTaskNode shows 2-char Chinese status next to dot');
+  assert.match(taskNode, /flowThreadStatusLabel\(thread\.status\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
 });

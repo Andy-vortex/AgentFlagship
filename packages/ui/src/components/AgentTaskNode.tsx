@@ -13,10 +13,13 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { useMemberDisplayName } from '../world/hooks';
+import { flowThreadStatusLabel } from './uiNames';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
   agentKind?: 'cli' | 'api';
+  displayName?: string;
   selected: boolean;
   [key: string]: unknown;
 }
@@ -30,6 +33,9 @@ export type AgentTaskFlowNode = Node<AgentTaskNodeData, 'threadNode'>;
  */
 export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) => {
   const { thread, agentKind, selected } = data;
+  const worldDisplayName = useMemberDisplayName(thread.agentId);
+  const memberDisplayName = data.displayName || worldDisplayName || thread.agentName;
+  const statusShortLabel = flowThreadStatusLabel(thread.status);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -80,7 +86,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           ? '#10B981'
           : cliTheme.brandColor;
 
-  const hoverTitle = `${thread.agentName} · ${thread.title}\n模型：${thread.modelId ?? quota.modelId} · ${usedTokensText}${
+  const hoverTitle = `${memberDisplayName} · ${statusShortLabel} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
     thread.promptTokens !== undefined
       ? ` (输入 ${formatTokenCount(thread.promptTokens)} / 输出 ${formatTokenCount(
           thread.completionTokens,
@@ -203,8 +209,24 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
         </div>
 
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
-            {thread.status === 'PENDING' ? thread.agentName : formatShortModelName(thread.modelId ?? quota.modelId)}
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              data-testid={`node-member-name-${thread.id}`}
+              className="text-ao-body font-semibold text-ao-primary truncate leading-snug"
+            >
+              {memberDisplayName}
+            </span>
+            <span
+              data-testid={`node-status-${thread.id}`}
+              className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: statusDotColor }}
+                aria-hidden="true"
+              />
+              <span>{statusShortLabel}</span>
+            </span>
           </div>
           <div
             data-testid={`node-model-quota-${thread.id}`}

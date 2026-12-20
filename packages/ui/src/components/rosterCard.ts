@@ -36,6 +36,8 @@ export const ROSTER_OFFLINE_NOTE = '已和本地服务断开：下面是断开�
 
 /** Tooltip / accessible hint for the disabled @ mention button on an uninstalled member card. */
 export const ROSTER_UNINSTALLED_MENTION_HINT = '还没安装，先到设置里安装';
+/** Shared DOM id for the screen-reader description linked via aria-describedby. */
+export const ROSTER_UNINSTALLED_MENTION_HINT_ID = 'roster-uninstalled-mention-hint';
 
 /** Disabled and hint attributes for the roster card's 「@ 点名调用」 button. */
 export function rosterMentionProps(installed: boolean): {

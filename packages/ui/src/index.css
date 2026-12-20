@@ -18,7 +18,7 @@
     border-color: var(--ao-btn-edge);
     box-shadow: inset 0 1px 0 var(--ao-btn-highlight);
   }
-  .ao-btn:hover:not(:disabled) {
+  .ao-btn:hover:not(:disabled):not([aria-disabled='true']) {
     background-color: var(--ao-bg-elevated);
   }
   .ao-btn-primary {
@@ -401,18 +401,18 @@ summary {
   transition-timing-function: var(--ao-ease);
   -webkit-tap-highlight-color: transparent;
 }
-button:not(:disabled):active,
+button:not(:disabled):not([aria-disabled='true']):active,
 [role='button']:not([aria-disabled='true']):active,
 summary:active {
   filter: brightness(var(--ao-press-dim));
   transition-duration: 0ms;
 }
-.ao-btn:not(:disabled):active,
-.ao-btn-primary:not(:disabled):active,
-.ao-btn-quiet:not(:disabled):active,
-button.h-6:not(:disabled):active,
-button.h-7:not(:disabled):active,
-button.w-7:not(:disabled):active {
+.ao-btn:not(:disabled):not([aria-disabled='true']):active,
+.ao-btn-primary:not(:disabled):not([aria-disabled='true']):active,
+.ao-btn-quiet:not(:disabled):not([aria-disabled='true']):active,
+button.h-6:not(:disabled):not([aria-disabled='true']):active,
+button.h-7:not(:disabled):not([aria-disabled='true']):active,
+button.w-7:not(:disabled):not([aria-disabled='true']):active {
   transform: scale(0.97);
 }
 button:disabled,
@@ -635,18 +635,26 @@ select:focus-visible {
   color: var(--ao-text-muted);
 }
 
-/* 3D 办公室右侧面板（布置/商店/换装）统一滚动区：底部保留 16px 内边距，超出时显示细滚动条提示 */
-.ao-panel-scroll {
-  padding-bottom: 16px;
-  scroll-padding-bottom: 16px;
+/* 资料抽屉与 3D 办公室右侧浮层（布置/商店/换装）统一滚动区：底部留足 24px 内边距、细滚动条 + 底部柔和渐隐提示可滚动 */
+.ao-panel-scroll,
+.o3d-panel.ao-panel-scroll {
+  padding-bottom: 24px;
+  scroll-padding-bottom: 24px;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: var(--ao-border-strong) transparent;
+  scrollbar-color: var(--ao-scroll-thumb-hover) transparent;
 }
 .ao-panel-scroll::after {
   content: '';
   display: block;
-  flex: 0 0 16px;
+  position: sticky;
+  bottom: -24px;
+  height: 24px;
+  min-height: 24px;
+  flex: 0 0 24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--ao-bg-surface) 90%);
+  z-index: 2;
 }
 .ao-panel-scroll::-webkit-scrollbar {
   width: 6px;
@@ -655,12 +663,35 @@ select:focus-visible {
   background: transparent;
 }
 .ao-panel-scroll::-webkit-scrollbar-thumb {
-  background: var(--ao-border-strong);
+  background: var(--ao-scroll-thumb-hover);
   border-radius: 999px;
 }
 
-/* 禁用态按钮的悬停/聚焦说明气泡（如花名册未安装成员的「@ 点名调用」） */
-.ao-disabled-tip::after {
+/* 花名册未安装成员「@ 点名调用」等禁用态次级按钮：亮色保持原有 0.5 置灰观感，暗色提亮至 ≥ 3:1 且与可用态明显区分 */
+.ao-btn-disabled-muted {
+  background-color: rgba(255, 255, 255, 0.5);
+  border-color: rgba(15, 23, 42, 0.06);
+  box-shadow: none;
+  color: var(--ao-text-muted);
+}
+.ao-btn-disabled-muted > * {
+  opacity: 0.5;
+}
+[data-theme='dark'] .ao-btn-disabled-muted {
+  background-color: transparent;
+  border-color: var(--ao-border-hairline);
+  box-shadow: none;
+  color: var(--ao-text-muted);
+}
+[data-theme='dark'] .ao-btn-disabled-muted > * {
+  opacity: 1;
+}
+
+/* 禁用态按钮的悬停/聚焦说明气泡（使用 ::before 避免与 button.h-6::after 命中区冲突） */
+.ao-disabled-tip {
+  position: relative;
+}
+.ao-disabled-tip::before {
   content: attr(data-disabled-tip);
   position: absolute;
   left: 0;
@@ -680,8 +711,8 @@ select:focus-visible {
   visibility: hidden;
   z-index: 30;
 }
-.ao-disabled-tip:hover::after,
-.ao-disabled-tip:focus-visible::after {
+.ao-disabled-tip:hover::before,
+.ao-disabled-tip:focus-visible::before {
   opacity: 1;
   visibility: visible;
 }
