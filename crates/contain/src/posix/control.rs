@@ -1,10 +1,11 @@
-//! The kernel side of the Linux shim's control connection (design 2.2.1).
+//! The kernel side of the Unix shim's control connection (design 2.2.1, MSH).
 //!
-//! - [`ControlSocket::bind`]: picks the address (abstract name, else `$XDG_RUNTIME_DIR`, else a
-//!   fresh `/tmp/af-XXXXXX`) and listens. [`Address::to_env`] is the value of
-//!   [`crate::common::SHIM_ADDR_ENV`].
-//! - [`Gate`]: the one-time keys and the three authentication rules (key, `SO_PEERCRED` uid and
-//!   pid, first successful connection only). Pure bookkeeping, usable from any IO model.
+//! - [`ControlSocket::bind`]: picks the address (on Linux: abstract name, else `$XDG_RUNTIME_DIR`,
+//!   else a fresh `/tmp/af-XXXXXX`; on macOS: `$XDG_RUNTIME_DIR`, else a fresh `/tmp/af-XXXXXX`)
+//!   and listens. [`Address::to_env`] is the value of [`crate::common::SHIM_ADDR_ENV`].
+//! - [`Gate`]: the one-time keys and the three authentication rules (key, peer uid and pid from
+//!   `SO_PEERCRED` on Linux or `getpeereid` + `LOCAL_PEERPID` on macOS, first successful
+//!   connection only). Pure bookkeeping, usable from any IO model.
 //! - [`ControlServer`]: a ready-made blocking server on std threads (accept, read `hello`, check
 //!   with the gate, answer `go`/`refused`, hand the authenticated [`ShimLink`] to whoever waits for
 //!   that shim). The kernel may use it as is (from a blocking thread) or drive [`Gate`] and the
@@ -15,6 +16,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -26,13 +28,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+#[cfg(target_os = "linux")]
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
 use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, decode_line, write_message};
 use crate::common::{Pid, SHIM_ADDR_ENV, SHIM_AUTH_LIMIT, SHIM_KEY_ENV, ShimKey, ShimLine, ShimStdio, TOKEN_ENV, Token};
 
-/// Longest socket path accepted for a file socket (2.2.1: `sun_path` holds 108 bytes with the NUL;
-/// the design keeps a margin).
+/// Longest socket path accepted for a file socket (2.2.1: `sun_path` holds 108 bytes on Linux and
+/// 104 bytes on macOS including the trailing NUL; 100 leaves a margin on both).
 const MAX_PATH: usize = 100;
 
 fn hex(bytes: &[u8]) -> String {
@@ -76,7 +79,10 @@ impl Address {
 
     fn socket_addr(&self) -> io::Result<SocketAddr> {
         match self {
+            #[cfg(target_os = "linux")]
             Address::Abstract(name) => SocketAddr::from_abstract_name(name.as_bytes()),
+            #[cfg(not(target_os = "linux"))]
+            Address::Abstract(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "abstract Unix sockets only exist on Linux")),
             Address::Path { socket, .. } => SocketAddr::from_pathname(socket),
         }
     }
@@ -90,7 +96,7 @@ impl Address {
 /// Which address [`ControlSocket::bind_with`] tries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
-    /// An abstract name; a taken name is retried with a new one, 3 times in all.
+    /// An abstract name (Linux only); a taken name is retried with a new one, 3 times in all.
     Abstract,
     /// `af-<pid>-<16 hex>.sock` in this folder, which must be ours, mode 0700, and leave the path
     /// within 100 bytes (`$XDG_RUNTIME_DIR` in 2.2.1).
@@ -108,10 +114,13 @@ pub struct ControlSocket {
 }
 
 impl ControlSocket {
-    /// Binds in the order of 2.2.1: abstract name, `$XDG_RUNTIME_DIR` (when set and usable),
-    /// `/tmp`. The error is the last one when all fail (the caller then runs degraded).
+    /// Binds in the order of 2.2.1: on Linux abstract name, `$XDG_RUNTIME_DIR` (when set and
+    /// usable), `/tmp`; on macOS `$XDG_RUNTIME_DIR` (when set and usable), `/tmp`. The error is
+    /// the last one when all fail (the caller then runs degraded).
     pub fn bind() -> io::Result<ControlSocket> {
-        let mut order = vec![Placement::Abstract];
+        let mut order = Vec::new();
+        #[cfg(target_os = "linux")]
+        order.push(Placement::Abstract);
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
             order.push(Placement::RuntimeDir(PathBuf::from(dir)));
         }
@@ -131,16 +140,23 @@ impl ControlSocket {
         let pid = std::process::id();
         match placement {
             Placement::Abstract => {
-                let mut last = io::Error::other("unreachable");
-                for _ in 0..3 {
-                    let name = format!("agentflagship/{pid}/{}", random_hex::<16>()?);
-                    match UnixListener::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?) {
-                        Ok(listener) => return Ok(ControlSocket { listener, address: Address::Abstract(name) }),
-                        Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => last = e,
-                        Err(e) => return Err(e),
+                #[cfg(target_os = "linux")]
+                {
+                    let mut last = io::Error::other("unreachable");
+                    for _ in 0..3 {
+                        let name = format!("agentflagship/{pid}/{}", random_hex::<16>()?);
+                        match UnixListener::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?) {
+                            Ok(listener) => return Ok(ControlSocket { listener, address: Address::Abstract(name) }),
+                            Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => last = e,
+                            Err(e) => return Err(e),
+                        }
                     }
+                    Err(last)
                 }
-                Err(last)
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err(io::Error::new(io::ErrorKind::Unsupported, "abstract Unix sockets only exist on Linux"))
+                }
             }
             Placement::RuntimeDir(dir) => {
                 let meta = fs::metadata(dir)?;
@@ -152,7 +168,10 @@ impl ControlSocket {
             }
             Placement::TempDir(base) => {
                 let made = nix::unistd::mkdtemp(&base.join("af-XXXXXX")).map_err(io::Error::from)?;
-                fs::set_permissions(&made, fs::Permissions::from_mode(0o700))?;
+                if let Err(e) = fs::set_permissions(&made, fs::Permissions::from_mode(0o700)) {
+                    let _ = fs::remove_dir(&made);
+                    return Err(e);
+                }
                 let socket = made.join(format!("k-{pid}.sock"));
                 let bound = Self::bind_file(socket, Some(made.clone()));
                 if bound.is_err() {
@@ -168,8 +187,21 @@ impl ControlSocket {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path too long"));
         }
         let listener = UnixListener::bind(&socket)?;
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&socket);
+            return Err(e);
+        }
         Ok(ControlSocket { listener, address: Address::Path { socket, dir } })
+    }
+
+    /// Removes the socket file and its temporary folder (if any). Idempotent.
+    pub fn cleanup_files(&self) {
+        if let Address::Path { socket, dir } = &self.address {
+            let _ = fs::remove_file(socket);
+            if let Some(dir) = dir {
+                let _ = fs::remove_dir(dir);
+            }
+        }
     }
 
     pub fn address(&self) -> &Address {
@@ -183,17 +215,24 @@ impl ControlSocket {
 
 impl Drop for ControlSocket {
     fn drop(&mut self) {
-        if let Address::Path { socket, dir } = &self.address {
-            let _ = fs::remove_file(socket);
-            if let Some(dir) = dir {
-                let _ = fs::remove_dir(dir);
-            }
-        }
+        self.cleanup_files();
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pid_alive(pid: Pid) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(target_os = "macos")]
+fn pid_alive(pid: Pid) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    if raw <= 0 {
+        return false;
+    }
+    matches!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None), Ok(()) | Err(nix::errno::Errno::EPERM))
 }
 
 /// Start-up clean-up of socket files left by kernels that no longer run (2.2.1): in `runtime_dir`
@@ -246,19 +285,44 @@ pub fn clean_stale_sockets(runtime_dir: Option<&Path>, temp_base: &Path) -> usiz
     removed
 }
 
-/// The other end of an accepted connection, from `SO_PEERCRED`: the process that called `connect`
-/// (K1v V11).
+/// The other end of an accepted connection (`SO_PEERCRED` on Linux, `getpeereid` + `LOCAL_PEERPID`
+/// on macOS): the process that called `connect` (K1v V11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
     pub pid: Pid,
     pub uid: u32,
 }
 
-/// Reads `SO_PEERCRED` of a connected Unix stream.
+/// Reads the peer credentials of a connected Unix stream.
+#[cfg(target_os = "linux")]
 pub fn peer_credentials(stream: &impl AsFd) -> io::Result<Peer> {
     let cred = getsockopt(stream, PeerCredentials).map_err(io::Error::from)?;
     let pid = Pid::try_from(cred.pid()).map_err(|_| io::Error::other("negative peer pid"))?;
     Ok(Peer { pid, uid: cred.uid() })
+}
+
+/// Reads the peer credentials of a connected Unix stream on macOS (`getpeereid` + `LOCAL_PEERPID`).
+#[cfg(target_os = "macos")]
+pub fn peer_credentials(stream: &impl AsFd) -> io::Result<Peer> {
+    use std::os::fd::AsRawFd;
+    let fd = stream.as_fd().as_raw_fd();
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `fd` is a valid open Unix stream socket borrowed for the duration of the call, and
+    // `uid` and `gid` are writable out-parameters as `getpeereid(3)` documents.
+    if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut peer_pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: `fd` is a valid open Unix stream socket, `peer_pid` is writable for `len` bytes, and
+    // `SOL_LOCAL` / `LOCAL_PEERPID` fills a `pid_t` on Darwin.
+    let r = unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut peer_pid).cast(), &mut len) };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let pid = Pid::try_from(peer_pid).map_err(|_| io::Error::other("negative peer pid"))?;
+    Ok(Peer { pid, uid })
 }
 
 /// The result of checking one `hello`.
@@ -284,8 +348,8 @@ struct Pending {
 /// One-time shim keys and the authentication rules of 2.2.1:
 ///
 /// 1. the `hello` carries a key the kernel issued;
-/// 2. `SO_PEERCRED` shows the kernel's own uid and exactly the pid of the shim the key was issued
-///    for (and the `hello` names that pid too);
+/// 2. peer credentials show the kernel's own uid and exactly the pid of the shim the key was
+///    issued for (and the `hello` names that pid too);
 /// 3. a key is accepted once; later connections with it are refused.
 #[derive(Debug)]
 pub struct Gate {
@@ -442,7 +506,7 @@ pub struct ShimLink {
 }
 
 impl ShimLink {
-    /// The shim's pid (checked with `SO_PEERCRED`).
+    /// The shim's pid (checked with peer credentials).
     pub fn pid(&self) -> Pid {
         self.pid
     }
@@ -593,6 +657,12 @@ impl ControlServer {
         self.socket.address()
     }
 
+    /// Removes the file socket and its temporary folder (if any), for static servers that live
+    /// until process exit and never run `Drop` (e.g. macOS kernel shutdown).
+    pub fn cleanup_socket_files(&self) {
+        self.socket.cleanup_files();
+    }
+
     /// The gate (issue a key before starting a shim, bind its pid right after).
     pub fn gate(&self) -> &Gate {
         &self.shared.gate
@@ -741,7 +811,7 @@ fn refuse(mut stream: &UnixStream, reason: &str) {
 pub const MAX_HANDSHAKES: usize = 32;
 
 /// Whether an accepted connection may start a handshake: the peer must be this user (checked with
-/// `SO_PEERCRED` before anything is read) and fewer than [`MAX_HANDSHAKES`] may be in flight.
+/// peer credentials before anything is read) and fewer than [`MAX_HANDSHAKES`] may be in flight.
 pub fn admit(peer: Peer, own_uid: u32, in_flight: usize) -> Result<(), String> {
     if peer.uid != own_uid {
         return Err(format!("peer uid {} is not ours", peer.uid));

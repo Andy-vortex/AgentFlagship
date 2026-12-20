@@ -7,12 +7,12 @@
 //! never in the kernel's environment (they live in memory and in `secret.key`), so no child can
 //! inherit them. Then the call's explicit patch is applied: `Some` sets, `None` removes.
 //!
-//! The containment variables (design `stage1-process-containment.md` 2.0.1, ruling M2) are kernel
-//! variables too: an inherited token or shim address is removed like the rest, so git, check
-//! commands, setup commands, and probe commands never receive a token. Only AI CLIs launched
-//! through a containment shim (executors, and on Linux process-layer AI CLIs via the pipe-mode
-//! shim) receive a fresh one-time token valid for that single launch; the shim control address
-//! and key never reach any CLI.
+//! The containment variables (design `stage1-process-containment.md` 2.0.1, ruling M2, MSH) are
+//! kernel variables too: an inherited token or shim address is removed like the rest, so git,
+//! check commands, setup commands, and probe commands never receive a token. Only AI CLIs launched
+//! through a containment shim (executors, and on Linux/macOS process-layer AI CLIs via the
+//! pipe-mode shim) receive a fresh one-time token valid for that single launch; the shim control
+//! address and key never reach any CLI.
 
 use std::ffi::{OsStr, OsString};
 

@@ -60,7 +60,6 @@ fn platform_divert(argv: &[OsString]) -> Option<i32> {
 
 #[cfg(unix)]
 fn platform_divert(argv: &[OsString]) -> Option<i32> {
-    // On macOS this reports that there is no shim and returns 125 (design 2.3).
     contain::shim_unix::divert(argv)
 }
 
@@ -236,21 +235,21 @@ pub(crate) fn judge_adopted(zombie: bool, token: TokenState, idle: bool) -> Adop
 // ---------------------------------------------------------------------------------------------
 // Kernel services.
 
-#[cfg(target_os = "linux")]
-static CONTROL: std::sync::OnceLock<Option<contain::linux::control::ControlServer>> = std::sync::OnceLock::new();
+#[cfg(unix)]
+static CONTROL: std::sync::OnceLock<Option<contain::posix::control::ControlServer>> = std::sync::OnceLock::new();
 
-/// The control server the Linux shims connect back to (2.2.1), bound on first use. `None` when no
-/// address could be bound: executors then start without the shim (degraded, logged once).
-#[cfg(target_os = "linux")]
-fn control() -> Option<&'static contain::linux::control::ControlServer> {
-    use contain::linux::control::{ControlServer, ControlSocket};
+/// The control server the Unix shims connect back to (2.2.1, MSH), bound on first use. `None` when
+/// no address could be bound: callers then start without the shim (degraded, logged once).
+#[cfg(unix)]
+fn control() -> Option<&'static contain::posix::control::ControlServer> {
+    use contain::posix::control::{ControlServer, ControlSocket};
     CONTROL
         .get_or_init(|| match ControlSocket::bind().and_then(ControlServer::start) {
             Ok(server) => Some(server),
             Err(error) => {
                 logging::warn(
                     "CONTAIN",
-                    "无法监听收容垫片的控制套接字，执行成员改为降级启动（只有进程组和令牌）",
+                    "无法监听收容垫片的控制套接字，改为降级启动（只有进程组和令牌）",
                     json!({ "error": error.to_string() }),
                 );
                 None
@@ -294,8 +293,22 @@ pub async fn start(state: &Shared) {
     log_hardening_outcome();
     #[cfg(target_os = "linux")]
     linux_start(state);
+    #[cfg(target_os = "macos")]
+    macos_start();
     #[cfg(not(target_os = "linux"))]
     let _ = state;
+}
+
+#[cfg(target_os = "macos")]
+fn macos_start() {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let removed = contain::posix::control::clean_stale_sockets(runtime_dir.as_deref(), std::path::Path::new("/tmp"));
+    if removed > 0 {
+        logging::info("CONTAIN", "已清理遗留的控制套接字", json!({ "count": removed }));
+    }
+    if control().is_some() {
+        logging::info("CONTAIN", "收容垫片控制套接字已就绪", json!({ "kind": "path" }));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -312,7 +325,7 @@ fn linux_start(state: &Shared) {
         json!({ "path": cgroup.path, "hasKill": cgroup.has_kill, "writable": cgroup.writable, "usable": cgroup.usable() }),
     );
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    let removed = contain::linux::control::clean_stale_sockets(runtime_dir.as_deref(), std::path::Path::new("/tmp"));
+    let removed = contain::posix::control::clean_stale_sockets(runtime_dir.as_deref(), std::path::Path::new("/tmp"));
     if removed > 0 {
         logging::info("CONTAIN", "已清理遗留的控制套接字", json!({ "count": removed }));
     }
@@ -321,8 +334,8 @@ fn linux_start(state: &Shared) {
             "CONTAIN",
             "收容垫片控制套接字已就绪",
             json!({ "kind": match server.address() {
-            contain::linux::control::Address::Abstract(_) => "abstract",
-            contain::linux::control::Address::Path { .. } => "path",
+            contain::posix::control::Address::Abstract(_) => "abstract",
+            contain::posix::control::Address::Path { .. } => "path",
         } }),
         );
     }
@@ -401,6 +414,10 @@ pub async fn finish(state: &Shared) {
     }
     #[cfg(target_os = "linux")]
     let _ = tokio::task::spawn_blocking(|| sweep_adopted(true)).await;
+    #[cfg(unix)]
+    if let Some(Some(server)) = CONTROL.get() {
+        server.cleanup_socket_files();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -457,21 +474,21 @@ fn shim_launch(token: Token, program: OsString, args: Vec<OsString>) -> io::Resu
     }
 }
 
-/// Everything the process layer needs to spawn one Linux pipe-mode containment shim
-/// (design `stage1-process-containment.md` 2.2, ruling M2).
-#[cfg(target_os = "linux")]
+/// Everything the process layer needs to spawn one Unix pipe-mode containment shim
+/// (design `stage1-process-containment.md` 2.2, ruling M2, MSH).
+#[cfg(unix)]
 pub(crate) struct PipeShimPrepared {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub key: contain::common::ShimKey,
     pub token: Token,
-    pub server: &'static contain::linux::control::ControlServer,
+    pub server: &'static contain::posix::control::ControlServer,
 }
 
-/// Prepares a Linux pipe-mode containment shim for a process-layer AI CLI.
+/// Prepares a Unix (Linux / macOS) pipe-mode containment shim for a process-layer AI CLI.
 /// Returns `Ok(None)` when the control server could not be bound (caller degrades with a warning).
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn prepare_pipe_shim(program: OsString, args: Vec<OsString>) -> io::Result<Option<PipeShimPrepared>> {
     let Some(server) = control() else { return Ok(None) };
     let token = issue_token()?;
@@ -720,7 +737,7 @@ pub(crate) fn apply_reap_outcome(outcome: ReleaseOutcome, reaped: bool) -> Relea
 /// Evaluates the shim's reply to `KernelMessage::Exit` (design 3.2, K1a M1): only
 /// `Bye { drained: true, .. }` counts as confirmed; `drained: false` or a missing/unexpected reply
 /// is unconfirmed.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
     match answer {
         Some(contain::common::protocol::ShimMessage::Bye { drained: true, .. }) => ReleaseOutcome::confirmed(),
@@ -777,7 +794,7 @@ pub(crate) fn should_report_setup_failed(settled: LinkPhase) -> bool {
     settled == LinkPhase::NeverUp
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) type Request =
     (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
 
@@ -854,7 +871,7 @@ pub(crate) struct Contained {
 
 /// Sends one request over a shim link channel; `None` when the link thread has exited or the
 /// request failed.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn ask_sender(
     sender: &std::sync::mpsc::Sender<Request>,
     message: contain::common::protocol::KernelMessage,
@@ -865,7 +882,7 @@ pub(crate) fn ask_sender(
 }
 
 /// How long the kernel waits for the shim's answer to one request.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const REQUEST_LIMIT: Duration = Duration::from_secs(3);
 
 impl Contained {
@@ -1287,9 +1304,9 @@ impl Drop for Contained {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn link_loop(
-    mut link: contain::linux::control::ShimLink,
+    mut link: contain::posix::control::ShimLink,
     inbox: std::sync::mpsc::Receiver<Request>,
     report: std::sync::mpsc::Sender<Option<(Option<i32>, Option<i32>)>>,
 ) {
