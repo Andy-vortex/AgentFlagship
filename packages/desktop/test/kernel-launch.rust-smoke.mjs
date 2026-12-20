@@ -51,7 +51,6 @@ test('真实 Rust 内核：无头启动、就绪、/api/health 200、关 stdin �
 
   const startedAt = Date.now();
   const result = await launcher.start({
-    mode: 'rust',
     preferredPort: 3001,
     plan: port => buildRustKernelPlan({ bin: resolved.bin, port, shellEnv, workspaceDir: workspace }),
   });

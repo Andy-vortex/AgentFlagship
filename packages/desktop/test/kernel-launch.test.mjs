@@ -1,10 +1,10 @@
-// Unit tests for src/kernel-launch.ts: both launch paths (TS and Rust) against a fake kernel
+// Unit tests for src/kernel-launch.ts (Rust kernel launch path) against a fake kernel
 // (test/fixtures/fake-kernel.mjs). Nothing here writes to the real ~/.agenthub: the launcher only
 // logs through the callback it is given, and every file lives in a temporary directory.
 //
 // Platform differences, asserted explicitly where they matter:
-//   - Windows has no SIGTERM: Node's kill('SIGTERM') is TerminateProcess. So the TS path's polite
-//     signal is already a hard kill there, and the Rust path never sends SIGTERM on Windows.
+//   - Windows has no SIGTERM: Node's kill('SIGTERM') is TerminateProcess. So the Rust path never
+//     sends SIGTERM on Windows.
 //   - POSIX: the Rust path sends one SIGTERM at 8 s before the forced kill at 10 s.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -18,7 +18,6 @@ import { fileURLToPath } from 'node:url';
 import {
   KernelLauncher,
   buildRustKernelPlan,
-  buildTsKernelPlan,
   defaultKernelTimings,
   describeRustStartFailure,
   findAvailablePort,
@@ -79,13 +78,13 @@ function getStatus(port, pathname, token) {
 }
 
 /** A launcher plus a fake kernel started through the real spawn path (only the command differs). */
-function harness(t, { mode, fakeEnv = {}, timings, preferredPort = 3001 } = {}) {
+function harness(t, { fakeEnv = {}, timings, preferredPort = 3001 } = {}) {
   const root = tempRoot(t, false);
   const eventsFile = path.join(root, 'events.jsonl');
   const logs = [];
   const launcher = new KernelLauncher({
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
-    timings: timings ? { [mode]: timings } : undefined,
+    timings,
     tmpDir: root,
   });
   // Stop the kernel first: on Windows its working directory cannot be removed while it runs.
@@ -96,26 +95,19 @@ function harness(t, { mode, fakeEnv = {}, timings, preferredPort = 3001 } = {}) 
   const shellEnv = {
     ...process.env,
     FAKE_EVENTS_FILE: eventsFile,
-    AF_DESKTOP_KERNEL: mode,
+    AF_DESKTOP_KERNEL: 'rust',
     AF_KERNEL_BIN: 'should-not-reach-the-kernel',
     ...fakeEnv,
   };
   const workspaceDir = path.join(root, 'workspace');
   const plan = port => {
-    if (mode === 'rust') {
-      const p = buildRustKernelPlan({ bin: process.execPath, port, shellEnv, workspaceDir });
-      // The fake kernel is a script, so it runs under node; everything else is the real Rust plan.
-      return { ...p, args: [fakeKernel], cwd: root };
-    }
-    const p = buildTsKernelPlan({
-      kernelEntry: fakeKernel, packaged: true, port, shellEnv,
-      nodeRuntime: { command: process.execPath, extraEnv: {} }, workspaceDir,
-    });
-    return { ...p, cwd: root };
+    const p = buildRustKernelPlan({ bin: process.execPath, port, shellEnv, workspaceDir });
+    // The fake kernel is a script, so it runs under node; everything else is the real Rust plan.
+    return { ...p, args: [fakeKernel], cwd: root };
   };
   return {
     root, eventsFile, logs, launcher, workspaceDir,
-    start: () => launcher.start({ mode, preferredPort, plan }),
+    start: () => launcher.start({ preferredPort, plan }),
     events: () => readEvents(eventsFile),
     scopes: () => logs.map(l => l.scope),
   };
@@ -124,48 +116,22 @@ function harness(t, { mode, fakeEnv = {}, timings, preferredPort = 3001 } = {}) 
 // ---------------------------------------------------------------------------
 // The switch, the plans and the binary lookup (pure)
 
-test('AF_DESKTOP_KERNEL：不设或为空是 rust，ts/rust 不分大小写，其他值报错', () => {
+test('AF_DESKTOP_KERNEL：不设、为空或 rust 放行；显式设为 ts 报“TS 内核已移除”，其他值也报错', () => {
   assert.equal(resolveKernelMode({}), 'rust');
   assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: '' }), 'rust');
-  assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: ' TS ' }), 'ts');
   assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: 'Rust' }), 'rust');
-  assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: 'node' }), /AF_DESKTOP_KERNEL 只能是 ts 或 rust/);
+  assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: 'ts' }), /TS 内核已移除/);
+  assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: ' TS ' }), /TS 内核已移除/);
+  assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: 'node' }), /TS 内核已移除/);
 });
 
-test('时限：TS 就绪 15 秒、Rust 就绪 30 秒；TS 关闭 3 秒强杀；Rust 关 stdin 后 10 秒强杀，POSIX 在 8 秒补 SIGTERM', () => {
-  const ts = defaultKernelTimings('ts', 'linux');
-  assert.deepEqual(ts, { readyTimeoutMs: 15000, healthPollMs: 150, healthRequestTimeoutMs: 600, readyFilePollMs: 50, stopGraceMs: 3000, stopSigtermAtMs: null, killWaitMs: 0 });
-  assert.deepEqual(defaultKernelTimings('ts', 'win32'), ts);
-  const rust = defaultKernelTimings('rust', 'darwin');
+test('时限：Rust 就绪 30 秒；关 stdin 后 10 秒强杀，POSIX 在 8 秒补 SIGTERM', () => {
+  const rust = defaultKernelTimings('darwin');
   assert.equal(rust.readyTimeoutMs, 30000);
   assert.equal(rust.stopGraceMs, 10000);
   assert.equal(rust.stopSigtermAtMs, 8000);
-  assert.equal(defaultKernelTimings('rust', 'linux').stopSigtermAtMs, 8000);
-  assert.equal(defaultKernelTimings('rust', 'win32').stopSigtermAtMs, null, 'Windows: SIGTERM would be TerminateProcess');
-});
-
-test('TS 启动计划与抽出前逐项相同（打包态直接跑入口，开发态经 tsx；cwd 是内核包目录）', () => {
-  const entry = path.join(path.sep + 'r', 'kernel', 'dist', 'index.js');
-  const shellEnv = { PATH: '/bin', KEEP: '1' };
-  const common = { kernelEntry: entry, port: 3005, shellEnv, workspaceDir: '/ws', uiDistDir: '/ui' };
-  const packaged = buildTsKernelPlan({ ...common, packaged: true, nodeRuntime: { command: '/node', extraEnv: {} } });
-  assert.equal(packaged.mode, 'ts');
-  assert.equal(packaged.command, '/node');
-  assert.deepEqual(packaged.args, [entry]);
-  assert.equal(packaged.cwd, path.join(path.sep + 'r', 'kernel'));
-  assert.deepEqual(packaged.env, { PATH: '/bin', KEEP: '1', HOST: '127.0.0.1', PORT: '3005', AGENT_OFFICE_WORKSPACE: '/ws', AGENT_OFFICE_UI_DIST: '/ui' });
-  assert.deepEqual(packaged.logDetail, { command: '/node', kernelEntry: entry, uiDistDir: '/ui', workspaceDir: '/ws' });
-
-  const dev = buildTsKernelPlan({ ...common, uiDistDir: undefined, packaged: false, nodeRuntime: { command: '/electron', extraEnv: { ELECTRON_RUN_AS_NODE: '1' } } });
-  assert.deepEqual(dev.args, ['--import', 'tsx', entry]);
-  assert.equal(dev.env.ELECTRON_RUN_AS_NODE, '1');
-  assert.equal('AGENT_OFFICE_UI_DIST' in dev.env, false);
-  assert.equal(dev.logDetail.uiDistDir, null);
-
-  const options = kernelSpawnOptions(packaged);
-  assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe', 'ipc']);
-  assert.equal(options.windowsHide, true);
-  assert.equal(options.cwd, packaged.cwd);
+  assert.equal(defaultKernelTimings('linux').stopSigtermAtMs, 8000);
+  assert.equal(defaultKernelTimings('win32').stopSigtermAtMs, null, 'Windows: SIGTERM would be TerminateProcess');
 });
 
 test('Rust 启动计划：直接执行二进制，传 HOST/PORT/工作区/UI，不带开关变量和 ELECTRON_RUN_AS_NODE，不弹窗', () => {
@@ -174,7 +140,6 @@ test('Rust 启动计划：直接执行二进制，传 HOST/PORT/工作区/UI，�
     bin, port: 4100, workspaceDir: '/ws', uiDistDir: '/ui',
     shellEnv: { PATH: '/bin', AF_DESKTOP_KERNEL: 'rust', AF_KERNEL_BIN: '/x', ELECTRON_RUN_AS_NODE: '1', AF_UNIT_PRICES: '{}' },
   });
-  assert.equal(plan.mode, 'rust');
   assert.equal(plan.command, bin);
   assert.deepEqual(plan.args, [], 'the launcher appends --ready-file and --exit-when-stdin-closes');
   assert.equal(plan.cwd, path.dirname(bin));
@@ -234,75 +199,10 @@ test('Rust 启动失败的提示：spawn 失败、数据库过新、备份失败
 });
 
 // ---------------------------------------------------------------------------
-// TS path against the fake kernel (IPC)
-
-test('TS 路径：经 IPC 拿令牌、/api/health 通过后就绪，SIGTERM 停止', async t => {
-  const h = harness(t, { mode: 'ts' });
-  const result = await h.start();
-  assert.deepEqual(Object.keys(result).sort(), ['baseUrl', 'managed', 'port']);
-  assert.equal(result.baseUrl, `http://127.0.0.1:${result.port}`);
-  assert.equal(result.managed, true);
-  const token = h.launcher.getSessionToken();
-  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(await getStatus(result.port, '/api/health', token), 200);
-  const [started] = h.events();
-  assert.equal(started.hasIpc, true);
-  assert.deepEqual(started.argv, [], 'packaged TS: node <entry>, no ready-file arguments');
-  assert.equal(started.workspace, h.workspaceDir);
-  assert.equal(started.host, '127.0.0.1');
-  assert.deepEqual(h.scopes().slice(0, 1), ['SPAWN']);
-  assert.ok(h.scopes().includes('READY'));
-
-  const pid = h.launcher.getPid();
-  const outcome = await h.launcher.stop();
-  assert.equal(outcome.how, 'exited');
-  assert.equal(isAlive(pid), false);
-  if (!isWindows) assert.ok(h.events().some(e => e.event === 'sigterm'), 'POSIX: the kernel saw SIGTERM');
-  assert.throws(() => h.launcher.getSessionToken(), /内核尚未连接/);
-  assert.equal(h.scopes().includes('STOP'), false, 'the TS path logs exactly what it logged before');
-});
-
-test('TS 路径：端口不符的 IPC 消息被忽略，到时限报超时并停掉内核', async t => {
-  const h = harness(t, { mode: 'ts', fakeEnv: { FAKE_MODE: 'bad-ready' }, timings: { readyTimeoutMs: 1200 } });
-  await assert.rejects(h.start(), /启动 AgentFlagship 调度内核超时（端口 \d+）/);
-  assert.ok(h.scopes().includes('TIMEOUT'));
-  const pid = h.events()[0].pid;
-  assert.ok(await waitFor(() => !isAlive(pid)), 'the timed-out kernel is gone');
-});
-
-test('TS 路径：就绪前退出，报原来的文案并带日志尾部', async t => {
-  const h = harness(t, { mode: 'ts', fakeEnv: { FAKE_MODE: 'exit-early', FAKE_EXIT_CODE: '2', FAKE_STDERR: 'boom from kernel' } });
-  await assert.rejects(h.start(), error => {
-    // The TS path reads the tail as soon as 'exit' fires (unchanged behaviour), so on a slow machine
-    // the last stderr line may not have arrived yet; when it is there it is appended verbatim.
-    assert.match(error.message, /^Kernel 进程意外退出 \(code=2, signal=null\)(\nboom from kernel)?$/);
-    return true;
-  });
-  assert.ok(await waitFor(() => h.logs.some(l => l.scope === 'STDERR' && l.level === 'WARN' && l.message === 'boom from kernel')));
-  assert.ok(h.logs.some(l => l.scope === 'EXIT' && l.level === 'ERROR'));
-  assert.ok(h.logs.some(l => l.scope === 'BOOT' && l.level === 'ERROR'));
-});
-
-test('TS 路径：不理 SIGTERM 的内核 3 秒后被强杀（POSIX）；Windows 上 SIGTERM 即结束进程', async t => {
-  const h = harness(t, { mode: 'ts', fakeEnv: { FAKE_IGNORE_SIGTERM: '1' } });
-  await h.start();
-  const pid = h.launcher.getPid();
-  const outcome = await h.launcher.stop();
-  if (isWindows) {
-    assert.equal(outcome.how, 'exited');
-    assert.ok(outcome.elapsedMs < 3000);
-  } else {
-    assert.equal(outcome.how, 'killed');
-    assert.ok(outcome.elapsedMs >= 2900, `waited ${outcome.elapsedMs} ms before SIGKILL`);
-  }
-  assert.ok(await waitFor(() => !isAlive(pid)));
-});
-
-// ---------------------------------------------------------------------------
 // Rust path against the fake kernel (ready file, stdin)
 
 test('Rust 路径：传 --ready-file 和 --exit-when-stdin-closes，读 ready 文件后查 /api/health 就绪', async t => {
-  const h = harness(t, { mode: 'rust' });
+  const h = harness(t);
   const result = await h.start();
   const token = h.launcher.getSessionToken();
   assert.equal(await getStatus(result.port, '/api/health', token), 200);
@@ -337,7 +237,7 @@ test('Rust 路径：传 --ready-file 和 --exit-when-stdin-closes，读 ready �
 });
 
 test('Rust 路径：ready 文件迟迟不出现时按时限报超时，关 stdin 停掉内核并删掉 ready 目录', async t => {
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_MODE: 'no-ready' }, timings: { readyTimeoutMs: 1200 } });
+  const h = harness(t, { fakeEnv: { FAKE_MODE: 'no-ready' }, timings: { readyTimeoutMs: 1200 } });
   const startedAt = Date.now();
   await assert.rejects(h.start(), error => {
     assert.match(error.message, /若装有杀毒软件，首次启动可能较慢，请重试。\n启动 AgentFlagship 调度内核超时（端口 \d+）/);
@@ -354,7 +254,6 @@ test('Rust 路径：ready 文件迟迟不出现时按时限报超时，关 stdin
 
 test('Rust 路径：就绪前退出，带上翻译后的提示和日志尾部', async t => {
   const h = harness(t, {
-    mode: 'rust',
     fakeEnv: { FAKE_MODE: 'exit-early', FAKE_EXIT_CODE: '1', FAKE_STDERR: '[AgentFlagship Kernel] 启动失败: 数据库版本 9 高于本内核支持的版本 6，请使用更新的内核；数据库未被改动' },
   });
   await assert.rejects(h.start(), error => {
@@ -367,7 +266,7 @@ test('Rust 路径：就绪前退出，带上翻译后的提示和日志尾部', 
 });
 
 test('Rust 路径：内核写出的 ready 文件端口不符时立即失败，不干等到超时', async t => {
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_MODE: 'bad-ready' } });
+  const h = harness(t, { fakeEnv: { FAKE_MODE: 'bad-ready' } });
   const startedAt = Date.now();
   await assert.rejects(h.start(), /就绪文件内容无效（端口/);
   assert.ok(Date.now() - startedAt < 10000);
@@ -381,7 +280,7 @@ test('Rust 路径：spawn 失败（二进制不存在）时给出“安装可能
   const launcher = new KernelLauncher({ log: (level, scope, message) => logs.push({ level, scope, message }), tmpDir: root });
   const bin = path.join(root, 'missing', rustKernelBinaryName());
   await assert.rejects(
-    launcher.start({ mode: 'rust', preferredPort: 3001, plan: port => buildRustKernelPlan({ bin, port, shellEnv: {}, workspaceDir: root }) }),
+    launcher.start({ preferredPort: 3001, plan: port => buildRustKernelPlan({ bin, port, shellEnv: {}, workspaceDir: root }) }),
     /无法运行 AgentFlagship 后台程序（ENOENT）[\s\S]*内核子进程启动失败（ENOENT）/,
   );
   assert.deepEqual(await launcher.stop(), { how: 'not-running' });
@@ -390,7 +289,7 @@ test('Rust 路径：spawn 失败（二进制不存在）时给出“安装可能
 
 test('Rust 路径：探测后端口被抢占（内核报无法监听）时换端口重试一次', async t => {
   const first = await findAvailablePort(20000 + Math.floor(Math.random() * 20000));
-  const h = harness(t, { mode: 'rust', preferredPort: first, fakeEnv: { FAKE_BIND_FAIL_PORT: String(first) } });
+  const h = harness(t, { preferredPort: first, fakeEnv: { FAKE_BIND_FAIL_PORT: String(first) } });
   const result = await h.start();
   assert.notEqual(result.port, first);
   assert.ok(result.port > first);
@@ -401,7 +300,7 @@ test('Rust 路径：探测后端口被抢占（内核报无法监听）时换端
 
 test('Rust 路径：就绪后崩溃走共用的重启策略（第 1 次间隔 1 秒），重启后是新进程、新令牌', async t => {
   const root = tempRoot(t);
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_CRASH_AFTER_MS: '200', FAKE_CRASH_ONCE_FILE: path.join(root, 'crashed-once') } });
+  const h = harness(t, { fakeEnv: { FAKE_CRASH_AFTER_MS: '200', FAKE_CRASH_ONCE_FILE: path.join(root, 'crashed-once') } });
   const statuses = [];
   const delays = [];
   let restarted;
@@ -443,7 +342,7 @@ test('Rust 路径：就绪后崩溃走共用的重启策略（第 1 次间隔 1 
 });
 
 test('Rust 路径：关 stdin 后不退出的内核按默认时限等满 10 秒才强杀，杀的是我们启动的那个 PID', async t => {
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_IGNORE_STDIN: '1', FAKE_IGNORE_SIGTERM: '1' } });
+  const h = harness(t, { fakeEnv: { FAKE_IGNORE_STDIN: '1', FAKE_IGNORE_SIGTERM: '1' } });
   await h.start();
   const pid = h.launcher.getPid();
   const [started] = h.events();
@@ -473,7 +372,7 @@ test('Rust 路径：关 stdin 后不退出的内核按默认时限等满 10 秒�
 });
 
 test('Rust 路径：关 stdin 不退出、但 SIGTERM 会退出的内核在补发 SIGTERM 后结束（POSIX）', { skip: isWindows && 'Windows has no SIGTERM; covered by the forced-kill test above' }, async t => {
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_IGNORE_STDIN: '1' }, timings: { stopSigtermAtMs: 500, stopGraceMs: 3000 } });
+  const h = harness(t, { fakeEnv: { FAKE_IGNORE_STDIN: '1' }, timings: { stopSigtermAtMs: 500, stopGraceMs: 3000 } });
   await h.start();
   const pid = h.launcher.getPid();
   const outcome = await h.launcher.stop();
@@ -492,7 +391,7 @@ test('Rust 路径：父进程（桌面端）死掉时内核跟着退出', async 
   const script = `
     import { KernelLauncher, buildRustKernelPlan } from ${JSON.stringify(new URL('../src/kernel-launch.ts', import.meta.url).href)};
     const launcher = new KernelLauncher({ log: () => {}, tmpDir: ${JSON.stringify(root)} });
-    await launcher.start({ mode: 'rust', preferredPort: 3001, plan: port => ({ ...buildRustKernelPlan({ bin: process.execPath, port, shellEnv: { ...process.env, FAKE_EVENTS_FILE: ${JSON.stringify(eventsFile)} }, workspaceDir: ${JSON.stringify(root)} }), args: [${JSON.stringify(fakeKernel)}] }) });
+    await launcher.start({ preferredPort: 3001, plan: port => ({ ...buildRustKernelPlan({ bin: process.execPath, port, shellEnv: { ...process.env, FAKE_EVENTS_FILE: ${JSON.stringify(eventsFile)} }, workspaceDir: ${JSON.stringify(root)} }), args: [${JSON.stringify(fakeKernel)}] }) });
     process.stdout.write('ready\\n');
     setInterval(() => {}, 1000);
   `;
@@ -513,7 +412,7 @@ test('Rust 路径：父进程（桌面端）死掉时内核跟着退出', async 
 // The ready file carries the access token: it must not stay on disk.
 
 test('就绪文件：正常启动后文件已不在（读到令牌立即删除），内核照常可用', async t => {
-  const h = harness(t, { mode: 'rust' });
+  const h = harness(t);
   const result = await h.start();
   const readyFile = h.events()[0].argv[1];
   assert.equal(fs.existsSync(readyFile), false);
@@ -525,7 +424,7 @@ test('就绪文件：正常启动后文件已不在（读到令牌立即删除�
 test('就绪文件：启动超时后文件不在', async t => {
   // The kernel writes the ready file but /api/health never passes, so the start times out after the
   // file was read; neither the file nor its directory may remain.
-  const h = harness(t, { mode: 'rust', fakeEnv: { FAKE_HEALTH_FAIL: '1' }, timings: { readyTimeoutMs: 1000 } });
+  const h = harness(t, { fakeEnv: { FAKE_HEALTH_FAIL: '1' }, timings: { readyTimeoutMs: 1000 } });
   await assert.rejects(h.start(), /启动 AgentFlagship 调度内核超时/);
   const events = h.events();
   assert.ok(events.some(e => e.event === 'ready'), 'the ready file had been written');
@@ -548,7 +447,7 @@ test('就绪文件：删除失败不影响启动，但记一条 WARN', async t =
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const result = await launcher.start({
-    mode: 'rust', preferredPort: 3001,
+    preferredPort: 3001,
     plan: port => ({ ...buildRustKernelPlan({ bin: process.execPath, port, shellEnv: { ...process.env }, workspaceDir: root }), args: [fakeKernel], cwd: root }),
   });
   assert.ok(result.port > 0, 'start succeeded');
@@ -608,7 +507,7 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
         holder.once('error', reject);
         holder.listen(launcher.getPort(), '127.0.0.1', resolve);
       });
-      return launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+      return launcher.start({ preferredPort: launcher.getPort(), plan: makePlan });
     },
     stopStarted: () => launcher.stop(),
     onStatus: (status, result) => {
@@ -625,7 +524,7 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
   };
   t.after(() => restarter.stop());
 
-  const first = await launcher.start({ mode: 'rust', preferredPort: preferred, plan: makePlan });
+  const first = await launcher.start({ preferredPort: preferred, plan: makePlan });
   const firstToken = launcher.getSessionToken();
   const second = await restartedPromise;
 
@@ -677,7 +576,7 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
   const restarter = new KernelRestarter({
     start: () => {
       startCount += 1;
-      return launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+      return launcher.start({ preferredPort: launcher.getPort(), plan: makePlan });
     },
     stopStarted: () => launcher.stop(),
     onStatus: (status, result) => {
@@ -695,7 +594,7 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
   t.after(() => restarter.stop());
 
   startCount = 1;
-  await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+  await launcher.start({ preferredPort: 3001, plan: makePlan });
   const gaveUp = await gaveUpPromise;
 
   assert.equal(gaveUp.state, 'gave-up');
@@ -743,7 +642,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     let onRestarting;
     const restartingPromise = new Promise(resolve => { onRestarting = resolve; });
     const restarter = new KernelRestarter({
-      start: () => launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan }),
+      start: () => launcher.start({ preferredPort: launcher.getPort(), plan: makePlan }),
       stopStarted: () => launcher.stop(),
       onStatus: (status) => {
         statuses.push(status.state);
@@ -756,7 +655,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     });
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
 
-    await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+    await launcher.start({ preferredPort: 3001, plan: makePlan });
     await restartingPromise;
     assert.ok(scheduled, 'restart was scheduled');
 
@@ -801,7 +700,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     const stopStartedPromise = new Promise(resolve => { stopStartedDone = resolve; });
     const restarter = new KernelRestarter({
       start: async () => {
-        const startPromise = launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+        const startPromise = launcher.start({ preferredPort: launcher.getPort(), plan: makePlan });
         // App begins quitting while the replacement Rust kernel is starting up.
         restarter.stop();
         return startPromise;
@@ -819,7 +718,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
     t.after(() => restarter.stop());
 
-    await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+    await launcher.start({ preferredPort: 3001, plan: makePlan });
     const outcome = await stopStartedPromise;
     assert.equal(outcome.how, 'exited');
     assert.equal(outcome.code, 0);
