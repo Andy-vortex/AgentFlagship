@@ -201,6 +201,18 @@ impl Quarantine {
         GLOBAL.get_or_init(Quarantine::memory).clone()
     }
 
+    /// Test-only per-data-dir memory list used by [`Worktrees::new`] under `cfg(test)` so
+    /// concurrent unit tests with distinct `data_dir`s never share [`Quarantine::global`].
+    /// Entries accumulate in this map for the lifetime of the test process, which is acceptable
+    /// in unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_data_dir_for_test(data_dir: &Path) -> Quarantine {
+        use std::collections::HashMap;
+        static BY_DATA_DIR: OnceLock<Mutex<HashMap<Vec<String>, Quarantine>>> = OnceLock::new();
+        let map = BY_DATA_DIR.get_or_init(|| Mutex::new(HashMap::new()));
+        lock(map).entry(path_key(data_dir)).or_insert_with(Quarantine::memory).clone()
+    }
+
     fn use_database(&self, state: &Shared) {
         *lock(&self.0.backend) = Backend::Database(Arc::downgrade(state));
     }
@@ -862,5 +874,48 @@ pub(crate) mod tests {
             let long = PathBuf::from(format!(r"\\?\{}", text(&base.join("s1").join("t1"))));
             assert_eq!(managed(&long, Some(&base)), Some(Managed::Worktree));
         }
+    }
+
+    #[tokio::test]
+    async fn separate_data_dirs_have_isolated_quarantine_lists_in_tests() {
+        let dir_a = crate::util::test_dir("wq-iso-a");
+        let dir_b = crate::util::test_dir("wq-iso-b");
+        let wt_a = dir_a.join("worktrees").join("s1").join("t1");
+        let wt_b = dir_b.join("worktrees").join("s1").join("t1");
+        std::fs::create_dir_all(&wt_a).unwrap();
+        std::fs::create_dir_all(&wt_b).unwrap();
+
+        let target_a = Target {
+            path: wt_a.clone(),
+            workspace_path: dir_a.to_path_buf(),
+            branch_name: Some("agentoffice/t1".into()),
+            thread_id: Some("t1".into()),
+        };
+        let target_b = Target {
+            path: wt_b.clone(),
+            workspace_path: dir_b.to_path_buf(),
+            branch_name: Some("agentoffice/t1".into()),
+            thread_id: Some("t1".into()),
+        };
+
+        let trees_a = Worktrees::new(&dir_a);
+        let trees_b = Worktrees::new(&dir_b);
+        assert!(trees_a.quarantine(&target_a, Kind::Shutdown, "a", &[1]).await);
+
+        // Same data_dir shares the same list; another data_dir and Quarantine::global() do not.
+        let trees_a_again = Worktrees::new(&dir_a);
+        let entries_a = trees_a_again.quarantine_list().list().await;
+        assert_eq!(entries_a.len(), 1);
+        assert_eq!(entries_a[0].kind(), Some("shutdown"));
+        assert!(trees_a_again.is_quarantined(&wt_a).await);
+        assert!(!trees_b.is_quarantined(&wt_a).await);
+        assert!(trees_b.quarantine_list().list().await.is_empty());
+        assert!(!Quarantine::global().contains(&wt_a).await);
+
+        // Writing to B does not leak into A.
+        assert!(trees_b.quarantine(&target_b, Kind::Unconfirmed, "b", &[2]).await);
+        assert_eq!(trees_a.quarantine_list().list().await.len(), 1);
+        assert_eq!(trees_b.quarantine_list().list().await.len(), 1);
+        assert!(!trees_a.is_quarantined(&wt_b).await);
     }
 }

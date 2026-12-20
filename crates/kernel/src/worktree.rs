@@ -254,8 +254,16 @@ pub struct Worktrees {
 
 impl Worktrees {
     /// Uses the process-wide quarantine list.
+    #[cfg(not(test))]
     pub fn new(data_dir: &Path) -> Worktrees {
         Worktrees::with_quarantine(data_dir, Quarantine::global())
+    }
+
+    /// Uses a per-data-dir memory quarantine list in unit tests so concurrent tests with distinct
+    /// data directories do not share [`Quarantine::global`].
+    #[cfg(test)]
+    pub fn new(data_dir: &Path) -> Worktrees {
+        Worktrees::with_quarantine(data_dir, Quarantine::for_data_dir_for_test(data_dir))
     }
 
     pub fn with_quarantine(data_dir: &Path, quarantine: Quarantine) -> Worktrees {
