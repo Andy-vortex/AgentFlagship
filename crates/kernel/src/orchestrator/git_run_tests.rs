@@ -847,3 +847,111 @@ async fn verify_landing_rejects_draft_baseline_diverged_target_and_accepts_exact
     verify_landing(&base, &sha).await.unwrap();
     run.close(false).await.unwrap();
 }
+
+// TS: run-integration.test.ts — refuses publication after the target branch has advanced
+#[tokio::test]
+async fn refuses_publication_after_target_branch_has_advanced() {
+    let f = GitFixture::new("mt2a-publish-advanced").await;
+    let (run, _guard, sha) = f.candidate_with_change("publish-advanced").await;
+    assert_ne!(sha, f.initial);
+
+    git(&f.workspace, &["commit", "--allow-empty", "-qm", "advanced"]).await.unwrap();
+    let advanced = head(&f.workspace).await.unwrap();
+    assert_ne!(advanced, f.initial);
+
+    let (merged, note) = run.publish(&sha).await;
+    assert!(!merged, "publish must refuse when target branch advanced");
+    let reason = note.expect("refusal must include a reason");
+    assert!(reason.contains("changed since the run started"), "{reason}");
+    assert_eq!(head(&f.workspace).await.unwrap(), advanced);
+
+    run.close(false).await.unwrap();
+}
+
+// TS: run-integration-recovery.test.ts — stage records the actual before and after inside the queue, including no changes
+#[tokio::test]
+async fn stage_queue_records_deterministic_before_and_after_including_no_changes() {
+    let f = GitFixture::new("mt2a-stage-queue").await;
+    let run = RunIntegration::open(&f.workspace, "stage-queue").await.unwrap();
+    let _guard = CleanupDir(run.scratch.clone());
+    let changed = f.child("changed", None).await;
+    let empty = f.child("empty", None).await;
+    std::fs::write(changed.execution_path.join("new"), "delivered").unwrap();
+
+    // First stage acquires the tokio::sync::Mutex synchronously on initial poll, so the second
+    // waits in FIFO order and observes the first stage's commit as its before/after.
+    let (r1, r2) = tokio::join!(run.stage(&changed, &f.initial, None, None), run.stage(&empty, &f.initial, None, None));
+    let s1 = r1.unwrap();
+    let s2 = r2.unwrap();
+    assert_eq!(s1.before, f.initial);
+    assert_ne!(s1.sha, f.initial);
+    assert_eq!(s1.files, ["new"]);
+    assert_eq!(s2.before, s1.sha);
+    assert_eq!(s2.sha, s1.sha);
+    assert!(s2.files.is_empty());
+    assert_eq!(run.source_ref().await, s1.sha);
+
+    run.close(false).await.unwrap();
+}
+
+// TS: git-paths.test.ts — Windows path spellings from Git and Node compare equal / different Windows directories stay different
+// Note: 8.3 short names resolve to the same directory via realpath in Rust (intentional difference from TS, tracked in parity).
+#[cfg(windows)]
+#[test]
+fn windows_path_spellings_compare_equal_and_distinct_dirs_differ() {
+    let root = util::test_dir("mt2a-git-paths");
+    let repo_dir = root.join("Repo");
+    let repo2_dir = root.join("Repo2");
+    let sub_dir = repo_dir.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::create_dir_all(&repo2_dir).unwrap();
+
+    let real = realpath(&repo_dir).unwrap();
+    let real_str = text(&real);
+    let mut chars = real_str.chars();
+    let first = chars.next().unwrap().to_ascii_lowercase();
+    let lower_slash = format!("{first}{}", chars.as_str().replace('\\', "/"));
+    let with_trailing = format!("{lower_slash}/");
+
+    assert!(same_path(&lower_slash, &real), "lowercase drive + forward slashes should match: {lower_slash}");
+    assert!(same_path(&with_trailing, &real), "trailing slash should match: {with_trailing}");
+    assert!(!same_path(&text(&repo2_dir), &real), "different sibling directory must not match");
+    assert!(!same_path(&text(&sub_dir), &real), "subdirectory must not match parent");
+}
+
+// TS: git-paths.test.ts — Windows path spellings from Git and Node compare equal / different Windows directories stay different
+#[test]
+fn same_path_returns_false_for_missing_paths() {
+    let root = util::test_dir("mt2a-git-paths-missing");
+    let existing = realpath(&root).unwrap();
+    let missing = root.join("does-not-exist");
+    assert!(!same_path(&text(&missing), &existing));
+}
+
+// TS: delivery-drills.test.ts — 接续演练 draft-tracked / 压力 · 重启后保留草稿并手工快进
+#[tokio::test]
+async fn tracked_file_draft_blocks_landing_and_publish_and_preserves_bytes() {
+    let f = GitFixture::new("mt2a-draft-tracked").await;
+    let (run, _guard, sha) = f.candidate_with_change("draft-tracked").await;
+    let base = Base {
+        workspace: text(&f.workspace),
+        repository: run.repository.clone(),
+        original_branch: run.original_branch.clone(),
+        original_sha: f.initial.clone(),
+    };
+
+    let tracked = f.workspace.join("base.txt");
+    let bytes = b"line1 \r\nline2\t\nend  \r\n";
+    std::fs::write(&tracked, bytes).unwrap();
+
+    let err = verify_landing(&base, &sha).await.unwrap_err().to_string();
+    assert!(err.contains("草稿"), "{err}");
+    assert_eq!(std::fs::read(&tracked).unwrap(), bytes);
+
+    let (merged, note) = run.publish(&sha).await;
+    assert!(!merged);
+    assert!(note.unwrap_or_default().contains("uncommitted"));
+    assert_eq!(std::fs::read(&tracked).unwrap(), bytes);
+
+    run.close(false).await.unwrap();
+}

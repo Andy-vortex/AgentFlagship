@@ -175,3 +175,85 @@ async fn n15_claude_planner_passes_strict_isolation_flags_and_supervisor_env() {
     assert_eq!(captured["role"], "supervisor");
     assert_eq!(captured["traffic"], "1");
 }
+
+// TS: planning-approval.test.ts — CLI 通过 stdin 接收大提示词，超时或取消丢弃输出
+#[tokio::test]
+async fn large_prompt_is_delivered_via_stdin_with_system_arg_and_timeout_discards_output() {
+    let dir = crate::util::test_dir("mt2a-planner-stdin-timeout");
+
+    // 1. Large prompt delivered via stdin, system prompt passed as CLI argument.
+    let echo_script = dir.join("echo.cjs");
+    std::fs::write(
+        &echo_script,
+        "const args = process.argv.slice(2);\n\
+         const sysIdx = args.indexOf('--system-prompt');\n\
+         const sys = sysIdx >= 0 ? args[sysIdx + 1] : '';\n\
+         let data = '';\n\
+         process.stdin.setEncoding('utf8');\n\
+         process.stdin.on('data', chunk => { data += chunk; });\n\
+         process.stdin.on('end', () => {\n\
+           process.stdout.write(JSON.stringify({type:'result', subtype:'success', is_error:false, result: sys + String(data.length)}) + '\\n');\n\
+         });\n",
+    )
+    .unwrap();
+    #[cfg(windows)]
+    let echo_stub = {
+        let cmd = dir.join("claude-echo.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\echo.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let echo_stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude-echo");
+        std::fs::write(&sh, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", echo_script.display())).unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
+
+    let large_prompt = "长".repeat(300_000);
+    let (tx, mut rx) = mpsc::channel(64);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let probe = CliProbe::default();
+    let cli =
+        Cli { executable: echo_stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "medium", model: None, system: Some("系统") };
+    let result = run_claude_metered(cli, &large_prompt, Duration::from_secs(15), &tx, &probe, None).await;
+    drop(tx);
+    let _ = drain.await;
+    assert_eq!(result, Ok("系统300000".to_string()));
+
+    // 2. Hanging stub times out and discards partial output.
+    let hang_script = dir.join("hang.cjs");
+    std::fs::write(&hang_script, "setInterval(() => {}, 1000);\n").unwrap();
+    #[cfg(windows)]
+    let hang_stub = {
+        let cmd = dir.join("claude-hang.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\hang.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let hang_stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude-hang");
+        std::fs::write(&sh, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", hang_script.display())).unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
+
+    let (tx2, mut rx2) = mpsc::channel(64);
+    let drain2 = tokio::spawn(async move { while rx2.recv().await.is_some() {} });
+    let probe2 = CliProbe::default();
+    let cli2 = Cli { executable: hang_stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
+    let err = run_claude_metered(cli2, "hang", Duration::from_millis(400), &tx2, &probe2, None).await.unwrap_err();
+    drop(tx2);
+    let _ = drain2.await;
+    assert!(err.contains("规划超时"), "{err}");
+}

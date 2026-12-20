@@ -738,4 +738,43 @@ mod tests {
             )
         );
     }
+
+    // TS: dispatch-queue.test.ts — failed prerequisites block only their dependants; completed prereqs release their tasks
+    #[test]
+    fn failed_prerequisites_block_only_dependants_and_completed_prereqs_release_tasks() {
+        let mut run = test_run();
+        run.tasks = vec![
+            json!({"id": "api", "dependsOn": []}),
+            json!({"id": "ui", "dependsOn": []}),
+            json!({"id": "verify", "dependsOn": ["api", "ui"]}),
+            json!({"id": "docs", "dependsOn": []}),
+        ];
+        run.states.insert("api".into(), TaskState::Done);
+        run.states.insert("ui".into(), TaskState::Running);
+        run.states.insert("verify".into(), TaskState::Pending);
+        run.states.insert("docs".into(), TaskState::Pending);
+        assert_eq!(ready(&run), (vec!["docs".to_string()], Vec::<String>::new()));
+
+        run.states.insert("ui".into(), TaskState::Failed);
+        assert_eq!(ready(&run), (vec!["docs".to_string()], vec!["verify".to_string()]));
+
+        run.states.insert("ui".into(), TaskState::Done);
+        assert_eq!(ready(&run), (vec!["verify".to_string(), "docs".to_string()], Vec::<String>::new()));
+    }
+
+    // TS: dispatch-slots.test.ts — 执行单末尾要求在当前工作树回读交付，明确只读的任务不能要求写入
+    #[test]
+    fn read_only_task_contract_forbids_writes_and_omits_delivery_check() {
+        let run = test_run();
+        let task = json!({
+            "id": "inspect",
+            "role": "implement",
+            "title": "只读排查",
+            "executionSpec": "检查代码",
+            "writeScope": []
+        });
+        let text = contract(&run, &task, &json!({"displayName": "Codex CLI"}), "m1", "abc", &[]);
+        assert!(text.contains("只读，不修改文件"), "{text}");
+        assert!(!text.contains("[交付前核对]"), "{text}");
+    }
 }

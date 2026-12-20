@@ -782,4 +782,35 @@ mod tests {
         r["attempts"][0]["agentId"] = r["supervisorId"].clone();
         assert!(!has_review(&r));
     }
+
+    // TS: quality-gate.test.ts — 无 diff 的返工意见不触发付费重派
+    #[test]
+    fn blocked_verdict_without_diff_marks_quality_rows_missing_and_not_passed() {
+        let tasks = vec![json!({"id": "core", "title": "t", "acceptanceCriteria": ["c1", "c2"]})];
+        let attempts = vec![json!({"id": "a1", "taskId": "core", "threadId": "t1", "agentId": "codex", "after": B})];
+        let verdict = Verdict {
+            verdict: "BLOCKED",
+            reasons: vec![Reason {
+                message: "缺少 diff 证据".into(),
+                evidence: vec!["check:test".into()],
+                tasks: vec!["core".into()],
+                criteria: vec!["core:1".into()],
+            }],
+            partial: None,
+        };
+        let q = quality_report(&tasks, &attempts, "claude", B, &["test".into()], 1, Some(&verdict));
+        assert_ne!(q["state"], "passed");
+        let rows = q["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row["status"] == "missing"), "{rows:?}");
+    }
+
+    // TS: managed-run.test.ts — 交接单 · 两阶段 assertion
+    #[test]
+    fn needs_rework_run_projects_rework_receipt_reason() {
+        let r = run("NEEDS_REWORK");
+        let receipt = project(&r);
+        assert_eq!(receipt["reason"], "REWORK");
+        assert_eq!(receipt["review"], "rework");
+    }
 }

@@ -395,4 +395,430 @@ mod tests {
         let other = json!({"action": "dismiss", "revision": 2, "expectedSha": "", "idempotencyKey": "k"});
         assert!(claim(&conn, &session, "run_r", &other).is_err());
     }
+
+    async fn init_git_repo(dir: &std::path::Path, branch: &str) -> String {
+        let run_git = |args: &[&str]| {
+            let dir = dir.to_path_buf();
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            async move {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                let out = crate::worktree::git_limited(&dir, &refs, std::time::Duration::from_secs(10)).await;
+                assert!(out.ok, "git {:?} failed: {}", refs, out.stderr);
+                out.stdout.trim().to_string()
+            }
+        };
+        run_git(&["init", "-q", "-b", branch]).await;
+        run_git(&["config", "core.autocrlf", "false"]).await;
+        run_git(&["config", "core.eol", "lf"]).await;
+        run_git(&["-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "baseline"]).await;
+        run_git(&["rev-parse", "HEAD"]).await
+    }
+
+    fn sample_plan(plan_id: &str) -> Value {
+        json!({
+            "planId": plan_id,
+            "revisionCount": 2,
+            "status": "APPROVED",
+            "originalGoal": "实现测试目标",
+            "planMarkdown": "方案",
+            "attachmentIds": ["att_1"],
+            "disablePrerequisites": true,
+            "proposedTasks": [{
+                "id": "task",
+                "agentId": "worker",
+                "title": "实现",
+                "executionSpec": "执行",
+                "targetFiles": ["a.ts"]
+            }]
+        })
+    }
+
+    // TS: recovery-repository.test.ts — 审批快照锁定 Git 基线、授权和工作区原始路径，后续部分更新保留证据并递增修订号
+    #[tokio::test]
+    async fn approval_snapshot_locks_git_baseline_and_partial_updates_preserve_evidence() {
+        let root = util::test_dir("mt2a-approval-snapshot");
+        let workspace = root.join("测试 仓库");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let baseline = init_git_repo(&workspace, "release/v1").await;
+
+        let db_dir = root.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let conn = crate::db::open_database(&db_dir).unwrap().conn;
+        let ws_key = workspace.to_string_lossy().into_owned();
+        let session = repo::create_session(
+            &conn,
+            repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+            &ws_key,
+            "supervisor",
+        )
+        .unwrap();
+        let sid = session["id"].as_str().unwrap().to_string();
+
+        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let mut locked = Map::new();
+        locked.insert("task".into(), json!("worker"));
+        let record = super::super::approve::run_record(
+            &session,
+            "supervisor",
+            &sample_plan("approved"),
+            &locked,
+            approval,
+            json!({"maxConcurrency": 2}),
+        );
+        let run = save_run(&conn, "run_approved", &record).unwrap();
+
+        let expected_repo = super::super::git_run::realpath(&workspace.join(".git")).unwrap().to_string_lossy().into_owned();
+        let expected_ws = super::super::git_run::realpath(&workspace).unwrap().to_string_lossy().into_owned();
+        assert_eq!(run["schemaVersion"], 1);
+        assert_eq!(run["revision"], 1);
+        assert_eq!(run["repository"], expected_repo);
+        assert_eq!(run["workspaceKey"], ws_key);
+        assert_eq!(run["workspace"], expected_ws);
+        assert_eq!(run["originalBranch"], "refs/heads/release/v1");
+        assert_eq!(run["originalSha"], baseline);
+        assert_eq!(run["supervisorId"], "supervisor");
+        assert_eq!(run["allowAutoPublish"], true);
+        assert_eq!(run["lockedAgentIds"], json!({"task": "worker"}));
+
+        save_run(
+            &conn,
+            "run_approved",
+            &json!({"sessionId": sid, "phase": "RUNNING", "threadIds": [], "originalSha": "changed", "taskThreads": {"task": "thread"}}),
+        )
+        .unwrap();
+        save_run(&conn, "run_approved", &json!({"sessionId": sid, "phase": "RUNNING", "threadIds": []})).unwrap();
+
+        let saved = get_run(&conn, "run_approved").unwrap().unwrap();
+        assert_eq!(saved["revision"], 3);
+        assert_eq!(saved["originalSha"], baseline);
+        assert_eq!(saved["originalBranch"], "refs/heads/release/v1");
+        assert_eq!(saved["taskThreads"], json!({"task": "thread"}));
+        assert_eq!(saved["lockedAgentIds"], json!({"task": "worker"}));
+    }
+
+    // TS: recovery-repository.test.ts — {派发前/执行中/提交后/验收中/合入中}连续重启两次保留已交付线程和其他会话，仅记录一次中断
+    #[test]
+    fn repeated_recovery_across_phases_preserves_done_and_foreign_threads_and_logs_once() {
+        let cases = [
+            ("派发前", "PREPARING", None),
+            ("执行中", "RUNNING", None),
+            ("提交后", "RUNNING", Some("c".repeat(40))),
+            ("验收中", "REVIEWING", Some("c".repeat(40))),
+            ("合入中", "PUBLISHING", Some("c".repeat(40))),
+        ];
+        for (point, phase, candidate_sha) in cases {
+            let dir = util::test_dir("mt2a-recover-phases");
+            let (sid, other_id, done, active_id, foreign) = {
+                let conn = crate::db::open_database(&dir).unwrap().conn;
+                let s1 = repo::create_session(
+                    &conn,
+                    repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+                    "/w",
+                    "supervisor",
+                )
+                .unwrap();
+                let s2 = repo::create_session(
+                    &conn,
+                    repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+                    "/w",
+                    "another",
+                )
+                .unwrap();
+                let sid = s1["id"].as_str().unwrap().to_string();
+                let other_id = s2["id"].as_str().unwrap().to_string();
+
+                let done = create_thread(
+                    &conn,
+                    &json!({
+                        "sessionId": sid, "agentId": "worker", "agentName": "执行者", "title": "实现",
+                        "status": "DONE", "progress": 100, "executionSpec": "执行", "targetFiles": [],
+                        "attachments": [], "latestLine": "现场", "logSnapshot": "", "attempt": 1, "maxAttempts": 3,
+                        "receipt": {"status": "PASSED", "durationMs": 1, "filesChanged": 1, "additions": 1, "deletions": 0, "summary": "已交付", "files": [], "verifiedAt": 100}
+                    }),
+                )
+                .unwrap();
+                let active = create_thread(
+                    &conn,
+                    &json!({
+                        "sessionId": sid, "agentId": "worker", "agentName": "执行者", "title": "实现",
+                        "status": "RUNNING", "progress": 20, "executionSpec": "执行", "targetFiles": [],
+                        "attachments": [], "latestLine": "现场", "logSnapshot": "", "attempt": 1, "maxAttempts": 3
+                    }),
+                )
+                .unwrap();
+                let foreign = create_thread(
+                    &conn,
+                    &json!({
+                        "sessionId": other_id, "agentId": "worker", "agentName": "执行者", "title": "实现",
+                        "status": "RUNNING", "progress": 20, "executionSpec": "执行", "targetFiles": [],
+                        "attachments": [], "latestLine": "现场", "logSnapshot": "", "attempt": 1, "maxAttempts": 3
+                    }),
+                )
+                .unwrap();
+
+                let mut state = json!({
+                    "sessionId": sid,
+                    "phase": phase,
+                    "threadIds": [done["id"], active["id"], foreign["id"]],
+                });
+                if let Some(sha) = &candidate_sha {
+                    state["candidateSha"] = json!(sha);
+                }
+                save_run(&conn, "run_main", &state).unwrap();
+                save_run(&conn, "run_other", &json!({"sessionId": other_id, "phase": "PUBLISHED", "threadIds": [foreign["id"]]})).unwrap();
+                (sid, other_id, done, active["id"].as_str().unwrap().to_string(), foreign)
+            };
+
+            let mut first_rev = None;
+            for pass in 0..2 {
+                let mut conn = crate::db::open_database(&dir).unwrap().conn;
+                let recovered = recover(&mut conn).unwrap();
+                assert_eq!(recovered, if pass == 0 { 1 } else { 0 }, "{point} pass {pass}");
+                assert_eq!(get_thread(&conn, done["id"].as_str().unwrap()).unwrap().unwrap(), done, "{point}");
+                assert_eq!(get_thread(&conn, foreign["id"].as_str().unwrap()).unwrap().unwrap(), foreign, "{point}");
+                assert_eq!(get_thread(&conn, &active_id).unwrap().unwrap()["status"], "FAILED", "{point}");
+
+                let run = get_run(&conn, "run_main").unwrap().unwrap();
+                assert_eq!(run["phase"], "INTERRUPTED", "{point}");
+                assert_eq!(run["interruptedPhase"], phase, "{point}");
+                assert_eq!(run["candidateSha"].as_str().map(str::to_string), candidate_sha, "{point}");
+                let rev = run["revision"].as_i64().unwrap();
+                if let Some(prev) = first_rev {
+                    assert_eq!(rev, prev, "{point} revision must not grow on second recover");
+                } else {
+                    first_rev = Some(rev);
+                }
+
+                let own_events = repo::list_messages(&conn, &sid).unwrap().into_iter().filter(|m| m["type"] == "SYSTEM_EVENT").count();
+                let other_events =
+                    repo::list_messages(&conn, &other_id).unwrap().into_iter().filter(|m| m["type"] == "SYSTEM_EVENT").count();
+                assert_eq!(own_events, 1, "{point}");
+                assert_eq!(other_events, 0, "{point}");
+
+                let other_run = get_run(&conn, "run_other").unwrap().unwrap();
+                assert_eq!(other_run["phase"], "PUBLISHED", "{point}");
+                assert_eq!(other_run["revision"], 1, "{point}");
+            }
+        }
+    }
+
+    // TS: recovery-repository.test.ts — 跨连接确认校验归属、预期提交和修订号，重启后相同请求幂等，复用键改派其他成员被拒绝
+    #[test]
+    fn cross_connection_claim_validates_ownership_sha_revision_and_reassignment() {
+        let dir = util::test_dir("mt2a-cross-claim");
+        let baseline = "a".repeat(40);
+        let candidate = "b".repeat(40);
+        let (sid, other_id) = {
+            let conn = crate::db::open_database(&dir).unwrap().conn;
+            let s1 = repo::create_session(
+                &conn,
+                repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+                "/w",
+                "supervisor",
+            )
+            .unwrap();
+            let s2 = repo::create_session(
+                &conn,
+                repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+                "/w",
+                "another",
+            )
+            .unwrap();
+            let sid = s1["id"].as_str().unwrap().to_string();
+            let other_id = s2["id"].as_str().unwrap().to_string();
+            save_run(
+                &conn,
+                "run_approved",
+                &json!({
+                    "sessionId": sid,
+                    "phase": "INTERRUPTED",
+                    "threadIds": [],
+                    "originalSha": baseline,
+                    "candidateSha": candidate,
+                    "repository": "/w/.git",
+                    "originalBranch": "refs/heads/main",
+                    "workspaceKey": "/w",
+                    "supervisorId": "supervisor",
+                    "planId": "approved",
+                    "policy": {"maxConcurrency": 2},
+                    "tasks": [{"id": "task", "agentId": "worker"}]
+                }),
+            )
+            .unwrap();
+            (sid, other_id)
+        };
+
+        let request = json!({
+            "action": "reassign",
+            "revision": 1,
+            "expectedSha": candidate,
+            "idempotencyKey": "key",
+            "taskId": "task",
+            "agentId": "worker"
+        });
+
+        {
+            let conn1 = crate::db::open_database(&dir).unwrap().conn;
+            let conn2 = crate::db::open_database(&dir).unwrap().conn;
+
+            let err = claim(&conn1, &other_id, "run_approved", &request).unwrap_err();
+            assert!(err.message.contains("会话"), "{}", err.message);
+
+            let mut wrong_sha = request.clone();
+            wrong_sha["expectedSha"] = json!(baseline);
+            let err = claim(&conn1, &sid, "run_approved", &wrong_sha).unwrap_err();
+            assert!(err.message.contains("提交"), "{}", err.message);
+
+            let mut blank_key = request.clone();
+            blank_key["idempotencyKey"] = json!(" ");
+            let err = claim(&conn1, &sid, "run_approved", &blank_key).unwrap_err();
+            assert!(err.message.contains("幂等"), "{}", err.message);
+
+            let mut no_agent = request.clone();
+            no_agent.as_object_mut().unwrap().remove("agentId");
+            let err = claim(&conn1, &sid, "run_approved", &no_agent).unwrap_err();
+            assert!(err.message.contains("改派"), "{}", err.message);
+
+            let mut missing_task = request.clone();
+            missing_task["taskId"] = json!("missing");
+            let err = claim(&conn1, &sid, "run_approved", &missing_task).unwrap_err();
+            assert!(err.message.contains("改派"), "{}", err.message);
+
+            assert!(!inspect_claim(&conn2, &sid, "run_approved", &request).unwrap().3);
+            assert!(claim(&conn1, &sid, "run_approved", &request).unwrap(), "first connection claims");
+            assert!(!claim(&conn2, &sid, "run_approved", &request).unwrap(), "second connection sees duplicate");
+
+            let mut other_key = request.clone();
+            other_key["idempotencyKey"] = json!("other");
+            let err = claim(&conn2, &sid, "run_approved", &other_key).unwrap_err();
+            assert!(err.message.contains("版本"), "{}", err.message);
+        }
+
+        let reopened = crate::db::open_database(&dir).unwrap().conn;
+        assert!(inspect_claim(&reopened, &sid, "run_approved", &request).unwrap().3);
+        assert!(inspect_claim(&reopened, &other_id, "run_approved", &request).unwrap_err().message.contains("会话"));
+
+        let mut changed_agent = request.clone();
+        changed_agent["agentId"] = json!("another");
+        assert!(claim(&reopened, &sid, "run_approved", &changed_agent).unwrap_err().message.contains("幂等"));
+
+        let mut changed_action = request.clone();
+        changed_action["action"] = json!("resume");
+        assert!(claim(&reopened, &sid, "run_approved", &changed_action).unwrap_err().message.contains("幂等"));
+        assert_eq!(get_run(&reopened, "run_approved").unwrap().unwrap()["revision"], 2);
+        assert_eq!(get_run(&reopened, "run_approved").unwrap().unwrap()["phase"], "INTERRUPTED");
+    }
+
+    // TS: recovery-repository.test.ts — 尚无候选时使用审批基线，外层事务回滚后可重试，后续快照更新不丢失幂等记录
+    #[test]
+    fn claim_uses_original_sha_without_candidate_and_survives_later_save() {
+        let dir = util::test_dir("mt2a-claim-baseline");
+        let baseline = "d".repeat(40);
+        let sid = {
+            let conn = crate::db::open_database(&dir).unwrap().conn;
+            let s = repo::create_session(
+                &conn,
+                repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+                "/w",
+                "supervisor",
+            )
+            .unwrap();
+            let sid = s["id"].as_str().unwrap().to_string();
+            save_run(
+                &conn,
+                "run_base",
+                &json!({
+                    "sessionId": sid,
+                    "phase": "INTERRUPTED",
+                    "threadIds": [],
+                    "originalSha": baseline,
+                    "repository": "/w/.git",
+                    "originalBranch": "refs/heads/main",
+                    "workspaceKey": "/w",
+                    "supervisorId": "supervisor",
+                    "planId": "approved",
+                    "policy": {"maxConcurrency": 2},
+                    "tasks": [{"id": "task", "agentId": "worker"}]
+                }),
+            )
+            .unwrap();
+            let req = json!({"action": "resume", "revision": 1, "expectedSha": baseline, "idempotencyKey": "one"});
+            assert!(claim(&conn, &sid, "run_base", &req).unwrap());
+            save_run(&conn, "run_base", &json!({"sessionId": sid, "phase": "RUNNING", "threadIds": []})).unwrap();
+            sid
+        };
+
+        let reopened = crate::db::open_database(&dir).unwrap().conn;
+        let req = json!({"action": "resume", "revision": 1, "expectedSha": baseline, "idempotencyKey": "one"});
+        assert!(!claim(&reopened, &sid, "run_base", &req).unwrap(), "duplicate claim survives subsequent save_run");
+    }
+
+    // TS: recovery-repository.test.ts — 非 Git 与旧快照仅供查看，缺失的审批证据不会在重启时补造
+    #[tokio::test]
+    async fn non_git_snapshot_has_no_approval_git_evidence_and_refuses_resume() {
+        let root = util::test_dir("mt2a-non-git");
+        let workspace = root.join("plain-folder");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let db_dir = root.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let ws_key = workspace.to_string_lossy().into_owned();
+
+        let mut conn = crate::db::open_database(&db_dir).unwrap().conn;
+        let session = repo::create_session(
+            &conn,
+            repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None },
+            &ws_key,
+            "supervisor",
+        )
+        .unwrap();
+        let sid = session["id"].as_str().unwrap().to_string();
+        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let record = super::super::approve::run_record(
+            &session,
+            "supervisor",
+            &sample_plan("non_git"),
+            &Map::new(),
+            approval,
+            json!({"maxConcurrency": 2}),
+        );
+        let saved = save_run(&conn, "run_non_git", &record).unwrap();
+        assert!(saved.get("originalSha").is_none());
+        assert!(saved.get("repository").is_none());
+
+        recover(&mut conn).unwrap();
+        let after = get_run(&conn, "run_non_git").unwrap().unwrap();
+        let err = claim(
+            &conn,
+            &sid,
+            "run_non_git",
+            &json!({
+                "action": "resume",
+                "revision": after["revision"],
+                "expectedSha": "",
+                "idempotencyKey": "run_non_git"
+            }),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("审批依据"), "{}", err.message);
+    }
+
+    // TS: atomic-plan.test.ts — 同版并发审批只派发一次，重启保留批准时的快照且不重跑
+    #[test]
+    fn recovery_preserves_approved_plan_snapshot_fields() {
+        let mut conn = db();
+        let session = repo::list_sessions(&conn).unwrap()[0].clone();
+        let policy = json!({"maxConcurrency": 3, "reviewRequired": true});
+        let plan = sample_plan("plan_atomic");
+        let record = super::super::approve::run_record(&session, "claude", &plan, &Map::new(), Map::new(), policy.clone());
+        save_run(&conn, "run_atomic", &record).unwrap();
+
+        assert_eq!(recover(&mut conn).unwrap(), 1);
+        let run = get_run(&conn, "run_atomic").unwrap().unwrap();
+        assert_eq!(run["phase"], "INTERRUPTED");
+        assert_eq!(run["goal"], "实现测试目标");
+        assert_eq!(run["policy"], policy);
+        assert_eq!(run["disablePrerequisites"], true);
+        assert_eq!(run["attachmentIds"], json!(["att_1"]));
+        assert_eq!(run["tasks"], plan["proposedTasks"]);
+    }
 }

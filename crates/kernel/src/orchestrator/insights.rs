@@ -731,4 +731,238 @@ mod tests {
             (Some(1), json!(1), json!(1))
         );
     }
+
+    // TS: quality-gate.test.ts — 精准返工只重做责任任务和两层后继，复核人固定为原主控并带入已核对检查与前轮记录
+    #[test]
+    fn targeted_rework_records_accepted_direct_reworked_and_downstream_counts() {
+        use crate::orchestrator::delivery::{Reason, Verdict, quality_report};
+        let tasks = vec![
+            json!({"id": "a", "title": "a", "role": "implement", "writeScope": ["src/a.ts"], "acceptanceCriteria": ["a1"], "executionSpec": "do"}),
+            json!({"id": "b", "title": "b", "role": "implement", "writeScope": ["src/b.ts"], "dependsOn": ["a"], "acceptanceCriteria": ["b1"], "executionSpec": "do"}),
+            json!({"id": "c", "title": "c", "role": "implement", "writeScope": ["src/c.ts"], "dependsOn": ["b"], "acceptanceCriteria": ["c1"], "executionSpec": "do"}),
+            json!({"id": "d", "title": "d", "role": "implement", "writeScope": ["src/d.ts"], "acceptanceCriteria": ["d1"], "executionSpec": "do"}),
+        ];
+        let attempts = vec![
+            json!({"id": "a_1", "taskId": "a", "threadId": "ta1", "agentId": "codex", "startedAt": 100, "exitedAt": 200, "exitCode": 0, "receipt": "PASSED", "after": A, "invalidated": true, "rework": "direct", "dependencies": {}}),
+            json!({"id": "a_2", "taskId": "a", "threadId": "ta2", "agentId": "codex", "startedAt": 300, "exitedAt": 400, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {}}),
+            json!({"id": "b_1", "taskId": "b", "threadId": "tb1", "agentId": "codex", "startedAt": 120, "exitedAt": 220, "exitCode": 0, "receipt": "PASSED", "after": A, "invalidated": true, "rework": "downstream", "dependencies": {"a": A}}),
+            json!({"id": "b_2", "taskId": "b", "threadId": "tb2", "agentId": "codex", "startedAt": 420, "exitedAt": 520, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {"a": B}}),
+            json!({"id": "c_1", "taskId": "c", "threadId": "tc1", "agentId": "codex", "startedAt": 140, "exitedAt": 240, "exitCode": 0, "receipt": "PASSED", "after": A, "invalidated": true, "rework": "downstream", "dependencies": {"b": A}}),
+            json!({"id": "c_2", "taskId": "c", "threadId": "tc2", "agentId": "codex", "startedAt": 540, "exitedAt": 640, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {"b": B}}),
+            json!({"id": "d_1", "taskId": "d", "threadId": "td1", "agentId": "codex", "startedAt": 100, "exitedAt": 250, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {}}),
+        ];
+        let verdict = Verdict {
+            verdict: "PASS",
+            reasons: ["a", "b", "c", "d"]
+                .into_iter()
+                .map(|id| Reason {
+                    message: "ok".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec![id.into()],
+                    criteria: vec![format!("{id}:1")],
+                })
+                .collect(),
+            partial: None,
+        };
+        let mut r = run("run_rework_stats", "PUBLISHED");
+        r["publishIntent"] = json!(B);
+        r["policy"] = json!({"approvedVerificationChecksByWorkspace": {"/w": ["test"]}});
+        r["review"] = json!({"sha": B, "checks": ["test"], "passed": true, "reasons": ["ok"]});
+        r["preflight"] = json!({"sha": B, "results": [{"name": "test", "exitCode": 0, "status": "passed"}]});
+        r["tasks"] = json!(tasks);
+        r["taskThreads"] = json!({"a": "ta2", "b": "tb2", "c": "tc2", "d": "td1"});
+        r["attempts"] = json!(attempts);
+        r["quality"] = quality_report(&tasks, &attempts, "claude", B, &["test".into()], 2, Some(&verdict));
+
+        let out = project_insights("/w", &sessions(), &[r]);
+        let profiles = out["profiles"].as_array().unwrap();
+        let sum = |k: &str| profiles.iter().map(|p| p["quality"][k].as_i64().unwrap_or(0)).sum::<i64>();
+        assert_eq!(sum("accepted"), 4);
+        assert_eq!(sum("reworked"), 1);
+        assert_eq!(sum("downstream"), 2);
+    }
+
+    fn ts_sample(run_id: &str, agent: &str) -> Value {
+        let workspace = "/private/only-here";
+        let tasks = json!([
+            {"id": "implement", "role": "implement", "agentId": "planned", "title": "private-title", "executionSpec": "private-spec", "targetFiles": []},
+            {"id": "docs", "role": "docs", "agentId": "planned", "title": "private-title", "executionSpec": "private-spec", "targetFiles": []},
+        ]);
+        json!({
+            "schemaVersion": 1,
+            "runId": run_id,
+            "revision": 1,
+            "sessionId": "s1",
+            "workspace": workspace,
+            "workspaceKey": workspace,
+            "threadIds": ["implement", "docs"],
+            "phase": "PUBLISHED",
+            "settled": true,
+            "goal": "private-goal",
+            "tasks": tasks,
+            "originalSha": B,
+            "candidateSha": A,
+            "publishIntent": A,
+            "review": {"sha": A, "checks": ["test"], "passed": true, "reasons": ["private-note"]},
+            "policy": {"approvedVerificationChecksByWorkspace": {workspace: ["test"]}},
+            "taskThreads": {"implement": "implement", "docs": "docs"},
+            "attempts": [
+                {"id": "implement", "taskId": "implement", "threadId": "implement", "agentId": "codex", "input": B, "after": A, "path": workspace, "branch": "private-branch", "dependencies": {}, "startedAt": 100, "exitedAt": 200, "exitCode": 0, "receipt": "PASSED"},
+                {"id": "docs", "taskId": "docs", "threadId": "docs", "agentId": agent, "input": B, "after": A, "path": workspace, "branch": "private-branch", "dependencies": {}, "startedAt": 150, "exitedAt": 250, "exitCode": 0, "receipt": "PASSED"},
+            ],
+        })
+    }
+
+    fn ts_sessions() -> Vec<Value> {
+        vec![json!({"id": "s1", "workspacePath": "/private/only-here"}), json!({"id": "s2", "workspacePath": "/private/only-here"})]
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 只读同项目存续会话，原项目切换、孤立记录和空路径均隔离
+    #[test]
+    fn insights_reads_only_live_sessions_of_same_workspace_and_isolates_orphans() {
+        let s = ts_sample("private-run", "codex");
+        let mut two = ts_sample("two", "codex");
+        two["sessionId"] = json!("s2");
+        let mut three = ts_sample("three", "codex");
+        three["sessionId"] = json!("orphan");
+        let mut four = ts_sample("four", "codex");
+        four["workspaceKey"] = json!("/different");
+        let sess = ts_sessions();
+
+        let result = project_insights("/private/only-here", &sess, &[s.clone(), two, three, four]);
+        assert_eq!(result["single"]["runs"], 2);
+        assert_eq!(project_insights("", &sess, &[s])["single"]["runs"], 0);
+        assert_eq!(result["excluded"], json!({"unfinished": 0, "incomplete": 0, "handoff": 0}));
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 续做只看最新修订，待合入和已合入分别计数
+    #[test]
+    fn insights_uses_latest_revision_and_separates_passed_from_merged() {
+        let a = ts_sample("private-run", "codex");
+        let mut b = a.clone();
+        b["revision"] = json!(2);
+        b["phase"] = json!("REVIEWED");
+        let result = project_insights("/private/only-here", &ts_sessions(), &[b.clone(), a, b]);
+        assert_eq!(result["single"]["runs"], 1);
+        assert_eq!(result["single"]["passed"], 1);
+        assert_eq!(result["single"]["merged"], 0);
+        assert_eq!(result["recent"][0]["outcome"], "passed");
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 相同任务组合忽略任务顺序，执行耗时不累加重叠区间
+    #[test]
+    fn insights_matches_same_role_set_ignoring_order_without_double_counting_overlap() {
+        let a = ts_sample("private-run", "codex");
+        let mut b = ts_sample("two", "gemini");
+        b["tasks"].as_array_mut().unwrap().reverse();
+        let sess = ts_sessions();
+
+        let r = project_insights("/private/only-here", &sess, &[a.clone(), b.clone()]);
+        assert_eq!(r["matched"].as_array().unwrap().len(), 1);
+        assert_eq!(r["matched"][0]["team"]["medianMs"], 150);
+        assert_eq!(r["single"]["merged"], 1);
+        assert_eq!(r["profiles"].as_array().unwrap().iter().find(|p| p["member"] == "gemini").unwrap()["role"], "docs");
+
+        b["tasks"][0]["role"] = json!("verify");
+        assert_eq!(project_insights("/private/only-here", &sess, &[a, b.clone()])["matched"].as_array().unwrap().len(), 0);
+        b["tasks"][0].as_object_mut().unwrap().remove("role");
+        assert_eq!(project_insights("/private/only-here", &sess, &[b])["matched"].as_array().unwrap().len(), 0);
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 任务有效回传不代表批次通过，失败与待返工留在分母
+    #[test]
+    fn insights_counts_returned_tasks_separately_from_batch_pass() {
+        let mut s = ts_sample("private-run", "codex");
+        s["phase"] = json!("BLOCKED");
+        s["attempts"][1]["exitCode"] = json!(1);
+        let mut rework = ts_sample("rework", "codex");
+        rework["phase"] = json!("NEEDS_REWORK");
+
+        let r = project_insights("/private/only-here", &ts_sessions(), &[s, rework]);
+        assert_eq!(r["single"]["passed"], 0);
+        assert_eq!(r["single"]["runs"], 2);
+        assert_eq!(r["profiles"].as_array().unwrap().iter().find(|p| p["role"] == "docs").unwrap()["returned"], 1);
+        let outcomes: Vec<&str> = r["recent"].as_array().unwrap().iter().map(|x| x["outcome"].as_str().unwrap()).collect();
+        assert_eq!(outcomes, ["blocked", "rework"]);
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 同任务换人、未结算、取消、无改动与缺证据不参与比较
+    #[test]
+    fn insights_excludes_handoff_unsettled_cancelled_no_changes_and_incomplete_runs() {
+        let mut handoff = ts_sample("private-run", "codex");
+        let mut old = handoff["attempts"][0].clone();
+        old["id"] = json!("old");
+        old["agentId"] = json!("claude");
+        handoff["attempts"].as_array_mut().unwrap().insert(0, old);
+
+        let mut active = ts_sample("active", "codex");
+        active["settled"] = json!(false);
+        let mut cancel = ts_sample("cancel", "codex");
+        cancel["cancelled"] = json!(true);
+        let mut no_changes = ts_sample("no", "codex");
+        no_changes["phase"] = json!("NO_CHANGES");
+        let mut missing = ts_sample("missing", "codex");
+        missing["attempts"] = json!([]);
+        let mut stale = ts_sample("stale", "codex");
+        stale["candidateSha"] = json!(B);
+        let mut legacy = ts_sample("legacy", "codex");
+        legacy.as_object_mut().unwrap().remove("schemaVersion");
+
+        let r = project_insights("/private/only-here", &ts_sessions(), &[handoff, active, cancel, no_changes, missing, stale, legacy]);
+        assert_eq!(r["excluded"], json!({"unfinished": 3, "incomplete": 3, "handoff": 1}));
+        assert_eq!(r["single"]["runs"].as_i64().unwrap() + r["team"]["runs"].as_i64().unwrap(), 0);
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 重复尝试标识、错线程、缺退出证据和损坏的旧数据不污染其他批次
+    #[test]
+    fn insights_corrupted_runs_are_counted_incomplete_without_polluting_valid_runs() {
+        let mut a = ts_sample("a", "codex");
+        a["attempts"][0]["id"] = json!("docs");
+        let mut b = ts_sample("b", "codex");
+        b["attempts"][1]["threadId"] = json!("wrong");
+        let mut c = ts_sample("c", "codex");
+        c["attempts"][0].as_object_mut().unwrap().remove("exitedAt");
+        let mut d = ts_sample("d", "codex");
+        d["tasks"][0] = Value::Null;
+
+        let r = project_insights("/private/only-here", &ts_sessions(), &[a, b, c, d, ts_sample("valid", "codex")]);
+        assert_eq!(r["excluded"]["incomplete"], 4);
+        assert_eq!(r["single"]["runs"], 1);
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 计时缺失不填零，最近记录至多十条并按实际退出时间排序
+    #[test]
+    fn insights_omits_bad_timings_and_caps_recent_at_ten_sorted_by_exit_time() {
+        let mut bad_time = ts_sample("private-run", "codex");
+        bad_time["attempts"][0]["startedAt"] = json!(999);
+        let mut rows: Vec<Value> = (0..12).map(|i| ts_sample(&format!("r{i}"), "codex")).collect();
+        rows[5]["attempts"][0]["exitedAt"] = json!(500);
+        rows[5]["phase"] = json!("BLOCKED");
+        let mut all = vec![bad_time.clone()];
+        all.extend(rows);
+        let sess = ts_sessions();
+
+        let r = project_insights("/private/only-here", &sess, &all);
+        assert_eq!(r["single"]["timed"], 12);
+        assert_eq!(r["single"]["runs"], 13);
+        assert_eq!(r["recent"].as_array().unwrap().len(), 10);
+        assert_eq!(r["recent"][0]["outcome"], "blocked");
+        assert!(project_insights("/private/only-here", &sess, &[bad_time])["single"]["medianMs"].is_null());
+    }
+
+    // TS: project-insights.test.ts — 实绩 · 仅导出受控字段，非内置成员、角色和原始文本不泄露
+    #[test]
+    fn insights_exports_only_controlled_fields_and_maps_unknown_member_and_role_to_other() {
+        let mut s = ts_sample("private-run", "private-agent");
+        s["tasks"][0]["role"] = json!("private-role");
+        let result = project_insights("/private/only-here", &ts_sessions(), &[s]);
+        let serialized = result.to_string();
+        for forbidden in ["private", "planned", "aaaaaa", "bbbbbb", "s1"] {
+            assert!(!serialized.contains(forbidden), "leaked {forbidden}: {serialized}");
+        }
+        assert_eq!(result["team"]["runs"], 1);
+        let profiles = result["profiles"].as_array().unwrap();
+        assert!(profiles.iter().any(|p| p["member"] == "other"), "{profiles:?}");
+        assert!(profiles.iter().any(|p| p["role"] == "other"), "{profiles:?}");
+    }
 }

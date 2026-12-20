@@ -490,4 +490,40 @@ mod tests {
         }
         assert!(!work.join("pwned.txt").exists() && !bin.join("pwned.txt").exists(), "no shell ran the profile text");
     }
+
+    // TS: managed-run.test.ts — 派工阶段：漏写后仍交当前阶段，已交付的复核修订才更新候选
+    #[test]
+    fn worker_prompt_distinguishes_initial_stage_delivery_from_candidate_revision() {
+        let write_task = json!({
+            "id": "impl",
+            "role": "implement",
+            "title": "实现",
+            "executionSpec": "按规范写入",
+            "writeScope": ["src/a.ts"]
+        });
+
+        let initial_thread = json!({
+            "title": "实现",
+            "executionSpec": "按规范写入",
+            "targetFiles": ["src/a.ts"],
+            "attempt": 1,
+            "maxAttempts": 3
+        });
+        let initial = prompt(&initial_thread, &write_task, Level::Medium, "", false, &Blocks::default());
+        assert!(initial.contains("当前阶段首次交付"), "{initial}");
+        assert!(initial.contains("先写入并回读目标文件再回复"), "{initial}");
+
+        let revision_thread = json!({
+            "title": "实现",
+            "executionSpec": "按规范写入",
+            "targetFiles": ["src/a.ts"],
+            "attempt": 2,
+            "maxAttempts": 3,
+            "reworkReason": "需要修订",
+            "receipt": {"status": "PASSED", "summary": "已交付"}
+        });
+        let revision = prompt(&revision_thread, &write_task, Level::Medium, "", true, &Blocks::default());
+        assert!(revision.contains("候选修订"), "{revision}");
+        assert!(revision.contains("需要修订"), "{revision}");
+    }
 }

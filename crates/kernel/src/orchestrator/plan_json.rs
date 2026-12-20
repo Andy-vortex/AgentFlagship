@@ -173,4 +173,16 @@ mod tests {
         assert_eq!(stages[0].iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>(), ["t13", "t0"]);
         assert_eq!(stages[0][1]["estimatedOrder"], json!(2));
     }
+
+    // TS: planning-approval.test.ts — 严格模型图不能丢弃含坏依赖的任务后继续派发
+    #[test]
+    fn strict_graph_rejects_missing_dependency_instead_of_dropping_task() {
+        let raw = json!({
+            "planMarkdown": "## 方案",
+            "proposedTasks": [task("valid", &[]), task("broken", &["missing"])]
+        })
+        .to_string();
+        let err = parse(&raw, &workers()).unwrap_err();
+        assert!(err.contains("不存在的任务"), "{err}");
+    }
 }
