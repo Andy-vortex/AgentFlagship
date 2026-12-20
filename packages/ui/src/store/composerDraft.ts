@@ -24,7 +24,8 @@ class Slot {
   private dirty = false;
   private writing = false;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(readonly id: string) {}
+  readonly id: string;
+  constructor(id: string) { this.id = id; }
   read = () => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private patch(change: Partial<State>) {

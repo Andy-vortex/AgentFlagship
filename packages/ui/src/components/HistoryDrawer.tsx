@@ -1,15 +1,16 @@
 import { PendingList } from './DeliveryBoard';
-import React, { useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useEffect, useState } from 'react';
 import { Brain, ChevronDown, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import {
-  SPRING_CONFIG,
   formatRelativeTime,
   getPlanStatusMeta,
 } from '../utils/format';
+import { renameOutlives } from '../store/sessionRename.ts';
+import { Dialog } from './Dialog';
+import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const MEMORY_CATEGORY_META: Record<
   ProjectMemoryCategory,
@@ -17,24 +18,26 @@ const MEMORY_CATEGORY_META: Record<
 > = {
   preference: {
     label: '偏好',
-    className: 'bg-sky-500/12 text-sky-600 dark:text-sky-300 border-sky-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   architecture: {
     label: '架构',
-    className: 'bg-purple-500/12 text-purple-600 dark:text-purple-300 border-purple-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   pitfall: {
     label: '避坑',
-    className: 'bg-amber-500/12 text-amber-600 dark:text-amber-300 border-amber-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
   experience: {
     label: '经验',
-    className: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300 border-emerald-500/30',
+    className: 'bg-ao-hover text-ao-secondary border-transparent',
   },
 };
 
 /**
- * 左侧滑出抽屉：历史工作会话管理 + 会话前情摘要 + 项目长期记忆（project_memories）
+ * 左侧滑出抽屉：历史工作会话管理 + 会话前情摘要 + 项目长期记忆（project_memories）。
+ * 是一个对话框（Dialog.tsx）：焦点进去、Tab 不出去、Esc 先关它（不动后面的浮窗），关了焦点回到打开它的按钮。
+ * 每一行的主体是按钮，键盘能切到那段对话；改名和删除按钮在行获得焦点时也显示出来。
  */
 export const HistoryDrawer: React.FC = () => {
   const open = useOfficeStore((s) => s.historyDrawerOpen);
@@ -47,8 +50,19 @@ export const HistoryDrawer: React.FC = () => {
   const createSession = useOfficeStore((s) => s.createSession);
   const switchSession = useOfficeStore((s) => s.switchSession);
   const deleteSession = useOfficeStore((s) => s.deleteSession);
+  const renaming = useOfficeStore((s) => s.renaming);
+  const startRename = useOfficeStore((s) => s.startRename);
   const upsertMemory = useOfficeStore((s) => s.upsertMemory);
   const deleteMemory = useOfficeStore((s) => s.deleteMemory);
+
+  const stopRename = useOfficeStore((s) => s.stopRename);
+
+  // 抽屉关了、或正在改名的那条对话不在列表里了（被删、被撤走）：输入框是直接消失的，不会经过失焦，
+  // 这里把“正在抽屉里改名”的记录收掉，免得下次打开抽屉时它自己又冒出来（world-rulings：留给 P1 的第一条）。
+  const sessionIds = sessions.map((s) => s.id).join('\n');
+  useEffect(() => {
+    if (renameOutlives(renaming, 'drawer', open, sessionIds ? sessionIds.split('\n') : [])) stopRename();
+  }, [renaming, open, sessionIds, stopRename]);
 
   const [newTitle, setNewTitle] = useState('');
   const [creating, setCreating] = useState(false);
@@ -125,57 +139,50 @@ export const HistoryDrawer: React.FC = () => {
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setHistoryDrawerOpen(false)}
-            className="fixed inset-0 top-[48px] bg-ao-scrim z-30"
-          />
-
-          <motion.aside
-            initial={{ x: -320, opacity: 0.6 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -320, opacity: 0.6 }}
-            transition={SPRING_CONFIG}
-            className="fixed left-0 top-[48px] bottom-0 w-[312px] bg-ao-glass backdrop-blur-md border-r border-ao-hairline shadow-ao-card z-40 flex flex-col"
-          >
+    <Dialog
+      open={open}
+      onClose={() => setHistoryDrawerOpen(false)}
+      labelledBy="history-drawer-title"
+      placement="left"
+      as="aside"
+      testId="history-drawer"
+      layerClassName="top-[48px] z-40"
+      backdropClassName="bg-ao-scrim"
+      className="h-full w-[312px] max-w-full bg-ao-surface border-r border-ao-hairline shadow-ao-drawer flex flex-col"
+    >
             {/* 抽屉头部 */}
-            <div className="px-3.5 py-2.5 border-b border-ao-hairline flex items-center justify-between">
-              <span className="text-[12px] font-medium text-ao-primary tracking-wide">
+            <div className="px-3 py-2 border-b border-ao-hairline flex items-center justify-between">
+              <h2 id="history-drawer-title" className="text-ao-body font-medium text-ao-primary tracking-wide">
                 工作记录与项目记忆
-              </span>
+              </h2>
               <button
                 type="button"
                 aria-label="关闭历史抽屉"
                 onClick={() => setHistoryDrawerOpen(false)}
-                className="p-1 text-ao-muted hover:text-ao-primary rounded cursor-pointer"
+                className="p-1 text-ao-muted hover:text-ao-primary rounded-md cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3 h-3" />
               </button>
             </div>
 
             {/* 新建会话栏 */}
             <form
               onSubmit={handleCreate}
-              className="p-3 border-b border-ao-hairline flex items-center gap-1.5"
+              className="p-3 border-b border-ao-hairline flex items-center gap-1"
             >
               <input
                 type="text"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="输入新会话名称（可选）"
-                className="flex-1 h-7 px-2.5 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-[12px] text-ao-primary placeholder:text-ao-muted"
+                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
               />
               <button
                 type="submit"
                 disabled={creating}
-                className="h-7 px-2.5 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[12px] text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
+                className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer ao-btn"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" />
                 <span>新建</span>
               </button>
             </form>
@@ -184,7 +191,7 @@ export const HistoryDrawer: React.FC = () => {
             <div className="flex-1 overflow-y-auto divide-y divide-ao-hairline">
               {open && <PendingList />}
               <div className="p-3">
-                <div className="text-[11px] font-medium text-ao-muted mb-2 flex items-center justify-between">
+                <div className="text-ao-caption font-medium text-ao-muted mb-2 flex items-center justify-between">
                   <span>历史会话</span>
                   <span className="font-mono-tabular">{sessions.length}</span>
                 </div>
@@ -192,35 +199,62 @@ export const HistoryDrawer: React.FC = () => {
                   {sessions.map((s) => {
                     const isActive = s.id === activeSession?.id;
                     const meta = getPlanStatusMeta(s.planStatus);
+                    const editing = renaming?.surface === 'drawer' && renaming.sessionId === s.id;
                     return (
                       <div
                         key={s.id}
-                        className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border transition-colors cursor-pointer ${
+                        data-session-id={s.id}
+                        className={`group flex items-center justify-between gap-2 px-2 py-2 rounded-md border transition-colors ${
                           isActive
                             ? 'bg-ao-elevated border-ao-strong'
                             : 'bg-transparent border-transparent hover:bg-ao-hover hover:border-ao-hairline'
                         }`}
-                        onClick={() => void switchSession(s.id)}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: meta.color }}
-                            />
-                            <span className="text-[12px] font-medium text-ao-primary truncate">
-                              {s.title || '未命名会话'}
+                        {editing ? (
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
+                              <div className="min-w-0 flex-1">
+                                <SessionTitleEditor session={s} surface="drawer" inputClassName="h-6 px-1 text-ao-body font-medium" hintClassName="mt-0.5" />
+                              </div>
+                            </div>
+                            <SessionRowMeta progress={s.progress} label={meta.label} updatedAt={s.updatedAt} />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="history-session-row"
+                            aria-current={isActive ? 'true' : undefined}
+                            onClick={() => void switchSession(s.id)}
+                            className="min-w-0 flex-1 text-left rounded-md cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1">
+                              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
+                              <span title={s.title || undefined} className="text-ao-body font-medium text-ao-primary truncate">
+                                {s.title || '未命名会话'}
+                              </span>
+                              {isActive && <span className="sr-only">（正在看的对话）</span>}
                             </span>
-                          </div>
-                          <div className="mt-1 flex items-center gap-2 text-[10.5px] text-ao-muted font-mono-tabular">
-                            <span>{Math.round(s.progress)}%</span>
-                            <span>·</span>
-                            <span>{meta.label}</span>
-                            <span>·</span>
-                            <span>{formatRelativeTime(s.updatedAt)}</span>
-                          </div>
-                        </div>
+                            <SessionRowMeta progress={s.progress} label={meta.label} updatedAt={s.updatedAt} />
+                          </button>
+                        )}
 
+                        {!editing && (
+                          <button
+                            type="button"
+                            id={renameButtonId('drawer', s.id)}
+                            data-testid="session-rename-drawer"
+                            aria-label={`重命名对话「${s.title || '未命名会话'}」`}
+                            title="改标题"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startRename(s.id, 'drawer');
+                            }}
+                            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-ao-primary transition-opacity cursor-pointer shrink-0"
+                          >
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={`删除会话 ${s.title || '未命名会话'}`}
@@ -229,9 +263,9 @@ export const HistoryDrawer: React.FC = () => {
                             void deleteSession(s.id);
                           }}
                           title="删除该会话"
-                          className="opacity-0 group-hover:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
+                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     );
@@ -243,11 +277,11 @@ export const HistoryDrawer: React.FC = () => {
               <div className="p-3 space-y-2">
                 {activeSession && (
                   <div className="rounded-md bg-ao-canvas border border-ao-hairline overflow-hidden">
-                    <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-ao-secondary">
+                    <div className="px-2 py-1 flex items-center justify-between gap-2 text-ao-caption text-ao-secondary">
                       <button
                         type="button"
                         onClick={() => activeSession.rollingSummary && setSummaryExpanded((v) => !v)}
-                        className="flex items-center gap-1.5 text-left hover:text-ao-primary cursor-pointer min-w-0 flex-1"
+                        className="flex items-center gap-1 text-left hover:text-ao-primary cursor-pointer min-w-0 flex-1"
                       >
                         <span className="font-medium truncate">
                           {activeSession.rollingSummary
@@ -256,7 +290,7 @@ export const HistoryDrawer: React.FC = () => {
                         </span>
                         {activeSession.rollingSummary && (
                           <ChevronDown
-                            className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                            className={`w-3 h-3 shrink-0 transition-transform ${
                               summaryExpanded ? 'rotate-180' : ''
                             }`}
                           />
@@ -267,36 +301,36 @@ export const HistoryDrawer: React.FC = () => {
                         disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
                         title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
-                        className="h-5 px-1.5 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 ao-btn"
                       >
                         {compacting ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
                         ) : (
-                          <Sparkles className="w-3 h-3 text-ao-accent" />
+                          <Sparkles className="w-2.5 h-2.5 text-ao-accent" />
                         )}
                         <span>{compacting ? '压缩中' : '压缩检查点'}</span>
                       </button>
                     </div>
                     {activeSession.rollingSummary && summaryExpanded && (
-                      <div className="px-2.5 pb-2 pt-1.5 border-t border-ao-hairline text-[11px] text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
+                      <div className="px-2 pb-2 pt-1 border-t border-ao-hairline text-ao-caption text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
                         {activeSession.rollingSummary}
                       </div>
                     )}
                   </div>
                 )}
 
-                <div className="text-[11px] font-medium text-ao-muted flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Brain className="w-3.5 h-3.5 text-ao-secondary" />
+                <div className="text-ao-caption font-medium text-ao-muted flex items-center justify-between">
+                  <span className="flex items-center gap-1">
+                    <Brain className="w-3 h-3 text-ao-secondary" />
                     项目长期记忆
                     <span className="font-mono-tabular">({memories.length})</span>
                   </span>
                   <button
                     type="button"
                     onClick={openNewMemoryForm}
-                    className="h-5 px-1.5 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[10.5px] text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer"
+                    className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-0.5 cursor-pointer ao-btn"
                   >
-                    <Plus className="w-3 h-3" />
+                    <Plus className="w-2.5 h-2.5" />
                     <span>新增</span>
                   </button>
                 </div>
@@ -312,17 +346,17 @@ export const HistoryDrawer: React.FC = () => {
                       value={memoryText}
                       onChange={(e) => setMemoryText(e.target.value)}
                       placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
-                      className="w-full p-1.5 rounded bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-[11.5px] text-ao-primary resize-none"
+                      className="w-full p-1 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
-                    <div className="flex items-center justify-between gap-1.5 text-[11px]">
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-1 text-ao-caption">
+                      <div className="flex items-center gap-1">
                         <select
                           aria-label="记忆分类"
                           value={memoryCategory}
                           onChange={(e) =>
                             setMemoryCategory(e.target.value as ProjectMemoryCategory)
                           }
-                          className="h-6 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-primary outline-none cursor-pointer"
+                          className="h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-primary outline-none cursor-pointer"
                         >
                           <option value="preference">偏好</option>
                           <option value="architecture">架构</option>
@@ -346,14 +380,14 @@ export const HistoryDrawer: React.FC = () => {
                             setMemoryFormOpen(false);
                             setEditingMemoryId(null);
                           }}
-                          className="h-6 px-2 rounded bg-ao-surface border border-ao-hairline text-ao-muted hover:text-ao-primary cursor-pointer"
+                          className="h-6 px-2 rounded-md text-ao-muted hover:text-ao-primary cursor-pointer ao-btn"
                         >
                           取消
                         </button>
                         <button
                           type="submit"
                           disabled={savingMemory || !memoryText.trim()}
-                          className="h-6 px-2 rounded bg-ao-btn text-ao-btn-text font-medium disabled:opacity-40 cursor-pointer"
+                          className="h-6 px-2 rounded-md font-medium disabled:opacity-40 cursor-pointer ao-btn-primary"
                         >
                           {savingMemory ? '保存…' : '保存'}
                         </button>
@@ -363,11 +397,11 @@ export const HistoryDrawer: React.FC = () => {
                 )}
 
                 {memories.length === 0 ? (
-                  <div className="text-[11.5px] text-ao-muted py-3 border border-dashed border-ao-hairline rounded-md text-center">
+                  <div className="text-ao-caption text-ao-muted py-3 border border-dashed border-ao-hairline rounded-md text-center">
                     任务验收通过后将自动提炼，也可点击上方手动新增
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {memories.map((mem) => {
                       const catMeta = MEMORY_CATEGORY_META[mem.category ?? 'experience'];
                       return (
@@ -378,27 +412,27 @@ export const HistoryDrawer: React.FC = () => {
                           }`}
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 mb-1">
+                            <div className="flex items-center gap-1 mb-1">
                               <span
-                                className={`px-1.5 py-0.2 rounded text-[9.5px] font-medium border leading-tight ${catMeta.className}`}
+                                className={`px-1  rounded text-ao-caption font-medium border leading-tight ${catMeta.className}`}
                               >
                                 {catMeta.label}
                               </span>
                               {mem.pinned && (
-                                <span className="inline-flex items-center gap-0.5 text-[9.5px] text-amber-600 dark:text-amber-300">
-                                  <Pin className="w-2.5 h-2.5" />
+                                <span className="inline-flex items-center gap-0.5 text-ao-caption text-amber-600 dark:text-amber-300">
+                                  <Pin className="w-2 h-2" />
                                   置顶
                                 </span>
                               )}
-                              <span className="text-[10px] text-ao-muted font-mono-tabular ml-auto">
+                              <span className="text-ao-caption text-ao-muted font-mono-tabular ml-auto">
                                 {formatRelativeTime(mem.updatedAt)}
                               </span>
                             </div>
-                            <p className="text-[11.5px] text-ao-secondary leading-relaxed break-words">
+                            <p className="text-ao-caption text-ao-secondary leading-relaxed break-words">
                               {mem.ruleSummary}
                             </p>
                           </div>
-                          <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                          <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity shrink-0">
                             <button
                               type="button"
                               aria-label={mem.pinned ? '取消置顶记忆' : '置顶记忆'}
@@ -418,7 +452,7 @@ export const HistoryDrawer: React.FC = () => {
                                   : 'text-ao-muted hover:text-amber-500'
                               }`}
                             >
-                              <Pin className="w-3 h-3" />
+                              <Pin className="w-2.5 h-2.5" />
                             </button>
                             <button
                               type="button"
@@ -427,7 +461,7 @@ export const HistoryDrawer: React.FC = () => {
                               onClick={() => openEditMemoryForm(mem)}
                               className="p-1 text-ao-muted hover:text-ao-primary cursor-pointer"
                             >
-                              <Pencil className="w-3 h-3" />
+                              <Pencil className="w-2.5 h-2.5" />
                             </button>
                             <button
                               type="button"
@@ -436,7 +470,7 @@ export const HistoryDrawer: React.FC = () => {
                               title="移除该记忆条目"
                               className="p-1 text-ao-muted hover:text-red-500 cursor-pointer"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-2.5 h-2.5" />
                             </button>
                           </div>
                         </div>
@@ -446,9 +480,17 @@ export const HistoryDrawer: React.FC = () => {
                 )}
               </div>
             </div>
-          </motion.aside>
-        </>
-      )}
-    </AnimatePresence>
+    </Dialog>
   );
 };
+
+/** 历史行的第二行：进度、状态、多久之前。 */
+const SessionRowMeta: React.FC<{ progress: number; label: string; updatedAt: number }> = ({ progress, label, updatedAt }) => (
+  <span className="mt-1 flex items-center gap-2 text-ao-caption text-ao-muted font-mono-tabular">
+    <span>{Math.round(progress)}%</span>
+    <span aria-hidden="true">·</span>
+    <span>{label}</span>
+    <span aria-hidden="true">·</span>
+    <span>{formatRelativeTime(updatedAt)}</span>
+  </span>
+);

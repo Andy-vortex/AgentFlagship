@@ -24,7 +24,7 @@ export function KernelStatusBanner() {
     <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(560px,calc(100vw-32px))]">
       <div
         role={failed ? 'alert' : 'status'}
-        className="rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-card px-3 py-2 flex items-start gap-3 text-[12px] leading-5"
+        className="rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-card px-3 py-2 flex items-start gap-3 text-ao-body leading-5"
       >
         <p className={`flex-1 [overflow-wrap:anywhere] ${failed ? 'text-amber-700 dark:text-amber-300' : 'text-ao-primary'}`}>
           {notice.message}

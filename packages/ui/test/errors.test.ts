@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  ACTION_LABELS, ERROR_COPY, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
+} from '../src/api/errors.ts';
+
+const CJK = /[\u4e00-\u9fff]/;
+
+// Every code the kernel sends today (packages/kernel/src: errorJson, fail, UploadRejectedError, onError), with its status.
+const KERNEL_CODES: Array<[string, number, string]> = [
+  ['SESSION_NOT_FOUND', 404, '会话不存在'], ['MESSAGE_NOT_FOUND', 404, '未找到对应历史消息'],
+  ['MEMORY_NOT_FOUND', 404, '记忆条目不存在'], ['SKILL_NOT_FOUND', 404, 'Skill 不存在'],
+  ['PROVIDER_NOT_FOUND', 404, '服务商不存在'], ['CUSTOM_AGENT_NOT_FOUND', 404, '自定义成员不存在'],
+  ['LOCAL_RELAY_NOT_FOUND', 404, '未找到可导入的本地中转通道或端点配置'], ['EXTERNAL_SOURCE_NOT_FOUND', 404, '没有这个来源'],
+  ['WORKSPACE_COMMANDS_NOT_FOUND', 404, '没有这条记录'], ['WORKSPACE_COMMANDS_CHANGED', 409, '命令内容已经变化，请刷新后重新查看'],
+  ['FILE_NOT_FOUND', 404, '文件不存在或无法读取'], ['PATH_FORBIDDEN', 403, '禁止越权访问工作区之外的路径'],
+  ['WORKSPACE_FORBIDDEN', 403, '只能访问已打开的项目目录'], ['SENSITIVE_FILE_BLOCKED', 403, '安全策略禁止读取敏感配置文件'],
+  ['FILE_TOO_LARGE', 403, '资产文件超过 10MB 预览上限'], ['UNSUPPORTED_ASSET_TYPE', 403, '仅允许预览图片、SVG、HTML 或 PDF 资产文件'],
+  ['UPLOAD_TOO_LARGE', 413, '上传内容超过 64MB 上限'], ['UPLOAD_FILE_TOO_LARGE', 413, '单个文件不能超过 20MB'],
+  ['UPLOAD_TOO_MANY_FILES', 413, '一次最多上传 10 个文件'], ['INVALID_FORM_DATA', 400, '无效的 multipart/form-data 请求'],
+  ['NO_FILE_UPLOADED', 400, '未接收到上传文件'], ['INVALID_MESSAGE', 400, '消息内容不能为空'],
+  ['INTERNAL_ERROR', 500, 'SQLITE_BUSY: database is locked'],
+  ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
+  ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
+  // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
+  ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
+  ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
+];
+
+test('errors: every kernel code has Chinese copy, a next step, and keeps the original text', () => {
+  for (const [code, status, error] of KERNEL_CODES) {
+    const err = kernelHttpError(status, { error, code }, JSON.stringify({ error, code }));
+    const ui = describeFailure('deleteSession', err);
+    assert.ok(ui.known, code + ' should be a known code');
+    assert.match(ui.headline, /^删除对话失败：/, code);
+    assert.match(ui.headline, CJK, code);
+    assert.doesNotMatch(ui.headline, /HTTP|\d{3}\b/, code + ' headline must not show a bare HTTP status');
+    assert.ok(ui.hint.length > 0 && CJK.test(ui.hint), code + ' needs a next step');
+    assert.ok(ui.raw.includes(code) && ui.raw.includes(`HTTP ${status}`) && ui.raw.includes(error), code + ' raw keeps everything');
+    assert.ok(err instanceof KernelError && err instanceof Error);
+    assert.equal(err.message, ui.headline.replace(/^删除对话失败：/, ''), code + ' message is the same Chinese reason');
+  }
+});
+
+test('errors: specific kernel copy', () => {
+  const gone = describeFailure('switchSession', kernelHttpError(404, { error: '会话不存在', code: 'SESSION_NOT_FOUND' }, ''));
+  assert.equal(gone.headline, '打开对话失败：这段对话已经不存在（可能在别处删掉了）');
+  // Upload limits: the kernel's sentence carries the actual limit, so it is the reason.
+  const big = describeFailure('upload', kernelHttpError(413, { error: '单个文件不能超过 20MB', code: 'UPLOAD_FILE_TOO_LARGE' }, ''));
+  assert.equal(big.headline, '上传附件失败：单个文件不能超过 20MB');
+  // An English internal error never becomes the headline; it stays in the detail.
+  const internal = describeFailure('sendMessage', kernelHttpError(500, { error: 'SQLITE_BUSY: database is locked', code: 'INTERNAL_ERROR' }, ''));
+  assert.equal(internal.headline, '发送消息失败：本地服务处理时出错了');
+  assert.match(internal.raw, /SQLITE_BUSY/);
+  const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
+  assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
+  assert.ok(Object.keys(ERROR_COPY).length >= 20);
+});
+
+test('errors: an unknown code falls back to copy by status and keeps the original text', () => {
+  const unknown = describeFailure('approvePlan', kernelHttpError(409, { error: 'plan locked by another run', code: 'PLAN_LOCKED' }, ''));
+  assert.equal(unknown.known, false);
+  assert.equal(unknown.headline, '确认方案失败：内容已经变化，和这次操作冲突');
+  assert.match(unknown.hint, CJK);
+  assert.equal(unknown.raw, 'HTTP 409 · PLAN_LOCKED · plan locked by another run');
+  // Unknown code with a Chinese sentence: the kernel's sentence is the most specific reason.
+  const zh = describeFailure('sendMessage', kernelHttpError(409, { error: '本项目未启用该技能，请在 Skill / MCP 核对授权。' }, ''));
+  assert.equal(zh.headline, '发送消息失败：本项目未启用该技能，请在 Skill / MCP 核对授权。');
+  // No JSON at all, an odd status.
+  const odd = describeFailure('stopAll', kernelHttpError(418, undefined, '<html>teapot</html>'));
+  assert.equal(odd.headline, '停止全部任务失败：本地服务返回了错误（状态 418）');
+  assert.match(odd.raw, /HTTP 418 · <html>teapot<\/html>/);
+  const server = describeFailure('stopAll', kernelHttpError(502, undefined, ''));
+  assert.equal(server.headline, '停止全部任务失败：本地服务出错了');
+  // Status-only copy for every status the kernel uses without a code.
+  for (const status of [400, 401, 403, 404, 409, 500]) {
+    const ui = describeFailure('createSession', kernelHttpError(status, { error: 'x' }, ''));
+    assert.match(ui.headline, /^新建对话失败：.*[\u4e00-\u9fff]/, String(status));
+    assert.doesNotMatch(ui.headline, /HTTP/);
+  }
+  // Oversized kernel text is clipped in the headline, not in a way that loses the start.
+  const long = describeFailure('createSession', kernelHttpError(400, { error: '很长'.repeat(500) }, ''));
+  assert.ok(long.headline.length < 260 && long.headline.endsWith('…'));
+});
+
+test('errors: network failure (kernel offline) is Chinese and names the action', () => {
+  const err = kernelTransportError(new TypeError('Failed to fetch'));
+  assert.equal(err.kind, 'network');
+  const ui = describeFailure('deleteSession', err);
+  assert.equal(ui.headline, '删除对话失败：连不上本地服务');
+  assert.match(ui.hint, /稍后再试/);
+  assert.equal(ui.raw, 'TypeError · Failed to fetch');
+  // A raw TypeError that never went through the client is still treated as a network failure.
+  assert.equal(describeFailure('sendMessage', new TypeError('NetworkError when attempting to fetch resource.')).headline, '发送消息失败：连不上本地服务');
+});
+
+test('errors: timeout, cancellation and 「not connected yet」', () => {
+  const timeout = kernelTransportError(new DOMException('signal timed out', 'TimeoutError'));
+  assert.equal(timeout.kind, 'timeout');
+  assert.equal(describeFailure('deleteSession', timeout).headline, '删除对话失败：本地服务太久没有响应');
+  assert.equal(describeFailure('deleteSession', kernelHttpError(504, undefined, '')).headline, '删除对话失败：本地服务太久没有响应');
+  const aborted = kernelTransportError(new DOMException('aborted', 'AbortError'));
+  assert.equal(aborted.kind, 'aborted');
+  assert.equal(describeFailure('upload', aborted).headline, '上传附件失败：操作已取消');
+  const offline = kernelTransportError(new Error(NOT_CONNECTED));
+  assert.equal(offline.kind, 'not-connected');
+  assert.equal(describeFailure('bootstrap', offline).headline, '连接本地服务失败：还没有连上本地服务');
+  assert.equal(kernelTransportError(offline), offline);
+});
+
+test('errors: errors not from a request keep their own Chinese text; others get a fallback and the original', () => {
+  assert.equal(describeFailure('turnPage', new Error('消息正在更新，请再试一次')).headline, '加载历史消息失败：消息正在更新，请再试一次');
+  const odd = describeFailure('turnPage', new RangeError('Invalid array length'));
+  assert.equal(odd.headline, '加载历史消息失败：出现了意外错误');
+  assert.equal(odd.raw, 'RangeError · Invalid array length');
+  assert.equal(odd.known, false);
+  assert.equal(explainAny('weird').raw, 'weird');
+  for (const label of Object.values(ACTION_LABELS)) assert.match(label, CJK);
+});
+
+test('errors: kernel text stays plain text (no markup interpretation here)', () => {
+  const ui = describeFailure('createSession', kernelHttpError(400, { error: '<img src=x onerror=alert(1)>标题不能为空' }, ''));
+  assert.equal(ui.headline, '新建对话失败：<img src=x onerror=alert(1)>标题不能为空');
+  const source = String(describeFailure);
+  assert.doesNotMatch(source, /innerHTML/);
+});
+
+test('errors: every error code the kernel source can send is in the copy table', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const root = new URL('../../kernel/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (entry.name.endsWith('.ts')) files.push(join(dir, entry.name));
+    }
+  };
+  walk(root);
+  const codes = new Set<string>();
+  const patterns = [
+    /errorJson\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
+    /fail\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
+    /UploadRejectedError\(\s*\d{3}\s*,\s*'([A-Z][A-Z0-9_]+)'/g,
+    /code:\s*'([A-Z][A-Z0-9_]+)'/g,
+  ];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    for (const pattern of patterns) for (const m of text.matchAll(pattern)) codes.add(m[1]);
+  }
+  assert.ok(codes.size >= 20, 'found ' + codes.size + ' codes; the scan patterns are out of date');
+  for (const code of codes) {
+    const ui = describeFailure('createSession', kernelHttpError(400, { error: 'x', code }, ''));
+    assert.ok(ui.known, code + ' is sent by the kernel but has no copy in api/errors.ts');
+  }
+});

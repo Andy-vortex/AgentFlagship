@@ -47,7 +47,7 @@ export function renderFormattedText(content: string): React.ReactNode {
       return (
         <span
           key={idx}
-          className="inline-block px-1.5 py-0.2 mx-0.5 rounded bg-ao-active text-ao-primary font-mono-tabular text-[12px]"
+          className="inline-block px-1  mx-0.5 rounded bg-ao-active text-ao-primary font-mono-tabular text-ao-body"
         >
           {part}
         </span>
@@ -57,7 +57,7 @@ export function renderFormattedText(content: string): React.ReactNode {
       return (
         <span
           key={idx}
-          className="inline-block px-1.5 py-0.2 mx-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-mono-tabular text-[12px]"
+          className="inline-block px-1  mx-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-mono-tabular text-ao-body"
         >
           {part}
         </span>

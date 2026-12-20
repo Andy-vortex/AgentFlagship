@@ -36,6 +36,7 @@ const gone = async (pid: number) => {
 };
 
 
+
 // 孙进程装好信号处理后才写就绪文件，避免信号先于处理函数到达。
 const GRANDCHILD = JSON.stringify("process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});require('fs').writeFileSync(process.argv[1],'');setInterval(()=>{},1000)");
 // 子进程忽略 SIGTERM，并派生同样忽略 SIGTERM 的孙进程，把两者的 PID 写入文件。

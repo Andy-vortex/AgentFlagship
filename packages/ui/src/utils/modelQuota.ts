@@ -6,6 +6,7 @@ import type {
   ProviderConfig,
   ThreadNode,
 } from '@agent-office/shared';
+import { UI_TERMS } from '../components/uiNames.ts';
 
 const FALLBACK_CLI_MODELS: Record<string, { modelId: string; limitTokens: number }> = {
   claude: { modelId: 'claude-sonnet-4', limitTokens: 200_000 },
@@ -41,7 +42,8 @@ export function formatTokenCount(tokens?: number): string {
  * 提取适合紧凑展示的简短模型名称，同时保留清晰辨识度
  */
 export function formatShortModelName(modelId: string): string {
-  const trimmed = (modelId || 'default').trim();
+  const trimmed = (modelId || '').trim();
+  if (!trimmed || trimmed === 'default-model' || trimmed === 'default') return UI_TERMS.defaultModel;
   // 去掉日期后缀，例如 claude-sonnet-4-20250514 -> claude-sonnet-4
   const withoutDate = trimmed.replace(/-\d{8}$/, '');
   if (withoutDate.length <= 24) return withoutDate;
@@ -52,11 +54,11 @@ export function formatShortModelName(modelId: string): string {
 }
 
 /**
- * 格式化累计已用 Token 文案（例如 0 tok / 420 tok / 12.4k tok / 1.20M tok）
+ * 格式化累计已用用量文案（例如 0 词元 / 420 词元 / 12.4k 词元 / 1.20M 词元）。
  */
 export function formatUsedTokensLabel(usedTokens?: number): string {
-  if (usedTokens === undefined || !Number.isFinite(usedTokens)) return '0 tok';
-  return `${formatTokenCount(Math.max(0, Math.round(usedTokens)))} tok`;
+  if (usedTokens === undefined || !Number.isFinite(usedTokens)) return `0 ${UI_TERMS.usageUnit}`;
+  return `${formatTokenCount(Math.max(0, Math.round(usedTokens)))} ${UI_TERMS.usageUnit}`;
 }
 
 /**

@@ -3,6 +3,20 @@ import { DeliveryBoard } from './DeliveryBoard';
 import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { useMemberNames } from '../world/hooks';
+import { memberNameText, type MemberName } from '../world/model.ts';
+
+/**
+ * A member as recovery text names it: with a world display name, 「小林（Claude Code）」 like everywhere else
+ * (ruling 28); without one, the id as before.
+ */
+function useMemberLabel(): (agentId: string) => string {
+  const nameOf = useMemberNames();
+  return (agentId) => {
+    const name = nameOf(agentId);
+    return name.tool ? memberNameText(name) : agentId;
+  };
+}
 
 const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
@@ -14,10 +28,11 @@ const actionLabels = {
 const confirmations = {
   prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
-const button = 'min-h-7 px-2.5 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
-const primary = 'min-h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
+const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
+const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
+  const who = useMemberLabel();
   const exits = tasks.filter(t => t.checkpoint);
   if (!exits.length) return null;
   const retained = tasks.filter(t => t.status === 'reuse').length;
@@ -27,7 +42,7 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
       <p className="font-medium text-ao-primary">已核对 {retained} 项 · {blocked ? '暂不能续做' : `待执行 ${tasks.length - retained} 项`}</p>
       {exits.map(t => (
         <p key={t.id}>
-          {t.title} · {t.checkpoint!.agentId} 退出码 {t.checkpoint!.exitCode} · 接手人 {t.agentId} ·
+          {t.title} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
           {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
@@ -37,11 +52,12 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
 }
 
 function TaskEvidence({ task }: { task: RecoveryTask }) {
+  const who = useMemberLabel();
   return (
     <li className="py-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
-        <span>{statusLabels[task.status]} · {task.agentId || '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
+        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
       </div>
       <p>{task.reason}</p>
       {task.sha && <code className="select-text">{task.sha}</code>}
@@ -50,11 +66,17 @@ function TaskEvidence({ task }: { task: RecoveryTask }) {
           <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
           {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
           {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
-          {task.diff && <pre className="mt-1 max-h-56 overflow-auto p-2 rounded bg-ao-subtle select-text text-[11px]">{task.diff}</pre>}
+          {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
         </details>
       )}
     </li>
   );
+}
+
+/** A member to hand a task to: its world name with the tool name, else the name it came with and its id. */
+function alternativeLabel(a: { id: string; name: string }, name: MemberName): string {
+  if (name.tool) return memberNameText(name);
+  return a.name === a.id ? a.name : `${a.name}（${a.id}）`;
 }
 
 interface Decision {
@@ -68,9 +90,12 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   disabled: boolean;
 }) {
   const confirm = useOfficeStore(s => s.confirmRecovery);
+  const who = useMemberLabel();
+  const nameOf = useMemberNames();
   const { tasks, suggestion } = preview;
   const target = tasks.find(t => t.id === suggestion?.taskId);
   const member = suggestion?.alternatives.find(a => a.id === agentId);
+  const memberName = member ? nameOf(member.id) : null;
   const reviewOnly = tasks.every(t => t.status === 'reuse');
   return (
     <section aria-label={confirmations[action]} className="rounded-lg bg-ao-subtle p-3 space-y-2">
@@ -85,7 +110,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           <ul className="space-y-1">
             {tasks.map(t => (
               <li key={t.id}>
-                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId || '成员待定'} · 剩余 {t.remaining} 次
+                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
                 {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
               </li>
             ))}
@@ -96,7 +121,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {target.agentId} 改派给 {member.name}（{member.id}），剩余 {target.remaining} 次。
+          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
@@ -122,22 +147,23 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const [decision, setDecision] = useState<Decision | null>(null);
   const [member, setMember] = useState('');
   const disabled = loading || !!pending || !connected;
+  const nameOf = useMemberNames();
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
     return count > 0 ? [`${count} 项${label}`] : [];
   });
   const reviewOnly = tasks.length > 0 && tasks.every(task => task.status === 'reuse');
   return (
-    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-[12px] leading-5 text-ao-secondary [overflow-wrap:anywhere]">
+    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-ao-body leading-5 text-ao-secondary [overflow-wrap:anywhere]">
       <header className="flex items-start gap-2">
-        <History className="mt-0.5 w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <History className="mt-0.5 w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
         <div className="min-w-0 flex-1">
-          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          <h3 className="font-semibold text-ao-body text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
           {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
         </div>
         <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
           className="flex items-center gap-1 shrink-0 hover:text-ao-primary disabled:opacity-60">
-          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
+          <RefreshCw className={`w-2.5 h-2.5 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
         </button>
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
@@ -155,9 +181,9 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
-              disabled={disabled} className="mt-2 max-w-full min-h-7 bg-ao-surface border border-ao-hairline rounded-md p-1">
+              disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
-              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name === a.id ? a.name : `${a.name}（${a.id}）`}</option>)}
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}</option>)}
             </select>
           )}
         </section>
@@ -190,7 +216,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const content = (
     <div className="space-y-2">
       {error && (
-        <div role="alert" className="bg-ao-surface rounded-md p-2 text-[12px] text-ao-primary break-words">
+        <div role="alert" className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}
@@ -200,8 +226,8 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   );
   if (!flow) return content;
   return (
-    <details className="absolute top-14 right-12 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
-      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
+    <details className="absolute top-12 right-11 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
+      <summary className="cursor-pointer px-2 py-1 text-ao-body text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
       {content}
     </details>
   );

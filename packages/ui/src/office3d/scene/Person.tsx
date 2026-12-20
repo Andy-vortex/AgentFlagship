@@ -1,0 +1,224 @@
+// One member as a person: a Kenney character that walks to its spot with soft easing and then sits or
+// stands; types and leans while working; nods or shakes its head once when asked (personMotion.ts).
+import { useEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { SEAT_Y, type Spot } from '../logic/layout.ts';
+import { Accessories } from './Accessories';
+import { useLoadedModel } from './Model';
+import {
+  CLIPS, EMOTE_REPEATS, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  type ClipName, type Emote, type MotionState,
+} from './personMotion';
+import { useSceneRuntime } from './sceneContext';
+
+export { CLIPS } from './personMotion';
+
+const STANDING_ANCHOR = 0.9;
+const SITTING_ANCHOR = 0.78;
+const FADE = 0.35;
+const EMOTE_FADE = 0.12;
+
+interface PersonProps {
+  id: string;
+  model: string;
+  spot: Spot;
+  /** Working at the desk: a small, slow lean towards the screen and typing arms while animations run. */
+  working: boolean;
+  selected: boolean;
+  onPick: (id: string) => void;
+}
+
+export function Person({ id, model, spot, working, selected, onPick }: PersonProps) {
+  const runtime = useSceneRuntime();
+  const invalidate = useThree(s => s.invalidate);
+  const loaded = useLoadedModel(model);
+  const group = useRef<THREE.Group>(null);
+  const state = useRef<MotionState & { at: Spot | null }>({ ...restingAt(spot), at: null });
+  const seed = useMemo(() => personSeed(id), [id]);
+
+  const rig = useMemo(() => {
+    if (!loaded) return null;
+    const root = cloneSkinned(loaded.gltf.scene);
+    // Body and head share one skeleton (one bone texture per person instead of two).
+    const skeletons = shareSkeletons(root);
+    const holder = new THREE.Group();
+    root.position.copy(loaded.offset);
+    holder.add(root);
+    const mixer = new THREE.AnimationMixer(root);
+    const actions = new Map<ClipName, THREE.AnimationAction>();
+    for (const name of Object.values(CLIPS)) {
+      const clip = loaded.gltf.animations.find(a => a.name === name);
+      if (clip) actions.set(name, mixer.clipAction(clip));
+    }
+    const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
+    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')) };
+  }, [loaded]);
+
+  const workingRef = useRef(working);
+  useEffect(() => {
+    workingRef.current = working;
+    invalidate();
+  }, [working, invalidate]);
+
+  const currentClip = useRef<ClipName | null>(null);
+  const play = (name: ClipName) => {
+    if (!rig || currentClip.current === name) return;
+    const next = rig.actions.get(name);
+    if (!next) return;
+    const prev = currentClip.current ? rig.actions.get(currentClip.current) : undefined;
+    next.reset().play();
+    if (prev && !runtime.reducedMotion) next.crossFadeFrom(prev, FADE, false);
+    else prev?.stop();
+    currentClip.current = name;
+  };
+
+  // One-shot emotes (personMotion.ts playEmote). The base clip keeps running underneath, so a seated person
+  // nods while staying seated. A walking person plays it on arrival. Never with reduced motion.
+  const emote = useRef<{ pending: Emote | null; action: THREE.AnimationAction | null; left: number }>({ pending: null, action: null, left: 0 });
+  useEffect(() => {
+    const key = 'emote:' + id;
+    const off = onEmote(id, name => {
+      if (runtime.reducedMotion || !rig?.actions.has(name)) return false;
+      emote.current.pending = name;
+      runtime.setMoving(key, true);
+      invalidate();
+      return true;
+    });
+    return () => {
+      off();
+      emote.current = { pending: null, action: null, left: 0 };
+      runtime.setMoving(key, false);
+    };
+  }, [id, runtime, invalidate, rig]);
+
+  // A new spot: walk there (or cut, with reduced motion or on first appearance).
+  useEffect(() => {
+    const s = state.current;
+    if (!s.at || runtime.reducedMotion) {
+      Object.assign(s, restingAt(spot));
+    } else if (Math.hypot(s.at.x - spot.x, s.at.z - spot.z) > 1e-3) {
+      s.walk = startWalk(s, s.at, spot);
+      runtime.setMoving('walk:' + id, true);
+    }
+    s.at = spot;
+    invalidate();
+  }, [spot, id, runtime, invalidate]);
+
+  useEffect(() => {
+    if (!rig) return;
+    const s = state.current;
+    play(baseClip(!!s.walk, s.at?.pose));
+    rig.mixer.update(0);
+    invalidate();
+    return () => {
+      currentClip.current = null;
+      emote.current.action = null;
+      rig.mixer.stopAllAction();
+      rig.mixer.uncacheRoot(rig.holder.children[0]);
+      // The clone shares geometry and materials with the cached model (the cache frees those), but its
+      // skeleton is its own: free the bone texture it uploaded.
+      for (const skeleton of rig.skeletons) skeleton.dispose();
+    };
+    // play reads rig; re-run only when the rig changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rig, invalidate]);
+
+  useEffect(() => {
+    const g = group.current;
+    if (!g) return;
+    runtime.people.set(id, { group: g, anchorHeight: () => (state.current.at?.pose === 'sit' && !state.current.walk ? SITTING_ANCHOR : STANDING_ANCHOR) });
+    return () => {
+      runtime.people.delete(id);
+      runtime.setMoving('walk:' + id, false);
+    };
+  }, [id, runtime]);
+
+  useFrame((_, rawDelta) => {
+    const g = group.current;
+    if (!g) return;
+    const s = state.current;
+    const target = s.at ?? spot;
+    // In place, one shared result: nothing is allocated per frame for a person who is not walking.
+    const step = advanceMotion(s, target, rawDelta);
+    runtime.setMoving('walk:' + id, !step.settled);
+    play(baseClip(!!s.walk, target.pose));
+    g.position.set(s.pos.x, s.y, s.pos.z);
+    g.rotation.y = s.heading;
+    if (!rig) return;
+    const dt = Math.min(rawDelta, 0.1);
+
+    // Emote: start once standing still, stop after its repeats.
+    const e = emote.current;
+    if (e.pending && !s.walk) {
+      const action = rig.actions.get(e.pending);
+      e.pending = null;
+      if (action && !runtime.reducedMotion) {
+        e.action?.stop();
+        action.reset().setLoop(THREE.LoopRepeat, EMOTE_REPEATS);
+        action.clampWhenFinished = false;
+        action.fadeIn(EMOTE_FADE).play();
+        e.action = action;
+        e.left = action.getClip().duration * EMOTE_REPEATS;
+      } else runtime.setMoving('emote:' + id, false);
+    }
+    if (e.action) {
+      e.left -= dt;
+      if (e.left <= 0 || runtime.reducedMotion) {
+        e.action.stop();
+        e.action = null;
+        runtime.setMoving('emote:' + id, false);
+      }
+    }
+
+    // Working at the desk: lean gently towards the screen and type. Only while looping animations run and
+    // never with reduced motion; otherwise the person sits upright and still.
+    const typing = workingRef.current && !s.walk && target.pose === 'sit' && runtime.animate && !runtime.reducedMotion;
+    const seconds = performance.now() / 1000;
+    rig.holder.rotation.set(typing ? workLean(seconds) : 0, 0, 0);
+    // With reduced motion the pose is applied but looping clips do not advance.
+    rig.arms.reset();
+    rig.mixer.update(runtime.animate || s.walk || e.action ? dt : 0);
+    // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
+    if (typing) rig.arms.apply(typingSwing(seconds, seed));
+  });
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (e.delta > 4) return;
+    e.stopPropagation();
+    onPick(id);
+  };
+
+  return (
+    <group ref={group} name={'person:' + id}>
+      {rig && <primitive object={rig.holder} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} />}
+      {selected && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
+          <ringGeometry args={[0.3, 0.36, 48]} />
+          <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false} />
+        </mesh>
+      )}
+      {/*
+        Hit zone for picking and hover. Not drawn (no draw call, nothing uploaded): three's raycaster and
+        React Three Fiber's events test meshes whether visible or not, so picking is unchanged.
+      */}
+      <mesh
+        name={'hit:' + id}
+        visible={false}
+        position={[0, 0.45, 0]}
+        onClick={handleClick}
+        onPointerOver={e => {
+          e.stopPropagation();
+          document.body.style.cursor = 'pointer';
+        }}
+        onPointerOut={() => {
+          document.body.style.cursor = '';
+        }}
+      >
+        <cylinderGeometry args={[0.3, 0.3, 0.95, 12]} />
+      </mesh>
+    </group>
+  );
+}

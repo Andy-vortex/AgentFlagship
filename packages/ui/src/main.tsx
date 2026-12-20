@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { MotionConfig } from 'framer-motion';
 import { App } from './App';
 import { KernelStatusBanner } from './components/KernelStatusBanner';
 import { kernelFetch, setKernelSession } from './api/session';
@@ -7,7 +8,15 @@ import './index.css';
 
 const root = document.getElementById('root')!;
 function mount() {
-  ReactDOM.createRoot(root).render(<React.StrictMode><App /><KernelStatusBanner /></React.StrictMode>);
+  // 系统开启“减少动态效果”时，framer-motion 动画只保留透明度变化
+  ReactDOM.createRoot(root).render(
+    <React.StrictMode>
+      <MotionConfig reducedMotion="user">
+        <App />
+        <KernelStatusBanner />
+      </MotionConfig>
+    </React.StrictMode>,
+  );
 }
 
 async function start() {
@@ -22,7 +31,7 @@ async function start() {
   }
   // Web development only; no unauthenticated credential endpoint or persistent browser state.
   const form = document.createElement('form');
-  form.className = 'p-8 space-x-2';
+  form.className = 'p-7 space-x-2';
   const input = document.createElement('input');
   input.type = 'password';
   input.autocomplete = 'off';
@@ -30,7 +39,7 @@ async function start() {
   input.placeholder = '开发终端提示的会话凭据';
   input.setAttribute('aria-label', '本机开发会话凭据');
   const button = document.createElement('button');
-  button.textContent = '连接本机内核';
+  button.textContent = '连接本地服务';
   const status = document.createElement('p');
   status.setAttribute('role', 'alert');
   form.append(input, button, status);
@@ -46,10 +55,10 @@ async function start() {
       form.remove();
       mount();
     } catch {
-      status.textContent = '无法连接，请检查本机内核与开发凭据。';
+      status.textContent = '无法连接，请检查本地服务与开发凭据。';
       button.disabled = false;
     }
   };
   root.append(form);
 }
-void start().catch(() => { root.textContent = '本机内核连接失败，请重新启动 AgentFlagship。'; });
+void start().catch(() => { root.textContent = '本地服务连接失败，请重新启动 AgentFlagship。'; });

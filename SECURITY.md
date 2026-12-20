@@ -1,13 +1,26 @@
 # 安全报告 · Security policy
 
-[v2.0.0](./docs/releases/v2.0.0.md) 正式发布后停止公开维护，不再安排上游修复。请勿在公开 Issue、PR 或截图中披露敏感细节。
+本仓库是 AgentFlagship 的维护 fork，由 `@Andy-vortex` 维护（见 [维护说明](./MAINTAINERS.md)）。请勿在公开 Issue、PR、讨论或截图中披露安全细节。
 
-1. 在仓库的 [Security 页面](https://github.com/19871017/AgentFlagship/security) 查看是否有 **Report a vulnerability**。若有，请通过该私密入口提交。
-2. 如果入口不可用，请在 [Issues](https://github.com/19871017/AgentFlagship/issues/new) 只发送标题「请求安全报告私密渠道」并提及 @19871017，等待维护者提供私密渠道。不要附带问题详情、日志、截图或联系方式。
-3. 在确认私密渠道之后，提供受影响版本、系统和架构、影响范围、最小化的合成复现条件和期望行为。请勿传输密钥、配对材料、历史数据库或他人项目。
+## 怎么报告
 
-本项目为个人维护，不承诺固定响应时限。修复验证完成后再协商披露时间。怀疑本机受影响时先停止使用受影响的版本，保留本地备份。
+1. 打开本仓库页面的 **Security** 标签，点 **Report a vulnerability**，通过这个私密入口提交。
+2. 如果看不到这个入口：在本仓库的 Issues 新建一条，标题只写「请求安全报告私密渠道」，正文留空。不要附带问题详情、日志、截图或联系方式，等维护者回复私密渠道。
+3. 私密渠道确认后，请提供：受影响的提交或分支、系统和架构、影响范围、最小化的合成复现条件和期望行为。不要发送密钥、`secret.key`、配对凭据、历史数据库或他人的项目。
+
+本 fork 的问题请报告到本 fork，不要找上游 `19871017/AgentFlagship`：上游已停止维护，也不处理本 fork 的代码。
+
+## 哪些版本会修
+
+- 只修本 fork 的 `main` 分支。
+- 上游发布的 v2.0.0 及更早的安装包不含本 fork 的修复，也不会再更新。本 fork 目前没有发布安装包。
+
+## 其他
+
+- 个人维护，不承诺固定响应时限。修复验证完成后再商定披露时间。
+- 怀疑本机受影响时，先停止使用受影响的版本，并保留本地数据的备份（见 [运行手册](./docs/OPERATIONS.md)）。
+- 当前的安全边界和已知的剩余风险见 [威胁模型](./docs/THREAT-MODEL.md)。
 
 ## English
 
-Public maintenance ends at v2.0.0. No further upstream patches are planned. Check the repository Security page for private reporting. If unavailable, open an issue titled **Private reporting channel requested** and mention @19871017 without any technical details or personal data. Wait for a private channel before sharing the affected version, platform, impact and minimal synthetic reproduction. Never post secrets, pairing data, databases, private code or raw logs. This is a personal project without a guaranteed response window.
+This repository is the maintained fork of AgentFlagship, maintained by `@Andy-vortex`. Report vulnerabilities privately through this repository's **Security** tab → **Report a vulnerability**. If that entry is not shown, open an issue titled **Private reporting channel requested** with no details, logs, screenshots or personal data, and wait for a private channel. Then share the affected commit or branch, platform, impact and a minimal synthetic reproduction; never send secrets, `secret.key`, pairing data, databases or other people's code. Report fork problems here, not to upstream `19871017/AgentFlagship`, which is no longer maintained. Fixes go to this fork's `main` branch only; upstream's v2.0.0 installers do not receive them, and this fork has published no installers yet. This is a personal project without a fixed response time. See the [threat model](./docs/THREAT-MODEL.md#english) for current boundaries and residual risks.

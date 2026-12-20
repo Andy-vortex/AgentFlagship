@@ -26,31 +26,31 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
   const missing=q.rows.filter(row=>row.status==='missing'||row.status==='rework').length;
   const visible=q.rows.filter(row=>!gaps || row.status==='missing'||row.status==='rework');
   const conflict=q.state==='conflict';
-  return <details data-testid="quality-matrix" className="rounded-lg border border-ao-hairline bg-ao-subtle p-2.5">
+  return <details data-testid="quality-matrix" className="rounded-lg border border-ao-hairline bg-ao-subtle p-2">
     <summary className="cursor-pointer text-ao-primary font-medium">
-      <ListChecks className="inline mr-1.5" size={15}/>逐条验收 · {passed}/{q.rows.length} 通过
+      <ListChecks className="inline mr-1" size={15}/>逐条验收 · {passed}/{q.rows.length} 通过
       <span className={`ml-2 ${q.state==='passed'?positive:warning}`}>{stateLabel[q.state]}</span>
     </summary>
     <div className="pt-2 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <span>候选 <code>{q.sha.slice(0,12)}</code> · 主控 {q.reviewer}{!conflict && q.state!=='unchecked' && ` · 第 ${q.round} 轮`}</span>
-        {missing>0 && <button type="button" aria-pressed={gaps} className="ml-auto min-h-7 px-2 rounded border border-ao-hairline text-ao-primary bg-ao-surface hover:bg-ao-hover" onClick={()=>setGaps(!gaps)}>
+        {missing>0 && <button type="button" aria-pressed={gaps} className="ml-auto min-h-6 px-2 rounded-md text-ao-primary  ao-btn" onClick={()=>setGaps(!gaps)}>
           {gaps?'显示全部':`只看缺口 (${missing})`}
         </button>}
       </div>
       {conflict && <p className={warning}>主控参与过本批执行。请保留候选，重新规划时换用其他执行成员。</p>}
-      <div className="max-h-80 overflow-y-auto space-y-2">
+      <div className="max-h-72 overflow-y-auto space-y-2">
         {q.tasks.map(task=>{
           const rows=visible.filter(r=>r.owner===task.id);
           if (!rows.length) return null;
           const key=[runId,q.sha,'quality',task.id].join('/');
           const active=focus?.key===key;
-          return <section key={task.id} className="rounded-md border border-ao-hairline bg-ao-surface px-2.5 py-2">
+          return <section key={task.id} className="rounded-md border border-ao-hairline bg-ao-surface px-2 py-2">
             <div className="flex flex-wrap items-center gap-x-2">
               <strong className="text-ao-primary">{task.id} · {task.member}</strong>
               <code>{task.commit.slice(0,10)}</code>
               <span>{task.attempts} 次尝试{task.directRework?' · 直接返工':''}{task.repeatedForDependency?' · 依赖重验':''}</span>
-              {task.downstream.length>0 && <button type="button" aria-pressed={active} className="ml-auto text-ao-primary hover:underline min-h-7"
+              {task.downstream.length>0 && <button type="button" aria-pressed={active} className="ml-auto text-ao-primary hover:underline min-h-6"
                 onClick={()=>useOfficeStore.setState({impactFocus:active?null:{key,threads:task.threads},selectedRunId:runId})}>
                 <GitPullRequestArrow className="inline mr-1" size={13}/>{active?'取消高亮':'定位下游'} · {task.downstream.join('、')}
               </button>}
@@ -64,10 +64,10 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
               {rows.map(r=>{
                 const ok=r.status==='passed';const Icon=ok?CheckCircle2:CircleDashed;
                 const absent=required.filter(name=>!r.checks.includes(name));
-                return <li key={r.id} className="py-1.5 flex items-start gap-2">
+                return <li key={r.id} className="py-1 flex items-start gap-2">
                   <span className={`flex items-center gap-1 shrink-0 ${ok?positive:r.status==='cited'?muted:warning}`}><Icon size={13}/>{statusLabel[r.status]}</span>
                   <div className="min-w-0"><p className="text-ao-primary">{r.label}</p>
-                    <p className="text-[11px]">{r.id} · {r.diff?'已引差异':'未引差异'}{r.checks.length?' · 已引 '+r.checks.join('、'):''}
+                    <p className="text-ao-caption">{r.id} · {r.diff?'已引差异':'未引差异'}{r.checks.length?' · 已引 '+r.checks.join('、'):''}
                       {absent.length>0 && ' · 缺 '+absent.join('、')}</p>
                   </div>
                 </li>;
@@ -76,7 +76,7 @@ export function QualityMatrix({report:q,runId,required}:{report:QualityReport;ru
           </section>;
         })}
       </div>
-      <p className="text-[11px]">下游按任务依赖推算。检查在整个候选上执行，引用不代表单条测试覆盖。</p>
+      <p className="text-ao-caption">下游按任务依赖推算。检查在整个候选上执行，引用不代表单条测试覆盖。</p>
     </div>
   </details>;
 }

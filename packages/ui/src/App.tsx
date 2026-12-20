@@ -1,7 +1,6 @@
-import { openProject, ProjectWorkbench } from './components/ProjectWorkbench';
+import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import {
@@ -10,17 +9,29 @@ import {
 } from './components/FloatingWorkspaceWindow';
 import { GroupChat } from './components/GroupChat';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { Dialog } from './components/Dialog';
+import { ErrorBanner } from './components/ErrorBanner';
+import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
+import { hasOpenDialog } from './components/dialogLogic.ts';
+import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
+import { MemberProfileHost } from './components/world/MemberProfilePanel';
+import { PayrollToasts } from './components/world/PayrollToasts';
 
 import { TopBar } from './components/TopBar';
-import { WorkStatusFooter } from './components/WorkStatusFooter';
 import { useOfficeStore } from './store/useOfficeStore';
 import {
   initDesktopEnvironment,
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
+import {
+  dockedStageWidthPx,
+  inspectorDrawerLayout,
+  shouldAutoCollapseLeftRail as computeAutoCollapseLeftRail,
+} from './utils/layoutBounds.ts';
+import { useWorldSync } from './world/hooks';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
@@ -34,19 +45,17 @@ function OnDemandSettings() {
 }
 
 /**
- * AgentOffice 桌面驾驶舱主布局：
- * - TopBar (40px)：沉浸式桌面标题栏（安全区 + 拖拽区）+ 按需浮窗入口 + 皇冠主控 + ⌘K + 监视栏
- * - 主工作区：
- *   1. LeftRail (52px / 244px)：⌘B 可折叠 IDE 双模式侧栏（会话切换 + 在岗 CLI 原生瓷砖 + 紧凑工具底条）
- *   2. CenterCockpitColumn：纯净全高主聊天窗口（主 Agent 对话与工作任务反馈）
- *   3. DockedTelemetryInspector：按需停靠右侧实时终端与代码监视栏（⌘J，支持调宽）
- * - FloatingWorkspaceWindow：可拖动、随时关闭的工作台与办公室多视图浮窗
- * - WorkStatusFooter (26px)：极简 IDE 底部状态栏（MCP 心跳 + 各 Agent 模型与用量遥测）
+ * 主界面布局：
+ * - TopBar：标题栏，只放项目
+ * - 左侧栏：你的团队（每人一句话说在干什么）+ 对话列表，⌘B 收起
+ * - 中间：和团队的对话（标题、消息、此刻在做的事、输入框）
+ * - 右侧：看过程（终端输出与改动的代码），⌘J 打开；窄窗口时变成抽屉
+ * - 流程、办公室、名单、分屏可以铺在侧边或变成小窗
  */
-const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
-const LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH = 1440;
 const INSPECTOR_DOCK_MIN_WIDTH = 1440;
 const MIN_CENTER_CHAT_WIDTH = 560;
+/** The docked inspector's width limits (the store clamps to the same range) and the width Enter restores. */
+const INSPECTOR_RESIZE: SeparatorRange = { min: 360, max: 620, reset: 460, panel: 'right' };
 
 export const App: React.FC = () => {
   const activeId = useOfficeStore(s => s.activeSession?.id);
@@ -57,21 +66,25 @@ export const App: React.FC = () => {
   const leftRailExpanded = useOfficeStore((s) => s.leftRailExpanded);
   const stageFloatOpen = useOfficeStore((s) => s.stageFloatOpen);
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
-  const errorBanner = useOfficeStore((s) => s.errorBanner);
+  const stageDockedWidthPercent = useOfficeStore((s) => s.stageDockedWidthPercent);
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
 
   const bootstrap = useOfficeStore((s) => s.bootstrap);
-  const clearError = useOfficeStore((s) => s.clearError);
   const syncSystemTheme = useOfficeStore((s) => s.syncSystemTheme);
   const closeStageFloat = useOfficeStore((s) => s.closeStageFloat);
   const setInspectorOpen = useOfficeStore((s) => s.setInspectorOpen);
   const setInspectorWidthPx = useOfficeStore((s) => s.setInspectorWidthPx);
   const setLeftRailExpanded = useOfficeStore((s) => s.setLeftRailExpanded);
-  const setCommandPaletteOpen = useOfficeStore((s) => s.setCommandPaletteOpen);
   const toggleCommandPalette = useOfficeStore((s) => s.toggleCommandPalette);
   const toggleLeftRail = useOfficeStore((s) => s.toggleLeftRail);
   const toggleInspector = useOfficeStore((s) => s.toggleInspector);
   const openSettings = useOfficeStore((s) => s.openSettings);
   const createSession = useOfficeStore((s) => s.createSession);
+
+  // The small world's data: loaded here once for the whole app (main.tsx mounts App only after the
+  // kernel session is set) and fetched again after a WebSocket reconnect. The only place that calls
+  // it; the world panels (profile, wallet, ledger, shop) read the store. test/world-name.test.ts checks.
+  useWorldSync();
 
   const [resizingInspector, setResizingInspector] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -81,9 +94,11 @@ export const App: React.FC = () => {
   const prevShouldAutoCollapseRef = useRef<boolean | null>(null);
 
   const isStageDocked = stageFloatOpen && stageDisplayMode === 'docked';
-  const shouldAutoCollapseLeftRail =
-    viewportWidth < LEFT_RAIL_AUTO_COLLAPSE_WIDTH ||
-    (isStageDocked && viewportWidth < LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH);
+  const shouldAutoCollapseLeftRail = computeAutoCollapseLeftRail(
+    viewportWidth,
+    isStageDocked,
+    stageDockedWidthPercent,
+  );
 
   // 右侧监视栏停靠预算：仅在超宽屏、未开启侧边停靠工作台且中央聊天列至少保留 560px 时停靠，其余情况自动降级为滑出抽屉
   const leftRailOccupiedPx = leftRailExpanded && viewportWidth >= 768 ? 260 : 52;
@@ -91,6 +106,12 @@ export const App: React.FC = () => {
     viewportWidth >= INSPECTOR_DOCK_MIN_WIDTH &&
     !isStageDocked &&
     viewportWidth - leftRailOccupiedPx - inspectorWidthPx >= MIN_CENTER_CHAT_WIDTH;
+  const drawerLayout = inspectorDrawerLayout({
+    viewportWidth,
+    inspectorWidthPx,
+    stageDocked: isStageDocked,
+    stageWidthPx: isStageDocked ? dockedStageWidthPx(viewportWidth, stageDockedWidthPercent) : null,
+  });
   const isMobileLeftRailOverlay = viewportWidth < 768 && leftRailExpanded;
 
   useEffect(() => {
@@ -212,26 +233,20 @@ export const App: React.FC = () => {
       }
 
       if (e.key !== 'Escape') return;
-      const {
-        commandPaletteOpen,
-        previewAttachment,
-        settingsModalOpen,
-        stageFloatOpen,
-        historyDrawerOpen,
-        inspectorOpen: isOpen,
-      } = useOfficeStore.getState();
+      // A card or panel that closes itself on Escape (3D office) keeps the workspace open.
+      if (e.target instanceof Element && e.target.closest('[data-handles-escape]')) return;
+      // A dialog or drawer is open (command palette, settings, history, attachment preview): Escape is
+      // its to take, and it closes only that one (components/Dialog.tsx). The floating workspace and
+      // the side panel underneath stay as they are.
+      if (hasOpenDialog()) return;
+      const { stageFloatOpen, inspectorOpen: isOpen } = useOfficeStore.getState();
 
-      if (commandPaletteOpen) {
-        e.stopPropagation();
-        setCommandPaletteOpen(false);
-        return;
-      }
-      if (stageFloatOpen && !previewAttachment && !settingsModalOpen) {
+      if (stageFloatOpen) {
         e.stopPropagation();
         closeStageFloat();
         return;
       }
-      if (!previewAttachment && !settingsModalOpen && !historyDrawerOpen && isOpen) {
+      if (isOpen) {
         setInspectorOpen(false);
       }
     };
@@ -241,7 +256,6 @@ export const App: React.FC = () => {
     closeStageFloat,
     createSession,
     openSettings,
-    setCommandPaletteOpen,
     setInspectorOpen,
     toggleCommandPalette,
     toggleInspector,
@@ -271,47 +285,19 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
-      {/* 顶部 52px 精密遥测指挥栏 */}
+    // data-kernel-status：与内核的连接状态，供端到端脚本判断「已连上」，不依赖界面文案
+    <div data-testid="app-shell" data-kernel-status={wsStatus} className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
       <TopBar />
-      {bootstrapped && <ProjectWorkbench />}
 
-      {/* 极简系统错误 / 连接提示横幅 */}
-      {errorBanner && (
-        <div className="shrink-0 px-4 py-1.5 bg-red-500/10 border-b border-red-500/25 flex items-center justify-between gap-2 text-[12px] text-red-600 dark:text-red-300">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{errorBanner}</span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {!bootstrapped && (
-              <button
-                type="button"
-                onClick={() => void bootstrap()}
-                className="h-5 px-2 rounded bg-red-500/20 hover:bg-red-500/30 text-[11px] flex items-center gap-1 cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>重连内核</span>
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="关闭错误提示"
-              onClick={clearError}
-              className="p-0.5 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      {/* 错误提示：哪个操作没成、为什么、能做什么；可展开原始信息、复制、关闭 */}
+      <ErrorBanner />
 
       {/* 主工作区 */}
       {!bootstrapped && loading ? (
-        <div className="flex-1 flex items-center justify-center bg-ao-canvas">
-          <div className="flex items-center gap-2.5 px-4 py-2 rounded-md bg-ao-surface border border-ao-hairline text-[12px] text-ao-muted font-mono-tabular shadow-ao-card">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
-            <span>正在连接 AgentFlagship 调度内核并恢复工作现场...</span>
+        <div className="flex-1 flex items-center justify-center ao-canvas">
+          <div role="status" className="flex items-center gap-2 text-ao-body text-ao-muted">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <span>正在连上本地服务，马上就好</span>
           </div>
         </div>
       ) : (
@@ -321,7 +307,7 @@ export const App: React.FC = () => {
             <div
               aria-hidden="true"
               onClick={() => setLeftRailExpanded(false, false)}
-              className="absolute inset-0 z-30 bg-black/25 dark:bg-black/40 backdrop-blur-[1px]"
+              className="absolute inset-0 z-30 ao-dim"
             />
           )}
           <LeftRail />
@@ -329,7 +315,7 @@ export const App: React.FC = () => {
           {/* 2. 中央主作业区：全高纯净主聊天窗（主 Agent 对话与工作任务反馈） */}
           <div
             data-testid="center-cockpit-column"
-            className="flex-1 min-w-0 flex flex-col overflow-hidden bg-ao-canvas"
+            className="flex-1 min-w-0 flex flex-col overflow-hidden ao-canvas"
           >
             <GroupChat key={activeId} />
           </div>
@@ -345,60 +331,59 @@ export const App: React.FC = () => {
                 data-mode="docked"
                 style={{ width: `${inspectorWidthPx}px` }}
                 className={`relative shrink-0 h-full bg-ao-surface border-l border-ao-hairline flex flex-col min-h-0 ${
-                  resizingInspector ? '' : 'transition-[width] duration-200 ease-out'
+                  resizingInspector ? '' : 'transition-[width] duration-ao-base ease-ao'
                 }`}
               >
-                {/* 左侧宽度拖拽条 */}
+                {/* 左侧宽度拖拽条：鼠标拖动，或者聚焦后用 ← → 调（Shift 走得快），Home/End 到最窄/最宽，回车恢复默认 */}
+                {/* A focusable separator is a widget in ARIA (the window-splitter pattern); jsx-a11y still counts
+                    separator as non-interactive, so its tabindex rule is switched off for this one element. */}
                 <div
                   role="separator"
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                  tabIndex={0}
                   aria-orientation="vertical"
-                  aria-label="拖动调整右侧监视停靠栏宽度"
+                  aria-label="调整右侧过程栏的宽度"
+                  aria-valuemin={INSPECTOR_RESIZE.min}
+                  aria-valuemax={INSPECTOR_RESIZE.max}
+                  aria-valuenow={inspectorWidthPx}
+                  aria-valuetext={`${inspectorWidthPx} 像素宽`}
+                  data-testid="inspector-resize-handle"
                   onPointerDown={handleStartResizeInspector}
-                  onDoubleClick={() => setInspectorWidthPx(460)}
-                  title="左右拖动调整监视栏宽度（双击恢复 460px）"
-                  className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active transition-colors"
+                  onDoubleClick={() => setInspectorWidthPx(INSPECTOR_RESIZE.reset)}
+                  onKeyDown={(e) => {
+                    const next = separatorWidthForKey(e.key, e.shiftKey, inspectorWidthPx, INSPECTOR_RESIZE);
+                    if (next === null) return;
+                    e.preventDefault();
+                    setInspectorWidthPx(next);
+                  }}
+                  title="左右拖动调整宽度（双击恢复 460px）；聚焦后也可以用 ← → 调整，回车恢复"
+                  className="absolute top-0 bottom-0 -left-[3px] w-[6px] cursor-col-resize z-20 hover:bg-ao-active focus-visible:bg-ao-active transition-colors"
                 />
                 <InspectorPane />
               </aside>
             )
           ) : (
-            <AnimatePresence>
-              {inspectorOpen && (
-                <>
-                  <motion.div
-                    key="inspector-drawer-backdrop"
-                    data-testid="inspector-drawer-backdrop"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.16 }}
-                    onClick={() => setInspectorOpen(false)}
-                    className="absolute inset-0 z-30 bg-black/20 dark:bg-black/35 backdrop-blur-[1px]"
-                  />
-                  <motion.aside
-                    key="inspector-drawer"
-                    data-testid="docked-telemetry-inspector"
-                    data-mode="drawer"
-                    initial={{ x: 540, opacity: 0.6 }}
-                    animate={{ x: 0, opacity: 1 }}
-                    exit={{ x: 540, opacity: 0 }}
-                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                    style={{
-                      width: `${Math.min(inspectorWidthPx, Math.max(320, viewportWidth - 48))}px`,
-                    }}
-                    className="absolute top-0 right-0 bottom-0 z-40 max-w-[94vw] bg-ao-glass backdrop-blur-md border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
-                  >
-                    <InspectorPane />
-                  </motion.aside>
-                </>
-              )}
-            </AnimatePresence>
+            // Narrow windows: the process pane is a drawer over the page, a real dialog (components/Dialog.tsx):
+            // focus moves in, Tab stays inside, Esc, Ctrl+J, the pane's own close button or a click outside
+            // close it, and focus goes back to the control that opened it (the header's 「过程」 button).
+            <Dialog
+              open={inspectorOpen}
+              onClose={() => setInspectorOpen(false)}
+              title="过程：终端输出和改动的代码"
+              placement="right"
+              as="aside"
+              testId="docked-telemetry-inspector"
+              layerClassName={isStageDocked ? 'z-40 top-[82px]' : 'z-40 top-10'}
+              backdropClassName="ao-dim"
+              className="h-full max-w-[94vw] bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+            >
+              <div data-mode="drawer" style={{ width: `${drawerLayout.drawerWidth}px` }} className="max-w-full h-full flex flex-col min-h-0">
+                <InspectorPane />
+              </div>
+            </Dialog>
           )}
         </main>
       )}
-
-      {/* 工作窗口底部：各 Agent 当前使用模型与剩余额度精密状态栏 */}
-      <WorkStatusFooter />
 
       {/* 按需弹出浮窗：2D 拓扑路由 / 3D 办公室 / 完整办公列表 / 分屏协同 */}
       <FloatingWorkspaceWindow />
@@ -406,8 +391,11 @@ export const App: React.FC = () => {
       {/* 全局指令面板、抽屉与精密模态框 */}
       <CommandPaletteModal />
       <HistoryDrawer />
+      <MemberProfileHost />
       <OnDemandSettings />
       <AttachmentPreviewModal />
+      <UndoDeleteToast />
+      <PayrollToasts />
     </div>
   );
 };

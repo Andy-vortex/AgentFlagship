@@ -45,7 +45,7 @@ export const ThinkingLevelBadge: React.FC<ThinkingLevelBadgeProps> = ({
       data-thinking-level={level}
       title={reason ? `${meta.label} · ${reason}` : `${meta.label} · ${meta.description}`}
       className={`inline-flex items-center gap-1 rounded border font-medium whitespace-nowrap shrink-0 ${
-        compact ? 'px-1 py-[1px] text-[9.5px] leading-none' : 'px-1.5 py-0.5 text-[10.5px]'
+        compact ? 'px-1 py-0.5 text-ao-caption leading-none' : 'px-1 py-0.5 text-ao-caption'
       } ${className}`}
       style={{
         color: meta.color,
@@ -53,7 +53,7 @@ export const ThinkingLevelBadge: React.FC<ThinkingLevelBadgeProps> = ({
         borderColor: meta.borderColor,
       }}
     >
-      <Icon className={compact ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+      <Icon className={compact ? 'w-2 h-2 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
       <span>
         {prefix ?? ''}
         {compact ? meta.shortLabel : meta.label}
@@ -99,7 +99,7 @@ export const RouteStageBadge: React.FC<RouteStageBadgeProps> = ({
   const tooltipLines = [
     `${meta.label}${modelId ? ` · ${modelId}` : ''}`,
     reason || meta.description,
-    ...(fallbackTrail && fallbackTrail.length > 0 ? [`链路: ${fallbackTrail.join(' → ')}`] : []),
+    ...(fallbackTrail && fallbackTrail.length > 0 ? [`链路：${fallbackTrail.join(' → ')}`] : []),
   ];
 
   return (
@@ -108,7 +108,7 @@ export const RouteStageBadge: React.FC<RouteStageBadgeProps> = ({
       data-route-stage={stage}
       title={tooltipLines.join('\n')}
       className={`inline-flex items-center gap-1 rounded border font-medium whitespace-nowrap shrink-0 ${
-        compact ? 'px-1 py-[1px] text-[9.5px] leading-none' : 'px-1.5 py-0.5 text-[10.5px]'
+        compact ? 'px-1 py-0.5 text-ao-caption leading-none' : 'px-1 py-0.5 text-ao-caption'
       } ${className}`}
       style={{
         color: meta.color,
@@ -116,7 +116,7 @@ export const RouteStageBadge: React.FC<RouteStageBadgeProps> = ({
         borderColor: meta.borderColor,
       }}
     >
-      <Icon className={compact ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+      <Icon className={compact ? 'w-2 h-2 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
       <span>{compact ? meta.shortLabel : meta.label}</span>
     </span>
   );

@@ -56,8 +56,6 @@ export default [
   {
     ignores: [
       '**/node_modules/**', '**/dist/**', '**/release/**', 'promo-video/**', 'packages/desktop/bundle/**',
-      // Third-party bundle checked in as-is.
-      'packages/ui/src/vendor/**',
     ],
   },
   { linterOptions: { reportUnusedDisableDirectives: 'error' } },

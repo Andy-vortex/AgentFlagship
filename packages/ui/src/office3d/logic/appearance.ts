@@ -1,0 +1,252 @@
+// Appearance of a member in the 3D office: the registry of appearance keys (assetKey) and how the UI
+// draws each one, the default look picked from the member id, and how a world profile from the kernel
+// (which may be missing, partial or name keys this build does not know) becomes the final look.
+//
+// Six places make up a look: the base character (WorldMemberProfile.characterKey, a catalog item of
+// category 'character') and five equipment slots: top colour, bottom colour, headwear, glasses and a
+// desk ornament. The kernel stores keys as opaque strings; only this file gives them a meaning. A key
+// the registry does not know falls back to the default for its place, never an error, so a catalog that
+// is newer than the UI still renders. Pure (no three, no React); covered by test/office3d/appearance.test.ts.
+import type { ApparelSlot, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { CHARACTER_MODELS, assignCharacterModels, stableHash, type CharacterModel } from './profile.ts';
+
+/** The five equipment slots, in the order of ApparelSlot (packages/shared/src/world.ts). */
+export const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'] as const satisfies readonly ApparelSlot[];
+// Fails to compile when shared adds a slot this list lacks.
+const SLOTS_COVER_ALL: Record<ApparelSlot, true> = { top: true, bottom: true, head: true, face: true, desk: true };
+void SLOTS_COVER_ALL;
+
+/** A place in a look: the base character or one of the equipment slots. */
+export type LookPlace = 'character' | ApparelSlot;
+
+/** `<a>.<b>.<c>`: lower-case letters, digits and '-', at most 64 characters. */
+export const ASSET_KEY_PATTERN = /^[a-z0-9-]+\.[a-z0-9-]+\.[a-z0-9-]+$/;
+export const ASSET_KEY_MAX = 64;
+
+export function isAssetKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length <= ASSET_KEY_MAX && ASSET_KEY_PATTERN.test(key);
+}
+
+/** Procedural headwear and glasses: built in scene/Accessories.tsx, worn on the head bone. */
+export type WearableShape = 'cap' | 'beanie' | 'headphones' | 'party-hat' | 'glasses-round' | 'glasses-square';
+/** Procedural desk ornaments: built in scene/Accessories.tsx, stood on a desk at a place the layout gives. */
+export type OrnamentShape = 'cactus' | 'trophy' | 'duck';
+
+export type AppearanceEntry =
+  | { key: string; place: 'character'; label: string; kind: 'model'; model: CharacterModel }
+  | { key: string; place: 'top' | 'bottom'; label: string; kind: 'palette'; color: string }
+  | { key: string; place: 'head' | 'face'; label: string; kind: 'procedural'; shape: WearableShape; color: string }
+  | { key: string; place: 'desk'; label: string; kind: 'procedural'; shape: OrnamentShape; color: string };
+
+/**
+ * Prefix of the character keys. Character models are free catalog items of category 'character'
+ * whose assetKey is `character.<file name>.default` (ruling 22: `<category>.<item>.<variant>`).
+ */
+export const CHARACTER_KEY_PREFIX = 'character.';
+/** Variant of every character key: the models come in one look each. */
+export const CHARACTER_KEY_VARIANT = 'default';
+
+const CHARACTER_LABELS: Record<string, string> = {
+  'female-a': '女生 A', 'female-b': '女生 B', 'female-c': '女生 C', 'female-d': '女生 D',
+  'male-a': '男生 A', 'male-b': '男生 B', 'male-c': '男生 C', 'male-d': '男生 D',
+};
+
+/** Character key of a model path, e.g. /models/characters/character-female-a.glb → character.female-a.default. */
+export function characterKeyOf(model: CharacterModel): string {
+  const name = model.slice(model.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');
+  return CHARACTER_KEY_PREFIX + name + '.' + CHARACTER_KEY_VARIANT;
+}
+
+/** Top colours (12), in the order defaults are picked from. */
+export const TOP_COLORS: ReadonlyArray<[variant: string, label: string, hex: string]> = [
+  ['red', '红色上衣', '#d9534f'], ['orange', '橙色上衣', '#ee8a3c'], ['yellow', '黄色上衣', '#efc54a'],
+  ['green', '绿色上衣', '#58ad68'], ['teal', '青色上衣', '#2fa197'], ['sky', '天蓝上衣', '#6cb6e4'],
+  ['blue', '蓝色上衣', '#4a76cf'], ['indigo', '靛蓝上衣', '#5b5bb6'], ['purple', '紫色上衣', '#9a6ad4'],
+  ['pink', '粉色上衣', '#e98db3'], ['white', '白色上衣', '#e9ecf2'], ['charcoal', '炭灰上衣', '#4b505c'],
+];
+
+/** Bottom colours (8), in the order defaults are picked from. */
+export const BOTTOM_COLORS: ReadonlyArray<[variant: string, label: string, hex: string]> = [
+  ['navy', '藏青下装', '#34406b'], ['denim', '牛仔蓝下装', '#4d6fa8'], ['black', '黑色下装', '#2f3136'],
+  ['grey', '灰色下装', '#7a808c'], ['khaki', '卡其下装', '#c2a878'], ['brown', '棕色下装', '#7b5a43'],
+  ['olive', '橄榄绿下装', '#6b7a46'], ['burgundy', '酒红下装', '#7d3a4a'],
+];
+
+function buildRegistry(): Record<string, AppearanceEntry> {
+  const entries: AppearanceEntry[] = [
+    ...CHARACTER_MODELS.map((model): AppearanceEntry => {
+      const key = characterKeyOf(model);
+      return { key, place: 'character', label: CHARACTER_LABELS[key.split('.')[1]] ?? key, kind: 'model', model };
+    }),
+    ...TOP_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `top.shirt.${v}`, place: 'top', label, kind: 'palette', color })),
+    ...BOTTOM_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `bottom.pants.${v}`, place: 'bottom', label, kind: 'palette', color })),
+    { key: 'head.cap.blue', place: 'head', label: '蓝色棒球帽', kind: 'procedural', shape: 'cap', color: '#3f6fd1' },
+    { key: 'head.beanie.red', place: 'head', label: '红色毛线帽', kind: 'procedural', shape: 'beanie', color: '#d9534f' },
+    { key: 'head.headphones.black', place: 'head', label: '黑色耳机', kind: 'procedural', shape: 'headphones', color: '#2f3238' },
+    { key: 'head.party-hat.yellow', place: 'head', label: '黄色派对帽', kind: 'procedural', shape: 'party-hat', color: '#f2c84b' },
+    { key: 'face.glasses.round', place: 'face', label: '圆框眼镜', kind: 'procedural', shape: 'glasses-round', color: '#3a3027' },
+    { key: 'face.glasses.square', place: 'face', label: '方框眼镜', kind: 'procedural', shape: 'glasses-square', color: '#1f2228' },
+    { key: 'desk.cactus.green', place: 'desk', label: '小仙人掌', kind: 'procedural', shape: 'cactus', color: '#4f9a5a' },
+    { key: 'desk.trophy.gold', place: 'desk', label: '金色奖杯', kind: 'procedural', shape: 'trophy', color: '#e2b23c' },
+    { key: 'desk.duck.yellow', place: 'desk', label: '小黄鸭', kind: 'procedural', shape: 'duck', color: '#f5d142' },
+  ];
+  return Object.fromEntries(entries.map(e => [e.key, e]));
+}
+
+/** Every appearance key this build can draw. Catalog items carry these as assetKey. */
+export const APPEARANCE_REGISTRY: Readonly<Record<string, AppearanceEntry>> = Object.freeze(buildRegistry());
+
+/** The place a key belongs to by its first segment: `character` or one of the equipment slots. */
+export function placeOfKey(key: string): LookPlace | null {
+  if (!isAssetKey(key)) return null;
+  const head = key.slice(0, key.indexOf('.'));
+  if (head === 'character') return 'character';
+  return (SLOTS as readonly string[]).includes(head) ? (head as ApparelSlot) : null;
+}
+
+/** The registry entry of `key` when it exists and belongs to `place`; otherwise null. */
+export function lookupAsset(key: string | null | undefined, place: LookPlace): AppearanceEntry | null {
+  if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(APPEARANCE_REGISTRY, key)) return null;
+  const entry = APPEARANCE_REGISTRY[key];
+  return entry.place === place ? entry : null;
+}
+
+/** The final look of one member: a registry key for each place, or null where nothing is worn. */
+export interface Appearance {
+  character: string;
+  top: string;
+  bottom: string;
+  head: string | null;
+  face: string | null;
+  /** null: the desk shows the things picked by deskProps(memberId) in logic/layout.ts. */
+  desk: string | null;
+}
+
+/** Bits of the FNV-1a hash used by each place, so the places vary independently of each other. */
+function pick<T>(list: readonly T[], hash: number, shift: number): T {
+  return list[(hash >>> shift) % list.length];
+}
+
+/**
+ * Default look of one member, from its id alone: the same on every machine and in every session.
+ * The character is the one the id prefers (stableHash % 8), which is what assignCharacterModels gives a
+ * member whose preferred model is free; use defaultAppearances for a whole team. Headwear, glasses and
+ * desk ornament are not worn by default.
+ */
+export function defaultAppearance(agentId: string): Appearance {
+  const h = stableHash(agentId);
+  return {
+    character: characterKeyOf(CHARACTER_MODELS[h % CHARACTER_MODELS.length]),
+    top: `top.shirt.${pick(TOP_COLORS, h, 8)[0]}`,
+    bottom: `bottom.pants.${pick(BOTTOM_COLORS, h, 16)[0]}`,
+    head: null,
+    face: null,
+    desk: null,
+  };
+}
+
+/**
+ * Default looks of a team. The character of each member is exactly the one assignCharacterModels gives
+ * over the same ids (two members on screen share a model only once all 8 are in use); the rest is
+ * defaultAppearance(id).
+ */
+export function defaultAppearances(ids: readonly string[]): Map<string, Appearance> {
+  const models = assignCharacterModels(ids);
+  const out = new Map<string, Appearance>();
+  for (const [id, model] of models) out.set(id, { ...defaultAppearance(id), character: characterKeyOf(model) });
+  return out;
+}
+
+/** The part of a world profile that decides the look; extra fields are ignored. */
+export type LookProfile = Pick<WorldMemberProfile, 'characterKey' | 'equipment'>;
+
+export interface ResolveOptions {
+  /** The default look to fill in from; defaultAppearance(agentId) when absent. */
+  fallback?: Appearance;
+  /**
+   * characterKey is the id of a catalog item; with the catalog its assetKey is used. Without it (or
+   * when the id is not in it) a characterKey that is itself a registry key is accepted.
+   */
+  catalog?: ReadonlyMap<string, Pick<WorldCatalogItem, 'id' | 'assetKey'>>;
+  /** Called with each key the registry does not know (or that names another place); the default is used. */
+  onUnknown?: (key: string, place: LookPlace) => void;
+}
+
+/**
+ * The final look of a member from its world profile (possibly missing or partial): every place the
+ * profile does not fill, or fills with a key this build does not know, takes the default.
+ */
+export function resolveAppearance(profile: LookProfile | undefined | null, agentId: string, options: ResolveOptions = {}): Appearance {
+  const look: Appearance = { ...(options.fallback ?? defaultAppearance(agentId)) };
+  if (!profile) return look;
+  if (typeof profile.characterKey === 'string') {
+    const key = options.catalog?.get(profile.characterKey)?.assetKey ?? profile.characterKey;
+    if (lookupAsset(key, 'character')) look.character = key;
+    else options.onUnknown?.(key, 'character');
+  }
+  const equipment = profile.equipment && typeof profile.equipment === 'object' ? profile.equipment : {};
+  for (const slot of SLOTS) {
+    const item = equipment[slot];
+    if (!item) continue;
+    const key = typeof item.assetKey === 'string' ? item.assetKey : '';
+    if (lookupAsset(key, slot)) look[slot] = key;
+    else options.onUnknown?.(key, slot);
+  }
+  return look;
+}
+
+/** Looks of a team: defaults over all `ids` (see defaultAppearances), then each member's profile on top. */
+export function resolveAppearances(
+  ids: readonly string[],
+  profiles: ReadonlyMap<string, LookProfile>,
+  options: Omit<ResolveOptions, 'fallback'> = {},
+): Map<string, Appearance> {
+  const defaults = defaultAppearances(ids);
+  const out = new Map<string, Appearance>();
+  for (const [id, fallback] of defaults) out.set(id, resolveAppearance(profiles.get(id), id, { ...options, fallback }));
+  return out;
+}
+
+/** The model file of a resolved look (falls back to the id's preferred model if the key is somehow unknown). */
+export function characterModelOf(look: Appearance, agentId: string): CharacterModel {
+  const entry = lookupAsset(look.character, 'character');
+  return entry?.kind === 'model' ? entry.model : CHARACTER_MODELS[stableHash(agentId) % CHARACTER_MODELS.length];
+}
+
+/** Colour (#rrggbb) of a top or bottom key; null when the key is not a colour of that slot. */
+export function paletteColor(key: string | null, slot: 'top' | 'bottom'): string | null {
+  const entry = lookupAsset(key, slot);
+  return entry?.kind === 'palette' ? entry.color : null;
+}
+
+// ---- Test and demo data -------------------------------------------------------------------------
+
+/**
+ * Test and demo only: looks set on `window.__AO_OFFICE3D_LOOKS__` before the view opens (the same kind
+ * of page global as `__AO_OFFICE3D_TEAM__`). Accepts an array of
+ * `{ agentId, characterKey?, equipment?: { <slot>: assetKey | { assetKey } } }`; anything else is
+ * ignored. Nothing is stored or sent; without the global this returns null.
+ */
+export function looksOverride(globalObject: unknown): WorldMemberProfile[] | null {
+  const raw = (globalObject as { __AO_OFFICE3D_LOOKS__?: unknown } | undefined)?.__AO_OFFICE3D_LOOKS__;
+  if (!Array.isArray(raw)) return null;
+  const out: WorldMemberProfile[] = [];
+  for (const row of raw.slice(0, 64)) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    if (typeof r.agentId !== 'string' || !r.agentId) continue;
+    const equipment: WorldMemberProfile['equipment'] = {};
+    const eq = r.equipment && typeof r.equipment === 'object' ? (r.equipment as Record<string, unknown>) : {};
+    for (const slot of SLOTS) {
+      const v = eq[slot];
+      const assetKey = typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { assetKey?: unknown }).assetKey === 'string'
+        ? (v as { assetKey: string }).assetKey : null;
+      if (assetKey) equipment[slot] = { ownedId: `demo-${r.agentId}-${slot}`, itemId: assetKey, assetKey };
+    }
+    out.push({
+      agentId: r.agentId, displayName: null, characterKey: typeof r.characterKey === 'string' ? r.characterKey : null,
+      tonePreset: 'default', toneText: '', catchphrase: '', equipment, revision: 0, updatedAt: null, known: true,
+    });
+  }
+  return out;
+}

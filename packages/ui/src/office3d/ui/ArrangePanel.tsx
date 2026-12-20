@@ -1,0 +1,350 @@
+// 「布置办公室」: the company's furniture on the grid of the office plan (only furniture the treasury owns
+// can be placed; logic/furnitureGrid.ts), the few built-in pieces switched on or off between fixed
+// spots, and when the lamps are on.
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { Office3DLightingMode } from '@agent-office/shared';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Loader2, RotateCw, X } from 'lucide-react';
+import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
+import type { OfficePlan } from '../logic/officePlan.ts';
+import { cellText, type FurnitureRow } from '../logic/companyFurniture.ts';
+import {
+  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
+} from '../logic/furnitureGrid.ts';
+import type { Arrangement } from '../hooks/useArrangement';
+import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
+import { GRID_LEGEND, gridCellKinds } from '../logic/gridMap.ts';
+import { useEscape } from './useEscape';
+
+const LIGHTING: Array<{ id: Office3DLightingMode; label: string }> = [
+  { id: 'auto', label: '跟着时间' },
+  { id: 'on', label: '一直开' },
+  { id: 'off', label: '一直关' },
+];
+
+interface ArrangePanelProps {
+  arrangement: Arrangement;
+  onClose: () => void;
+  /** The room as drawn now; with `furniture`, the grid section shows (the world is ready). */
+  plan?: OfficePlan;
+  furniture?: readonly FurnitureRow[] | null;
+  /** Opens the shop on its furniture tab (shown when the store room is empty). */
+  onOpenShop?: () => void;
+}
+
+export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
+  const { pieces, config, setPiece, setLighting, saveFailed, phase, retry, retrying, retrySave, notStored } = arrangement;
+  // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
+  // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
+  const locked = phase !== 'ready';
+  const [pieceNote, setPieceNote] = useState('');
+  const changePiece = (id: string, next: PieceState) => {
+    const result = setPiece(id, next);
+    // A new piece the stored list cannot hold is not claimed as placed (review round 3, N5).
+    setPieceNote(result.written ? '' : result.reason ? PLACE_REFUSAL_TEXT[result.reason] : '布置还没读到，先不能改。');
+  };
+  useEscape(onClose);
+  // 摆上 and 收起 replace each other: after either, focus goes to the same piece's row (else the panel),
+  // never to the page body, where the next Esc would close the whole workspace instead of this panel.
+  const ref = useRef<HTMLDivElement>(null);
+  // Opening moves focus into the panel (it is read out by its name); closing hands it back to the control
+  // that opened it (the toolbar's 布置 button) when focus would otherwise be left on the page body.
+  useEffect(() => {
+    const panel = ref.current;
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    return () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected) return;
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+  const keepFocus = useCallback((ownedId: string) => requestAnimationFrame(() => {
+    const panel = ref.current;
+    const active = document.activeElement;
+    if (!panel || (active && active !== document.body && active.isConnected)) return;
+    (panel.querySelector<HTMLElement>(`[data-owned-id="${ownedId}"] .o3d-btn:not([disabled])`) ?? panel).focus({ preventScroll: true });
+  }), []);
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      className="o3d-panel ao-panel-scroll"
+      role="dialog"
+      aria-label="布置办公室"
+      data-testid="office3d-arrange"
+    >
+      <div className="o3d-row">
+        <span className="o3d-panel__title o3d-row__label">布置办公室</span>
+        <button type="button" className="o3d-btn o3d-card__close" aria-label="关闭布置" onClick={onClose}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {notStored.length > 0 && (
+        // A change accepted here and then refused when saved (another tab filled the stored list): never silent.
+        <p className="o3d-shop-flow__head" role="alert" data-testid="office3d-arrange-not-stored" style={{ margin: 0 }}>
+          {notStored.map(n => `「${n.what}」没存上：${n.reason}`).join('；')}
+        </p>
+      )}
+      {saveFailed && (
+        <div className="o3d-row" role="status" data-testid="office3d-arrange-unsaved">
+          <span className="o3d-panel__note o3d-row__label">
+            还有改动没存上，只留在这一页，刷新就会丢。{retrying ? '过一会儿会自动再试。' : '自动重试也没成功。'}
+          </span>
+          <button type="button" className="o3d-btn" onClick={retrySave}>再试一次</button>
+        </div>
+      )}
+      {phase === 'loading' && (
+        <p className="o3d-panel__note o3d-row" role="status" data-testid="office3d-arrange-loading" style={{ margin: 0 }}>
+          <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取布置…读到之前不能改，免得把已经摆好的覆盖掉。
+        </p>
+      )}
+      {phase === 'failed' && (
+        <div role="alert" data-testid="office3d-arrange-failed">
+          <p className="o3d-shop-flow__head" style={{ margin: 0 }}>读取布置失败：没读到已经摆好的东西，所以先不能改。</p>
+          <button type="button" className="o3d-btn" onClick={retry}>再试一次</button>
+        </div>
+      )}
+      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked} onOpenShop={onOpenShop} onTouch={keepFocus} />}
+      <div className="o3d-panel__title">自带小物件</div>
+      <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
+      {OPTIONAL_PIECES.map(piece => {
+        const state = pieces.get(piece.id) ?? { on: false, spot: 0 };
+        const inputId = `o3d-piece-${piece.id}`;
+        return (
+          <div className="o3d-row" key={piece.id}>
+            <input
+              id={inputId}
+              type="checkbox"
+              className="o3d-check"
+              checked={state.on}
+              disabled={locked}
+              onChange={e => changePiece(piece.id, { ...state, on: e.target.checked })}
+            />
+            <label htmlFor={inputId} className="o3d-row__label">{piece.label}</label>
+            <button
+              type="button"
+              className="o3d-btn"
+              disabled={locked || !state.on || piece.spots.length < 2}
+              aria-label={`给${piece.label}换位置`}
+              onClick={() => changePiece(piece.id, { on: true, spot: (state.spot + 1) % piece.spots.length })}
+            >
+              换位置
+            </button>
+          </div>
+        );
+      })}
+      {pieceNote && <p className="o3d-panel__note" role="status" data-testid="office3d-arrange-piece-note" style={{ margin: 0 }}>{pieceNote}</p>}
+      <div className="o3d-panel__title">灯</div>
+      <div className="o3d-row" role="radiogroup" aria-label="灯什么时候亮">
+        {LIGHTING.map(l => (
+          <button
+            key={l.id}
+            type="button"
+            role="radio"
+            aria-checked={config.lightingMode === l.id}
+            disabled={locked}
+            className="o3d-btn"
+            onClick={() => setLighting(l.id)}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLeft }> = [
+  { dc: -1, dr: 0, label: '往左挪一格', Icon: ArrowLeft },
+  { dc: 0, dr: -1, label: '往里挪一格', Icon: ArrowUp },
+  { dc: 0, dr: 1, label: '往外挪一格', Icon: ArrowDown },
+  { dc: 1, dr: 0, label: '往右挪一格', Icon: ArrowRight },
+];
+
+function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
+  arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: () => void; onTouch: (ownedId: string) => void;
+}) {
+  const blocked = useMemo(() => blockedCells(plan), [plan]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  // Where Enter/Space on the grid map would put the selected piece; follows the piece after every move.
+  const [cursor, setCursor] = useState<(GridCursor & { ownedId: string }) | null>(null);
+  const placed = rows.filter(r => r.placement && r.model && !r.problem)
+    .map(r => ({ placement: r.placement as GridPlacement, footprint: r.footprint }));
+
+  const put = (row: FurnitureRow, next: GridPlacement | null, done: string) => {
+    if (!row.model) return;
+    onTouch(row.ownedId);
+    if (next) {
+      const problem = checkPlacement(plan, blocked, placed, { placement: next, footprint: row.footprint });
+      if (problem) {
+        setNote(`${row.item.name}挪不过去：${PLACE_PROBLEM_TEXT[problem]}。`);
+        return;
+      }
+    }
+    const result = arrangement.setPlacement(row.ownedId, next, { name: row.item.name, model: row.model });
+    if (!result.written) {
+      // Never claim it was placed (B15 review fix 5): no room in the stored list, or not read yet.
+      setNote(result.reason ? PLACE_REFUSAL_TEXT[result.reason] : '布置还没读到，先不能改。');
+      return;
+    }
+    setActiveId(next ? row.ownedId : null);
+    setCursor(next ? { ownedId: row.ownedId, col: next.col, row: next.row } : null);
+    setNote(done);
+  };
+
+  const placeNew = (row: FurnitureRow) => {
+    const spot = firstFreeCell(plan, blocked, placed, row.ownedId, row.footprint);
+    if (!spot) {
+      setNote(`房间里没有空地方放${row.item.name}了，先收起别的家具。`);
+      return;
+    }
+    put(row, spot, `${row.item.name}摆在${cellText(spot)}。`);
+  };
+
+  return (
+    <section aria-label="公司的家具" data-testid="office3d-arrange-grid">
+      <div className="o3d-panel__title">公司的家具</div>
+      <div className="o3d-panel__note">
+        金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。
+        选中一件后，也可以点一下格子图，用方向键选位置，回车或空格摆过去。
+      </div>
+      <GridMap plan={plan} blocked={blocked} rows={rows} activeId={activeId} cursor={cursor}
+        onCursor={setCursor} onPick={(row, at) => {
+          const p = row.placement as GridPlacement;
+          if (at.col === p.col && at.row === p.row) {
+            setNote(`${row.item.name}已经在${cellText(at)}了。`);
+            return;
+          }
+          put(row, { ...p, col: at.col, row: at.row }, `${row.item.name}摆到了${cellText(at)}。`);
+        }} />
+      {rows.length === 0 ? (
+        <div className="o3d-row">
+          <span className="o3d-panel__note o3d-row__label">仓库里还没有家具，去商店买一件就能摆放。</span>
+          {onOpenShop && <button type="button" className="o3d-btn" onClick={onOpenShop}>去商店</button>}
+        </div>
+      ) : (
+        <ul className="o3d-grid-list" aria-label="仓库和房间里的家具">
+          {rows.map(row => {
+            const where = !row.model ? '还没有模型，先放在仓库'
+              : !row.placement ? '在仓库'
+              : row.problem ? `原来的位置放不下了（${PLACE_PROBLEM_TEXT[row.problem]}），重新摆一下`
+              : `摆在${cellText(row.placement)}${row.placement.turns ? '，转了 ' + row.placement.turns * 90 + '°' : ''}`;
+            const active = activeId === row.ownedId && !!row.placement && !row.problem;
+            return (
+              <li key={row.ownedId} className="o3d-grid-item" data-testid="office3d-arrange-piece" data-owned-id={row.ownedId}>
+                <div className="o3d-row">
+                  <button
+                    type="button"
+                    className="o3d-linkish o3d-row__label"
+                    aria-pressed={active}
+                    disabled={!row.placement || !!row.problem}
+                    onClick={() => setActiveId(active ? null : row.ownedId)}
+                    title={row.placement && !row.problem ? '选中后用下面的按钮挪动' : undefined}
+                  >
+                    {row.item.name}
+                  </button>
+                  {row.model && (!row.placement || row.problem) && (
+                    <button type="button" className="o3d-btn" disabled={locked} onClick={() => placeNew(row)}>摆上</button>
+                  )}
+                  {row.placement && (
+                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}收回仓库`}
+                      onClick={() => put(row, null, `${row.item.name}收回仓库了。`)}>收起</button>
+                  )}
+                </div>
+                <div className="o3d-panel__note">{where}</div>
+                {active && row.placement && (
+                  <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
+                    {MOVES.map(({ dc, dr, label, Icon }) => (
+                      <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
+                        onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
+                        <Icon size={13} aria-hidden="true" />
+                      </button>
+                    ))}
+                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
+                      onClick={() => put(row, turned(row.placement as GridPlacement), `${row.item.name}转了 90°。`)}>
+                      <RotateCw size={13} aria-hidden="true" />转向
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="o3d-panel__note" role="status" data-testid="office3d-arrange-note" style={{ margin: 0 }}>{note}</p>
+    </section>
+  );
+}
+
+/**
+ * A small top view of the grid: blocked cells, placed pieces, the selected one. While a placed piece is
+ * selected it is also a button: the arrow keys move a cursor (Shift for four cells, Home/End to the row's
+ * ends), the cells the piece would cover there are outlined, and Enter or Space puts it there. Otherwise
+ * it is decoration only.
+ */
+function GridMap({ plan, blocked, rows, activeId, cursor, onCursor, onPick }: {
+  plan: OfficePlan; blocked: Uint8Array; rows: readonly FurnitureRow[]; activeId: string | null;
+  cursor: (GridCursor & { ownedId: string }) | null;
+  onCursor: (c: GridCursor & { ownedId: string }) => void;
+  onPick: (row: FurnitureRow, at: GridCursor) => void;
+}) {
+  const hintId = useId();
+  const active = rows.find(r => r.ownedId === activeId && r.placement && !r.problem && r.model) ?? null;
+  const at: GridCursor | null = active?.placement
+    ? (cursor && cursor.ownedId === active.ownedId ? cursor : { col: active.placement.col, row: active.placement.row })
+    : null;
+  const target = new Set(active?.placement && at ? cursorCells(at, active.footprint, active.placement.turns, plan.gridCols, plan.gridRows) : []);
+  const cells = useMemo(() => gridCellKinds(plan.gridCols, plan.gridRows, blocked,
+    rows.flatMap(r => (r.placement && !r.problem && r.model ? [{ ownedId: r.ownedId, placement: r.placement, footprint: r.footprint }] : [])),
+    activeId), [plan, blocked, rows, activeId]);
+  const style = { gridTemplateColumns: `repeat(${plan.gridCols}, 12px)` };
+  const cellNodes = cells.map((c, i) => (
+    <span key={i} data-cell={c} className={[
+      'o3d-grid-map__cell', c !== 'free' && `o3d-grid-map__cell--${c}`, target.has(i) && 'o3d-grid-map__cell--target',
+    ].filter(Boolean).join(' ')} />
+  ));
+  // What the cells mean, drawn with the same cells (texture and symbol, not colour alone).
+  const legend = (
+    <ul className="o3d-grid-legend" aria-hidden="true" data-testid="office3d-arrange-legend">
+      {GRID_LEGEND.filter(l => l.kind !== 'target' || (active && at)).map(l => (
+        <li key={l.kind}>
+          <span className={`o3d-grid-map__cell${l.kind === 'free' ? '' : l.kind === 'target' ? ' o3d-grid-map__cell--target' : ` o3d-grid-map__cell--${l.kind}`}`} />{l.text}
+        </li>
+      ))}
+    </ul>
+  );
+  if (!active || !at) {
+    return <><div className="o3d-grid-map" aria-hidden="true" style={style}>{cellNodes}</div>{legend}</>;
+  }
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const next = moveCursor(at, e.key, e.shiftKey, plan.gridCols, plan.gridRows);
+    if (!next) return;
+    e.preventDefault();
+    onCursor({ ownedId: active.ownedId, ...next });
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="o3d-grid-map o3d-grid-map--pick"
+        style={style}
+        data-testid="office3d-arrange-map"
+        data-cursor-col={at.col}
+        data-cursor-row={at.row}
+        aria-label={`给${active.item.name}选位置的格子图`}
+        aria-describedby={hintId}
+        onKeyDown={onKeyDown}
+        onClick={() => onPick(active, at)}
+      >
+        {cellNodes}
+      </button>
+      {legend}
+      <span id={hintId} className="sr-only" aria-live="polite">
+        {`光标在${cellText(at)}。方向键挪光标，按住 Shift 一次挪四格；回车或空格把${active.item.name}摆到这里。`}
+      </span>
+    </>
+  );
+}

@@ -1,0 +1,475 @@
+// The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
+import { useEffect, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { benchOverride } from '../logic/demoTeam.ts';
+import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
+import type { RoomPlan, Spot } from '../logic/layout.ts';
+import type { LightState } from '../logic/lighting.ts';
+import type { Placement } from '../logic/furniture.ts';
+import type { Quality } from '../logic/quality.ts';
+import type { Rect, TagInput } from '../logic/tags.ts';
+import type { CameraCommand } from '../logic/cameraControl.ts';
+import { CameraRig, type CameraReport } from './CameraRig';
+import { Lights } from './Lights';
+import { ModelCache, disposeObject } from './modelCache';
+import { Person } from './Person';
+import { Room, type DeskView } from './Room';
+import { WALL_H } from './instancing.ts';
+import { roomPalette, type RoomTheme } from './palette.ts';
+import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
+
+export interface ScenePerson {
+  id: string;
+  model: string;
+  spot: Spot;
+  working: boolean;
+}
+
+export interface OfficeCanvasProps {
+  people: readonly ScenePerson[];
+  plan: RoomPlan;
+  desks: readonly DeskView[];
+  pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
+  light: LightState;
+  waitingCount: number;
+  /** Dark app theme: the same daylight, shown a little softer so the room does not glare on a dark page. */
+  dark: boolean;
+  quality: Quality;
+  visible: boolean;
+  reducedMotion: boolean;
+  selectedId: string | null;
+  resetToken: number;
+  /** Width covered by the card or panel on the right, in CSS pixels. */
+  insetRight: number;
+  /** Zone jump or keyboard camera move (CameraRig). */
+  cameraCommand?: CameraCommand | null;
+  /** Where the camera ended up after a move (CameraRig). */
+  onCameraReport?: (report: CameraReport) => void;
+  /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
+  activityToken: string;
+  onPick: (id: string) => void;
+  onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
+  /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
+  roomBoundsReaderRef?: { current: (() => Rect | null) | null };
+  onContextLost: () => void;
+  onRenderer: (info: { software: boolean }) => void;
+  onFrameTiming: (averageMs: number) => void;
+}
+
+/** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
+const ANIMATE_MS = 15000;
+
+function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
+  gl.toneMappingExposure = exposure;
+}
+const IDLE_FPS = 20;
+
+interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
+
+function recordStats(key: string, gl: THREE.WebGLRenderer, extra: Record<string, unknown> = {}) {
+  const w = window as unknown as StatsWindow;
+  const m = gl.info.memory;
+  const programs = gl.info.programs ?? [];
+  w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), [key]: {
+    geometries: m.geometries, textures: m.textures, programs: programs.length,
+    // Which materials the remaining programs belong to (for example the shadow pass's own depth material).
+    programNames: programs.map(p => p.name), ...extra, at: Date.now(),
+  } };
+}
+
+function publishStats(entries: Record<string, unknown>) {
+  const w = window as unknown as StatsWindow;
+  w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), ...entries };
+}
+
+type AnyAttribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+
+function attributeBytes(a: AnyAttribute): number {
+  return 'isInterleavedBufferAttribute' in a && a.isInterleavedBufferAttribute ? a.data.array.byteLength : (a as THREE.BufferAttribute).array.byteLength;
+}
+
+/** Rough GPU bytes of what the scene holds: distinct geometries, distinct textures and shadow maps. */
+function estimateGpuBytes(scene: THREE.Scene): GpuBytesEstimate {
+  const seen = new Set<string>();
+  let geometries = 0;
+  let textures = 0;
+  let renderTargets = 0;
+  const addTexture = (tex: THREE.Texture | null | undefined) => {
+    if (!tex?.isTexture || seen.has(tex.uuid)) return;
+    seen.add(tex.uuid);
+    const image = tex.image as { width?: number; height?: number } | null | undefined;
+    const mipmaps = tex.generateMipmaps && tex.minFilter !== THREE.NearestFilter && tex.minFilter !== THREE.LinearFilter;
+    textures += textureBytes(image?.width ?? 0, image?.height ?? 0, mipmaps, tex.type === THREE.FloatType ? 16 : 4);
+  };
+  scene.traverse(o => {
+    const mesh = o as THREE.Mesh & Partial<THREE.SkinnedMesh>;
+    const geometry = mesh.geometry;
+    if (geometry?.isBufferGeometry && !seen.has(geometry.uuid)) {
+      seen.add(geometry.uuid);
+      for (const a of Object.values(geometry.attributes)) geometries += attributeBytes(a);
+      if (geometry.index) geometries += geometry.index.array.byteLength;
+    }
+    const materials = mesh.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
+    for (const m of materials) {
+      for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) addTexture(v as THREE.Texture);
+    }
+    if (mesh.isSkinnedMesh) addTexture(mesh.skeleton?.boneTexture);
+    const light = o as THREE.DirectionalLight;
+    if (light.isLight && light.shadow?.map) renderTargets += renderTargetBytes(light.shadow.map.width, light.shadow.map.height);
+  });
+  if ((scene.background as THREE.Texture | null)?.isTexture) addTexture(scene.background as THREE.Texture);
+  addTexture(scene.environment);
+  return { geometries, textures, renderTargets, total: geometries + textures + renderTargets };
+}
+
+/**
+ * Benchmark mode only (test only; mounted when `window.__AO_OFFICE3D_BENCH__ === true`): publishes the
+ * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame` and a memory estimate as
+ * `__AO_OFFICE3D_STATS__.gpuBytesEstimate`. three resets `renderer.info.render` after the shadow pass, so
+ * the shadow pass is counted around `shadowMap.render` and what `info.render` holds afterwards is the main
+ * pass. Without the switch this component is not mounted and the renderer is not touched.
+ */
+function FrameProbe() {
+  const gl = useThree(s => s.gl);
+  const scene = useThree(s => s.scene);
+  const runtime = useSceneRuntime();
+  const shadow = useRef({ calls: 0, triangles: 0 });
+  const gpu = useRef<GpuBytesEstimate | null>(null);
+  const rendered = useRef(0);
+  const estimatedAt = useRef('');
+  const renderer = useRef('');
+
+  useEffect(() => {
+    renderer.current = rendererName(gl);
+    const map = gl.shadowMap;
+    const original = map.render;
+    map.render = function (this: THREE.WebGLShadowMap, ...args: Parameters<THREE.WebGLShadowMap['render']>) {
+      const info = gl.info.render;
+      const calls = info.calls;
+      const triangles = info.triangles;
+      original.apply(this, args);
+      shadow.current = { calls: info.calls - calls, triangles: info.triangles - triangles };
+    };
+    return () => {
+      map.render = original;
+    };
+  }, [gl]);
+
+  useFrame(() => {
+    // Runs before this frame is rendered: renderer.info still holds the previous frame.
+    const info = gl.info;
+    if (info.render.frame === 0) return;
+    rendered.current += 1;
+    // The scene walk is the costly part: redo it when the renderer's counts change (models arriving,
+    // the shadow map being made), and otherwise every 30 rendered frames.
+    const memory = `${info.memory.geometries}/${info.memory.textures}`;
+    if (memory !== estimatedAt.current || rendered.current % 30 === 0) {
+      gpu.current = estimateGpuBytes(scene);
+      estimatedAt.current = memory;
+    }
+    const frame = combinePasses(
+      { calls: info.render.calls, triangles: info.render.triangles, points: info.render.points, lines: info.render.lines },
+      shadow.current,
+      { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
+    );
+    publishStats({
+      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      gpuBytesEstimate: gpu.current,
+    });
+  });
+  return null;
+}
+
+/**
+ * Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all.
+ * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
+ * timing, so the quality level the view started with stays put while the numbers are read.
+ */
+function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
+  visible: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+}) {
+  const runtime = useSceneRuntime();
+  const invalidate = useThree(s => s.invalidate);
+  const animateUntil = useRef(0);
+  const timing = useRef(onFrameTiming);
+  useEffect(() => {
+    timing.current = onFrameTiming;
+  }, [onFrameTiming]);
+
+  useEffect(() => {
+    animateUntil.current = performance.now() + ANIMATE_MS;
+    invalidate();
+  }, [activityToken, invalidate]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let raf = 0;
+    let last = 0;
+    let lastIdle = 0;
+    let samples: number[] = [];
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
+      if (bench) {
+        invalidate();
+        return;
+      }
+      if (runtime.busy) {
+        if (last > 0) samples.push(now - last);
+        last = now;
+        if (samples.length >= 45) {
+          timing.current(samples.reduce((a, b) => a + b, 0) / samples.length);
+          samples = [];
+        }
+        invalidate();
+      } else {
+        last = 0;
+        if (runtime.animate && now - lastIdle >= 1000 / IDLE_FPS) {
+          lastIdle = now;
+          invalidate();
+        }
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    invalidate();
+    return () => cancelAnimationFrame(raf);
+  }, [visible, runtime, invalidate, bench]);
+  return null;
+}
+
+/** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
+function TagProjector({
+  plan,
+  onAnchors,
+  roomBoundsReaderRef,
+}: {
+  plan: RoomPlan;
+  onAnchors: OfficeCanvasProps['onAnchors'];
+  roomBoundsReaderRef?: OfficeCanvasProps['roomBoundsReaderRef'];
+}) {
+  const runtime = useSceneRuntime();
+  const initialCamera = useThree(s => s.camera);
+  const initialSize = useThree(s => s.size);
+  const scratch = useRef(new THREE.Vector3());
+  const stateRef = useRef({ camera: initialCamera, size: initialSize, plan });
+  useEffect(() => {
+    stateRef.current.camera = initialCamera;
+    stateRef.current.size = initialSize;
+    stateRef.current.plan = plan;
+  }, [initialCamera, initialSize, plan]);
+
+  const roomCache = useRef({
+    vp: new THREE.Matrix4(),
+    prevVp: new THREE.Matrix4(),
+    corner: new THREE.Vector3(),
+    width: -1,
+    height: -1,
+    halfW: -1,
+    halfD: -1,
+    hasCache: false,
+    valid: false,
+    rect: { left: 0, top: 0, right: 0, bottom: 0 } as Rect,
+  });
+
+  useEffect(() => {
+    if (!roomBoundsReaderRef) return;
+    const read = (): Rect | null => {
+      const { camera, size, plan: curPlan } = stateRef.current;
+      if (size.width <= 0 || size.height <= 0) return null;
+      const c = roomCache.current;
+      // Ensure matrixWorldInverse matches the latest camera pose before computing view-projection.
+      camera.updateMatrixWorld();
+      c.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      let changed = !c.hasCache
+        || c.width !== size.width
+        || c.height !== size.height
+        || c.halfW !== curPlan.halfW
+        || c.halfD !== curPlan.halfD;
+      if (!changed) {
+        const a = c.vp.elements;
+        const b = c.prevVp.elements;
+        for (let i = 0; i < 16; i++) {
+          if (a[i] !== b[i]) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (!changed) return c.valid ? c.rect : null;
+
+      c.prevVp.copy(c.vp);
+      c.width = size.width;
+      c.height = size.height;
+      c.halfW = curPlan.halfW;
+      c.halfD = curPlan.halfD;
+      c.hasCache = true;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const hw = curPlan.halfW;
+      const hd = curPlan.halfD;
+      const v = c.corner;
+      for (let yi = 0; yi < 2; yi++) {
+        const y = yi === 0 ? 0 : WALL_H;
+        for (let xi = 0; xi < 2; xi++) {
+          const x = xi === 0 ? -hw : hw;
+          for (let zi = 0; zi < 2; zi++) {
+            const z = zi === 0 ? -hd : hd;
+            v.set(x, y, z).applyMatrix4(c.vp);
+            if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || v.z < -1 || v.z > 1) continue;
+            const px = ((v.x + 1) / 2) * size.width;
+            const py = ((1 - v.y) / 2) * size.height;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+        }
+      }
+      const left = Math.max(0, Math.min(size.width, Math.round(minX)));
+      const right = Math.max(0, Math.min(size.width, Math.round(maxX)));
+      const top = Math.max(0, Math.min(size.height, Math.round(minY)));
+      const bottom = Math.max(0, Math.min(size.height, Math.round(maxY)));
+      if (!Number.isFinite(minX) || right <= left || bottom <= top) {
+        c.valid = false;
+        return null;
+      }
+      c.rect.left = left;
+      c.rect.top = top;
+      c.rect.right = right;
+      c.rect.bottom = bottom;
+      c.valid = true;
+      return c.rect;
+    };
+    roomBoundsReaderRef.current = read;
+    return () => {
+      if (roomBoundsReaderRef.current === read) roomBoundsReaderRef.current = null;
+    };
+  }, [roomBoundsReaderRef]);
+
+  useFrame(({ camera, size }) => {
+    stateRef.current.camera = camera;
+    stateRef.current.size = size;
+    const v = scratch.current;
+    const list: TagInput[] = [];
+    for (const [id, handle] of runtime.people) {
+      handle.group.getWorldPosition(v);
+      v.y += handle.anchorHeight();
+      v.project(camera);
+      const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.1 && Math.abs(v.y) <= 1.1;
+      list.push({ id, x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height, width: 0, height: 0, visible });
+    }
+    onAnchors(list, { width: size.width, height: size.height });
+  });
+  return null;
+}
+
+function SceneRoot(props: OfficeCanvasProps) {
+  const gl = useThree(s => s.gl);
+  const scene = useThree(s => s.scene);
+  // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const invalidate = useThree(s => s.invalidate);
+  const theme: RoomTheme = props.dark ? 'dark' : 'light';
+  const exposure = roomPalette(theme).exposure;
+  useEffect(() => {
+    setExposure(gl, exposure);
+    invalidate();
+  }, [gl, invalidate, exposure]);
+  const peak = useRef({ geometries: 0, textures: 0 });
+  // Test-only benchmark switch, read once per mounted canvas (see logic/demoTeam.ts).
+  const [bench] = useState(() => benchOverride(window));
+
+  useEffect(() => {
+    return () => {
+      // By the time this runs React has already taken the scene's objects out of the scene and React
+      // Three Fiber has disposed what was declared in JSX; people dispose their own clones and skeletons.
+      recordStats('beforeDispose', gl);
+      runtime.models.dispose();
+      scene.traverse(o => {
+        const light = o as THREE.DirectionalLight;
+        if (light.isLight && light.shadow?.map) {
+          light.shadow.map.dispose();
+          light.shadow.map = null;
+        }
+      });
+      disposeObject(scene);
+      recordStats('afterModelDispose', gl);
+      // Read again while the context is still alive (React Three Fiber drops it 500 ms after unmount),
+      // and once more after it is gone.
+      window.setTimeout(() => recordStats('afterUnmount', gl), 50);
+      window.setTimeout(() => recordStats('afterContextLoss', gl), 900);
+    };
+  }, [runtime, gl, scene]);
+
+  useFrame(() => {
+    const m = gl.info.memory;
+    if (m.geometries > peak.current.geometries || m.textures > peak.current.textures) {
+      peak.current = { geometries: Math.max(m.geometries, peak.current.geometries), textures: Math.max(m.textures, peak.current.textures) };
+      recordStats('mounted', gl);
+    }
+  });
+
+  return (
+    <SceneContext.Provider value={runtime}>
+      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
+      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme} />
+      {props.people.map(p => (
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
+      ))}
+      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan}
+        command={props.cameraCommand} onReport={props.onCameraReport} />
+      <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
+      <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
+      {bench && <FrameProbe />}
+    </SceneContext.Provider>
+  );
+}
+
+function rendererName(gl: THREE.WebGLRenderer): string {
+  try {
+    const ctx = gl.getContext();
+    const ext = ctx.getExtension('WEBGL_debug_renderer_info');
+    return ext ? String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+  } catch {
+    return '';
+  }
+}
+
+function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
+  return /swiftshader|llvmpipe|software|basic render/i.test(rendererName(gl));
+}
+
+export default function OfficeCanvas(props: OfficeCanvasProps) {
+  const { onContextLost, onRenderer } = props;
+  return (
+    <Canvas
+      className="o3d-canvas"
+      frameloop={props.visible ? 'demand' : 'never'}
+      dpr={props.quality.dpr}
+      shadows="soft"
+      flat={false}
+      gl={{ alpha: true, antialias: true, powerPreference: 'default' }}
+      camera={{ fov: 30, near: 0.1, far: 80, position: [6, 7, 8] }}
+      onCreated={({ gl }) => {
+        gl.setClearColor(0x000000, 0);
+        gl.toneMapping = THREE.NeutralToneMapping;
+        gl.toneMappingExposure = roomPalette(props.dark ? 'dark' : 'light').exposure;
+        const canvas = gl.domElement;
+        canvas.setAttribute('role', 'presentation');
+        canvas.setAttribute('aria-hidden', 'true');
+        canvas.addEventListener('webglcontextlost', e => {
+          e.preventDefault();
+          onContextLost();
+        });
+        onRenderer({ software: isSoftwareRenderer(gl) });
+      }}
+    >
+      <SceneRoot {...props} />
+    </Canvas>
+  );
+}

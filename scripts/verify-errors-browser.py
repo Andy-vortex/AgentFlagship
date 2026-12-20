@@ -1,0 +1,153 @@
+"""Real Chrome, production UI, isolated in-memory kernel; no model calls. Usage: python3 scripts/verify-errors-browser.py OUT
+
+Checks, in this order (P3 of the small-world UI line):
+  1. Deleting a conversation can be undone: the row goes at once, no DELETE is sent during the undo window,
+     「撤销」 puts it back, and the kernel still has it.
+  2. Without undo, exactly one DELETE goes out after the window and the kernel no longer has it.
+  3. Reloading the page inside the undo window deletes nothing; the next start says so and offers 删除 / 保留.
+  4. The members list shows an empty state instead of a blank area when a filter matches nobody.
+  5. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
+     failed and why; the original text is behind 「详情」; the bar can be closed.
+"""
+import json, shutil, socket, subprocess, sys, tempfile
+from pathlib import Path
+from browser_session import connect
+from playwright.sync_api import expect, sync_playwright
+
+UNDO_SECONDS = 5  # store/deleteUndo.ts UNDO_DELETE_MS
+
+root = Path(__file__).resolve().parents[1]
+out = Path(sys.argv[1]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+
+with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    url = f'http://127.0.0.1:{port}/'
+    env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+    proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+                             'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
+                            stdout=subprocess.PIPE, text=True)
+    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(12000)
+    errors, deletes = [], []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('request', lambda r: deletes.append(r.url.split('?')[0]) if r.method == 'DELETE' else None)
+    page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+    try:
+        assert any(line.startswith('AF_READY') for line in proc.stdout)
+        token = (Path(tmp) / 'fixture-session').read_text()
+        auth = {'Authorization': 'Bearer ' + token}
+
+        def create(title):
+            res = page.request.post(url + 'api/sessions', headers=auth, data=json.dumps({'title': title}),
+                                    max_redirects=0)
+            assert res.ok, res.text()
+            return res.json()['session']['session']['id']
+
+        def kernel_titles():
+            res = page.request.get(url + 'api/sessions', headers=auth, max_redirects=0)
+            body = res.json()
+            return [s['title'] for s in (body if isinstance(body, list) else body['sessions'])]
+
+        def start():
+            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            page.locator('[data-kernel-status=connected]').wait_for()
+
+        def row(title):
+            return page.get_by_role('button', name='删除会话 ' + title)
+
+        start()
+        for title in ['留着的对话', '要删的对话', '关窗前删的对话', '断网时删的对话']:
+            create(title)
+        expect(row('断网时删的对话')).to_have_count(1)
+        toast = page.get_by_test_id('undo-delete-toast')
+
+        # 1. Undo.
+        row('要删的对话').click()
+        expect(row('要删的对话')).to_have_count(0)
+        expect(toast).to_contain_text('已删除「要删的对话」')
+        page.screenshot(path=str(out / 'undo-toast.png'))
+        toast.get_by_role('button', name='撤销删除「要删的对话」').click()
+        expect(row('要删的对话')).to_have_count(1)
+        expect(toast).to_have_count(0)
+        page.wait_for_timeout((UNDO_SECONDS + 1.5) * 1000)
+        assert deletes == [], deletes
+        assert '要删的对话' in kernel_titles()
+        print('PASS undo: nothing sent, the kernel still has it', flush=True)
+
+        # 2. No undo: one DELETE after the window.
+        row('要删的对话').click()
+        expect(toast).to_contain_text('已删除「要删的对话」')
+        # Focus left with the vanished row and lands on 「撤销」; placing it there must not stop the clock.
+        expect(toast.get_by_role('button', name='撤销删除「要删的对话」')).to_be_focused()
+        page.mouse.move(5, 5)  # off the toast, so the clock runs
+        page.wait_for_timeout((UNDO_SECONDS - 1.5) * 1000)
+        assert deletes == [], 'sent before the undo window ended: %s' % deletes
+        expect(toast).to_have_count(0, timeout=(UNDO_SECONDS + 6) * 1000)
+        assert len(deletes) == 1 and '/api/sessions/' in deletes[0], deletes
+        assert '要删的对话' not in kernel_titles()
+        expect(row('要删的对话')).to_have_count(0)
+        expect(page.get_by_test_id('error-banner')).to_have_count(0)
+        print('PASS delete after the window: one request, gone in the kernel', flush=True)
+
+        # 3. Reload inside the undo window.
+        deletes.clear()
+        row('关窗前删的对话').click()
+        expect(toast).to_contain_text('已删除「关窗前删的对话」')
+        start()
+        notice = page.get_by_test_id('interrupted-deletes')
+        expect(notice).to_contain_text('「关窗前删的对话」')
+        expect(notice).to_contain_text('还没来得及删除')
+        assert deletes == [], deletes
+        assert '关窗前删的对话' in kernel_titles()
+        expect(row('关窗前删的对话')).to_have_count(1)
+        page.screenshot(path=str(out / 'interrupted-notice.png'))
+        notice.get_by_role('button', name='保留').click()
+        expect(notice).to_have_count(0)
+        page.wait_for_timeout((UNDO_SECONDS + 1) * 1000)
+        assert deletes == [] and '关窗前删的对话' in kernel_titles()
+        print('PASS reload inside the window: nothing deleted, the next start said so', flush=True)
+
+        # 4. Empty roster filter.
+        page.get_by_test_id('view-tab-list').click()
+        page.get_by_role('tab', name='执行中 (0)').click()  # the roster's filters are tabs (components/tabList.ts)
+        expect(page.get_by_test_id('directory-roster-empty')).to_contain_text('没有正在执行的成员')
+        page.get_by_role('button', name='看全部成员').click()
+        expect(page.get_by_test_id('directory-roster-empty')).to_have_count(0)
+        page.keyboard.press('Escape')
+        print('PASS empty roster has a message', flush=True)
+
+        # 5. Kernel gone while the delete waits.
+        row('断网时删的对话').click()
+        expect(toast).to_contain_text('已删除「断网时删的对话」')
+        page.mouse.move(5, 5)
+        # Gone means killed, not shut down. SIGTERM runs kernel.close(), whose http server waits for every open
+        # connection; Node's server.close() drops idle keep-alive ones but not one that never carried a request,
+        # and Chrome keeps such spare connections in its pool after a page load. With this page still open the
+        # fixture then never exits (seen in about 1 run in 5 on CI; a kernel issue, reported separately). This
+        # step is about what the page does when the kernel disappears, so take it away outright.
+        proc.kill(); proc.wait(timeout=10)
+        banner = page.get_by_test_id('error-banner')
+        expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
+        expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本地服务')
+        expect(page.get_by_test_id('error-banner-hint')).to_contain_text('没能确认是否已经删除')
+        expect(row('断网时删的对话')).to_have_count(1)
+        banner.get_by_test_id('error-banner-toggle').click()
+        expect(banner.get_by_test_id('error-banner-toggle')).to_have_attribute('aria-expanded', 'true')
+        expect(banner.get_by_test_id('error-banner-detail')).to_contain_text('TypeError')
+        page.screenshot(path=str(out / 'offline-error.png'))
+        banner.get_by_role('button', name='关闭错误提示').click()
+        expect(banner).to_have_count(0)
+        print('PASS offline: Chinese error naming the action, row restored, detail on request', flush=True)
+
+        assert not errors, errors
+    except Exception:
+        page.screenshot(path=str(out / 'failed.png'))
+        raise
+    finally:
+        page.close()
+        browser.close()
+        if proc.poll() is None:
+            proc.terminate(); proc.wait(timeout=10)

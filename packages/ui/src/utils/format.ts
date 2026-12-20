@@ -1,12 +1,5 @@
 import type { AgentStatus, PlanStatus, ThreadStatus } from '@agent-office/shared';
 
-/** 精密物理弹簧动画配置（高阻尼机械段落感） */
-export const SPRING_CONFIG = {
-  type: 'spring' as const,
-  stiffness: 420,
-  damping: 32,
-};
-
 /** 信号灯色彩常量（严格遵循 Design Tokens） */
 export const SIGNAL_COLORS = {
   idle: '#52525B',

@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             composer.fill('重连期间保留的草稿')
             page.get_by_test_id('history-pending').click()
             page.get_by_text('提出修改意见', exact=True).click()
-            feedback = page.get_by_placeholder('输入修改意见', exact=False)
+            feedback = page.get_by_test_id('plan-feedback-textarea')
             feedback.fill('审批意见暂不提交')
             page.screenshot(path=str(out/'pending.png'))
             def label(index):

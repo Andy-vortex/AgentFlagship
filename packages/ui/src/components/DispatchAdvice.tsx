@@ -3,7 +3,7 @@ import type {DispatchChoice, DispatchPreview, DispatchSelection, PlanPayload} fr
 import {apiClient} from '../api/client';
 import {useOfficeStore} from '../store/useOfficeStore';
 
-const button='rounded border border-ao-hairline bg-ao-surface px-2 py-1 text-ao-primary disabled:opacity-50 hover:bg-ao-hover';
+const button='ao-btn rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
 export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
   sessionId:string; plan:PlanPayload; selection?:DispatchSelection;
   onChange:(s?:DispatchSelection)=>void; disabled:boolean;
@@ -41,7 +41,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
     else if (value) choices.push({taskId,action:'change',member:value});
     onChange(choices.length ? {stamp:preview.stamp,choices} : undefined);
   }
-  return <details data-testid="dispatch-advice" className="mt-2 border border-ao-hairline rounded-lg p-2.5 text-xs leading-5 text-ao-secondary"
+  return <details data-testid="dispatch-advice" className="mt-2 border border-ao-hairline rounded-lg p-2 text-ao-body leading-5 text-ao-secondary"
     onToggle={e=>{if(e.currentTarget.open && !preview && status==='idle') void load();}}>
     <summary className="cursor-pointer text-ao-primary font-medium">按项目实绩选人 · {selection ? '已选择 '+selection.choices.length+' 项' : '可选'}</summary>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
@@ -53,7 +53,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
     {status==='error' && <p role="alert">读取失败。已选项未更改，确认时仍会复核。</p>}
     {preview?.hints.map((hint,i)=>{
       const row=selection?.choices.find(c=>c.taskId===hint.taskId);
-      return <div key={hint.taskId} className="mt-2 rounded-md bg-ao-canvas p-2.5">
+      return <div key={hint.taskId} className="mt-2 rounded-md bg-ao-canvas p-2">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <strong className="text-ao-primary break-all">#{i+1} {plan.proposedTasks[i]?.title} · {hint.suggested?'建议 '+hint.suggested:'暂不推荐'}</strong>
           {hint.suggested && <select aria-label={'任务 '+hint.taskId+' 派工选择'} className={button}

@@ -29,13 +29,13 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
     finally {setBusy(false);setPending(undefined);}
   }
   const rows=(catalog?.items??[]).filter(i=>i.kind===kind && (i.label+' '+i.permission).toLowerCase().includes(query.trim().toLowerCase()));
-  const btn='rounded-md px-2 py-1 border border-ao-hairline hover:bg-ao-hover disabled:opacity-50 text-xs';
-  return <section data-testid="plugin-panel" className="min-w-0 space-y-3 text-xs text-ao-secondary">
+  const btn='ao-btn rounded-md px-2 py-1 disabled:opacity-50 text-ao-body';
+  return <section data-testid="plugin-panel" className="min-w-0 space-y-3 text-ao-body text-ao-secondary">
     <p className="break-all text-ao-primary">当前项目：{catalog?.workspace ?? '读取中…'}</p>
     <p>默认关闭。权限只对这个项目生效。关闭后拒绝新的调用，不会终止已启动的任务。修改规范正文或作用范围后须重新确认。</p>
     <div className="flex flex-wrap gap-2 items-center">
       {(['mcp','skill','log'] as const).map((k,i)=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>{setKind(k);setPending(undefined);setQuery('');}}
-        className={btn+(kind===k?' bg-sky-500/10 text-sky-700 dark:text-sky-300':'')}>{['MCP 工具','Skill 授权','调用回执'][i]}</button>)}
+        className={btn+(kind===k?' !bg-ao-active text-ao-primary':'')}>{['MCP 工具','Skill 授权','调用回执'][i]}</button>)}
       <button className={btn+' ml-auto'} disabled={busy} type="button" onClick={()=>void refresh()}>刷新清单</button>
     </div>
     {error && <p role="alert" className="text-amber-700 dark:text-amber-300">{error}</p>}

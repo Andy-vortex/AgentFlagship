@@ -1,0 +1,537 @@
+// The 3D view: one office where every member is a person. Loaded lazily by FloatingWorkspaceWindow.
+// The scene (three.js through React Three Fiber) is a separate chunk again, so the DOM part — names,
+// card, lists — appears first and stays usable when WebGL is not.
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
+import { getCliTheme } from '../utils/cliTheme';
+import { useOfficeStore } from '../store/useOfficeStore';
+import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
+import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
+import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
+import {
+  TOOLBAR_COMPACT_ACTIONS_WIDTH,
+  activeCameraZone,
+  toolbarTopOffset,
+  zoneButtonAriaLabel,
+  zoneButtonLabel,
+  zoneDisabledTip,
+  zoneDisabledTipId,
+} from './scene/sceneContext.ts';
+import { lightAt } from './logic/lighting.ts';
+import { activePieces } from './logic/furniture.ts';
+import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
+import { demoTeam, teamOverride } from './logic/demoTeam.ts';
+import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
+import type { Rect, TagInput } from './logic/tags.ts';
+import { useOfficeData } from './hooks/useOfficeData';
+import { useMemberProfiles } from './hooks/useMemberProfile';
+import { useWorldLooks } from './hooks/useWorldLooks';
+import { useArrangement } from './hooks/useArrangement';
+import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
+import type { DeskView } from './scene/Room';
+import type { ScenePerson } from './scene/OfficeCanvas';
+import type { CameraReport } from './scene/CameraRig';
+import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
+import { MemberCard } from './ui/MemberCard';
+import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
+import { ArrangePanel } from './ui/ArrangePanel';
+import { DeskInbox } from './ui/DeskInbox';
+import { useProfileEditor, useWorldMemberNames } from '../components/world/memberProfileEntry.ts';
+import { SceneErrorBoundary } from './ui/ErrorBoundary';
+import { ShortcutHelp } from './ui/ShortcutHelp';
+// Shop and wardrobe (block B15).
+import { WardrobePanel } from './ui/WardrobePanel';
+import { ShopPanel } from '../components/world/ShopPanel';
+import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
+import { useWorldStore } from '../world/store.ts';
+import { useCompanyFurniture } from './hooks/useCompanyFurniture';
+import { useWidth } from './hooks/useWidth';
+import { useIdleMotion } from './hooks/useIdleMotion';
+import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
+import './office3d.css';
+
+/** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
+const PANEL_INSET = 324;
+/** The shop and the wardrobe are 360 wide; below WIDE_MIN view width they cover the room instead (design 6.8). */
+const WIDE_INSET = 384;
+const WIDE_MIN = 900;
+
+const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
+
+type Broken = null | 'unsupported' | 'lost' | 'error';
+
+const BROKEN_NOTE: Record<Exclude<Broken, null>, string> = {
+  unsupported: '这台电脑现在画不出 3D 办公室，先用列表看大家在做什么。',
+  lost: '3D 画面断开了，先用列表看大家在做什么。',
+  error: '3D 办公室出了点问题，先用列表看大家在做什么。',
+};
+
+function webglAvailable(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+export interface Office3DViewProps {
+  /** Opens the profile editor of a member. Without it the card has no 「改资料」 button. */
+  onEditProfile?: (memberId: string) => void;
+}
+
+export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
+  // Looks (character, clothes, headwear, glasses, desk ornament) follow the world profiles (B12b).
+  useWorldLooks();
+  const data = useOfficeData();
+  const { signals, connected, impacted } = data;
+  // Test-only: a stand-in team of another size, set by the screenshot driver before the view opens.
+  const [demoSize] = useState(() => teamOverride(typeof window === 'undefined' ? undefined : window));
+  const demo = useMemo(() => (demoSize === null ? null : demoTeam(demoSize)), [demoSize]);
+  const members = demo ?? data.members;
+  const demoNames = useMemo(() => (demo ? new Map(demo.map(m => [m.id, m.toolName])) : undefined), [demo]);
+  const setViewMode = useOfficeStore(s => s.setViewMode);
+  const dark = useOfficeStore(s => s.resolvedTheme) === 'dark';
+  const ids = useMemo(() => members.map(m => m.id), [members]);
+  // World display names on the name tags, card and lists (design 6.1); the editor behind 「改资料」 (B12).
+  const profiles = useWorldMemberNames(useMemberProfiles(ids, demoNames));
+  const arrangement = useArrangement();
+  const minutes = useLocalMinutes();
+  const reducedMotion = useReducedMotion();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const visible = useVisible(rootRef);
+  const tagsRef = useRef<TagLayerHandle>(null);
+  const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
+  const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  const [broken, setBroken] = useState<Broken>(() => (webglAvailable() ? null : 'unsupported'));
+  const [sceneKey, setSceneKey] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [arranging, setArranging] = useState(false);
+  const [resetToken, setResetToken] = useState(0);
+  const [pokes, setPokes] = useState(0);
+  // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
+  const worldReady = useWorldStore(s => s.status === 'ready');
+  const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
+  const shopSeq = useShopEntry(s => s.seq);
+  const [wardrobeId, setWardrobeId] = useState<string | null>(null);
+  const shopBtnRef = useRef<HTMLButtonElement>(null);
+  const wardrobeBtnRef = useRef<HTMLButtonElement>(null);
+  const viewWidth = useWidth(rootRef);
+  // Panels and the card open below the toolbar, however many rows it wraps to (a narrow view has two):
+  // --o3d-top on the view is the toolbar's bottom edge plus a gap (office3d.css).
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const bar = toolbarRef.current;
+    if (!root || !bar || typeof ResizeObserver === 'undefined') return;
+    const sync = () => root.style.setProperty('--o3d-top', `${toolbarTopOffset(bar.offsetTop, bar.offsetHeight)}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+  const [quality, setQuality] = useState<Quality>(() => initialQuality({
+    devicePixelRatio: window.devicePixelRatio || 1,
+    hardwareConcurrency: navigator.hardwareConcurrency,
+  }));
+
+  // Remembers the last seating, so people keep their desks while others come and go. Each member goes to
+  // the zone of their state (logic/members.ts zoneFor); a locked or full zone keeps them at their desk.
+  const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
+  const layout = useMemo(() => planner(null, members), [planner, members]);
+  const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
+
+  const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
+    const profile = profiles.get(m.id);
+    const spot = layout.spots.get(m.id);
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
+  }), [shown, profiles, layout]);
+
+  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  const scenePeople = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+
+  const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
+    const m = members.find(x => x.id === d.memberId);
+    const profile = profiles.get(d.memberId);
+    return {
+      ...d,
+      screen: m ? screenToneFor(m) : 'off',
+      color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
+    };
+  }), [layout, members, profiles]);
+
+  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
+    .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
+  const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode, dark ? 'dark' : 'light'), [minutes, arrangement.config.lightingMode, dark]);
+  const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
+
+  // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
+  const activityToken = [
+    members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
+    pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
+    light.phase, pokes,
+  ].join('#');
+
+  // A member that left the office closes its card.
+  const selected = selectedId ? members.find(m => m.id === selectedId) : undefined;
+  // 「改资料」 only for a member with a world profile (not the stand-in team), like the roster and the rail.
+  const editProfile = useProfileEditor(selected?.id);
+  const openId = selected ? selected.id : null;
+
+  const openCard = useCallback((id: string, opener?: HTMLElement) => {
+    openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setArranging(false);
+    closeShop();
+    setWardrobeId(null);
+    setSelectedId(id);
+  }, []);
+
+  const closeCard = useCallback(() => {
+    setSelectedId(null);
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
+  }, []);
+
+  // Like the shop: only with a ready world (a world that becomes unavailable closes it, review fix 9).
+  const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
+  const openWardrobe = useCallback((id: string | null) => {
+    setSelectedId(null);
+    setArranging(false);
+    closeShop();
+    setWardrobeId(id);
+  }, []);
+  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
+  const [shopSeen, setShopSeen] = useState(shopSeq);
+  if (shopOpen && shopSeen !== shopSeq) {
+    setShopSeen(shopSeq);
+    setSelectedId(null);
+    setArranging(false);
+    setWardrobeId(null);
+  }
+  useShopHost();
+  const sidePanel = shopOpen || !!wardrobeMember;
+
+  const onAnchors = useCallback((anchors: TagInput[], view: { width: number; height: number }) => {
+    // Tags first (paid members keep a band free above their tag), then the coins into those bands.
+    tagsRef.current?.place(anchors, view, coinsRef.current?.members());
+    coinsRef.current?.place(anchors);
+  }, []);
+
+  const getRoomRect = useCallback((): Rect | null => roomBoundsReaderRef.current?.() ?? null, []);
+
+  const getTagObstacles = useCallback((): Rect[] => {
+    const root = rootRef.current;
+    if (!root) return [];
+    const box = root.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return [];
+    const out: Rect[] = [];
+    const bar = toolbarRef.current;
+    if (bar) {
+      const r = bar.getBoundingClientRect();
+      if (r.height > 0) {
+        out.push({ left: 0, top: 0, right: Math.ceil(box.width), bottom: Math.ceil(r.bottom - box.top) });
+      }
+    }
+    const inbox = root.querySelector<HTMLElement>('.o3d-inbox');
+    if (inbox) {
+      const r = inbox.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        out.push({
+          left: Math.floor(r.left - box.left),
+          top: Math.floor(r.top - box.top),
+          right: Math.ceil(r.right - box.left),
+          bottom: Math.ceil(r.bottom - box.top),
+        });
+      }
+    }
+    return out;
+  }, []);
+
+  const onRenderer = useCallback(({ software }: { software: boolean }) => {
+    if (!software) return;
+    setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
+  }, []);
+
+  const onFrameTiming = useCallback((ms: number) => {
+    setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
+  }, []);
+
+  const onContextLost = useCallback(() => setBroken('lost'), []);
+  const retry = useCallback(() => {
+    setBroken(webglAvailable() ? null : 'unsupported');
+    setSceneKey(k => k + 1);
+  }, []);
+
+  // ---- Camera keys, zone buttons and the 「?」 help (logic/shortcuts.ts, logic/cameraControl.ts) ----
+  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
+  const [cameraReport, setCameraReport] = useState<CameraReport | null>(null);
+  const [cameraNote, setCameraNote] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpOpenerRef = useRef<HTMLElement | null>(null);
+  const helpButtonRef = useRef<HTMLButtonElement>(null);
+  const lockedZones = useMemo(() => new Set(ZONE_IDS.filter(z => !layout.plan.zones[z])), [layout.plan]);
+  const activeZone = activeCameraZone(cameraReport?.focus, lockedZones);
+
+  const moveCamera = useCallback((move: CameraMove) => {
+    setCameraCommand(c => ({ seq: (c?.seq ?? 0) + 1, move }));
+  }, []);
+
+  const goToZone = useCallback((zone: ZoneId) => {
+    const bounds = zoneBounds(layout.plan, zone);
+    if (!bounds) {
+      setCameraNote(zoneLockedNote(zone));
+      return;
+    }
+    setCameraNote('');
+    moveCamera({ kind: 'zone', zone, bounds });
+  }, [layout.plan, moveCamera]);
+
+  const openHelp = useCallback((opener: HTMLElement | null) => {
+    helpOpenerRef.current = opener;
+    setHelpOpen(true);
+  }, []);
+
+  const closeHelp = useCallback(() => {
+    setHelpOpen(false);
+    const opener = helpOpenerRef.current;
+    helpOpenerRef.current = null;
+    const back = opener && opener.isConnected ? opener : helpButtonRef.current;
+    back?.focus({ preventScroll: true });
+  }, []);
+
+  const runShortcut = useCallback((action: ShortcutAction, opener: HTMLElement | null) => {
+    if (action.kind === 'zone') goToZone(action.zone);
+    else if (action.kind === 'home') {
+      setCameraNote('');
+      setResetToken(t => t + 1);
+    } else if (action.kind === 'help') openHelp(opener);
+    else moveCamera(action);
+  }, [goToZone, moveCamera, openHelp]);
+
+  // Keys work while focus is inside the view (a click on the picture focuses it), never while typing in a
+  // field or inside the card, a panel or the help, and never with Ctrl, ⌘ or Alt (the app's shortcuts).
+  const keyState = useRef({ runShortcut, live: !broken && !helpOpen });
+  useEffect(() => {
+    keyState.current = { runShortcut, live: !broken && !helpOpen };
+  }, [runShortcut, broken, helpOpen]);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !keyState.current.live) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (keyIsForSomethingElse(target, el => el !== root && root.contains(el as Node))) return;
+      const shortcut = shortcutFor(e);
+      if (!shortcut?.action) return;
+      e.preventDefault();
+      keyState.current.runShortcut(shortcut.action, target ?? root);
+    };
+    root.addEventListener('keydown', onKey);
+    return () => root.removeEventListener('keydown', onKey);
+  }, []);
+
+  const card = selected && profiles.get(selected.id) ? (
+    <MemberCard
+      member={selected}
+      profile={profiles.get(selected.id)!}
+      connected={connected}
+      onClose={closeCard}
+      onEditProfile={onEditProfile ?? editProfile}
+      onWardrobe={worldReady && !broken ? id => openWardrobe(id) : undefined}
+    />
+  ) : null;
+
+  const fallback = (kind: Exclude<Broken, null>, onRetry?: () => void) => (
+    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} onOpen={openCard}
+      note={BROKEN_NOTE[kind]} onRetry={onRetry} />
+  );
+
+  const shownCount = shown.length;
+  const empty = members.every(m => m.activity === 'absent');
+  const compactActions = viewWidth > 0 && viewWidth < TOOLBAR_COMPACT_ACTIONS_WIDTH;
+
+  return (
+    <div
+      ref={rootRef}
+      className="o3d"
+      data-testid="office3d"
+      data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
+      tabIndex={-1}
+      data-camera-zone={cameraReport?.focus ?? 'home'}
+      data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
+      data-camera-distance={cameraReport?.distance}
+      onPointerDown={() => setPokes(t => t + 1)}
+      onWheel={() => setPokes(t => t + 1)}
+    >
+      <StatusAnnouncer members={members} />
+
+      {broken ? fallback(broken, broken === 'unsupported' ? undefined : retry) : (
+        <SceneErrorBoundary key={sceneKey} fallback={again => fallback('error', () => { again(); retry(); })}>
+          <Suspense fallback={null}>
+            <OfficeCanvas
+              people={scenePeople}
+              plan={layout.plan}
+              desks={desks}
+              pieces={pieces}
+              light={light}
+              waitingCount={waitingCount}
+              dark={dark}
+              quality={quality}
+              visible={visible}
+              reducedMotion={reducedMotion}
+              selectedId={openId ?? wardrobeMember}
+              resetToken={resetToken}
+              insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET : 0}
+              cameraCommand={cameraCommand}
+              onCameraReport={setCameraReport}
+              activityToken={activityToken}
+              onPick={id => openCard(id)}
+              onAnchors={onAnchors}
+              roomBoundsReaderRef={roomBoundsReaderRef}
+              onContextLost={onContextLost}
+              onRenderer={onRenderer}
+              onFrameTiming={onFrameTiming}
+            />
+          </Suspense>
+          <TagLayer
+            ref={tagsRef}
+            members={shown}
+            zones={layout.zoneOf}
+            profiles={profiles}
+            connected={connected}
+            selectedId={openId}
+            focusedId={focusedId}
+            impacted={impacted}
+            getObstacles={getTagObstacles}
+            getRoomRect={getRoomRect}
+            onOpen={id => openCard(id)}
+          />
+          <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
+          <KeyboardList members={shown} profiles={profiles} onOpen={openCard} onFocusMember={setFocusedId} />
+        </SceneErrorBoundary>
+      )}
+
+      <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined}>
+        <div className="o3d-toolbar__main">
+          <div className="o3d-toolbar__group">
+            <span className="o3d-toolbar__count">{shownCount} 位成员</span>
+            {!broken && (
+              <button type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-reset-view" aria-label="回到默认视角" aria-keyshortcuts="0" title="回到默认视角（0）"
+                onClick={() => runShortcut({ kind: 'home' }, null)}>
+                <LocateFixed size={13} aria-hidden="true" /><span className="o3d-toolbar__label">回到默认视角</span>
+              </button>
+            )}
+            {!broken && (
+              <button
+                type="button"
+                className="o3d-btn o3d-toolbar__action"
+                data-testid="office3d-arrange-btn"
+                aria-label="布置办公室"
+                title="布置办公室"
+                aria-pressed={arranging}
+                onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(v => !v); }}
+              >
+                <LayoutGrid size={13} aria-hidden="true" /><span className="o3d-toolbar__label">布置办公室</span>
+              </button>
+            )}
+            {worldReady && (
+              <button ref={shopBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-shop-btn" aria-label="商店" title="商店" aria-pressed={shopOpen} aria-haspopup="dialog"
+                onClick={() => (shopOpen ? closeShop() : openShop({ memberId: openId }))}>
+                <ShoppingBag size={13} aria-hidden="true" /><span className="o3d-toolbar__label">商店</span>
+              </button>
+            )}
+            {worldReady && !broken && (
+              <button ref={wardrobeBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-wardrobe-btn" aria-label="换装" title="换装" aria-pressed={!!wardrobeMember} aria-haspopup="dialog"
+                disabled={shown.length === 0} onClick={() => openWardrobe(wardrobeMember ? null : openId ?? shown[0]?.id ?? null)}>
+                <Shirt size={13} aria-hidden="true" /><span className="o3d-toolbar__label">换装</span>
+              </button>
+            )}
+          </div>
+          {!broken && (
+            <div className="o3d-toolbar__group" role="group" aria-label="看哪个区">
+              {ZONE_IDS.map((zone, i) => {
+                const locked = lockedZones.has(zone);
+                const label = zoneButtonLabel(zone);
+                const ariaLabel = zoneButtonAriaLabel(zone);
+                const disabledTip = locked ? zoneDisabledTip(zone) : undefined;
+                return (
+                  <button
+                    key={zone}
+                    type="button"
+                    className={locked ? 'o3d-btn o3d-btn--tip' : 'o3d-btn'}
+                    data-testid={`office3d-zone-${zone}`}
+                    aria-label={ariaLabel}
+                    aria-describedby={locked ? zoneDisabledTipId(zone) : undefined}
+                    aria-keyshortcuts={String(i + 1)}
+                    aria-pressed={activeZone === zone}
+                    aria-disabled={locked ? 'true' : undefined}
+                    data-disabled-tip={disabledTip}
+                    title={locked ? undefined : `${ariaLabel}（${i + 1}）`}
+                    onClick={() => goToZone(zone)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              {ZONE_IDS.filter(zone => lockedZones.has(zone)).map(zone => (
+                <span key={zone} id={zoneDisabledTipId(zone)} className="o3d-sr">{zoneDisabledTip(zone)}</span>
+              ))}
+            </div>
+          )}
+          <p className="o3d-toolbar__note" role="status" data-testid="office3d-camera-note" style={{ margin: 0 }}>{cameraNote}</p>
+          {layout.offscreen.length > 0 && (
+            <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
+              还有 {layout.offscreen.length} 位在走廊，看列表
+            </button>
+          )}
+        </div>
+        {!broken && (
+          <button
+            ref={helpButtonRef}
+            type="button"
+            className="o3d-btn o3d-btn--icon o3d-toolbar__help"
+            data-testid="office3d-shortcuts-btn"
+            aria-label="快捷键"
+            aria-haspopup="dialog"
+            aria-expanded={helpOpen}
+            aria-keyshortcuts="?"
+            title="快捷键（?）"
+            onClick={e => openHelp(e.currentTarget)}
+          >
+            ?
+          </button>
+        )}
+      </div>
+
+      {empty && !broken && (
+        <div className="o3d-fallback" style={{ pointerEvents: 'none', alignItems: 'flex-end', paddingBottom: 72 }}>
+          <p className="o3d-fallback__note" style={{ margin: 0 }}>办公室里还没有人。装好命令行工具后，成员会来这里坐下。</p>
+        </div>
+      )}
+
+      {card}
+      {arranging && !card && (
+        <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null}
+          onOpenShop={() => openShop({ tab: 'furniture' })} />
+      )}
+      {shopOpen && (
+        <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={() => { closeShop(); setArranging(true); }} />
+      )}
+      {wardrobeMember && !broken && (
+        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
+          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} />
+      )}
+      <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
+      {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
+    </div>
+  );
+}
+
+export default Office3DView;

@@ -1,0 +1,200 @@
+// Shared, non-React state of one mounted scene: the model cache, where each person is, and what is
+// moving right now (the frame driver renders only while something moves).
+import { createContext, useContext } from 'react';
+import type * as THREE from 'three';
+import type { CameraFocus } from '../logic/cameraControl.ts';
+import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
+import type { ModelCache } from './modelCache';
+
+export interface PersonHandle {
+  group: THREE.Group;
+  /** Height of the tag anchor above the person's feet, for the current pose. */
+  anchorHeight: () => number;
+}
+
+export class SceneRuntime {
+  readonly people = new Map<string, PersonHandle>();
+  /** Ids of things that move right now (walking people, camera moves, damping). */
+  private readonly moving = new Set<string>();
+  /** True while looping animations (idle breathing, sitting) should advance. */
+  animate = true;
+  readonly models: ModelCache;
+  reducedMotion: boolean;
+
+  constructor(models: ModelCache, reducedMotion: boolean) {
+    this.models = models;
+    this.reducedMotion = reducedMotion;
+  }
+
+  setReducedMotion(on: boolean): void {
+    this.reducedMotion = on;
+  }
+
+  setAnimate(on: boolean): void {
+    this.animate = on;
+  }
+
+  setMoving(id: string, on: boolean): void {
+    if (on) this.moving.add(id);
+    else this.moving.delete(id);
+  }
+
+  get busy(): boolean {
+    return this.moving.size > 0;
+  }
+}
+
+export const SceneContext = createContext<SceneRuntime | null>(null);
+
+export function useSceneRuntime(): SceneRuntime {
+  const rt = useContext(SceneContext);
+  if (!rt) throw new Error('SceneRuntime missing');
+  return rt;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Camera zone toolbar helpers (pure, tested in darkRoomAndToolbar.test.ts)
+
+const ZONE_BUTTON_LABELS: Readonly<Record<ZoneId, string>> = Object.freeze({
+  desks: '工位',
+  board: '白板',
+  meeting: '会议',
+  lounge: '休息',
+  shop: '商店区',
+});
+
+const ZONE_ARIA_TARGETS: Readonly<Record<ZoneId, string>> = Object.freeze({
+  desks: '工位',
+  board: '白板',
+  meeting: '会议区',
+  lounge: '休息区',
+  shop: '商店区',
+});
+
+/** Button text for a camera zone shortcut (uses 「商店区」 so it never collides with the 「商店」 panel button). */
+export function zoneButtonLabel(zone: ZoneId): string {
+  return ZONE_BUTTON_LABELS[zone];
+}
+
+/** Accessible full-sentence label for a camera zone button. */
+export function zoneButtonAriaLabel(zone: ZoneId): string {
+  return `把镜头转到${ZONE_ARIA_TARGETS[zone]}`;
+}
+
+/** Short hover/focus explanation shown when a camera zone is not yet unlocked. */
+export function zoneDisabledTip(zone: ZoneId): string {
+  return `还没有${ZONE_ARIA_TARGETS[zone]}`;
+}
+
+/** Stable DOM id for the sr-only element describing why a camera zone button is locked. */
+export function zoneDisabledTipId(zone: ZoneId): string {
+  return `office3d-zone-tip-${zone}`;
+}
+
+/**
+ * Which zone button is currently active: returns the zone only when the camera is focused on an
+ * unlocked preset zone; returns null on 'home', 'person', 'free' (user moved the camera) or null/undefined.
+ */
+export function activeCameraZone(
+  focus: CameraFocus | null | undefined,
+  lockedZones?: ReadonlySet<ZoneId>,
+): ZoneId | null {
+  if (!focus) return null;
+  if (!(ZONE_IDS as readonly string[]).includes(focus)) return null;
+  const zone = focus as ZoneId;
+  if (lockedZones?.has(zone)) return null;
+  return zone;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Toolbar row & side-panel top-edge layout (pure, tested in darkRoomAndToolbar.test.ts)
+
+export interface ToolbarMetrics {
+  /** Left action group width (px) at full button count (count + reset + arrange + shop + wardrobe). */
+  actionsWidth: number;
+  /** Compact action group width (px) when secondary action labels collapse to icons (count + 4 × 28px icon buttons). */
+  compactActionsWidth: number;
+  /** Right camera zone group width (px) including 「商店区」. */
+  zonesWidth: number;
+  /** Width of the pinned 「?」 icon button (px). */
+  helpWidth: number;
+  /** Horizontal and vertical gap between groups / rows (px). */
+  gap: number;
+  /** Height of one toolbar group row (px): 28px btn + 2*4px padding + 2*1px border. */
+  rowHeight: number;
+  /** Top inset of `.o3d-toolbar` from the view top edge (px). */
+  topOffset: number;
+}
+
+/**
+ * View width (px, including 24px horizontal toolbar insets) below which the 3D toolbar collapses
+ * secondary action buttons (reset / arrange / shop / wardrobe) to icon-only pills so the group never
+ * overflows into the 「?」 button or clips when the inspector drawer narrows the stage (down to 220px).
+ * 428 (actions) + 8 (gap) + 28 (help) + 24 (insets) = 488 -> rounded to 490px.
+ */
+export const TOOLBAR_COMPACT_ACTIONS_WIDTH = 490;
+
+/**
+ * Measured layout budget of the 3D toolbar after tightening group button horizontal padding to 9px:
+ * actions (~428px) + gap (8px) + zones (~272px) + gap (8px) + help (28px) = 744px, so 1440px dock
+ * (~780px inner width) stays on a single row while 1024/1280 dock wrap the zone group as a whole.
+ */
+export const TOOLBAR_DEFAULT_METRICS: Readonly<ToolbarMetrics> = Object.freeze({
+  actionsWidth: 428,
+  compactActionsWidth: 204,
+  zonesWidth: 272,
+  helpWidth: 28,
+  gap: 8,
+  rowHeight: 38,
+  topOffset: 12,
+});
+
+export interface ToolbarLayoutResult {
+  /** Total rows occupied by the toolbar groups (1 or 2). */
+  rows: 1 | 2;
+  /** Row of the 「?」 button: always 1 (pinned to top-right, never wraps alone to row 2). */
+  helpRow: 1;
+  /** Row of the camera zone group (1 when it fits beside actions + 「?」, else 2). */
+  zonesRow: 1 | 2;
+  /** True when the action group collapses button text to icons so it stays inside the main column. */
+  compactActions: boolean;
+  /** True when even compact groups exceed the main column width and wrap internally via flex-wrap. */
+  groupWraps: boolean;
+  /** Actual toolbar height (px). */
+  toolbarHeight: number;
+  /** Top edge (--o3d-top, px) for side panels (.o3d-panel, .o3d-card). */
+  panelTop: number;
+}
+
+/** Computes `--o3d-top` from the toolbar's top inset and rendered height. */
+export function toolbarTopOffset(offsetTop: number, offsetHeight: number, gap = 8): number {
+  return Math.ceil(offsetTop + offsetHeight + gap);
+}
+
+/**
+ * Computes the two-column toolbar layout: `.o3d-toolbar__main` holds the action and zone groups
+ * (wrapping the zone group as a unit when narrow, collapsing action labels to icons below 490px,
+ * and wrapping inside groups at extreme narrow widths down to 220px), while the 「?」 button stays
+ * pinned at the right end of row 1 in normal flex flow.
+ */
+export function toolbarLayout(
+  availableWidth: number,
+  metrics: Readonly<ToolbarMetrics> = TOOLBAR_DEFAULT_METRICS,
+): ToolbarLayoutResult {
+  const mainAvailable = Math.max(0, availableWidth - metrics.helpWidth - metrics.gap);
+  const compactActions = metrics.actionsWidth > mainAvailable;
+  const effectiveActionsWidth = compactActions ? metrics.compactActionsWidth : metrics.actionsWidth;
+  const fitsOneRow = effectiveActionsWidth + metrics.gap + metrics.zonesWidth <= mainAvailable;
+  const rows: 1 | 2 = fitsOneRow ? 1 : 2;
+  const groupWraps = Math.max(effectiveActionsWidth, metrics.zonesWidth) > mainAvailable;
+  const toolbarHeight = rows === 1 ? metrics.rowHeight : metrics.rowHeight * 2 + metrics.gap;
+  return {
+    rows,
+    helpRow: 1,
+    zonesRow: rows,
+    compactActions,
+    groupWraps,
+    toolbarHeight,
+    panelTop: toolbarTopOffset(metrics.topOffset, toolbarHeight, metrics.gap),
+  };
+}

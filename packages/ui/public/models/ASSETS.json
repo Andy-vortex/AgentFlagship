@@ -1,0 +1,1071 @@
+{
+  "schema": 1,
+  "about": "Every asset file in packages/ui/public/models with its source and licence. Checked by packages/ui/test/office3d/settings.test.ts; THIRD-PARTY-NOTICES.md section 2 is generated from it by scripts/assets-notices.mjs. Only CC0-1.0 with licenseStatus \"verified\" passes. provenance \"official\" means byte-identical to a file in an official Kenney zip (official.evidence, official.pathInZip); \"mirror\" files carry officialComparison saying how the official zip differs; previous records a mirror copy an official file replaced. assetKeys maps world asset keys (<category>.<item>.<variant>) to a file here or to \"procedural\" (drawn by code, no file).",
+  "evidence": {
+    "kenney-furniture-kit-page": {
+      "url": "https://kenney.nl/assets/furniture-kit",
+      "quote": "CC0 License",
+      "checkedAt": "2026-12-18",
+      "note": "Licence line of the official Furniture Kit page (links to creativecommons.org/publicdomain/zero/1.0/); the page lists 140 assets."
+    },
+    "kenney-mini-characters-page": {
+      "url": "https://kenney.nl/assets/mini-characters",
+      "quote": "CC0 License",
+      "checkedAt": "2026-12-18",
+      "note": "Licence line of the official Mini Characters page; the page lists 40 assets."
+    },
+    "mirror-readme": {
+      "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/README.md",
+      "quote": "All art is Kenney's, released under Creative Commons Zero (see LICENSE.txt).",
+      "checkedAt": "2026-12-18",
+      "note": "The mirror describes itself as built from a Kenney \"All-in-1\" dump."
+    },
+    "mirror-license": {
+      "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/LICENSE.txt",
+      "quote": "License: (Creative Commons Zero, CC0)",
+      "checkedAt": "2026-12-18",
+      "note": "This is Kenney's licence file of the Castle Kit (2.0) placed at the mirror's root, not a licence file of the Furniture Kit or Mini Characters; GitHub reports the repository licence as NOASSERTION."
+    },
+    "mirror-build-script": {
+      "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/tools/build_tree.py",
+      "quote": "shutil.copy2(os.path.join(src, f), dst)",
+      "checkedAt": "2026-12-18",
+      "note": "The mirror's 3D tree is made by copying each kit's .glb files and Textures/*.png unchanged from the dump (lines 158 and 167)."
+    },
+    "mirror-tree-match": {
+      "url": "https://github.com/shorepine/kenney/tree/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d",
+      "quote": "3d/furniture and 3d/mini-characters",
+      "checkedAt": "2026-12-18",
+      "note": "The git blob id of each file here equals the blob id of the same-named file in the mirror at this commit (read from the GitHub git-trees API; no file was downloaded). The tests recompute the blob ids."
+    },
+    "kenney-furniture-kit-official-zip": {
+      "kind": "official-pack",
+      "url": "https://kenney.nl/assets/furniture-kit",
+      "quote": "License: (Creative Commons Zero, CC0)",
+      "checkedAt": "2026-12-18",
+      "pack": "Furniture Kit",
+      "packVersion": "2.0",
+      "downloadUrl": "https://kenney.nl/download/6173736574732f6675726e69747572652d6b6974/b628be2dbd31fef0910c155188ea390cd995e9d109601d75b842cb6b60acdb88?expires=1797619250",
+      "zipFile": "kenney_furniture-kit.zip",
+      "zipBytes": 5130729,
+      "zipSha256": "e67652d0932cee41683f74711c03d3e192a2af9979ef8e6b237711f5482d46b0",
+      "note": "Downloaded from the official page's Download button (\"Continue without donating...\": the page asks https://kenney.nl/download-link/<id> for a signed, expiring kenney.nl link, recorded as downloadUrl). The quote is the licence line of License.txt in the zip, which names the pack \"Furniture Kit (2.0)\" with creation date 20-10-2018. The page itself says \"CC0 License\" (evidence kenney-furniture-kit-page). Each official file here is byte-identical to the file at official.pathInZip."
+    },
+    "kenney-mini-characters-official-zip": {
+      "kind": "official-pack",
+      "url": "https://kenney.nl/assets/mini-characters",
+      "quote": "License: (Creative Commons Zero, CC0)",
+      "checkedAt": "2026-12-18",
+      "pack": "Mini Characters",
+      "packVersion": "2.0",
+      "downloadUrl": "https://kenney.nl/download/6173736574732f6d696e692d63686172616374657273/ddbe3c61dc4305e48c154d2864f607cfbdc2471d93d61690fd6e90a17eba872c?expires=1797619253",
+      "zipFile": "kenney_mini-characters.zip",
+      "zipBytes": 4024187,
+      "zipSha256": "add348e98ab9e23d9973c4740ef2c5cceb229c742106aca2d56b30a8f1241bb7",
+      "note": "Downloaded the same way as the Furniture Kit (block B9). License.txt names the pack \"Mini Characters (2.0)\" with creation date 07-11-2026. Block B9b replaced the 9 character files that had come from the mirror with the files at official.pathInZip in this zip (the official pack had been rebuilt: different meshes, UVs and colour map; same skeleton, node names and 32 animation names)."
+    }
+  },
+  "files": [
+    {
+      "file": "characters/Textures/colormap.png",
+      "kind": "texture",
+      "sha256": "3aba07b39c13e9fa9a02cba6246fdd9d711bb15702e00e10ad84595b25452f95",
+      "bytes": 10852,
+      "triangles": null,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/Textures/colormap.png"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/Textures/colormap.png",
+        "gitBlobSha1": "166a545e0e6fda582acc5b6475643acba1288bd7",
+        "sha256": "0d4947d34ff32acf4a359c7f22ca784e057e7e72f622170a9a77b6fc88fdb70e",
+        "bytes": 8706,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-female-a.glb",
+      "kind": "model",
+      "sha256": "10e4f70e4279913b4f78134c9eeb699a11091cd4b452ecccf9d2b27b32206320",
+      "bytes": 269200,
+      "triangles": 924,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-female-a.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-a.glb",
+        "gitBlobSha1": "eaeabab02de3f428d82fa84562a70f3776e71d58",
+        "sha256": "8cfcff43460da8b421f2a7fdfb43ec177321cad2746db9497cbf128d5806e2a8",
+        "bytes": 273448,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-female-b.glb",
+      "kind": "model",
+      "sha256": "3a0e6c3e431ae9d2016c2c9a91ec3abe8bb45243016a5cae80cbde0b61f8f2a9",
+      "bytes": 249988,
+      "triangles": 790,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-female-b.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-b.glb",
+        "gitBlobSha1": "9df43f7eba2f2d244d8051baf868de065621547e",
+        "sha256": "2288438e7baf9acc91a870c82dc00d66710bb486592cfc3474ef8ed93a03863a",
+        "bytes": 252140,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-female-c.glb",
+      "kind": "model",
+      "sha256": "163ed5cb5b130177a64724efd9cf4f681fd73d7072f4f9b83ed584307dad870a",
+      "bytes": 249904,
+      "triangles": 780,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-female-c.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-c.glb",
+        "gitBlobSha1": "b1f470d2887100f4e25619a61e427be1bd18fb0d",
+        "sha256": "3cd9e1b5d6409fce0ba1af617d9e008c3069493185a4c100f49fb99a2626a055",
+        "bytes": 252040,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-female-d.glb",
+      "kind": "model",
+      "sha256": "788767a12ed89cea1c6b2617be1a9b7ddd999e9ed283baaac7cddfbe69720ccf",
+      "bytes": 255988,
+      "triangles": 845,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-female-d.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-female-d.glb",
+        "gitBlobSha1": "31bdbf94f5a0dcdfcba8c48a26353b962d1f7914",
+        "sha256": "67f61708743bd34f91a4c2ba8160b61bf2e7d4ec2ca6647dfe99873422561410",
+        "bytes": 258760,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-male-a.glb",
+      "kind": "model",
+      "sha256": "c1cba637e1d946822df07385fabf9d1bc55255ce19e0e8f7124d767e03987126",
+      "bytes": 245232,
+      "triangles": 771,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-male-a.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-a.glb",
+        "gitBlobSha1": "18ff63f798686ed629654a7d13cc793f1da5db98",
+        "sha256": "77572792bfe2773b715b8cd8e18644b52b3e1f155fe10450254b50f9c364382a",
+        "bytes": 246916,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-male-b.glb",
+      "kind": "model",
+      "sha256": "81464391ab3291bc78d23c33d5a5313cfab43469285a8e1f02b974aecbd4f943",
+      "bytes": 238300,
+      "triangles": 686,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-male-b.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-b.glb",
+        "gitBlobSha1": "149f8fe42c5eeb3d150df29857821c80f97d774d",
+        "sha256": "791fc0c203924c175c0a3d5b60d030daf36797b039506689cf7cd01ef5253b3c",
+        "bytes": 247332,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-male-c.glb",
+      "kind": "model",
+      "sha256": "6bb3b1ac8b196fd005dd5cb73621cd88d8a44d1f0f92fcf0c03f3b47ac9b9a74",
+      "bytes": 259876,
+      "triangles": 837,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-male-c.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-c.glb",
+        "gitBlobSha1": "04ee661709c4ecb8e2999e5505297237550a1b12",
+        "sha256": "672a6506f7475bbd655da1d7ff712c1729a430f134c62385a4e5d3c1378acb40",
+        "bytes": 263104,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "characters/character-male-d.glb",
+      "kind": "model",
+      "sha256": "bded80fb516310186bf151b040696295395043b520a77d09533e20445dd4c02a",
+      "bytes": 243700,
+      "triangles": 759,
+      "pack": "Mini Characters",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/mini-characters",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-mini-characters-official-zip",
+        "pathInZip": "Models/GLB format/character-male-d.glb"
+      },
+      "previous": {
+        "provenance": "mirror",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/mini-characters/character-male-d.glb",
+        "gitBlobSha1": "4d7b98064920aeb3869b3765e0594e1a43892b29",
+        "sha256": "dd12b2e75ffb1cdb45aaec3916c3d6e732929ccb4a8b89b946f69baaabfa64da",
+        "bytes": 245184,
+        "replacedAt": "2026-12-18"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-mini-characters-page",
+        "kenney-mini-characters-official-zip"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
+    },
+    {
+      "file": "furniture/bear.glb",
+      "kind": "model",
+      "sha256": "fd87c08f81dcd652b1f7f61afae9d1f040fa1322ac4ddda6f543ed423b954aed",
+      "bytes": 11884,
+      "triangles": 134,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/bear.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/bear.glb",
+        "gitBlobSha1": "fb268bf7ee28e3c657f4563a00aeb52a87b3c04e"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/books.glb",
+      "kind": "model",
+      "sha256": "b8dc56e5d29f6fc1f4727fccb1b9642627fee9942c48060a00034e98df02701c",
+      "bytes": 6864,
+      "triangles": 62,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/books.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/books.glb",
+        "gitBlobSha1": "615aaa9632cf1b262c257f2cb7c208a6f199ab84"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/coatRackStanding.glb",
+      "kind": "model",
+      "sha256": "d8231c22dab63ceb9fc8678f6c8ceafc62afa8726b51a73b4ce349043d3cdc91",
+      "bytes": 13288,
+      "triangles": 190,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/coatRackStanding.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/coatRackStanding.glb",
+        "gitBlobSha1": "1ea916e1dbe4964c77ecaad7d7893e5231546bc3"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/computerKeyboard.glb",
+      "kind": "model",
+      "sha256": "9d9135789de2120e9f41ce3f0a56dd1b15f40adcc7888739bb842a2d820da322",
+      "bytes": 3476,
+      "triangles": 32,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/computerKeyboard.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/computerKeyboard.glb",
+        "gitBlobSha1": "77e5b4fc0d2d4c748173068f8ec325497f3c9011"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/computerMouse.glb",
+      "kind": "model",
+      "sha256": "d3ad1a923f0f7707ef367bb969eb94c9076e211c98c830ba52e133fadc5cdfc0",
+      "bytes": 5868,
+      "triangles": 71,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/computerMouse.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/computerMouse.glb",
+        "gitBlobSha1": "333b20fad5121354f165ca7f77b6f2e777691bbb"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/computerScreen.glb",
+      "kind": "model",
+      "sha256": "5942cbad29a2d2b956619569926e81d50a4174403d592fece6556e57632dc643",
+      "bytes": 6404,
+      "triangles": 72,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/computerScreen.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/computerScreen.glb",
+        "gitBlobSha1": "c509093d35ee40bb6791dde9ad8e9de4bc3348dd"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/desk.glb",
+      "kind": "model",
+      "sha256": "0164fe828f028b321730fb8c74502e353583f751be74da1682d42fff7d3c5a42",
+      "bytes": 15048,
+      "triangles": 198,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/desk.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/desk.glb",
+        "gitBlobSha1": "8ca187070cd666239ab1d93dda2e98105f7de776"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/kitchenBar.glb",
+      "kind": "model",
+      "sha256": "792c3d31e60c8a8d8c7a28cf7d1efe004c5a601adc1b163a8799dde32c1b559d",
+      "bytes": 6004,
+      "triangles": 76,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/kitchenBar.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/kitchenBar.glb",
+        "gitBlobSha1": "4202f2783d43c45b6b06cb9d4a083ae1aa6c0a1a"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/lampRoundFloor.glb",
+      "kind": "model",
+      "sha256": "50fe1b5b588edf15bfa9cc880f71a02a4fda6036350b24733d0ef4de5cc5e908",
+      "bytes": 6600,
+      "triangles": 76,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/lampRoundFloor.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/lampRoundFloor.glb",
+        "gitBlobSha1": "69f7c9df4fb9e2fb327c59f3b20e8669faf7df0d"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/lampRoundTable.glb",
+      "kind": "model",
+      "sha256": "75bb644caaa3da003b4fcad7a931722dd61cd2858aab70cf660021d5061fa1b2",
+      "bytes": 6604,
+      "triangles": 76,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/lampRoundTable.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/lampRoundTable.glb",
+        "gitBlobSha1": "53776bc3e72a8bd09d96a227adb959153e00debe"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/laptop.glb",
+      "kind": "model",
+      "sha256": "5fa8a1f4a71ab8d82ef64da77a6973ffd350c6d4557516069a4ffd4bb8d808af",
+      "bytes": 5540,
+      "triangles": 68,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/laptop.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/laptop.glb",
+        "gitBlobSha1": "5a30fe5caac134e2c14aa9ee50a258bc11e456ba"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/plantSmall2.glb",
+      "kind": "model",
+      "sha256": "d7c8ff42c66dd4f9238a73570549813d1ca6c5f6f661d7af9cb764c4fce314b9",
+      "bytes": 12996,
+      "triangles": 158,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/plantSmall2.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/plantSmall2.glb",
+        "gitBlobSha1": "2e6b8c7d1e1a6ce83d732344e1cc1a219a87adb4"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/rugRounded.glb",
+      "kind": "model",
+      "sha256": "2ef5cc634bb1060a1a5774cfcaf6e11c235791c99d6b59da5fdbc09edfb95a68",
+      "bytes": 10876,
+      "triangles": 204,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/rugRounded.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/rugRounded.glb",
+        "gitBlobSha1": "4827425a7448104a65b9109f8c2fffa53af8c72c"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/speaker.glb",
+      "kind": "model",
+      "sha256": "78230b9fb382a937cb19e4bf7556ee9402d33ac80b1baaee2d2eb89493cfa1fc",
+      "bytes": 15744,
+      "triangles": 228,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/speaker.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/speaker.glb",
+        "gitBlobSha1": "2d259cedf89d98413d565a3bbc41dee2d6fbeb9b"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/televisionModern.glb",
+      "kind": "model",
+      "sha256": "d89519ad0a5f28b5b0dccb0d83209dccf610cda959578238dd21bbf9e219cfc6",
+      "bytes": 6368,
+      "triangles": 72,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/televisionModern.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/televisionModern.glb",
+        "gitBlobSha1": "f047576f3d77a469e59059b1ae0aa1cdbbae7d0f"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    },
+    {
+      "file": "furniture/trashcan.glb",
+      "kind": "model",
+      "sha256": "e0ccc1fe50cbd05386477fdff527171d1cf7c0de2ba7ff3233f8d9561feb2561",
+      "bytes": 6452,
+      "triangles": 68,
+      "pack": "Furniture Kit",
+      "author": "Kenney",
+      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+      "provenance": "official",
+      "official": {
+        "evidence": "kenney-furniture-kit-official-zip",
+        "pathInZip": "Models/GLTF format/trashcan.glb"
+      },
+      "mirror": {
+        "repo": "shorepine/kenney",
+        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
+        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/trashcan.glb",
+        "gitBlobSha1": "7c7d381cd693c9ffcc37a520750f5eb6de56f462"
+      },
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licenseStatus": "verified",
+      "checkedAt": "2026-12-18",
+      "evidence": [
+        "kenney-furniture-kit-page",
+        "kenney-furniture-kit-official-zip",
+        "mirror-readme",
+        "mirror-license",
+        "mirror-build-script",
+        "mirror-tree-match"
+      ],
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+    }
+  ],
+  "assetKeys": {
+    "character.male-a.default": {
+      "kind": "file",
+      "file": "characters/character-male-a.glb"
+    },
+    "character.male-b.default": {
+      "kind": "file",
+      "file": "characters/character-male-b.glb"
+    },
+    "character.male-c.default": {
+      "kind": "file",
+      "file": "characters/character-male-c.glb"
+    },
+    "character.male-d.default": {
+      "kind": "file",
+      "file": "characters/character-male-d.glb"
+    },
+    "character.female-a.default": {
+      "kind": "file",
+      "file": "characters/character-female-a.glb"
+    },
+    "character.female-b.default": {
+      "kind": "file",
+      "file": "characters/character-female-b.glb"
+    },
+    "character.female-c.default": {
+      "kind": "file",
+      "file": "characters/character-female-c.glb"
+    },
+    "character.female-d.default": {
+      "kind": "file",
+      "file": "characters/character-female-d.glb"
+    },
+    "top.shirt.red": {
+      "kind": "procedural"
+    },
+    "top.shirt.orange": {
+      "kind": "procedural"
+    },
+    "top.shirt.yellow": {
+      "kind": "procedural"
+    },
+    "top.shirt.green": {
+      "kind": "procedural"
+    },
+    "top.shirt.teal": {
+      "kind": "procedural"
+    },
+    "top.shirt.sky": {
+      "kind": "procedural"
+    },
+    "top.shirt.blue": {
+      "kind": "procedural"
+    },
+    "top.shirt.indigo": {
+      "kind": "procedural"
+    },
+    "top.shirt.purple": {
+      "kind": "procedural"
+    },
+    "top.shirt.pink": {
+      "kind": "procedural"
+    },
+    "top.shirt.white": {
+      "kind": "procedural"
+    },
+    "top.shirt.charcoal": {
+      "kind": "procedural"
+    },
+    "bottom.pants.navy": {
+      "kind": "procedural"
+    },
+    "bottom.pants.denim": {
+      "kind": "procedural"
+    },
+    "bottom.pants.black": {
+      "kind": "procedural"
+    },
+    "bottom.pants.grey": {
+      "kind": "procedural"
+    },
+    "bottom.pants.khaki": {
+      "kind": "procedural"
+    },
+    "bottom.pants.brown": {
+      "kind": "procedural"
+    },
+    "bottom.pants.olive": {
+      "kind": "procedural"
+    },
+    "bottom.pants.burgundy": {
+      "kind": "procedural"
+    },
+    "head.cap.blue": {
+      "kind": "procedural"
+    },
+    "head.beanie.red": {
+      "kind": "procedural"
+    },
+    "head.headphones.black": {
+      "kind": "procedural"
+    },
+    "head.party-hat.yellow": {
+      "kind": "procedural"
+    },
+    "face.glasses.round": {
+      "kind": "procedural"
+    },
+    "face.glasses.square": {
+      "kind": "procedural"
+    },
+    "desk.cactus.green": {
+      "kind": "procedural"
+    },
+    "desk.trophy.gold": {
+      "kind": "procedural"
+    },
+    "desk.duck.yellow": {
+      "kind": "procedural"
+    },
+    "furniture.bear.default": {
+      "kind": "file",
+      "file": "furniture/bear.glb"
+    },
+    "furniture.books.default": {
+      "kind": "file",
+      "file": "furniture/books.glb"
+    },
+    "furniture.coat-rack-standing.default": {
+      "kind": "file",
+      "file": "furniture/coatRackStanding.glb"
+    },
+    "furniture.kitchen-bar.default": {
+      "kind": "file",
+      "file": "furniture/kitchenBar.glb"
+    },
+    "furniture.lamp-round-floor.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundFloor.glb"
+    },
+    "furniture.lamp-round-table.default": {
+      "kind": "file",
+      "file": "furniture/lampRoundTable.glb"
+    },
+    "furniture.laptop.default": {
+      "kind": "file",
+      "file": "furniture/laptop.glb"
+    },
+    "furniture.plant-small-2.default": {
+      "kind": "file",
+      "file": "furniture/plantSmall2.glb"
+    },
+    "furniture.rug-rounded.default": {
+      "kind": "file",
+      "file": "furniture/rugRounded.glb"
+    },
+    "furniture.speaker.default": {
+      "kind": "file",
+      "file": "furniture/speaker.glb"
+    },
+    "furniture.television-modern.default": {
+      "kind": "file",
+      "file": "furniture/televisionModern.glb"
+    },
+    "furniture.trashcan.default": {
+      "kind": "file",
+      "file": "furniture/trashcan.glb"
+    }
+  }
+}

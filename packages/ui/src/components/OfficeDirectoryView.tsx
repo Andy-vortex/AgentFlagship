@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { tabList } from './tabList.ts';
 import {
   AtSign,
   Cpu,
   Crown,
   FileDiff,
   ListChecks,
-  Loader2,
   RefreshCw,
   RotateCcw,
   Terminal,
@@ -17,9 +17,12 @@ import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import {
   formatDuration,
   formatTimeHms,
-  getAgentStatusMeta,
   getThreadStatusMeta,
+  SIGNAL_COLORS,
 } from '../utils/format';
+import { useOfficeData } from '../office3d/hooks/useOfficeData';
+import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
+import { StatusIcon } from '../office3d/ui/Lists';
 import {
   formatShortModelName,
   formatTokenCount,
@@ -29,8 +32,36 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { EditProfileButton } from './world/EditProfileButton';
+import { MemberNameLabel } from './world/MemberNameLabel';
+import { useMemberNames } from '../world/hooks';
+import {
+  ROSTER_ACTION_BUTTON,
+  ROSTER_ACTION_ROW,
+  ROSTER_OFFLINE_NOTE,
+  ROSTER_UNINSTALLED_MENTION_HINT,
+  ROSTER_UNINSTALLED_MENTION_HINT_ID,
+  rosterMentionProps,
+  rosterTaskLine,
+} from './rosterCard.ts';
+import { UI_TERMS } from './uiNames';
+
+/** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
+const STATUS_COLOR: Record<StatusKey, string> = {
+  working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
+  waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
+  resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
+};
 
 type RosterFilter = 'all' | 'ready' | 'busy' | 'offline';
+
+/** What an empty roster means under each filter, instead of a blank area. */
+const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
+  all: '还没有成员。扫描一下本机装好的工具，或在设置里添加。',
+  ready: `没有${UI_TERMS.memberReady}的成员。`,
+  busy: '没有正在执行的成员。',
+  offline: '没有未安装的成员。',
+};
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
 
@@ -72,12 +103,22 @@ export const OfficeDirectoryView: React.FC = () => {
   const interveneThread = useOfficeStore((s) => s.interveneThread);
   const closeStageFloat = useOfficeStore((s) => s.closeStageFloat);
   const openSettings = useOfficeStore((s) => s.openSettings);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
 
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
   const [ledgerScope, setLedgerScope] = useState<LedgerScope>('latest');
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus>('all');
+  // The roster's filters and the ledger's two filter rows are tab lists (tabList.ts): one Tab stop each,
+  // the arrow keys move and switch. Both ledger rows control the same list, which names both choices.
+  const rosterTabs = tabList<RosterFilter>({ keys: ['all', 'ready', 'busy', 'offline'], active: rosterFilter, onSelect: setRosterFilter, idPrefix: 'directory-roster', label: '按状态筛选成员' });
+  const scopeTabs = tabList<LedgerScope>({ keys: ['latest', 'all'], active: ledgerScope, onSelect: setLedgerScope, idPrefix: 'directory-ledger-scope', label: '任务范围', panelId: 'directory-ledger-panel' });
+  const statusTabs = tabList<LedgerStatus>({ keys: ['all', 'active', 'done', 'failed'], active: ledgerStatus, onSelect: setLedgerStatus, idPrefix: 'directory-ledger-status', label: '按状态筛选任务', panelId: 'directory-ledger-panel' });
 
   const supervisorId = activeSession?.supervisorAgentId;
+  // Same members as the office view, so the state chip says exactly what the name tag says.
+  const { members: officeMembers } = useOfficeData();
+  const nameOf = useMemberNames();
+  const memberById = useMemo(() => new Map(officeMembers.map((m) => [m.id, m])), [officeMembers]);
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
 
   const threadRunLabelMap = useMemo(() => {
@@ -178,51 +219,55 @@ export const OfficeDirectoryView: React.FC = () => {
   return (
     <div
       data-testid="office-directory-view"
-      className="w-full h-full overflow-y-auto bg-ao-canvas p-4 sm:p-5 space-y-6"
+      className="w-full h-full overflow-y-auto bg-ao-canvas p-4 sm:p-4 space-y-5"
     >
       {/* 1. 完整智能体花名册 */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-ao-accent" />
-            <h3 className="text-[13px] font-semibold text-ao-primary">
-              办公室全量智能体花名册
+            <Users className="w-3.5 h-3.5 text-ao-accent" />
+            <h3 className="text-ao-body font-semibold text-ao-primary">
+              团队成员花名册
             </h3>
-            <span className="text-[11px] font-mono-tabular text-ao-muted">
-              在岗 {rosterCounts.ready} / 共 {rosterCounts.all}
+            <span className="text-ao-caption text-ao-muted">
+              {UI_TERMS.memberReady} {rosterCounts.ready} / 共 {rosterCounts.all}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
+            <div {...rosterTabs.list} className="flex flex-wrap items-center gap-1">
             {(
               [
                 { id: 'all', label: `全部 (${rosterCounts.all})` },
-                { id: 'ready', label: `在岗 (${rosterCounts.ready})` },
+                { id: 'ready', label: `${UI_TERMS.memberReady} (${rosterCounts.ready})` },
                 { id: 'busy', label: `执行中 (${rosterCounts.busy})` },
                 { id: 'offline', label: `未安装 (${rosterCounts.offline})` },
               ] as const
             ).map((tab) => (
               <button
                 key={tab.id}
+                {...rosterTabs.tab(tab.id)}
                 type="button"
-                onClick={() => setRosterFilter(tab.id)}
-                className={`h-6 px-2 rounded text-[11px] font-mono-tabular border transition-colors cursor-pointer ${
+                data-testid={`directory-roster-filter-${tab.id}`}
+                onClick={() => rosterTabs.select(tab.id)}
+                className={`h-6 px-2 rounded-md text-ao-caption border transition-colors cursor-pointer ${
                   rosterFilter === tab.id
-                    ? 'bg-ao-active border-ao-accent text-ao-primary font-medium'
+                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                     : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
                 }`}
               >
                 {tab.label}
               </button>
             ))}
+            </div>
 
             <button
               type="button"
               onClick={() => void scanAgents()}
               disabled={scanningAgents}
-              className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
             >
-              <RefreshCw className={`w-3 h-3 ${scanningAgents ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-2.5 h-2.5 ${scanningAgents ? 'animate-spin' : ''}`} />
               <span>扫描</span>
             </button>
 
@@ -230,20 +275,64 @@ export const OfficeDirectoryView: React.FC = () => {
               type="button"
               onClick={() => void refreshAgentQuotas()}
               disabled={refreshingQuotas}
-              className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer disabled:opacity-50 ao-btn"
             >
-              <Cpu className={`w-3 h-3 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
+              <Cpu className={`w-2.5 h-2.5 ${refreshingQuotas ? 'animate-spin text-ao-accent' : ''}`} />
               <span>刷新用量</span>
             </button>
           </div>
         </div>
 
+        <div {...rosterTabs.panel()} className="space-y-3">
+        <span id={ROSTER_UNINSTALLED_MENTION_HINT_ID} className="sr-only">
+          {ROSTER_UNINSTALLED_MENTION_HINT}
+        </span>
+        {!connected && (
+          <p role="status" data-testid="directory-roster-offline" className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-ao-caption text-amber-700 dark:text-amber-300 [text-wrap:balance]">
+            {ROSTER_OFFLINE_NOTE}
+          </p>
+        )}
+        {filteredAgents.length === 0 && (
+          <div
+            role="status"
+            data-testid="directory-roster-empty"
+            className="rounded-lg border border-dashed border-ao-hairline px-4 py-6 flex flex-col items-center gap-2 text-center text-ao-body text-ao-muted"
+          >
+            <Users className="w-4 h-4" aria-hidden="true" />
+            <p>{ROSTER_EMPTY_TEXT[rosterFilter]}</p>
+            {rosterFilter === 'all' ? (
+              <button
+                type="button"
+                onClick={() => void scanAgents()}
+                disabled={scanningAgents}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
+              >
+                扫描本地工具
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRosterFilter('all')}
+                className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
+              >
+                看全部成员
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
           {filteredAgents.map(({ agent, activeThread, latestThread, isBusy, isSupervisor, quota }) => {
             const theme = getCliTheme(agent.id || agent.name, agent.kind);
-            const statusMeta = getAgentStatusMeta(agent.status);
+            const officeMember = agent.installed ? memberById.get(agent.id) : undefined;
+            const status = officeMember ? memberStatus(officeMember) : null;
             const tone = getUsageVisualTone(quota.usedTokens, isBusy);
             const usedLabel = formatUsedTokensLabel(quota.usedTokens);
+            const name = nameOf(agent.id);
+            // The thread the state chip is about (the office view's pick), so the line and the chip agree.
+            const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
+            const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
+            const mention = rosterMentionProps(agent.installed);
 
             return (
               <div
@@ -252,13 +341,12 @@ export const OfficeDirectoryView: React.FC = () => {
                 className="rounded-lg bg-ao-surface border border-ao-hairline hover:border-ao-strong transition-colors overflow-hidden flex flex-col justify-between"
               >
                 <div>
-                  <div className="h-[2.5px] w-full" style={{ backgroundColor: theme.brandColor }} />
-                  <div className="p-3 space-y-2.5">
+                  <div className="p-3 space-y-2">
                     {/* 头部：品牌图标 + 名称 + 主控角标 + 状态 */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className="w-7 h-7 rounded-[7px] flex items-center justify-center shrink-0"
+                          className="w-6 h-6 rounded-md flex items-center justify-center shrink-0"
                           style={getCliTileStyle(theme)}
                         >
                           <CliBrandIcon
@@ -269,52 +357,44 @@ export const OfficeDirectoryView: React.FC = () => {
                           />
                         </span>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[12.5px] font-semibold text-ao-primary truncate">
-                              {agent.displayName}
+                          <div className="flex items-center gap-1">
+                            <span className="text-ao-body font-semibold text-ao-primary truncate" data-testid={`directory-agent-name-${agent.id}`}>
+                              <MemberNameLabel name={name} />
                             </span>
                             {isSupervisor && (
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[9.5px] text-amber-600 dark:text-amber-300 font-medium shrink-0">
-                                <Crown className="w-2.5 h-2.5" />
+                              <span className="inline-flex items-center gap-0.5 px-1  rounded bg-ao-hover text-ao-caption text-ao-secondary font-medium shrink-0">
+                                <Crown className="w-2 h-2" />
                                 主控
                               </span>
                             )}
-                            <span
-                              className="text-[9.5px] px-1 py-0.2 rounded font-mono-tabular uppercase border shrink-0"
-                              style={{
-                                color: theme.brandColor,
-                                backgroundColor: theme.softBg,
-                                borderColor: theme.borderTint,
-                              }}
-                            >
-                              {theme.badgeLabel}
-                            </span>
                           </div>
-                          <div className="text-[11px] text-ao-muted truncate">
-                            {agent.roleTag || (agent.kind === 'cli' ? 'CLI 智能体' : 'API 智能体')}
+                          <div className="text-ao-caption text-ao-muted truncate">
+                            {agent.roleTag || (agent.kind === 'cli' ? '本地编程工具' : '在线模型')}
                             {agent.version ? ` · v${agent.version}` : ''}
                           </div>
                         </div>
                       </div>
 
                       <span
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-ao-canvas border border-ao-hairline text-[10px] font-medium shrink-0"
-                        style={{ color: statusMeta.color }}
+                        className="inline-flex items-center gap-1 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline text-ao-caption font-medium shrink-0"
+                        style={{ color: status ? STATUS_COLOR[status.key] : 'var(--ao-text-secondary)' }}
+                        data-testid={`directory-agent-status-${agent.id}`}
+                        data-status={status?.key ?? 'uninstalled'}
                       >
-                        {isBusy ? (
-                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        {status ? (
+                          <StatusIcon icon={status.icon} size={10} />
                         ) : (
                           <span
                             className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: statusMeta.color }}
+                            style={{ backgroundColor: 'var(--ao-text-secondary)' }}
                           />
                         )}
-                        <span>{agent.installed ? statusMeta.label : '未安装'}</span>
+                        <span>{status ? status.label : '未安装'}</span>
                       </span>
                     </div>
 
                     {/* 模型与实时已用 Token 面板（无限额模式） */}
-                    <div className="px-2.5 py-2 rounded-md bg-ao-canvas border border-ao-hairline space-y-1.5 text-[11px]">
+                    <div className="px-2 py-2 rounded-md bg-ao-canvas border border-ao-hairline space-y-1 text-ao-caption">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-ao-muted shrink-0">当前模型</span>
                         <span
@@ -330,7 +410,7 @@ export const OfficeDirectoryView: React.FC = () => {
                           已用用量 · {getQuotaSourceLabel(quota.source)}
                         </span>
                         <span
-                          className="font-mono-tabular font-semibold shrink-0"
+                          className="font-semibold shrink-0"
                           style={{ color: tone.color }}
                         >
                           {usedLabel}
@@ -342,29 +422,32 @@ export const OfficeDirectoryView: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-ao-muted">
+                      <div className="flex items-center justify-between gap-2 text-ao-caption text-ao-muted">
                         <span>额度模式</span>
-                        <span className="font-mono-tabular text-ao-secondary">无限额 · 实时累计</span>
+                        <span className="text-ao-secondary">无限额 · 实时累计</span>
                       </div>
                     </div>
 
-                    {activeThread && (
-                      <div className="text-[11px] text-ao-secondary bg-ao-elevated px-2 py-1 rounded truncate font-mono-tabular">
-                        正在执行：{activeThread.title}
+                    {taskLine && (
+                      <div data-testid={`directory-agent-task-${agent.id}`} title={taskLine} className="text-ao-caption text-ao-secondary bg-ao-elevated px-2 py-1 rounded truncate">
+                        {taskLine}
                       </div>
                     )}
                   </div>
                 </div>
 
                 {/* 操作脚部 */}
-                <div className="px-3 py-2 bg-ao-rail border-t border-ao-hairline flex items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5">
+                <div className={`px-3 py-2 bg-ao-rail border-t border-ao-hairline justify-between text-ao-caption ${ROSTER_ACTION_ROW}`}>
+                  <div className={ROSTER_ACTION_ROW}>
                     <button
                       type="button"
-                      onClick={() => handleMentionAndReturn(agent.name)}
-                      className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-primary flex items-center gap-1 cursor-pointer"
+                      aria-disabled={mention.ariaDisabled}
+                      aria-describedby={mention.disabled ? ROSTER_UNINSTALLED_MENTION_HINT_ID : undefined}
+                      data-disabled-tip={mention.hint}
+                      onClick={() => { if (!mention.disabled) handleMentionAndReturn(agent.name); }}
+                      className={`${ROSTER_ACTION_BUTTON} ${mention.disabled ? 'ao-btn-disabled-muted ao-disabled-tip' : 'text-ao-primary'}`}
                     >
-                      <AtSign className="w-3 h-3 text-ao-accent" />
+                      <AtSign className={`w-2.5 h-2.5 ${mention.disabled ? '' : 'text-ao-accent'}`} />
                       <span>点名调用</span>
                     </button>
 
@@ -372,20 +455,26 @@ export const OfficeDirectoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleSetSupervisor(agent)}
-                        className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                        className={`${ROSTER_ACTION_BUTTON} text-ao-secondary hover:text-ao-primary`}
                       >
-                        <Crown className="w-3 h-3 text-amber-500" />
+                        <Crown className="w-2.5 h-2.5 text-ao-muted" />
                         <span>设为主控</span>
                       </button>
                     )}
+
+                    <EditProfileButton
+                      agentId={agent.id}
+                      name={name.name}
+                      className={`${ROSTER_ACTION_BUTTON} text-ao-secondary hover:text-ao-primary`}
+                    />
 
                     {!agent.installed && agent.kind === 'cli' && (
                       <button
                         type="button"
                         onClick={() => openSettings('cli')}
-                        className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-hover border border-ao-hairline text-amber-600 dark:text-amber-300 cursor-pointer"
+                        className={`${ROSTER_ACTION_BUTTON} text-ao-primary`}
                       >
-                        去安装 CLI
+                        去安装
                       </button>
                     )}
                   </div>
@@ -396,9 +485,9 @@ export const OfficeDirectoryView: React.FC = () => {
                       onClick={() =>
                         selectThread((activeThread ?? latestThread)!.id, true, true, 'terminal')
                       }
-                      className="h-6 px-2 rounded bg-ao-surface hover:bg-ao-active border border-ao-hairline text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className={`${ROSTER_ACTION_BUTTON} text-ao-secondary hover:text-ao-primary`}
                     >
-                      <Terminal className="w-3 h-3 text-ao-accent" />
+                      <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                       <span>终端</span>
                     </button>
                   )}
@@ -407,27 +496,30 @@ export const OfficeDirectoryView: React.FC = () => {
             );
           })}
         </div>
+        </div>
       </section>
 
       {/* 2. 完整工作流任务执行台账 */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ListChecks className="w-4 h-4 text-ao-accent" />
-            <h3 className="text-[13px] font-semibold text-ao-primary">
+            <ListChecks className="w-3.5 h-3.5 text-ao-accent" />
+            <h3 className="text-ao-body font-semibold text-ao-primary">
               工作任务路由与执行明细列表
             </h3>
-            <span className="text-[11px] font-mono-tabular text-ao-muted">
+            <span className="text-ao-caption text-ao-muted">
               {scopedThreads.length} 条记录
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center rounded border border-ao-hairline bg-ao-surface p-0.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1">
+            <div {...scopeTabs.list} className="flex items-center rounded border border-ao-hairline bg-ao-surface p-0.5 text-ao-caption">
               <button
+                {...scopeTabs.tab('latest')}
                 type="button"
-                onClick={() => setLedgerScope('latest')}
-                className={`px-2 py-0.5 rounded cursor-pointer ${
+                data-testid="directory-ledger-scope-latest"
+                onClick={() => scopeTabs.select('latest')}
+                className={`px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'latest'
                     ? 'bg-ao-active text-ao-primary font-medium'
                     : 'text-ao-muted hover:text-ao-primary'
@@ -436,9 +528,11 @@ export const OfficeDirectoryView: React.FC = () => {
                 当前轮次 ({runBatches[0]?.threads.length ?? 0})
               </button>
               <button
+                {...scopeTabs.tab('all')}
                 type="button"
-                onClick={() => setLedgerScope('all')}
-                className={`px-2 py-0.5 rounded cursor-pointer ${
+                data-testid="directory-ledger-scope-all"
+                onClick={() => scopeTabs.select('all')}
+                className={`px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'all'
                     ? 'bg-ao-active text-ao-primary font-medium'
                     : 'text-ao-muted hover:text-ao-primary'
@@ -448,6 +542,7 @@ export const OfficeDirectoryView: React.FC = () => {
               </button>
             </div>
 
+            <div {...statusTabs.list} className="flex flex-wrap items-center gap-1">
             {(
               [
                 { id: 'all', label: '全部状态' },
@@ -458,22 +553,26 @@ export const OfficeDirectoryView: React.FC = () => {
             ).map((sTab) => (
               <button
                 key={sTab.id}
+                {...statusTabs.tab(sTab.id)}
                 type="button"
-                onClick={() => setLedgerStatus(sTab.id)}
-                className={`h-6 px-2 rounded text-[11px] border cursor-pointer ${
+                data-testid={`directory-ledger-status-${sTab.id}`}
+                onClick={() => statusTabs.select(sTab.id)}
+                className={`h-6 px-2 rounded-md text-ao-caption border cursor-pointer ${
                   ledgerStatus === sTab.id
-                    ? 'bg-ao-active border-ao-accent text-ao-primary font-medium'
+                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
                     : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
                 }`}
               >
                 {sTab.label}
               </button>
             ))}
+            </div>
           </div>
         </div>
 
+        <div {...scopeTabs.panel(statusTabs.tabId(ledgerStatus))}>
         {scopedThreads.length === 0 ? (
-          <div className="rounded-lg border border-ao-hairline bg-ao-surface py-10 text-center text-[12px] text-ao-muted">
+          <div className="rounded-lg border border-ao-hairline bg-ao-surface py-9 text-center text-ao-body text-ao-muted">
             当前筛选范围内暂无任务线程记录，可在主聊天框下达指令或使用 `@点名` 直接调度成员。
           </div>
         ) : (
@@ -491,11 +590,11 @@ export const OfficeDirectoryView: React.FC = () => {
                 <div
                   key={thr.id}
                   data-testid={`directory-thread-row-${thr.id}`}
-                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-ao-hover transition-colors"
+                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-3 hover:bg-ao-hover transition-colors"
                 >
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
                     <span
-                      className="w-6 h-6 mt-0.5 rounded-[6px] flex items-center justify-center shrink-0"
+                      className="w-5 h-5 mt-0.5 rounded-md flex items-center justify-center shrink-0"
                       style={getCliTileStyle(theme)}
                     >
                       <CliBrandIcon
@@ -507,8 +606,8 @@ export const OfficeDirectoryView: React.FC = () => {
                     </span>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                        <span className="px-1.5 py-0.2 rounded bg-ao-canvas border border-ao-hairline text-[10px] font-mono-tabular text-ao-muted">
+                      <div className="flex flex-wrap items-center gap-1 text-ao-body">
+                        <span className="px-1  rounded bg-ao-canvas border border-ao-hairline text-ao-caption text-ao-muted">
                           {runLabel}
                         </span>
                         <span className="font-medium text-ao-secondary">{thr.agentName}</span>
@@ -517,7 +616,7 @@ export const OfficeDirectoryView: React.FC = () => {
                           {thr.title}
                         </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ao-muted font-mono-tabular">
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-ao-caption text-ao-muted">
                         <span style={{ color: meta.color }} className="font-medium">
                           ● {meta.label}
                         </span>
@@ -544,30 +643,30 @@ export const OfficeDirectoryView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => selectThread(thr.id, true, true, 'terminal')}
-                      className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
-                      <Terminal className="w-3 h-3 text-ao-accent" />
+                      <Terminal className="w-2.5 h-2.5 text-ao-accent" />
                       <span>终端</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => selectThread(thr.id, true, true, 'receipt')}
-                      className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
-                      <FileDiff className="w-3 h-3 text-emerald-500" />
+                      <FileDiff className="w-2.5 h-2.5 text-ao-muted" />
                       <span>Diff</span>
                     </button>
                     <button
                       type="button"
                       aria-label="重试该线程"
                       onClick={() => void interveneThread(thr.id, { action: 'retry' })}
-                      className="h-6 px-2 rounded bg-ao-canvas hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
-                      <RotateCcw className="w-3 h-3" />
+                      <RotateCcw className="w-2.5 h-2.5" />
                       <span>重试</span>
                     </button>
                   </div>
@@ -576,6 +675,7 @@ export const OfficeDirectoryView: React.FC = () => {
             })}
           </div>
         )}
+        </div>
       </section>
     </div>
   );
