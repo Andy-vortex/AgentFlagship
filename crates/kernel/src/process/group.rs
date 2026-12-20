@@ -70,11 +70,15 @@ enum PipeLinkState {
     Gone,
 }
 
+/// What the link thread hands over when the CLI ends: the exit code and signal the shim reported, if any.
+#[cfg(target_os = "linux")]
+type PipeExit = Option<(Option<i32>, Option<i32>)>;
+
 #[cfg(target_os = "linux")]
 struct PipeShim {
     token: contain::common::Token,
     link: std::sync::Mutex<PipeLinkState>,
-    exit_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Option<(Option<i32>, Option<i32>)>>>>,
+    exit_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<PipeExit>>>,
     link_broken: std::sync::atomic::AtomicBool,
     released: std::sync::atomic::AtomicBool,
 }
