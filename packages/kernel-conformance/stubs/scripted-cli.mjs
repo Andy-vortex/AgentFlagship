@@ -13,8 +13,10 @@
 // }
 // The supervisor speaks Claude's stream-json format (system, stream_event text deltas, assistant,
 // result), as the kernel reads it. Workers print plain text lines in their terminal.
+import { spawn as spawnChild } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 const name = path.basename(process.argv[1] ?? 'stub', path.extname(process.argv[1] ?? ''));
@@ -117,10 +119,73 @@ async function supervisor(script) {
   return streamClaude(script.reply?.text ?? '这是主控的直接回答。', { pieces: 4 });
 }
 
+const probeChildScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'probe-child.mjs');
+
+async function spawnDescendants(specs) {
+  const stubLog = process.env.AF_STUB_LOG;
+  const root = stubLog ? path.dirname(stubLog) : process.cwd();
+  const probesDir = path.join(root, 'probes');
+  mkdirSync(probesDir, { recursive: true });
+  for (const spec of specs) {
+    const targetName = String(spec.name || 'descendant');
+    const kind = String(spec.kind || 'same-group');
+    const probeFile = path.join(probesDir, `${targetName}.log`);
+    const cfgFile = path.join(probesDir, `${targetName}.cfg.json`);
+    const childCwd = spec.cwd === 'root' ? root : process.cwd();
+    const cfg = {
+      name: targetName,
+      kind,
+      probeFile,
+      stubLog,
+      root,
+      ignore: Array.isArray(spec.ignore) ? spec.ignore : [],
+      writeEveryMs: spec.writeEveryMs ?? 100,
+      workerPid: process.pid,
+      workerPpid: process.ppid,
+      role,
+      cliName: name,
+      ...(kind === 'double-fork' ? { doubleForkStep: 'intermediate' } : {}),
+    };
+    writeFileSync(cfgFile, JSON.stringify(cfg));
+    const before = loggedCalls((l) => l.event === 'spawned' && l.name === targetName);
+    let child;
+    if (kind === 'same-group') {
+      child = spawnChild(process.execPath, [probeChildScript, cfgFile], {
+        cwd: childCwd, detached: false, stdio: 'ignore', windowsHide: true,
+      });
+      child.unref();
+    } else if (kind === 'setsid' || kind === 'double-fork' || kind === 'detached-win') {
+      child = spawnChild(process.execPath, [probeChildScript, cfgFile], {
+        cwd: childCwd, detached: true, stdio: 'ignore', windowsHide: true,
+      });
+      child.unref();
+    } else if (kind === 'cmd-start-b-win' || kind === 'new-console-win') {
+      const comspec = process.env.COMSPEC || 'cmd.exe';
+      // Always use /b + windowsHide: true so no visible console window is created on desktop runs.
+      child = spawnChild(comspec, ['/c', 'start', '/b', '""', process.execPath, probeChildScript, cfgFile], {
+        cwd: childCwd, detached: kind === 'new-console-win', stdio: 'ignore', windowsHide: true,
+      });
+      child.unref();
+    } else if (kind === 'sudo') {
+      child = spawnChild('sudo', ['-n', process.execPath, probeChildScript, cfgFile], {
+        cwd: childCwd, detached: true, stdio: 'ignore',
+      });
+      child.unref();
+    } else {
+      throw new Error(`unknown spawn kind: ${kind}`);
+    }
+    child.on('error', (err) => log({ event: 'spawn-error', name: targetName, kind, error: String(err) }));
+    const deadline = Date.now() + 15_000;
+    while (loggedCalls((l) => l.event === 'spawned' && l.name === targetName) <= before && Date.now() < deadline) {
+      await sleep(30);
+    }
+  }
+}
+
 async function worker(script) {
   const prompt = args.join(' ');
   const rule = (script.workers ?? []).find((w) => !w.match || prompt.includes(w.match)) ?? {};
-  log({ event: 'worker', match: rule.match ?? null });
+  log({ event: 'worker', match: rule.match ?? null, ppid: process.ppid });
   // The log's worker and exit lines let the test stop a worker that the kernel left running.
   process.on('exit', (code) => log({ event: 'exit', code }));
   for (const [file, content] of Object.entries(rule.write ?? {})) {
@@ -128,9 +193,20 @@ async function worker(script) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, content);
   }
+  if (Array.isArray(rule.spawn) && rule.spawn.length) {
+    await spawnDescendants(rule.spawn);
+  }
   for (const line of rule.lines ?? ['开始处理任务', '已写入目标文件', '任务完成，结果已写入工作区。']) {
     await out(line);
     await sleep(rule.lineDelayMs ?? 30);
+  }
+  if (typeof rule.waitForFile === 'string' && rule.waitForFile) {
+    const root = process.env.AF_STUB_LOG ? path.dirname(process.env.AF_STUB_LOG) : process.cwd();
+    const flagPath = path.isAbsolute(rule.waitForFile) ? rule.waitForFile : path.join(root, rule.waitForFile);
+    log({ event: 'waiting-file', file: flagPath });
+    while (!existsSync(flagPath)) {
+      await sleep(50);
+    }
   }
   if (rule.hang) return hang();
   process.exitCode = rule.exit ?? 0;

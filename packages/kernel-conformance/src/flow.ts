@@ -4,6 +4,22 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { startKernel, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
+import { killByIdentity, type ProcessIdentity } from './process.js';
+
+export {
+  assertDescendantDead,
+  captureIdentity,
+  inspectProcess,
+  isProbeFileQuiet,
+  isProcessAlive,
+  killByIdentity,
+  probeFileSize,
+  spawnOutsider,
+  waitForProcessGone,
+  type OutsiderHandle,
+  type ProcessIdentity,
+  type ProcessState,
+} from './process.js';
 
 /** The supervisor CLI and the worker CLI the flow tests script. Other CLI names keep the plain stub. */
 export const SUPERVISOR = 'claude';
@@ -24,6 +40,23 @@ export interface PlanTask {
   acceptanceCriteria: string[];
 }
 
+export type WorkerSpawnKind =
+  | 'same-group'
+  | 'setsid'
+  | 'double-fork'
+  | 'detached-win'
+  | 'new-console-win'
+  | 'cmd-start-b-win'
+  | 'sudo';
+
+export interface WorkerSpawnRule {
+  name: string;
+  kind: WorkerSpawnKind;
+  ignore?: Array<'SIGHUP' | 'SIGTERM' | 'SIGINT'>;
+  writeEveryMs?: number;
+  cwd?: 'worktree' | 'root';
+}
+
 export interface WorkerRule {
   match?: string;
   write?: Record<string, string>;
@@ -31,6 +64,10 @@ export interface WorkerRule {
   exit?: number;
   hang?: boolean;
   lineDelayMs?: number;
+  /** Descendant processes to spawn before printing lines or exiting (design 7.1). */
+  spawn?: WorkerSpawnRule[];
+  /** Relative path under test root (or absolute path) to wait for before exiting. */
+  waitForFile?: string;
   /** The n-th call this rule answers runs with attempts[n] laid over the rule (see scripted-cli.mjs). */
   attempts?: Array<Omit<WorkerRule, 'match' | 'attempts'>>;
 }
@@ -97,6 +134,36 @@ export interface StubCall {
   [key: string]: unknown;
 }
 
+/** One `event: 'spawned'` record logged by stubs/probe-child.mjs. */
+export interface SpawnedCall extends StubCall {
+  event: 'spawned';
+  name: string;
+  kind: WorkerSpawnKind;
+  pid: number;
+  ppid: number;
+  pgid?: number;
+  sid?: number;
+  startTime: string | null;
+  startedAt: number;
+  probeFile: string;
+  cwd: string;
+  workerPid: number;
+  workerPpid: number;
+  intermediatePid?: number;
+}
+
+/** Filters `event === 'spawned'` records from `kernel.calls()`. */
+export function spawnedCalls(kernel: FlowKernel, name?: string): SpawnedCall[] {
+  return kernel.calls().filter(
+    (c): c is SpawnedCall => c.event === 'spawned' && (name === undefined || c.name === name),
+  );
+}
+
+/** Converts a `SpawnedCall` record to a `ProcessIdentity`. */
+export function identityOf(call: Pick<SpawnedCall, 'pid' | 'startTime'>): ProcessIdentity {
+  return { pid: call.pid, startTime: call.startTime ?? null };
+}
+
 /** Polls `read` until it returns a truthy value; fails after the deadline. Not a fixed sleep. */
 export async function until<T>(read: () => T | undefined | Promise<T | undefined>, label: string, timeoutMs = 60_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -109,12 +176,16 @@ export async function until<T>(read: () => T | undefined | Promise<T | undefined
 }
 
 /** Routing that dispatches each task to the member the plan names, with checks and CLI review allowed or not. */
-export function policyFor(workspace: string, options: { checks?: boolean; review?: boolean; workerTimeoutSeconds?: number } = {}) {
+export function policyFor(
+  workspace: string,
+  options: { checks?: boolean; review?: boolean; workerTimeoutSeconds?: number; workerConcurrency?: number } = {},
+) {
   return {
     enabled: false,
     approvedVerificationChecksByWorkspace: { [workspace]: options.checks === false ? [] : ['test'] },
     cliReviewByWorkspace: { [workspace]: options.review !== false },
     ...(options.workerTimeoutSeconds !== undefined ? { workerTimeoutSeconds: options.workerTimeoutSeconds } : {}),
+    ...(options.workerConcurrency !== undefined ? { workerConcurrency: options.workerConcurrency } : {}),
   };
 }
 
@@ -136,18 +207,35 @@ export async function requestPlan(kernel: Kernel, events: EventSocket<PlanCardEv
     e.message.planPayload?.originMessageId === sent.body.message.id && e.message.timestamp >= after - 5_000, timeoutMs);
 }
 
-/** Stops worker stubs that logged a start but no exit (a test that stops the kernel mid-run can leave them). */
+/**
+ * Stops worker stubs that logged a start but no exit, and any spawned descendants recorded in
+ * `stubLog`, verifying process identity before sending SIGKILL (design 7.1).
+ */
 export function killLeftoverStubs(stubLog: string, root: string): void {
   if (!existsSync(stubLog)) return;
-  const lines = readFileSync(stubLog, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as { event?: string; pid?: number });
+  const lines = readFileSync(stubLog, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map(line => {
+      try {
+        return JSON.parse(line) as { event?: string; pid?: number; startTime?: string | null; kind?: string };
+      } catch {
+        return {};
+      }
+    });
   const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.pid));
   for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.pid)).map(l => l.pid))) {
     if (!pid) continue;
-    // On Linux, make sure the pid still belongs to a stub of this test before stopping it.
-    if (process.platform === 'linux') {
-      try { if (!readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(root)) continue; } catch { continue; }
-    }
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    killByIdentity({ pid, startTime: null }, { cmdlineIncludes: root });
+  }
+  const seenSpawned = new Set<number>();
+  for (const entry of lines) {
+    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(entry.pid)) continue;
+    seenSpawned.add(entry.pid);
+    killByIdentity(
+      { pid: entry.pid, startTime: entry.startTime ?? null },
+      { sudo: entry.kind === 'sudo', cmdlineIncludes: root },
+    );
   }
 }
 
