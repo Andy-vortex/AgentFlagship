@@ -216,7 +216,11 @@ async fn rescan_and_announce(state: &Shared) {
 
 /// `cliInstaller.installCli`: answers at once through events; the HTTP route does not wait.
 pub async fn install(state: Shared, cli_id: String) {
-    let (display_name, shown, program, args) = match plan_for(&cli_id) {
+    install_with(state, cli_id, INSTALL_TIME_LIMIT, plan_for).await;
+}
+
+async fn install_with(state: Shared, cli_id: String, limit: Duration, plan: impl Fn(&str) -> Plan) {
+    let (display_name, shown, program, args) = match plan(&cli_id) {
         Plan::Unknown => {
             let line = format!("未知的 CLI 工具 ID: {cli_id}");
             send_progress(&state, event(&cli_id, "FAILED", 0, &line, Some(&format!("Unknown CLI id: {cli_id}"))));
@@ -241,7 +245,7 @@ pub async fn install(state: Shared, cli_id: String) {
             send_progress(&state, event(&cli_id, "INSTALLING", progress, &line, None));
         }
     };
-    let ended = run_install(&program, &args, &state.home, INSTALL_TIME_LIMIT, reporter).await;
+    let ended = run_install(&program, &args, &state.home, limit, reporter).await;
     state.installs.end(&cli_id);
     match ended {
         Ended::NotStarted(message) => {
@@ -367,5 +371,115 @@ mod tests {
         installs.overlay(&mut item);
         assert_eq!(item["installing"], json!(false));
         assert!(!item.contains_key("installProgress"));
+    }
+
+    fn drain_progress(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, cli_id: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if msg["type"] == "CLI_INSTALL_PROGRESS" && msg["payload"]["cliId"] == cli_id {
+                out.push(msg["payload"].clone());
+            }
+        }
+        out
+    }
+
+    fn is_installing(state: &Shared, cli_id: &str) -> bool {
+        let mut item = Map::new();
+        item.insert("id".into(), json!(cli_id));
+        state.installs.overlay(&mut item);
+        item["installing"].as_bool().unwrap_or(false)
+    }
+
+    // TS: cli-install-policy.test.ts — 内核拒绝执行只能手动安装的条目，不启动任何进程
+    #[tokio::test]
+    async fn install_refuses_manual_entries_without_starting_anything() {
+        let manual: Vec<&str> = BUILTIN_CLIS.iter().filter(|d| matches!(plan_for(d.id), Plan::Manual(_))).map(|d| d.id).collect();
+        assert!(!manual.is_empty(), "expected at least one Manual CLI entry");
+
+        let (_dir, state) = crate::orchestrator::exit_confirm::test_state("install-manual");
+        let mut rx = state.hub.tap_for_test();
+
+        for id in manual {
+            tokio::time::timeout(Duration::from_secs(20), install_with(state.clone(), id.to_string(), INSTALL_TIME_LIMIT, plan_for))
+                .await
+                .expect("manual install refusal must return promptly");
+            let events = drain_progress(&mut rx, id);
+            assert_eq!(events.len(), 1, "manual entry {id} must emit only a single FAILED event (no STARTING): {events:?}");
+            let last = events.last().unwrap();
+            assert_eq!(last["status"], json!("FAILED"), "{id}: {last}");
+            assert!(last["logLine"].as_str().unwrap_or_default().contains("终端"), "{id}: {last}");
+            assert!(!is_installing(&state, id), "{id} must not remain installing");
+        }
+    }
+
+    // TS: cli-install-policy.test.ts — 包管理器安装直接启动包管理器本身，超时后停止进程
+    #[tokio::test]
+    async fn install_starts_the_package_manager_itself() {
+        let (_dir, state) = crate::orchestrator::exit_confirm::test_state("install-ok");
+        let mut rx = state.hub.tap_for_test();
+
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            install_with(state.clone(), "pf3-fake".into(), Duration::from_secs(15), |_| Plan::InApp {
+                display_name: "Fake CLI",
+                shown: "node -e console.log('added 1 package')",
+                program: "node".into(),
+                args: vec!["-e".into(), "console.log('added 1 package')".into()],
+            }),
+        )
+        .await
+        .expect("install_with must finish within 20 s");
+
+        let events = drain_progress(&mut rx, "pf3-fake");
+        let statuses: Vec<&str> = events.iter().filter_map(|e| e["status"].as_str()).collect();
+        assert_eq!(statuses.first(), Some(&"STARTING"), "expected STARTING first: {events:?}");
+        assert!(statuses.contains(&"INSTALLING"), "expected INSTALLING event: {events:?}");
+        assert_eq!(statuses.last(), Some(&"COMPLETED"), "expected COMPLETED last: {events:?}");
+        assert!(!is_installing(&state, "pf3-fake"));
+    }
+
+    // TS: cli-install-policy.test.ts — 包管理器安装直接启动包管理器本身，超时后停止进程
+    #[tokio::test]
+    async fn install_past_its_limit_is_stopped_and_reported_once() {
+        let (dir, state) = crate::orchestrator::exit_confirm::test_state("install-timeout");
+        let mut rx = state.hub.tap_for_test();
+        let heartbeat = dir.join("heartbeat.log");
+        let heartbeat_arg = heartbeat.to_string_lossy().into_owned();
+        let script =
+            "const fs=require('fs'),p=process.argv[1];fs.appendFileSync(p,'x\\n');setInterval(()=>fs.appendFileSync(p,'x\\n'),50);";
+
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            install_with(state.clone(), "pf3-fake".into(), Duration::from_millis(300), move |_| Plan::InApp {
+                display_name: "Fake Slow CLI",
+                shown: "node -e <heartbeat>",
+                program: "node".into(),
+                args: vec!["-e".into(), script.into(), heartbeat_arg.clone()],
+            }),
+        )
+        .await
+        .expect("install_with timeout must return within 20 s");
+
+        let len_at_return = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
+        assert!(len_at_return > 0, "installer child process must have started and written heartbeat");
+
+        let events = drain_progress(&mut rx, "pf3-fake");
+        let finals: Vec<&Value> = events.iter().filter(|e| matches!(e["status"].as_str(), Some("FAILED" | "COMPLETED"))).collect();
+        assert_eq!(finals.len(), 1, "expected exactly one terminal event: {events:?}");
+        assert_eq!(finals[0]["status"], json!("FAILED"));
+        assert!(finals[0]["logLine"].as_str().unwrap_or_default().contains("超时"), "expected timeout text: {}", finals[0]);
+        assert!(!is_installing(&state, "pf3-fake"));
+
+        // Wait 300 ms: no late FAILED/COMPLETED event arrives, and record heartbeat file length.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let late_events = drain_progress(&mut rx, "pf3-fake");
+        let late_finals: Vec<&Value> =
+            late_events.iter().filter(|e| matches!(e["status"].as_str(), Some("FAILED" | "COMPLETED"))).collect();
+        assert!(late_finals.is_empty(), "late exit must not emit another result: {late_events:?}");
+
+        let len_after_300ms = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let len_after_900ms = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(len_after_900ms, len_after_300ms, "timed-out installer process must no longer be writing");
     }
 }
