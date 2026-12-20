@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, WORKER, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
-import { startKernel, type EventSocket } from '../src/kernel.js';
+import { isTypeScriptKernel, startKernel, type EventSocket } from '../src/kernel.js';
 
 // The project workbench across sessions and restarts, through HTTP and WebSocket only (moved from
 // the TypeScript kernel's workbench unit tests): open tabs, the active session and drafts survive a
@@ -13,10 +13,9 @@ import { startKernel, type EventSocket } from '../src/kernel.js';
 // only its own session, a reviewed candidate of a background project is listed as a merge without
 // being merged, and the first selection stays fixed until the user switches.
 
-// New black-box cases are required of the Rust kernel only. They run against the kernel AO_KERNEL_CMD
-// names (pnpm test:kernel-rs) and are skipped when the suite falls back to this repository's
-// TypeScript kernel.
-const skip = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+// New black-box cases are required of the Rust kernel only (skipped when explicitly running
+// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
+const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 const SECRET_PLAN = 'unique-body-must-not-leak';
 const OFFLINE = 'aider';

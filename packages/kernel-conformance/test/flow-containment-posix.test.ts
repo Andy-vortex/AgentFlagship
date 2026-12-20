@@ -19,12 +19,12 @@ import {
   type FlowKernel,
   type Script,
 } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 
 // POSIX-specific process containment black-box cases (design stage1-process-containment.md 7.1, 7.2):
 // P1 (setsid), P2 (double-fork orphan), P3 (sudo -> unconfirmed -> abandoned + quarantine), E1.
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const hasContainment = features.includes('process-containment');
 const skipSuite = !hasContainment
   ? 'AO_KERNEL_FEATURES does not list process-containment (TypeScript kernel has no process containment)'

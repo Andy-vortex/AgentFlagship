@@ -6,7 +6,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { contractDir } from '../src/contract.js';
 import { kernelLogTail, policyFor, startFlowKernel, until, WORKER, type FlowKernel } from '../src/flow.js';
-import { kernelCommand, makeBin } from '../src/kernel.js';
+import { isTypeScriptKernel, kernelCommand, makeBin } from '../src/kernel.js';
 
 const toolsFile = path.join(contractDir, 'mcp-tools.json');
 
@@ -155,10 +155,10 @@ describe('--mcp-stdio dispatch_worker', () => {
   // The case of the workspace-command gate (PR #9, "work dispatched through the MCP dispatch tool is
   // held by the same gate") is required of the kernel AO_KERNEL_CMD names only: the TypeScript kernel
   // of this line predates that gate and runs approved checks without asking.
-  const rustOnly = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+  const rustOnly = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
   // A member that really works is needed for the plain dispatch case; on Windows the TypeScript kernel of
   // this line cannot start the npm cmd-shim stubs (see cross-kernel-db in rust-kernel-progress.json).
-  const memberRuns = !process.env.AO_KERNEL_CMD && process.platform === 'win32'
+  const memberRuns = isTypeScriptKernel() && process.platform === 'win32'
     ? 'the TypeScript kernel of this line cannot start an npm cmd-shim CLI on Windows' : false;
   const CHECK = 'node check.cjs';
   let kernel: FlowKernel;

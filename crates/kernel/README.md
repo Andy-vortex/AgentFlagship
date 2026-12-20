@@ -9,10 +9,11 @@ work trees with cross-platform process-tree containment (`crates/contain`), exit
 work-tree quarantine, serves `--mcp-stdio`, and runs full orchestration (planning, API and CLI
 workers, read-back and `oxc_parser` delivery verification, live terminal parsing and answer
 cleaning, usage/cost accounting and project insights, lock-file preflight and diff integrity
-blocks, atomic finish ordering, and recovery). The TypeScript kernel (`packages/kernel`) stays the
-default the desktop app starts until the switch step. The interface both must follow is in
-[`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
-`packages/kernel-conformance` checks it from the outside.
+blocks, atomic finish ordering, and recovery). It is now the default kernel the desktop app and
+conformance suite start; the TypeScript kernel (`packages/kernel`) remains available as a
+transition fallback (`AF_DESKTOP_KERNEL=ts` / `AO_KERNEL_MODE=ts`) until removal. The interface
+both must follow is in [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the
+conformance suite in `packages/kernel-conformance` checks it from the outside.
 
 ## Build, run, test
 

@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import * as mac from '../scripts/package-mac.mjs';
 import {
-  findLocalRustKernelBinary,
   put,
+  requireLocalRustKernelBinary,
   temporary,
   tinyApp,
   writeStandinKernelScript,
@@ -51,24 +51,15 @@ test('校验文件与镜像名及内容绑定，镜像损坏时拒绝验包', as
 });
 
 test('读取 Rust 内核 --version 输出并拒绝非预期格式', () => {
-  const realBin = findLocalRustKernelBinary();
-  if (realBin) {
-    assert.equal(mac.readKernelVersion(realBin), desktopPkg.version);
-  }
+  const realBin = requireLocalRustKernelBinary();
+  assert.equal(mac.readKernelVersion(realBin), desktopPkg.version);
   assert.throws(() => mac.readKernelVersion(process.execPath), /格式异常/);
 });
 
 test('备份 v1.2.0 样本，再用 Rust 内核打开升级副本，保留可回退并可读的旧库', async (t) => {
   const root = temporary(t);
-  const realBin = findLocalRustKernelBinary();
-  if (realBin) {
-    await mac.rehearseUpgrade(root, realBin);
-  } else {
-    const script = writeStandinKernelScript(root);
-    await mac.rehearseUpgrade(root, script, {
-      spawnPlan: ({ args, env, cwd }) => ({ command: process.execPath, args: [script, ...args], env, cwd }),
-    });
-  }
+  const realBin = requireLocalRustKernelBinary();
+  await mac.rehearseUpgrade(root, realBin);
   const backup = new DatabaseSync(join(root, 'backup.db'), { readOnly: true });
   try {
     assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 4);

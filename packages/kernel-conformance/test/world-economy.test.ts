@@ -4,7 +4,7 @@ import {
   approveNextPlan, grantTestCommand, policyFor, startFlowKernel, startFlowKernelOnCopy, task, waitForDelivery, WORKER,
   type CopiedFlowKernel, type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 
 // Purchases and equipment (stage 3): buying with money earned by salaries, every refusal of
 // POST /api/world/purchases (and that a refusal changes nothing), idempotent request ids, concurrent
@@ -25,7 +25,7 @@ import type { EventSocket } from '../src/kernel.js';
 // catalog); every case then runs a kernel on a copy of that data folder, so no case depends on
 // another.
 
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 interface CatalogItem {

@@ -124,9 +124,9 @@ function harness(t, { mode, fakeEnv = {}, timings, preferredPort = 3001 } = {}) 
 // ---------------------------------------------------------------------------
 // The switch, the plans and the binary lookup (pure)
 
-test('AF_DESKTOP_KERNEL：不设或为空是 ts，ts/rust 不分大小写，其他值报错', () => {
-  assert.equal(resolveKernelMode({}), 'ts');
-  assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: '' }), 'ts');
+test('AF_DESKTOP_KERNEL：不设或为空是 rust，ts/rust 不分大小写，其他值报错', () => {
+  assert.equal(resolveKernelMode({}), 'rust');
+  assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: '' }), 'rust');
   assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: ' TS ' }), 'ts');
   assert.equal(resolveKernelMode({ AF_DESKTOP_KERNEL: 'Rust' }), 'rust');
   assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: 'node' }), /AF_DESKTOP_KERNEL 只能是 ts 或 rust/);

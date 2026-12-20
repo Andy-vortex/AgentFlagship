@@ -2,16 +2,15 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { startFakeProvider, type FakeProvider } from '../src/fake-provider.js';
 import { kernelLogTail, policyFor, startFlowKernel, type FlowKernel } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
 
 // Workers that are API models (executeApiWorker; stage 1 gaps N1): a member a custom API agent
 // stands for is `@`-mentioned with a read-only task and its provider (the loopback fake provider)
 // answers. No real model service is called.
 
-// New black-box cases are required of the Rust kernel only. They run against the kernel AO_KERNEL_CMD
-// names (pnpm test:kernel-rs) and are skipped when the suite falls back to this repository's
-// TypeScript kernel.
-const skip = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+// New black-box cases are required of the Rust kernel only (skipped when explicitly running
+// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
+const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 const ANSWER = 'API 成员的结论：项目结构清晰，无需改动。';
 const KEY = 'sk-api-worker-flow-secret-0001';

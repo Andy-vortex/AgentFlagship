@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
-import { startKernel, type Kernel } from '../src/kernel.js';
+import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 
 // Catalog (stage 3): GET /api/world/catalog answers the built-in catalog as the contract says, with
 // the item counts, prices, payers, slots and unlock order of the design, the eight free characters,
@@ -15,7 +15,7 @@ import { startKernel, type Kernel } from '../src/kernel.js';
 // The world routes exist in the Rust kernel only; a kernel that has them lists `world` in
 // AO_KERNEL_FEATURES, otherwise the file is skipped.
 
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 type Category = 'character' | 'apparel' | 'furniture' | 'decor' | 'room';

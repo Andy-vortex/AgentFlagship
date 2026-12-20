@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { startKernel, suiteKernel, type Kernel } from '../src/kernel.js';
+import { isTypeScriptKernel, startKernel, suiteKernel, type Kernel } from '../src/kernel.js';
 import { upgrade } from '../src/ws-client.js';
 
 const posix = process.platform !== 'win32';
@@ -134,7 +134,7 @@ describe('--dev-ui session file', () => {
     const code = await kernel.stop();
     // On Windows the TypeScript kernel ignores IPC disconnect under --dev-ui and has no SIGTERM,
     // so stop() must terminate it and Node's exit hook cannot run; Rust stops cleanly via stdin EOF.
-    const canCleanStop = posix || !!process.env.AO_KERNEL_CMD;
+    const canCleanStop = posix || !isTypeScriptKernel();
     if (canCleanStop) {
       assert.equal(code, 0, 'clean shutdown expected\n' + kernel.output());
       assert.ok(!existsSync(file), 'session file should be removed on exit');

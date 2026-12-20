@@ -17,17 +17,66 @@ export const STUB_CLI_NAMES = ['claude', 'codex', 'opencode', 'aider', 'agy', 'g
 
 const stubScript = path.join(packageDir, 'stubs', 'stub-cli.mjs');
 const scriptedStub = path.join(packageDir, 'stubs', 'scripted-cli.mjs');
-const defaultCommand = [process.execPath, '--import', 'tsx', path.join(repoRoot, 'packages', 'kernel', 'src', 'index.ts')];
+const tsDefaultCommand = [process.execPath, '--import', 'tsx', path.join(repoRoot, 'packages', 'kernel', 'src', 'index.ts')];
 
-/** The command that starts a kernel: AO_KERNEL_CMD as a JSON array of argv, else this repo's TypeScript kernel. */
+/** Optional features supported by this repository's default Rust kernel. */
+export const DEFAULT_RUST_FEATURES = ['exit-when-stdin-closes', 'world', 'process-containment'] as const;
+
+export function rustKernelBinaryPath(platform: NodeJS.Platform = process.platform): string {
+  const name = platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
+  return path.join(repoRoot, 'target', 'release', name);
+}
+
+/** True when the suite was explicitly pointed back to this repo's TypeScript kernel via AO_KERNEL_MODE=ts. */
+export function isTypeScriptKernel(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.AO_KERNEL_CMD) return false;
+  const raw = env.AO_KERNEL_MODE;
+  const mode = (raw ?? '').trim().toLowerCase();
+  if (mode === '' || mode === 'rust') return false;
+  if (mode === 'ts') return true;
+  throw new Error(`AO_KERNEL_MODE must be "rust" or "ts", got ${JSON.stringify(raw)}`);
+}
+
+/**
+ * Optional features advertised by the kernel under test.
+ * - Explicit AO_KERNEL_FEATURES always wins (comma-separated).
+ * - Otherwise, the default Rust kernel advertises DEFAULT_RUST_FEATURES.
+ * - Explicit TypeScript fallback (AO_KERNEL_MODE=ts) or an external AO_KERNEL_CMD without
+ *   AO_KERNEL_FEATURES advertises none.
+ */
+export function kernelFeatures(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (env.AO_KERNEL_FEATURES !== undefined) {
+    return env.AO_KERNEL_FEATURES.split(',').map(f => f.trim()).filter(Boolean);
+  }
+  if (env.AO_KERNEL_CMD || isTypeScriptKernel(env)) return [];
+  return [...DEFAULT_RUST_FEATURES];
+}
+
+/**
+ * The command that starts a kernel:
+ * 1. AO_KERNEL_CMD (JSON array of argv),
+ * 2. AO_KERNEL_MODE=ts -> this repo's TypeScript kernel (transition fallback until D1),
+ * 3. Default (or AO_KERNEL_MODE=rust) -> <repo>/target/release/agentflagship-kernel[.exe].
+ */
 export function kernelCommand(): { argv: string[]; cwd?: string } {
   const raw = process.env.AO_KERNEL_CMD;
-  if (!raw) return { argv: defaultCommand, cwd: path.join(repoRoot, 'packages', 'kernel') };
-  const argv = JSON.parse(raw) as unknown;
-  if (!Array.isArray(argv) || !argv.length || argv.some(a => typeof a !== 'string')) {
-    throw new Error('AO_KERNEL_CMD must be a JSON array of strings, for example ["/path/to/kernel"]');
+  if (raw) {
+    const argv = JSON.parse(raw) as unknown;
+    if (!Array.isArray(argv) || !argv.length || argv.some(a => typeof a !== 'string')) {
+      throw new Error('AO_KERNEL_CMD must be a JSON array of strings, for example ["/path/to/kernel"]');
+    }
+    return { argv: argv as string[], cwd: process.env.AO_KERNEL_CWD || undefined };
   }
-  return { argv: argv as string[], cwd: process.env.AO_KERNEL_CWD || undefined };
+  if (isTypeScriptKernel()) {
+    return { argv: tsDefaultCommand, cwd: path.join(repoRoot, 'packages', 'kernel') };
+  }
+  const bin = rustKernelBinaryPath();
+  if (!existsSync(bin)) {
+    throw new Error(
+      `Rust kernel release binary not found: ${bin}. Build it first with: cargo build --release -p agentflagship-kernel (or set AO_KERNEL_MODE=ts to run against the TypeScript kernel).`,
+    );
+  }
+  return { argv: [bin] };
 }
 
 function findOnPath(name: string): string | undefined {
@@ -207,18 +256,19 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     ...options.env,
   };
   // Windows has no SIGTERM: kill() ends the kernel at once, and what it started keeps running and
-  // keeps the test folder in use. So on Windows a kernel under test (AO_KERNEL_CMD) that announces
-  // exit-when-stdin-closes runs with it, and stop() closes its stdin: the clean stop SIGTERM gives on
-  // POSIX. Elsewhere, or for another command, nothing changes.
-  const stdinStop = process.platform === 'win32' && !options.command && !!process.env.AO_KERNEL_CMD &&
-    (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim()).includes('exit-when-stdin-closes');
+  // keeps the test folder in use. So on Windows any non-TS kernel that advertises
+  // exit-when-stdin-closes (including the default Rust kernel) runs with it, and stop() closes its
+  // stdin: the clean stop SIGTERM gives on POSIX. Elsewhere, or for another command, nothing changes.
+  const tsFallback = isTypeScriptKernel();
+  const stdinStop = process.platform === 'win32' && !options.command && !tsFallback &&
+    kernelFeatures().includes('exit-when-stdin-closes');
   const args = [...(options.args ?? [])];
   if (stdinStop && !args.includes('--exit-when-stdin-closes')) args.push('--exit-when-stdin-closes');
   const stdinPipe = options.stdinPipe || stdinStop;
-  // This repository's TypeScript kernel (no AO_KERNEL_CMD) stops cleanly when its IPC channel
+  // This repository's TypeScript kernel (AO_KERNEL_MODE=ts) stops cleanly when its IPC channel
   // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
   // Under --dev-ui the TypeScript kernel ignores IPC disconnect on purpose, so skip IPC there.
-  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD && !args.includes('--dev-ui');
+  const ipcStop = process.platform === 'win32' && !options.command && tsFallback && !args.includes('--dev-ui');
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
     cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(options.ipc || ipcStop ? ['ipc' as const] : [])], windowsHide: true,

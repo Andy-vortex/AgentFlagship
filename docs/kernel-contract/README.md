@@ -1,6 +1,6 @@
 # Kernel interface contract
 
-The kernel (`packages/kernel`) is the local server behind the desktop app. It is going to be reimplemented in another language behind the same interface. This folder pins that interface down, and `packages/kernel-conformance` checks any kernel process against it from the outside, over HTTP, WebSocket and stdio only.
+The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the default local server behind the desktop app; the TypeScript kernel (`packages/kernel`) remains available as a transition fallback (`AF_DESKTOP_KERNEL=ts` / `AO_KERNEL_MODE=ts`) until removal. This folder pins the kernel interface down, and `packages/kernel-conformance` checks any kernel process against it from the outside, over HTTP, WebSocket and stdio only.
 
 ## Files
 
@@ -23,7 +23,7 @@ The generated files must not be edited by hand. After changing a route, a return
 pnpm --filter @agent-office/kernel exec tsx ../../scripts/contract/generate.mts --write
 ```
 
-The generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`, `yaml.mts`). `packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while the generated files are stale or when the running app registers a route the contract lacks (or the reverse; operations marked `x-kernel: rust-only` are the only ones the TypeScript app need not register). `packages/kernel-conformance/test/contract-coverage.test.ts` (part of both `pnpm test` and `pnpm test:kernel-rs`) fails when a route or event has neither a conformance case nor a reason in `uncovered.json`. Rust-only operations need a case or a reason like every other route.
+The generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`, `yaml.mts`). `packages/kernel/test/kernel-contract-drift.test.ts` (part of `pnpm test`) fails while the generated files are stale or when the running app registers a route the contract lacks (or the reverse; operations marked `x-kernel: rust-only` are the only ones the TypeScript app need not register). `packages/kernel-conformance/test/contract-coverage.test.ts` (part of `pnpm test:kernel-rs` and `pnpm test:conformance`) fails when a route or event has neither a conformance case nor a reason in `uncovered.json`. Rust-only operations need a case or a reason like every other route.
 
 `mcp-tools.json` comes from the MCP SDK's own JSON Schema output, so it is recorded from a real `--mcp-stdio` run instead: `AO_CONTRACT_WRITE=1 pnpm --filter @agent-office/kernel-conformance exec tsx --test test/mcp-stdio.test.ts`.
 
@@ -44,7 +44,9 @@ The generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`, `
 ## Running the suite
 
 ```sh
-pnpm --filter @agent-office/kernel-conformance test        # against this repo's TypeScript kernel
+cargo build --release -p agentflagship-kernel
+pnpm --filter @agent-office/kernel-conformance test        # against this repo's default Rust kernel
+AO_KERNEL_MODE=ts pnpm --filter @agent-office/kernel-conformance test  # against the TypeScript fallback kernel
 ```
 
 Against another kernel binary:
@@ -58,17 +60,17 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 ### Optional cases
 
-- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has: `exit-when-stdin-closes` (see `process.md`), `world` (the small-world routes and events; without it `test/world-*.test.ts` are skipped; the TypeScript kernel does not have them), and `process-containment` (process-tree containment, exit confirmation and work-tree quarantine; without it `test/flow-containment*.test.ts` are skipped). With `exit-when-stdin-closes`, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
+- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has: `exit-when-stdin-closes` (see `process.md`), `world` (the small-world routes and events; without it `test/world-*.test.ts` are skipped; the TypeScript kernel does not have them), and `process-containment` (process-tree containment, exit confirmation and work-tree quarantine; without it `test/flow-containment*.test.ts` are skipped). When running against the default Rust kernel (neither `AO_KERNEL_CMD` nor `AO_KERNEL_MODE=ts` is set), all three are enabled by default. With `exit-when-stdin-closes`, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
 - `AO_KERNEL_CMD_B`: a second kernel, written like `AO_KERNEL_CMD`. With it, `test/cross-kernel-db.test.ts` lets each kernel write a session, a message, a memory, a consent and a sealed provider key, stops it, starts the other on the same home folder and checks it reads them all; it also compares `sqlite_master` (whitespace folded, planner statistics tables left out) from a fresh start of each. It needs Node's `node:sqlite`. Without it the file is skipped.
 
 ```sh
 # TypeScript kernel as A, Rust kernel as B
-AO_KERNEL_CMD_B='["/abs/path/target/release/agentflagship-kernel"]' pnpm --filter @agent-office/kernel-conformance exec tsx --test test/cross-kernel-db.test.ts
+AO_KERNEL_MODE=ts AO_KERNEL_CMD_B='["/abs/path/target/release/agentflagship-kernel"]' pnpm --filter @agent-office/kernel-conformance exec tsx --test test/cross-kernel-db.test.ts
 ```
 
 ## Rust kernel
 
-`crates/kernel` (package and binary `agentflagship-kernel`) is the Rust kernel implementation: full HTTP + WebSocket API (including the small-world routes), orchestration, usage/cost accounting, read-back and `oxc_parser` delivery checks, lock-file preflight and diff integrity blocks, process-tree containment with exit confirmation and work-tree quarantine (`crates/contain`), `--mcp-stdio`, and `--dev-ui`. The TypeScript kernel stays the default the desktop app starts until the switch step. Module map and how to add a route: [`crates/kernel/README.md`](../../crates/kernel/README.md).
+`crates/kernel` (package and binary `agentflagship-kernel`) is the default Rust kernel implementation: full HTTP + WebSocket API (including the small-world routes), orchestration, usage/cost accounting, read-back and `oxc_parser` delivery checks, lock-file preflight and diff integrity blocks, process-tree containment with exit confirmation and work-tree quarantine (`crates/contain`), `--mcp-stdio`, and `--dev-ui`. The TypeScript kernel (`packages/kernel`) remains selectable via `AF_DESKTOP_KERNEL=ts` during the transition. Module map and how to add a route: [`crates/kernel/README.md`](../../crates/kernel/README.md).
 
 ```sh
 cargo build --release -p agentflagship-kernel          # toolchain pinned in rust-toolchain.toml

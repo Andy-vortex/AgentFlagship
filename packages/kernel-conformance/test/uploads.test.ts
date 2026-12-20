@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { before, describe, it } from 'node:test';
-import { suiteKernel, type Kernel } from '../src/kernel.js';
+import { isTypeScriptKernel, suiteKernel, type Kernel } from '../src/kernel.js';
 
 // Upload limits, through HTTP only (moved from the TypeScript kernel's upload-limits unit tests):
 // uploads keep their bytes and metadata in owner-only files, an oversized file, too many files, files
@@ -11,10 +11,9 @@ import { suiteKernel, type Kernel } from '../src/kernel.js';
 // cut-short body and a body that is not a form are refused, and a
 // refused upload leaves nothing in the session's upload folder.
 
-// New black-box cases are required of the Rust kernel only. They run against the kernel AO_KERNEL_CMD
-// names (pnpm test:kernel-rs) and are skipped when the suite falls back to this repository's
-// TypeScript kernel.
-const skip = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+// New black-box cases are required of the Rust kernel only (skipped when explicitly running
+// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
+const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 const MB = 1024 * 1024;
 const MAX_FILE_BYTES = 25 * MB;
