@@ -53,7 +53,7 @@ const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),d
 process.on('SIGTERM',async()=>{await kernel.close();process.exit(0);});
 const { repo } = kernel;
 const session = repo.listSessions()[0];
-if(scenario==='INSIGHTS' || scenario==='ADVICE'){
+if(scenario==='INSIGHTS' || scenario==='ADVICE' || scenario==='TEAM'){
   const input='a'.repeat(40), after='b'.repeat(40);
   for(let i=0;i<6;i++){
     const team=i%2===1, start=100000*i+1;
@@ -73,7 +73,10 @@ if(scenario==='INSIGHTS' || scenario==='ADVICE'){
       review:{sha:after,checks:['test'],passed:i!==2,reasons:['private-note']}});
   }
 }
-if(scenario==='ADVICE'){
+if(scenario==='ADVICE' || scenario==='TEAM'){
+  if(scenario==='TEAM'){
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test','typecheck','build']},cliReviewByWorkspace:{[workspace]:true}});
+  }
   repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',

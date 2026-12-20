@@ -1,5 +1,5 @@
 """Local production UI + kernel + generated CLI roster. Approval intercepted, no model invoked."""
-import json, shutil, socket, subprocess, sys, tempfile
+import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
@@ -11,13 +11,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
     with socket.socket() as s:
         s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
     env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-    source=(root/'scripts/delivery-fixture.mts').read_text().replace("from '../packages/", "from '"+str(root)+"/packages/")
-    fixture=Path(tmp)/'team.mts'
-    fixture.write_text(source.replace("console.log('AF_READY');", """
-repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test','typecheck','build']},cliReviewByWorkspace:{[workspace]:true}});
-console.log('AF_READY');"""))
+    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+        if os.environ.get(key): env[key]=os.environ[key]
     proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
-        str(fixture),str(port),'ADVICE'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+        'scripts/delivery-fixture.mts',str(port),'TEAM'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout)
         url=f'http://127.0.0.1:{port}/'
@@ -52,7 +49,7 @@ console.log('AF_READY');"""))
             expect(confirm).to_be_enabled()
             with page.expect_download() as d:
                 panel.get_by_role('button',name='导出模板 JSON').click()
-            data=json.loads(d.value.path().read_text())
+            data=json.loads(d.value.path().read_text(encoding='utf-8'))
             assert data['name']=='我的协作流程' and 'stamp' not in data and 'assignments' not in data
             def upload(raw):
                 panel.get_by_test_id('team-import').set_input_files({'name':'test.json','mimeType':'application/json','buffer':raw})

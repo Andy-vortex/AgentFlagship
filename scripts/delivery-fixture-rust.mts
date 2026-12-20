@@ -571,8 +571,17 @@ async function seedScenario(
     return;
   }
 
-  if (scenario === 'ADVICE') {
+  if (scenario === 'ADVICE' || scenario === 'TEAM') {
     await seedHistoricalRuns(kernel, sessionId, workspaceKey);
+    if (scenario === 'TEAM') {
+      const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
+        approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test', 'typecheck', 'build'] },
+        cliReviewByWorkspace: { [workspaceKey]: true },
+      });
+      if (putPolicy.status !== 200) {
+        throw new Error(`TEAM PUT /api/routing-policy failed (${putPolicy.status}): ${JSON.stringify(putPolicy.body)}`);
+      }
+    }
     // Pending plan card seeded 100% via HTTP + scripted supervisor CLI stub.
     writeScript(homeDir, {
       plan: {
