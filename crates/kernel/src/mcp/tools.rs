@@ -135,8 +135,9 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
             Ok(text(pretty(&blueprint::get_or_build(state, &root, force).await?)))
         }
         "dispatch_worker" => dispatch_worker(state, args, session).await,
-        // Planning from inside the MCP process is not ported (open-questions.md).
-        _ => Err(ApiError::conflict("Rust 内核暂不支持此 MCP 工具，请使用 TypeScript 内核", None)),
+        // Planning from inside the MCP process (`propose_execution_plan`) is permanently not ported
+        // (open-questions.md / parity.md M3): submit plans through the main chat interface instead.
+        _ => Err(ApiError::conflict("不支持通过 MCP 提交执行方案，请在主对话界面中提交方案", None)),
     }
 }
 
