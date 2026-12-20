@@ -347,6 +347,24 @@ struct Cli<'a> {
 }
 
 /// [`run_claude_metered`] without a usage meter.
+/// Builds the process spec for a planning or review Claude CLI invocation.
+/// Requests full-subtree containment so Linux runs it through the pipe-mode shim (ruling M2).
+fn claude_spec(
+    executable: &str,
+    args: Vec<String>,
+    cwd: &str,
+    env: Vec<(String, Option<String>)>,
+    limit: Duration,
+    output: Output,
+    via_stdin: bool,
+) -> Spec {
+    let mut spec = Spec::new(executable, args).cwd(cwd).env(Env::Worker(env)).time_limit(limit).output(output).contain_subtree();
+    if via_stdin {
+        spec = spec.with_stdin();
+    }
+    spec
+}
+
 #[cfg(all(test, unix))]
 async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sender<Stream>, probe: &CliProbe) -> Result<String, String> {
     run_claude_metered(cli, prompt, limit, out, probe, None).await
@@ -399,21 +417,14 @@ async fn run_claude_metered(
         ("AGENT_OFFICE_ROLE".to_string(), Some("supervisor".to_string())),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), Some("1".to_string())),
     ];
-    let mut spec = Spec::new(executable, args)
-        .cwd(cwd)
-        .env(Env::Worker(env))
-        .time_limit(limit)
-        .output(Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
-    if via_stdin {
-        spec = spec.with_stdin();
-    }
+    let spec = claude_spec(executable, args, cwd, env, limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx }, via_stdin);
     let start_failure = "Claude CLI 启动失败，请检查程序路径和运行权限。";
     // `effectiveModel` of the tool-free planner: the override, else `default-model` until the CLI
     // names its model.
     let mut used_model = model.unwrap_or("default-model").to_string();
     let est_prompt = meter.map_or(0, |m| m.plan.prompt(&m.agent, prompt, Some(&used_model)));
     let mut est_completion = 0;
-    let running = process::spawn(spec).map_err(|_| start_failure.to_string())?;
+    let running = process::spawn_async(spec).await.map_err(|_| start_failure.to_string())?;
     let guard = StopOnDrop(running.clone());
     if via_stdin {
         running.write(prompt.as_bytes()).await;

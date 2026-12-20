@@ -5,8 +5,10 @@
 //! At start, after recovery, a folder is removed only when all of these hold: it is a real folder
 //! (not a link) directly in the temp folder, named `agentoffice-run-…`, owned by the kernel's
 //! user; its `checkout/.git` file names a linked work tree of a repository whose Git folder no
-//! longer exists; and no managed run record in the database names the folder. Anything else is left as
-//! it is, including folders whose repository still exists (recovery may still need them).
+//! longer exists; and no managed run record in the database names the folder, nor does the work
+//! tree quarantine list (`worktree_quarantine.rs`: processes may still be inside; it is reclaimed
+//! there once idle). Anything else is left as it is, including folders whose repository still
+//! exists (recovery may still need them).
 
 use std::path::{Path, PathBuf};
 
@@ -16,11 +18,14 @@ use crate::error::ApiError;
 
 pub const PREFIX: &str = "agentoffice-run-";
 
-/// Managed run records (`orchestration_run:*` in `app_settings`) that mention a candidate folder.
+/// Managed run records (`orchestration_run:*` in `app_settings`) that mention a candidate folder,
+/// and the quarantine list when it does: a folder named in any of them is never swept.
 pub fn referenced(conn: &Connection) -> Result<Vec<String>, ApiError> {
-    let mut statement =
-        conn.prepare("SELECT value_json FROM app_settings WHERE key GLOB 'orchestration_run:*' AND instr(value_json, ?1) > 0")?;
-    let rows = statement.query_map([PREFIX], |row| row.get::<_, String>(0))?;
+    let mut statement = conn.prepare(
+        "SELECT value_json FROM app_settings
+          WHERE (key GLOB 'orchestration_run:*' OR key = ?2) AND instr(value_json, ?1) > 0",
+    )?;
+    let rows = statement.query_map([PREFIX, crate::worktree_quarantine::SETTINGS_KEY], |row| row.get::<_, String>(0))?;
     Ok(rows.filter_map(Result::ok).collect())
 }
 
@@ -171,5 +176,29 @@ mod tests {
         assert!(found[0].contains("agentoffice-run-x"));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_quarantined_candidate_is_not_swept() {
+        let temp = util::test_dir("orphans-quarantine");
+        let conn = crate::db::open_database(&temp).unwrap().conn;
+        let gone = temp.join("deleted/.git/worktrees/checkout");
+        let kept = candidate(&temp, "agentoffice-run-cccc0001", &gone.to_string_lossy());
+        let swept = candidate(&temp, "agentoffice-run-cccc0002", &gone.to_string_lossy());
+        // As the quarantine list stores it (JSON escapes Windows separators).
+        let list = serde_json::json!([{"path": kept.join("checkout").to_string_lossy(), "workspacePath": temp.join("deleted").to_string_lossy(),
+            "reason": "移除候选工作树前发现进程仍停留在工作树内", "pids": [], "at": 1}]);
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, 1)",
+            [crate::worktree_quarantine::SETTINGS_KEY, &list.to_string()],
+        )
+        .unwrap();
+        let references = referenced(&conn).unwrap();
+        assert_eq!(references.len(), 1);
+        assert_eq!(sweep(&temp, owner_of(&temp), &references), vec![swept.clone()]);
+        assert!(kept.join("checkout/src/a.ts").exists());
+        assert!(!swept.exists());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

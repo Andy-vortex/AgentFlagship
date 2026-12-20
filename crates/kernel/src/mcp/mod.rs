@@ -377,6 +377,8 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
     stop_runs(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
+    // Terminals `dispatch_worker` started that are still confirming are released (K4).
+    crate::containment::finish(&state).await;
     logging::info("MCP", "MCP stdio 服务已退出", json!({ "signal": by_signal }));
     0
 }

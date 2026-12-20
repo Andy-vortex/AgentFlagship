@@ -18,6 +18,13 @@ const KERNEL_ONLY_KEYS = new Set([
   'NODE_CHANNEL_FD',
   'NODE_CHANNEL_SERIALIZATION_MODE',
   'NODE_UNIQUE_ID',
+  // 桌面端选择内核与内核程序路径（packages/desktop/src/kernel-launch.ts）
+  'AF_DESKTOP_KERNEL',
+  'AF_KERNEL_BIN',
+  // 进程收容（Rust 内核）：尝试令牌只经执行成员的补丁设置；垫片的控制地址和一次性密钥不给 CLI
+  'AGENT_OFFICE_CONTAIN_TOKEN',
+  'AGENT_OFFICE_SHIM_ADDR',
+  'AGENT_OFFICE_SHIM_KEY',
 ]);
 
 /** 合成执行成员的环境：继承内核环境，去掉内核专用变量，再叠加本次调用的显式补丁。 */

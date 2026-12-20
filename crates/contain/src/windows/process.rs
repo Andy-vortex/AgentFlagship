@@ -125,9 +125,32 @@ impl Process {
         check(unsafe { TerminateProcess(self.raw(), exit_code) })
     }
 
+    /// Resumes a process started with `CREATE_SUSPENDED` (design 2.1, process layer), through its
+    /// handle: `NtResumeProcess` resumes every thread of the process at once, without a Toolhelp
+    /// thread snapshot. That snapshot lists every thread on the machine and took 60–90 ms per child
+    /// on a busy machine (K3 measurement), for every git call the kernel makes. `NtResumeProcess`
+    /// is exported by `ntdll` on every Windows NT release but not documented; if it reports a
+    /// failure the snapshot way ([`super::toolhelp::resume_threads_of`]) is used instead.
+    pub fn resume_suspended(&self) -> io::Result<()> {
+        // SAFETY: the handle is open and owned by `self`; a creator's handle and its duplicates
+        // carry PROCESS_SUSPEND_RESUME (all access). Without that right the call only fails and
+        // returns an error status; it has no other memory effects.
+        let status = unsafe { NtResumeProcess(self.raw()) };
+        if status >= 0 {
+            return Ok(());
+        }
+        super::toolhelp::resume_threads_of(self.pid()).map(drop)
+    }
+
     pub(crate) fn raw(&self) -> HANDLE {
         self.handle.as_raw_handle()
     }
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// `NTSTATUS NtResumeProcess(HANDLE ProcessHandle)`; a status `>= 0` is success.
+    fn NtResumeProcess(process: HANDLE) -> i32;
 }
 
 impl AsHandle for Process {

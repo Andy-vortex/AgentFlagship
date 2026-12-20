@@ -25,7 +25,6 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::process::Process;
 use super::sys::{check, owned};
-use super::toolhelp;
 use crate::common::{HowFound, Member, Pid};
 
 /// The exit code members get when [`Job::terminate`] is used by the containment code.
@@ -68,14 +67,15 @@ impl Job {
     }
 
     /// For a child started with `CREATE_SUSPENDED` (design 2.1, process layer): puts it into the
-    /// Job while it has not run any code, then resumes its main thread, found through a Toolhelp
-    /// thread snapshot. `process` pins the id, so the snapshot cannot name another process.
+    /// Job while it has not run any code, then resumes it ([`Process::resume_suspended`], which
+    /// falls back to a Toolhelp thread snapshot). `process` pins the id, so the snapshot cannot
+    /// name another process.
     ///
     /// On error the child may stay suspended; dropping the Job (if the assignment succeeded) or
     /// terminating the process ends it.
     pub fn adopt_suspended(&self, process: &Process) -> io::Result<()> {
         self.assign(process)?;
-        toolhelp::resume_threads_of(process.pid()).map(drop)
+        process.resume_suspended()
     }
 
     /// Whether `process` is in this Job or one of its child Jobs.
@@ -99,12 +99,21 @@ impl Job {
         Ok(accounting(self.raw())?.ActiveProcesses)
     }
 
-    /// The confirmation test of design 2.1: no process left in the Job.
+    /// The confirmation test of design 2.1: no process is left **in this Job** (or its child Jobs).
+    ///
+    /// `true` does not prove that nothing a member started is still alive. A process that is no
+    /// longer in the Job is not counted: one a member started through another process as its
+    /// parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` with a handle to, say, `explorer.exe`, which
+    /// puts the new process in that parent's Job), or work handed to a service, the task
+    /// scheduler or WMI. Containment is meant for trees that do not fight back; see
+    /// `docs/kernel-contract/platforms.md` item 15.
     pub fn is_empty(&self) -> io::Result<bool> {
         Ok(self.active_processes()? == 0)
     }
 
-    /// Polls [`Job::is_empty`] every 20 ms for up to `limit`; `true` once the Job is empty.
+    /// Polls [`Job::is_empty`] every 20 ms for up to `limit`; `true` once the Job is empty, with the
+    /// same limits as [`Job::is_empty`]: it shows that the Job emptied, not that no process a
+    /// member started is alive.
     pub fn wait_empty(&self, limit: Duration) -> io::Result<bool> {
         let start = Instant::now();
         loop {
@@ -183,7 +192,11 @@ fn process_ids(job: HANDLE) -> io::Result<Vec<Pid>> {
             let list = buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
             ((*list).NumberOfAssignedProcesses as usize, (*list).NumberOfProcessIdsInList as usize)
         };
-        if !more_data && listed >= assigned {
+        // A successful call listed every process that fits, and it only fails with
+        // ERROR_MORE_DATA when the buffer is too small. `assigned` can stay above `listed` while
+        // a member is still exiting (counted, no longer listed); waiting for the two to agree
+        // made a busy Job fail with "kept growing" (seen in the K3 git experiment).
+        if !more_data && (listed >= assigned || listed < room) {
             return Ok(buf[header..header + listed.min(room)].iter().map(|&pid| pid as u32).collect());
         }
         room = (assigned + 16).max(room * 2);

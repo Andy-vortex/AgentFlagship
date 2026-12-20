@@ -185,3 +185,304 @@ async fn branches_are_deleted_without_rewriting_the_git_config() {
     assert!(!delete_branch(&ws, "agentoffice/moved", Some(&sha), GIT_TIME_LIMIT).await.ok, "gone with an expected commit");
     db.close();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Quarantine (design 3.4, 7.3 "worktree"; Q1–Q3 at unit level)
+
+use crate::orchestrator::git_run::RunIntegration;
+use crate::worktree_quarantine::{Kind, Quarantine, path_key, resolve};
+
+/// A process of the test (not of the kernel) whose current directory is `dir`: what a user's
+/// terminal or editor would be. It is ended by its own handle when dropped.
+struct Outsider(std::process::Child, PathBuf, Option<std::process::ChildStdout>);
+
+impl Outsider {
+    fn start(dir: &Path) -> Outsider {
+        #[cfg(unix)]
+        let mut command = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("300");
+            c
+        };
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "300", "127.0.0.1"]);
+            // DETACHED_PROCESS: no console and no window at all.
+            c.creation_flags(0x0000_0008);
+            c
+        };
+        // On Windows the new process opens its current directory only once it starts running,
+        // which may be after `spawn` returns (POSIX changes directory before `exec`, which
+        // `spawn` waits for). Probing meanwhile would move the folder away under it, so the test
+        // waits for its first output instead: by then it sits in the folder.
+        let mut child = command
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(if cfg!(windows) { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take();
+        if let Some(out) = output.as_mut() {
+            let mut first = [0u8; 1];
+            assert_eq!(std::io::Read::read(out, &mut first).unwrap(), 1, "the outsider started");
+        }
+        // The pipe stays open (a full pipe only blocks the outsider, which is what it is for).
+        Outsider(child, dir.to_path_buf(), output)
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn stop(self) {}
+}
+
+impl Drop for Outsider {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        // Windows may release the directory a moment after the process is gone.
+        #[cfg(windows)]
+        {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while contain::windows::probe_folder(&self.1).is_ok_and(|u| u.in_use()) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn private(data: &Path) -> Worktrees {
+    Worktrees::with_quarantine(data, Quarantine::memory())
+}
+
+async fn branch_exists(ws: &Path, branch: &str) -> bool {
+    git(ws, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.ok
+}
+
+#[tokio::test]
+async fn a_hidden_character_in_setup_commands_keeps_its_reason() {
+    let ws = repo("wt-hidden").await;
+    std::fs::write(ws.join(".agentoffice.json"), "{\"worktree\":{\"setupCommands\":[\"npm\u{200b} ci\"]}}").unwrap();
+    let data = test_dir("wt-hidden-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wt-hidden-db");
+    let refused = worktrees.prepare(&db, &ws, "s1", "t1", None).await;
+    let Err(WorktreeError::CommandCheck(reason)) = &refused else { panic!("{refused:?}") };
+    // Word for word the refusal of consent.rs (TS `UnsafeWorkspaceCommandsError`).
+    let commands = [Command { name: "setup 1".into(), command: "npm\u{200b} ci".into() }];
+    assert_eq!(Some(reason.clone()), consent::unsafe_reason(".agentoffice.json", &commands));
+    assert_eq!(
+        *reason,
+        ".agentoffice.json 里的命令“setup 1”含有看不见的字符（\\u200B），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。"
+    );
+    assert_eq!(refused.as_ref().unwrap_err().to_string(), *reason, "the reason is what the user sees");
+    assert!(!worktrees.base().join("s1").join("t1").exists(), "removed again");
+    assert!(!branch_exists(&ws, "agentoffice/t1").await);
+    db.close();
+}
+
+#[tokio::test]
+async fn cleanup_quarantines_a_folder_in_use_and_rework_moves_to_a_new_slot() {
+    // Q1: the first attempt's folder has an outsider; the rework gets `-r2`.
+    let ws = repo("wq-q1").await;
+    let data = test_dir("wq-q1-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-q1-db");
+    let first = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
+    let inner = first.execution_path.join("sub");
+    std::fs::create_dir_all(&inner).unwrap();
+    let outsider = Outsider::start(&inner);
+
+    worktrees.cleanup(&first).await;
+    assert!(first.execution_path.join("a.txt").exists(), "a folder in use is not removed");
+    assert!(branch_exists(&ws, "agentoffice/t1").await, "nor its branch");
+    assert!(worktrees.is_quarantined(&first.execution_path).await);
+    let entries = worktrees.quarantine_list().list().await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(path_key(Path::new(entries[0].path())), path_key(&first.execution_path));
+    assert_eq!(entries[0].path(), resolve(&first.execution_path).to_string_lossy(), "stored resolved, without a prefix");
+    assert_eq!(path_key(Path::new(entries[0].workspace_path())), path_key(&ws));
+    assert_eq!(entries[0].branch_name(), Some("agentoffice/t1"));
+    assert_eq!(entries[0].kind(), Some("outsider"));
+    assert!(entries[0].reason().contains("清理前发现进程仍停留在工作树内"), "{}", entries[0].reason());
+    if cfg!(unix) {
+        assert_eq!(entries[0].pids(), [i64::from(outsider.pid())]);
+    }
+    // Cleaning up again leaves it alone (quarantined, not probed again).
+    worktrees.cleanup(&first).await;
+    assert!(first.execution_path.join("a.txt").exists());
+
+    let second = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
+    assert_eq!(second.execution_path, worktrees.base().join("s1").join("t1-r2"));
+    assert_eq!(second.branch_name.as_deref(), Some("agentoffice/t1-r2"));
+    assert!(second.execution_path.join("a.txt").exists());
+    assert!(first.execution_path.join("a.txt").exists(), "the first attempt's folder stays");
+    worktrees.cleanup(&second).await;
+    assert!(!second.execution_path.exists(), "an idle folder is cleaned up as before");
+    assert!(!branch_exists(&ws, "agentoffice/t1-r2").await);
+
+    // Q2: reclaim keeps the folder while the outsider lives, and removes it once it is gone.
+    let kept = worktrees.reclaim_quarantined().await;
+    assert_eq!(kept.kept.len(), 1);
+    assert!(kept.reclaimed.is_empty());
+    assert!(first.execution_path.exists());
+    outsider.stop();
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    assert!(!first.execution_path.exists());
+    assert!(!branch_exists(&ws, "agentoffice/t1").await, "the kernel's branch goes with it");
+    assert!(worktrees.quarantine_list().list().await.is_empty());
+    let registered = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
+    assert!(!registered.contains("t1"), "{registered}");
+    db.close();
+}
+
+#[tokio::test]
+async fn a_folder_in_use_is_skipped_when_a_thread_prepares_again() {
+    let ws = repo("wq-slot").await;
+    let data = test_dir("wq-slot-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-slot-db");
+    // A leftover `t1` someone sits in, and a quarantined `t1-r2`: the thread gets `t1-r3`.
+    let leftover = worktrees.base().join("s1").join("t1");
+    std::fs::create_dir_all(&leftover).unwrap();
+    let outsider = Outsider::start(&leftover);
+    let listed = worktrees.base().join("s1").join("t1-r2");
+    let target = crate::worktree_quarantine::Target { path: listed.clone(), workspace_path: ws.to_path_buf(), ..Default::default() };
+    assert!(worktrees.quarantine(&target, Kind::Unconfirmed, "退出未确认", &[]).await);
+    let context = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert_eq!(context.execution_path, worktrees.base().join("s1").join("t1-r3"));
+    assert_eq!(context.branch_name.as_deref(), Some("agentoffice/t1-r3"));
+    assert!(leftover.exists(), "the used leftover is not replaced");
+    assert!(worktrees.is_quarantined(&leftover).await, "and is quarantined now");
+    let reasons: Vec<String> = worktrees.quarantine_list().list().await.iter().map(|e| e.reason().to_string()).collect();
+    assert!(reasons.iter().any(|r| r.contains("准备前发现进程仍停留在工作树内")), "{reasons:?}");
+    worktrees.cleanup(&context).await;
+    drop(outsider);
+
+    // Every slot quarantined: an error, as in TS.
+    let all = private(&data);
+    for slot in 1..=MAX_SLOTS {
+        let id = if slot == 1 { "t9".to_string() } else { format!("t9-r{slot}") };
+        let target = crate::worktree_quarantine::Target {
+            path: all.base().join("s1").join(id),
+            workspace_path: ws.to_path_buf(),
+            ..Default::default()
+        };
+        assert!(all.quarantine(&target, Kind::Outsider, "x", &[]).await);
+    }
+    assert_eq!(all.prepare(&db, &ws, "s1", "t9", Some("HEAD")).await, Err(WorktreeError::NoSlot));
+    db.close();
+}
+
+#[tokio::test]
+async fn deleting_a_session_and_pruning_keep_quarantined_folders() {
+    // Q3.
+    let data = test_dir("wq-q3");
+    let worktrees = private(&data);
+    let base = worktrees.base().to_path_buf();
+    let listed = base.join("s1").join("t1");
+    let other = base.join("s1").join("t2");
+    for dir in [&listed, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("f.txt"), "x").unwrap();
+    }
+    std::fs::write(base.join("s1").join("stray.txt"), "x").unwrap();
+    let target = crate::worktree_quarantine::Target { path: listed.clone(), workspace_path: data.to_path_buf(), ..Default::default() };
+    assert!(worktrees.quarantine(&target, Kind::Unconfirmed, "退出未确认，工作区已隔离", &[]).await);
+
+    worktrees.cleanup_session("s1").await;
+    assert!(listed.join("f.txt").exists(), "the quarantined folder stays");
+    assert!(!other.exists(), "the rest of the session goes");
+    assert!(!base.join("s1").join("stray.txt").exists());
+    assert!(worktrees.is_quarantined(&listed).await, "and stays listed");
+
+    // A used folder of a session that is gone is kept by the prune and quarantined.
+    let used = base.join("s2").join("t1");
+    std::fs::create_dir_all(used.join("deep")).unwrap();
+    let outsider = Outsider::start(&used.join("deep"));
+    std::fs::create_dir_all(base.join("s3").join("t1")).unwrap();
+    let removed = worktrees.prune_stale(Some(&[])).await;
+    assert_eq!(removed, 1, "only s3 was removed");
+    assert!(listed.join("f.txt").exists());
+    assert!(used.join("deep").exists());
+    assert!(!base.join("s3").exists());
+    assert!(worktrees.is_quarantined(&used).await);
+    assert!(worktrees.is_quarantined(&listed).await);
+    drop(outsider);
+}
+
+#[tokio::test]
+async fn reclaiming_never_touches_folders_the_kernel_does_not_make() {
+    let ws = repo("wq-safe").await;
+    let data = test_dir("wq-safe-data");
+    let base = data.join("worktrees");
+    let deeper = base.join("s1").join("t1").join("deeper");
+    std::fs::create_dir_all(&deeper).unwrap();
+    // A plain folder of the kernel, listed with a branch that is not its own, and one with its own.
+    let foreign_branch = base.join("s1").join("t8");
+    let own_branch = base.join("s1").join("t9");
+    for dir in [&foreign_branch, &own_branch] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    assert!(git(&ws, &["branch", "agentoffice/t9"]).await.ok);
+    let missing = base.join("s1").join("gone");
+    let entry = |path: &Path, branch: Option<&str>| {
+        let mut e = json!({"path": path.to_string_lossy(), "workspacePath": ws.to_string_lossy(), "reason": "r", "pids": [1], "at": 1});
+        if let Some(branch) = branch {
+            e["branchName"] = json!(branch);
+        }
+        e
+    };
+    let text = json!([
+        entry(&ws, None),
+        entry(&deeper, None),
+        entry(&data, None),
+        entry(&missing, None),
+        entry(&foreign_branch, Some("main")),
+        entry(&own_branch, Some("agentoffice/t9")),
+    ])
+    .to_string();
+    let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.dropped.len(), 3, "{done:?}");
+    assert_eq!(done.reclaimed.len(), 3, "{done:?}");
+    assert!(done.kept.is_empty());
+    assert!(ws.join("a.txt").exists() && deeper.exists() && data.exists(), "untouched");
+    assert!(!foreign_branch.exists() && !own_branch.exists());
+    assert!(branch_exists(&ws, "main").await, "a branch the kernel does not name after the folder is kept");
+    assert!(!branch_exists(&ws, "agentoffice/t9").await);
+    assert!(worktrees.quarantine_list().list().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
+    let ws = repo("wq-cand").await;
+    let run = RunIntegration::open(&ws, "run_q").await.unwrap();
+    let path = run.execution_path.clone();
+    let outsider = Outsider::start(&path);
+    let err = run.close(false).await.unwrap_err().to_string();
+    assert!(err.contains("quarantined") && err.contains(&run.candidate_branch), "{err}");
+    assert!(path.exists(), "the candidate stays");
+    assert!(branch_exists(&ws, &run.candidate_branch).await, "with its branch");
+    let global = Quarantine::global();
+    assert!(global.contains(&path).await);
+    let entry = global.list().await.into_iter().find(|e| path_key(Path::new(e.path())) == path_key(&path)).unwrap();
+    assert_eq!(entry.branch_name(), None, "a candidate's branch is never deleted on reclaim");
+    assert!(run.close(false).await.is_ok(), "closed: nothing more happens");
+    // Reclaimed once the outsider is gone, with its temp folder; the branch stays.
+    outsider.stop();
+    global.remove(&path).await.unwrap();
+    let text = Value::Array(vec![Value::Object(entry.fields_for_test())]).to_string();
+    let data = test_dir("wq-cand-data");
+    let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    assert!(!path.exists());
+    assert!(!path.parent().unwrap().exists(), "the empty temp folder goes too");
+    assert!(branch_exists(&ws, &run.candidate_branch).await);
+}

@@ -1,10 +1,14 @@
 //! Tests of the child process layer with real programs. Helper programs are small scripts run
 //! with `node` (on PATH wherever the suite runs). The stop cases are ported from
-//! packages/kernel/test/pty-exit.test.ts and worker-timeout.test.ts.
+//! packages/kernel/test/pty-exit.test.ts and worker-timeout.test.ts; the containment cases follow
+//! design `stage1-process-containment.md` 7.3 and the K3 row of 8.2.
+//!
+//! Nothing here opens a window: the layer starts every child with `CREATE_NO_WINDOW`, the scripts
+//! start theirs with `windowsHide`, and the one case that needs a new console only runs where the
+//! `CI` variable is set.
 
 use super::*;
 use std::path::Path;
-#[cfg(unix)]
 use std::time::Instant;
 
 fn node(script: &str, args: &[&str]) -> Spec {
@@ -13,34 +17,75 @@ fn node(script: &str, args: &[&str]) -> Spec {
     Spec::new("node", all)
 }
 
+/// The node program the layer itself would start.
+fn node_path() -> PathBuf {
+    match launch_for("node", &child_env(&Env::Worker(vec![]))).unwrap() {
+        Launch::Direct(path) => path,
+        _ => panic!("node is a program file"),
+    }
+}
+
 fn registry() -> Arc<Registry> {
     Arc::new(Registry::default())
 }
 
-/// A process that has ended but was not reaped yet (a zombie) is not alive.
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-    if kill(Pid::from_raw(pid as i32), None).is_err() {
-        return false;
+/// A process the test watches, pinned to its identity so a reused pid is never mistaken for it
+/// (POSIX: pid and start time; Windows: an open handle). Dropping it ends the process if it still
+/// runs, pass or fail.
+struct Watched {
+    #[cfg(unix)]
+    id: contain::common::Identity,
+    #[cfg(windows)]
+    process: contain::windows::Process,
+}
+
+impl Watched {
+    /// Must be called while `pid` runs.
+    fn new(pid: u32) -> Watched {
+        #[cfg(unix)]
+        {
+            Watched { id: contain::posix::identity_of(pid).unwrap().expect("the process runs") }
+        }
+        #[cfg(windows)]
+        {
+            Watched { process: contain::windows::Process::open(pid).expect("the process runs") }
+        }
     }
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => !stat.split(") ").nth(1).is_some_and(|rest| rest.starts_with('Z')),
-        Err(_) => !cfg!(target_os = "linux"),
+
+    /// Ended (a zombie that was not reaped yet counts as ended).
+    fn alive(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let table = contain::posix::process_table().unwrap();
+            table.entries.iter().any(|e| e.pid == self.id.pid && e.start == self.id.start && !e.zombie)
+        }
+        #[cfg(windows)]
+        {
+            self.process.is_running()
+        }
+    }
+
+    /// Polls a little: the forced step reaches a process a moment after it is sent.
+    async fn gone(&self) -> bool {
+        for _ in 0..80 {
+            if !self.alive() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        !self.alive()
     }
 }
 
-/// The group kill reaches a grandchild a moment after its parent's exit is reported; poll.
-#[cfg(unix)]
-async fn gone(pid: u32) -> bool {
-    for _ in 0..80 {
-        if !alive(pid) {
-            return true;
+impl Drop for Watched {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        contain::posix::signal_all(&[self.id], contain::posix::Signal::Kill);
+        #[cfg(windows)]
+        if self.process.is_running() {
+            let _ = self.process.terminate(1);
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    !alive(pid)
 }
 
 /// The grandchild installs its handlers before it writes its ready file.
@@ -51,7 +96,7 @@ const GRANDCHILD: &str =
 fn stubborn() -> String {
     format!(
         "const G={g:?};const fs=require('fs'),{{spawn}}=require('child_process');process.on('SIGTERM',()=>{{}});process.on('SIGHUP',()=>{{}});\
-         const g=spawn(process.execPath,['-e',G,process.argv[1]+'.ready'],{{stdio:'ignore'}});\
+         const g=spawn(process.execPath,['-e',G,process.argv[1]+'.ready'],{{stdio:'ignore',windowsHide:true}});\
          fs.writeFileSync(process.argv[1],JSON.stringify({{child:process.pid,grandchild:g.pid}}));setInterval(()=>{{}},1000)",
         g = GRANDCHILD
     )
@@ -61,7 +106,7 @@ fn stubborn() -> String {
 fn leaves_grandchild() -> String {
     format!(
         "const G={g:?};const fs=require('fs'),{{spawn}}=require('child_process');\
-         const g=spawn(process.execPath,['-e',G,process.argv[1]+'.ready'],{{stdio:'ignore'}});\
+         const g=spawn(process.execPath,['-e',G,process.argv[1]+'.ready'],{{stdio:'ignore',windowsHide:true}});\
          fs.writeFileSync(process.argv[1],JSON.stringify({{child:process.pid,grandchild:g.pid}}));\
          process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{{}},1000)",
         g = GRANDCHILD
@@ -78,19 +123,6 @@ async fn wait_for_pids(file: &Path) -> (u32, u32) {
     }
     let pids: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     (pids["child"].as_u64().unwrap() as u32, pids["grandchild"].as_u64().unwrap() as u32)
-}
-
-/// Kills whatever a test left behind, pass or fail.
-#[cfg(unix)]
-struct Cleanup(Vec<u32>);
-
-#[cfg(unix)]
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        for pid in &self.0 {
-            let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid as i32), nix::sys::signal::Signal::SIGKILL);
-        }
-    }
 }
 
 #[tokio::test]
@@ -114,7 +146,7 @@ async fn a_child_ignoring_sigterm_is_killed_after_the_grace_period_and_released_
     let registry = registry();
     let running = spawn_in(node(&stubborn(), &[&file.to_string_lossy()]).grace(Duration::from_millis(300)), &registry).unwrap();
     let (child, grandchild) = wait_for_pids(&file).await;
-    let _cleanup = Cleanup(vec![child, grandchild]);
+    let (child, grandchild) = (Watched::new(child), Watched::new(grandchild));
     let requested = Instant::now();
     let stopping = {
         let running = running.clone();
@@ -122,15 +154,14 @@ async fn a_child_ignoring_sigterm_is_killed_after_the_grace_period_and_released_
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(registry.count(), 1, "not released while the child still runs");
-    assert!(alive(child));
+    assert!(child.alive());
     let finished = stopping.await.unwrap();
     assert!(requested.elapsed() >= Duration::from_millis(250), "the grace period comes first");
     assert!(finished.stopped);
     assert_eq!(finished.signal, Some(9));
     assert_eq!(registry.count(), 0);
-    assert!(!alive(child));
-    assert!(gone(grandchild).await, "the grandchild is ended too");
-    let _ = std::fs::remove_dir_all(dir);
+    assert!(!child.alive());
+    assert!(grandchild.gone().await, "the grandchild is ended too");
 }
 
 #[cfg(unix)]
@@ -140,12 +171,11 @@ async fn a_child_that_obeys_sigterm_leaves_no_grandchild() {
     let file = dir.join("pids.json");
     let running = spawn_in(node(&leaves_grandchild(), &[&file.to_string_lossy()]).grace(Duration::from_millis(300)), &registry()).unwrap();
     let (child, grandchild) = wait_for_pids(&file).await;
-    let _cleanup = Cleanup(vec![child, grandchild]);
+    let (child, grandchild) = (Watched::new(child), Watched::new(grandchild));
     let finished = running.stop().await;
     assert_eq!(finished.code, Some(0));
-    assert!(!alive(child));
-    assert!(gone(grandchild).await, "the grandchild is ended too");
-    let _ = std::fs::remove_dir_all(dir);
+    assert!(!child.alive());
+    assert!(grandchild.gone().await, "the grandchild is ended too");
 }
 
 #[cfg(unix)]
@@ -160,14 +190,13 @@ async fn the_time_limit_ends_the_whole_group_and_says_so() {
     )
     .unwrap();
     let (child, grandchild) = wait_for_pids(&file).await;
-    let _cleanup = Cleanup(vec![child, grandchild]);
+    let (child, grandchild) = (Watched::new(child), Watched::new(grandchild));
     let finished = running.wait().await;
     assert!(finished.timed_out);
     assert!(!finished.stopped, "a time limit is not a user stop");
     assert!(started.elapsed() >= Duration::from_millis(1500));
-    assert!(!alive(child));
-    assert!(gone(grandchild).await);
-    let _ = std::fs::remove_dir_all(dir);
+    assert!(!child.alive());
+    assert!(grandchild.gone().await);
 }
 
 #[tokio::test]
@@ -176,6 +205,366 @@ async fn the_time_limit_applies_on_every_system() {
         spawn_in(node("setInterval(()=>{},1000)", &[]).time_limit(Duration::from_millis(300)), &registry()).unwrap().wait().await;
     assert!(finished.timed_out);
     assert!(!finished.success());
+}
+
+// ---- Containment of the whole tree (design 2.1, 2.2, 2.3; K3 acceptance ①) ----------------
+
+/// The grandchild: ignores the polite signals and appends to its probe file every 25 ms, so the
+/// file only stops growing once the process is really gone (design 7.1 "存活判断").
+const PROBE: &str = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});const fs=require('fs'),p=process.argv[2];\
+                     fs.appendFileSync(p,'.');setInterval(()=>fs.appendFileSync(p,'.'),25);";
+
+/// The child: `node child.js <how> <end> <dir>` starts the grandchild `g.js` and, once the probe
+/// grows, writes `pids.json`. `how`: `same` (plain child), `detached` (POSIX `setsid`, Windows
+/// `DETACHED_PROCESS`), `cmd-start` (`cmd /c start /b`, Windows), `new-console` (`cmd /c start`
+/// without `/b`, Windows, CI only). `end`: `exit` (exits on its own once the probe grows and the
+/// test has created `go`, so the test can pin the grandchild first),
+/// `stubborn` (ignores SIGTERM, runs until killed), `obeys` (exits on SIGTERM).
+const CHILD: &str = r#"
+const fs=require('fs'),path=require('path'),{spawn}=require('child_process');
+const [how,end,dir]=process.argv.slice(2);
+const probe=path.join(dir,'probe.log'),g=path.join(dir,'g.js');
+process.on('SIGHUP',()=>{});
+if(end==='stubborn')process.on('SIGTERM',()=>{});
+if(end==='obeys')process.on('SIGTERM',()=>process.exit(0));
+let gp=null;
+if(how==='same'){gp=spawn(process.execPath,[g,probe],{stdio:'ignore',windowsHide:true}).pid;}
+else if(how==='detached'){const c=spawn(process.execPath,[g,probe],{stdio:'ignore',detached:true,windowsHide:true});c.unref();gp=c.pid;}
+else{const b=how==='cmd-start'?'/b ':'';
+  spawn(process.env.ComSpec||'cmd.exe',['/d','/s','/c','"start "" '+b+'"'+process.execPath+'" "'+g+'" "'+probe+'""'],
+    {stdio:'ignore',windowsHide:true,windowsVerbatimArguments:true});}
+let written=false;
+setInterval(()=>{let n=0;try{n=fs.statSync(probe).size}catch{}
+  if(n>=3&&!written){written=true;fs.writeFileSync(path.join(dir,'pids.json'),JSON.stringify({child:process.pid,grandchild:gp}));
+    }
+  if(written&&end==='exit'&&fs.existsSync(path.join(dir,'go')))process.exit(0);},20);
+"#;
+
+struct Family {
+    dir: crate::util::TestDir,
+}
+
+impl Family {
+    fn new(label: &str) -> Family {
+        let dir = crate::util::test_dir(label);
+        std::fs::write(dir.join("child.js"), CHILD).unwrap();
+        std::fs::write(dir.join("g.js"), PROBE).unwrap();
+        Family { dir }
+    }
+
+    fn spec(&self, how: &str, end: &str) -> Spec {
+        let script = self.dir.join("child.js").to_string_lossy().into_owned();
+        let dir = self.dir.to_string_lossy().into_owned();
+        Spec::new("node", [script, how.to_string(), end.to_string(), dir]).cwd(self.dir.to_path_buf())
+    }
+
+    /// Lets an `exit` child end.
+    fn go(&self) {
+        std::fs::write(self.dir.join("go"), "").unwrap();
+    }
+
+    fn probe(&self) -> PathBuf {
+        self.dir.join("probe.log")
+    }
+
+    /// Waits until the child reported that the grandchild runs; returns the pids (the grandchild's
+    /// is unknown when `cmd` started it).
+    async fn started(&self) -> (u32, Option<u32>) {
+        let file = self.dir.join("pids.json");
+        for _ in 0..800 {
+            if let Ok(text) = std::fs::read_to_string(&file)
+                && let Ok(pids) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                return (pids["child"].as_u64().unwrap() as u32, pids["grandchild"].as_u64().map(|p| p as u32));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the grandchild never started");
+    }
+}
+
+/// Whether a probe file has stopped growing: three reads 150 ms apart (six times the writing
+/// interval) see the same size. Polls for up to 10 s.
+async fn stopped_growing(probe: &Path) -> bool {
+    let size = || std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0);
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut last = size();
+    let mut same = 0;
+    while Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let now = size();
+        if now == last {
+            same += 1;
+            if same == 3 {
+                return true;
+            }
+        } else {
+            same = 0;
+            last = now;
+        }
+    }
+    false
+}
+
+async fn still_growing(probe: &Path) -> bool {
+    let before = std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0) > before
+}
+
+/// A grandchild left running when the child exits on its own is ended before the run is
+/// reported: POSIX through the pinned group (the child is a zombie, its group id cannot be
+/// reused), Windows through the Job (design 0 "B").
+#[tokio::test]
+async fn a_grandchild_left_behind_by_a_natural_exit_is_ended() {
+    let family = Family::new("natural");
+    let running = spawn_in(family.spec("same", "exit"), &registry()).unwrap();
+    let (_, grandchild) = family.started().await;
+    let grandchild = grandchild.map(Watched::new);
+    family.go();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0), "{finished:?}");
+    assert!(!finished.stopped && !finished.timed_out);
+    assert!(stopped_growing(&family.probe()).await, "the grandchild is gone when the run is reported");
+    if let Some(grandchild) = grandchild {
+        assert!(grandchild.gone().await);
+    }
+}
+
+/// POSIX `setsid` grandchild (it leaves the child's process group and session): a stop finds it
+/// through the child's subtree before the child goes, and ends it.
+#[tokio::test]
+async fn a_detached_grandchild_is_ended_when_the_child_is_stopped() {
+    let family = Family::new("detached-stop");
+    let running = spawn_in(family.spec("detached", "stubborn").grace(Duration::from_millis(300)), &registry()).unwrap();
+    let (child, grandchild) = family.started().await;
+    let grandchild = Watched::new(grandchild.unwrap());
+    #[cfg(unix)]
+    {
+        let table = contain::posix::process_table().unwrap();
+        let entry = |pid: u32| *table.entries.iter().find(|e| e.pid == pid).unwrap();
+        assert_ne!(entry(grandchild.id.pid).pgid, entry(child).pgid, "the grandchild left the child's group");
+        if cfg!(target_os = "linux") {
+            assert_ne!(entry(grandchild.id.pid).sid, entry(child).sid, "and its session");
+        }
+    }
+    let _ = child;
+    let finished = running.stop().await;
+    assert!(finished.stopped);
+    assert!(grandchild.gone().await, "the detached grandchild is ended with the tree");
+    assert!(stopped_growing(&family.probe()).await);
+}
+
+/// Same with the time limit, and a child that obeys the polite step: it is gone before the
+/// forced step, its detached grandchild is still found and ended.
+#[tokio::test]
+async fn a_detached_grandchild_is_ended_when_the_time_limit_hits() {
+    let family = Family::new("detached-limit");
+    let running =
+        spawn_in(family.spec("detached", "obeys").time_limit(Duration::from_millis(1500)).grace(Duration::from_millis(300)), &registry())
+            .unwrap();
+    let (_, grandchild) = family.started().await;
+    let grandchild = Watched::new(grandchild.unwrap());
+    let finished = running.wait().await;
+    assert!(finished.timed_out);
+    assert!(grandchild.gone().await, "the detached grandchild is ended with the tree");
+    assert!(stopped_growing(&family.probe()).await);
+}
+
+/// Windows: a detached grandchild whose parent already exited is out of reach of a walk over
+/// parent ids (design 1.2 D, experiment 2), but in the Job.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_grandchild_whose_parent_exited_is_ended() {
+    let family = Family::new("win-orphan");
+    let running = spawn_in(family.spec("detached", "exit"), &registry()).unwrap();
+    let (_, grandchild) = family.started().await;
+    let grandchild = Watched::new(grandchild.unwrap());
+    family.go();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    assert!(grandchild.gone().await);
+    assert!(stopped_growing(&family.probe()).await);
+}
+
+/// Windows: `cmd /c start /b` (the case `taskkill /T` could not reach, design 1.2 D) — the
+/// grandchild's parent `cmd` exits at once, the child exits on its own.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_grandchild_started_through_cmd_start_is_ended() {
+    let family = Family::new("win-start");
+    let running = spawn_in(family.spec("cmd-start", "exit"), &registry()).unwrap();
+    family.started().await;
+    family.go();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    assert!(stopped_growing(&family.probe()).await, "the grandchild is gone when the run is reported");
+}
+
+/// Windows: the same through a stop, with a child that keeps running.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_grandchild_started_through_cmd_start_is_ended_on_stop() {
+    let family = Family::new("win-start-stop");
+    let running = spawn_in(family.spec("cmd-start", "stubborn"), &registry()).unwrap();
+    family.started().await;
+    assert!(still_growing(&family.probe()).await);
+    assert!(running.stop().await.stopped);
+    assert!(stopped_growing(&family.probe()).await);
+}
+
+/// Windows: a grandchild in a new console (`cmd /c start` without `/b`). That opens a console
+/// window, so it only runs where `CI` is set (a runner, not someone's desktop).
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_grandchild_in_a_new_console_is_ended() {
+    if std::env::var_os("CI").is_none() {
+        return;
+    }
+    let family = Family::new("win-console");
+    let running = spawn_in(family.spec("new-console", "exit"), &registry()).unwrap();
+    family.started().await;
+    family.go();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    assert!(stopped_growing(&family.probe()).await);
+}
+
+/// Design 6: a process that works in the same folder but is not the child's descendant is never
+/// signalled, also when the child's tree is stopped.
+#[tokio::test]
+async fn an_outsider_working_in_the_same_folder_is_left_alone() {
+    let family = Family::new("outsider");
+    let outsider_probe = family.dir.join("outsider.log");
+    let mut outsider = std::process::Command::new(node_path());
+    outsider
+        .arg(family.dir.join("g.js"))
+        .arg(&outsider_probe)
+        .current_dir(&*family.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut outsider, contain::windows::CREATE_NO_WINDOW);
+    let mut outsider = outsider.spawn().unwrap();
+    struct EndOutsider<'a>(&'a mut std::process::Child);
+    impl Drop for EndOutsider<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let outsider = EndOutsider(&mut outsider);
+    let running = spawn_in(family.spec("detached", "stubborn").grace(Duration::from_millis(300)), &registry()).unwrap();
+    family.started().await;
+    assert!(running.stop().await.stopped);
+    assert!(stopped_growing(&family.probe()).await, "the child's tree is gone");
+    assert!(still_growing(&outsider_probe).await, "the outsider still runs");
+    assert!(outsider.0.try_wait().unwrap().is_none());
+}
+
+/// Design 5 (PID reuse): a descendant remembered from a scan is only signalled while its pid still
+/// names the same process. Here the remembered identity of a pid that "now belongs to someone
+/// else" is simulated with a start time that does not match: that process survives the forced
+/// step, while the same pid with its real start time is ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remembered_descendant_whose_pid_was_reused_is_not_signalled() {
+    let family = Family::new("reuse");
+    let start = |label: &str| {
+        let mut command = std::process::Command::new(node_path());
+        command.arg(family.dir.join("g.js")).arg(family.dir.join(label)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.spawn().unwrap()
+    };
+    let (mut reused, mut real) = (start("reused.log"), start("real.log"));
+    let reused_id = contain::posix::identity_of(reused.id()).unwrap().unwrap();
+    let real_id = contain::posix::identity_of(real.id()).unwrap().unwrap();
+    let (_reused_watch, real_watch) = (Watched::new(reused.id()), Watched::new(real.id()));
+    let mut command = std::process::Command::new(node_path());
+    command.arg("-e").arg("setInterval(()=>{},1000)").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let (_child, tree) = start_contained(command).unwrap();
+    // The earlier process with this pid started before this one: same pid, other start time.
+    tree.remember(contain::common::Identity::new(reused_id.pid, contain::common::StartTime(reused_id.start.0 - 1)));
+    tree.remember(real_id);
+    tree.kill_all();
+    tree.wait_exit();
+    tree.release();
+    crate::containment::unregister_child(tree.pid());
+    assert!(real_watch.gone().await, "the remembered process itself is ended");
+    assert!(still_growing(&family.dir.join("reused.log")).await, "a process that only shares the pid is not");
+    let _ = reused.kill();
+    let _ = reused.wait();
+    let _ = real.wait();
+    // Released: the child was reaped, the tree refuses to signal anything more.
+    assert!(!tree.pause(true));
+}
+
+/// After the run is reported the child is released (POSIX: reaped) and nothing is signalled
+/// through it any more; its pid is no longer listed as the layer's.
+#[tokio::test]
+async fn a_finished_run_signals_nothing_more() {
+    let running = spawn_in(node("", &[]), &registry()).unwrap();
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    assert!(!child_pids().contains(&pid));
+    assert!(!crate::containment::is_known_child(pid));
+    assert!(!running.pause());
+    assert!(!running.resume());
+    assert_eq!(running.stop().await.code, Some(0), "a stop after the end changes nothing");
+}
+
+/// A running process-layer child is registered in containment's known-children table and removed
+/// once its tree is released.
+#[tokio::test]
+async fn a_running_child_is_in_the_known_table_and_removed_when_it_ends() {
+    let running = spawn_in(node("setInterval(() => {}, 1000);", &[]), &registry()).unwrap();
+    let pid = running.pid().unwrap();
+    assert!(crate::containment::is_known_child(pid));
+    assert!(child_pids().contains(&pid));
+    let finished = running.stop().await;
+    assert!(finished.stopped);
+    assert!(!crate::containment::is_known_child(pid));
+    assert!(!child_pids().contains(&pid));
+}
+
+/// Design 5 "结构性约束" (K3 acceptance ②): outside `crates/contain`, the kernel's product code
+/// never signals or ends a process by id; it goes through `contain`'s handle and identity types.
+/// Test code (`tests.rs`, `*_tests.rs`, and everything after a file's `#[cfg(test)] mod`) is not
+/// product code and may clean up after itself.
+#[test]
+fn nothing_outside_the_contain_crate_signals_a_process_by_id() {
+    let forbidden = regex::Regex::new(r"(^|[^.\w])kill\(|killpg\(|taskkill|TerminateProcess|sys::signal::").unwrap();
+    let mut found = Vec::new();
+    let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut files = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                if line.trim() == "#[cfg(test)]" && lines.get(n + 1).is_some_and(|next| next.trim_start().starts_with("mod ")) {
+                    break;
+                }
+                let code = line.split("//").next().unwrap_or("");
+                if forbidden.is_match(code) {
+                    found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(files > 50, "the source tree was found");
+    assert!(found.is_empty(), "signals by process id outside crates/contain:\n{}", found.join("\n"));
 }
 
 #[tokio::test]
@@ -213,12 +602,19 @@ async fn input_reaches_the_child() {
 }
 
 /// Same idea as worker-env.test.ts "终端进程实际收到的环境不含内核专用变量": the real child
-/// sees no kernel variables and does see the user's and the patch.
+/// sees no kernel variables (containment ones included) and does see the user's and the patch.
 #[tokio::test]
 async fn the_child_environment_has_no_kernel_variables() {
     let mut base: Vec<(String, String)> =
         std::env::vars().filter(|(k, _)| ["PATH", "SYSTEMROOT", "PATHEXT"].contains(&k.to_ascii_uppercase().as_str())).collect();
-    base.extend([("PORT".into(), "45678".into()), ("ELECTRON_RUN_AS_NODE".into(), "1".into()), ("AF_ENV_PROBE".into(), "kept".into())]);
+    base.extend([
+        ("PORT".into(), "45678".into()),
+        ("ELECTRON_RUN_AS_NODE".into(), "1".into()),
+        ("AF_KERNEL_BIN".into(), "/k".into()),
+        ("AGENT_OFFICE_CONTAIN_TOKEN".into(), "ffffffffffffffffffffffffffffffff".into()),
+        ("AGENT_OFFICE_SHIM_KEY".into(), "00".into()),
+        ("AF_ENV_PROBE".into(), "kept".into()),
+    ]);
     // Env::Exact skips the filter, so build what Env::Worker would give from this base.
     let filtered = env::worker_env(
         base.into_iter().map(|(k, v)| (k.into(), v.into())),
@@ -228,10 +624,31 @@ async fn the_child_environment_has_no_kernel_variables() {
     let exact = filtered.into_iter().map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap())).collect();
     let finished = run_in(node("process.stdout.write(JSON.stringify(process.env))", &[]).env(Env::Exact(exact)), &registry()).await;
     let seen: serde_json::Value = serde_json::from_str(&finished.stdout).unwrap();
-    assert_eq!(seen.get("PORT"), None);
-    assert_eq!(seen.get("ELECTRON_RUN_AS_NODE"), None);
+    for gone in ["PORT", "ELECTRON_RUN_AS_NODE", "AF_KERNEL_BIN", "AGENT_OFFICE_CONTAIN_TOKEN", "AGENT_OFFICE_SHIM_KEY"] {
+        assert_eq!(seen.get(gone), None, "{gone}");
+    }
     assert_eq!(seen["AF_ENV_PROBE"], "kept");
     assert_eq!(seen["AGENT_OFFICE_ROLE"], "worker");
+}
+
+/// `Env::Exact` (the allow-list used for checks) gives the child exactly the listed variables.
+#[tokio::test]
+async fn an_exact_environment_is_exactly_the_list() {
+    let mut exact: Vec<(String, String)> =
+        std::env::vars().filter(|(k, _)| ["PATH", "SYSTEMROOT"].contains(&k.to_ascii_uppercase().as_str())).collect();
+    exact.push(("AF_EXACT_PROBE".into(), "1".into()));
+    let mut expected: Vec<String> = exact.iter().map(|(k, _)| k.to_ascii_uppercase()).collect();
+    let finished =
+        run_in(node("process.stdout.write(JSON.stringify(Object.keys(process.env)))", &[]).env(Env::Exact(exact)), &registry()).await;
+    let mut seen: Vec<String> =
+        serde_json::from_str::<Vec<String>>(&finished.stdout).unwrap().into_iter().map(|k| k.to_ascii_uppercase()).collect();
+    // The system itself adds a few names to every new process, whatever its parent passes: on
+    // Windows the hidden `=C:` drive entries, on macOS CoreFoundation's
+    // `__CF_USER_TEXT_ENCODING` (seen on macos-15-intel). None of them comes from the kernel.
+    seen.retain(|k| !k.starts_with('=') && k != "__CF_USER_TEXT_ENCODING");
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
 }
 
 #[tokio::test]
@@ -311,6 +728,123 @@ async fn worker_time_limits_are_clamped_like_the_typescript_kernel() {
     assert_eq!(clamp_worker_timeout(600.0), Duration::from_secs(600));
     assert_eq!(clamp_worker_timeout(1e9), Duration::from_secs(7200));
     assert_eq!(clamp_worker_timeout(f64::NAN), Duration::from_secs(30));
+}
+
+#[test]
+fn pipe_shim_decision_only_enables_subtree_specs_on_linux() {
+    assert!(!Spec::new("git", ["status"]).contain_subtree);
+    assert!(Spec::new("claude", ["-p", "hi"]).contain_subtree().contain_subtree);
+
+    assert_eq!(pipe_shim_decision(false, true, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(false, false, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, false, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, false, false), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, true, true), ShimDecision::PipeShim);
+    assert_eq!(pipe_shim_decision(true, true, false), ShimDecision::DegradedNoControl);
+
+    let messages = [
+        PipeShimFallback::NoControlServer.warn_message(),
+        PipeShimFallback::PrepareFailed.warn_message(),
+        PipeShimFallback::AuthFailed.warn_message(),
+    ];
+    assert!(messages.iter().all(|m| !m.is_empty()));
+    assert_ne!(messages[0], messages[1]);
+    assert_ne!(messages[1], messages[2]);
+    assert_ne!(messages[0], messages[2]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_runs_command_preserves_output_and_clears_known_table() {
+    let reg = registry();
+    let script = "process.stdout.write(JSON.stringify({marker:'PIPE_SHIM_MARKER',addr:process.env.AGENT_OFFICE_SHIM_ADDR??null,key:process.env.AGENT_OFFICE_SHIM_KEY??null})+'\\n');process.exit(7);";
+    let running = spawn_in(node(script, &[]).contain_subtree(), &reg).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(7));
+    assert!(!finished.timed_out && !finished.stopped);
+    // In `cargo test`, the test binary itself acts as the shim and libtest prints only a blank
+    // line and `running 1 test` before `shim_entry` runs; tolerate only those two header lines.
+    let lines: Vec<&str> = finished.stdout.lines().filter(|l| !l.is_empty() && *l != "running 1 test").collect();
+    assert_eq!(lines.len(), 1, "unexpected stdout: {:?}", finished.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(parsed["marker"], "PIPE_SHIM_MARKER");
+    assert!(parsed["addr"].is_null(), "SHIM_ADDR_ENV leaked to CLI");
+    assert!(parsed["key"].is_null(), "SHIM_KEY_ENV leaked to CLI");
+    assert!(!crate::containment::is_known_child(pid));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_kills_setsid_grandchild_on_release() {
+    let dir = crate::util::test_dir("pipe-shim-setsid");
+    let pid_file = dir.join("grandchild.pid");
+    let script = "const fs=require('fs'),cp=require('child_process');const c=cp.spawn('sleep',['60'],{detached:true,stdio:'ignore'});c.unref();fs.writeFileSync(process.argv[1],String(c.pid));process.exit(0);";
+    let running = spawn_in(node(script, &[pid_file.to_str().unwrap()]).contain_subtree(), &registry()).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    let grandchild: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let alive = contain::posix::process_table().unwrap().entries.iter().any(|e| e.pid == grandchild && !e.zombie);
+    assert!(!alive, "setsid grandchild {grandchild} survived release");
+    assert!(!crate::containment::is_known_child(pid));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_degrades_when_control_server_unavailable() {
+    let reg = registry();
+    let running = spawn_in_with_pipe_shim(node("process.stdout.write('DEGRADED_OK')", &[]).contain_subtree(), &reg, Ok(None)).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Degraded);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert!(finished.success());
+    assert_eq!(finished.stdout, "DEGRADED_OK");
+    assert!(!crate::containment::is_known_child(pid));
+}
+
+#[tokio::test]
+async fn dropping_spawn_in_async_mid_flight_ends_child_and_clears_known() {
+    let reg = registry();
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<(u32, Watched)>();
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel::<()>();
+
+    let spec = node("setInterval(() => {}, 60_000)", &[]);
+    let reg_for_task = reg.clone();
+    let mut spawn_fut = Box::pin(spawn_in_async_with(spec, &reg_for_task, move |spec| {
+        let (child, tree) = start_child(spec)?;
+        let pid = tree.pid();
+        let watched = Watched::new(pid);
+        let _ = started_tx.send((pid, watched));
+        let _ = proceed_rx.recv();
+        Ok((child, tree))
+    }));
+
+    // Poll once so `spawn_blocking` starts running `starter`.
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(spawn_fut.as_mut().poll(&mut cx).is_pending());
+
+    let (pid, watched) =
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10))).await.unwrap().expect("child should start");
+    assert!(watched.alive());
+    assert!(crate::containment::is_known_child(pid));
+
+    // Drop the future while `starter` is still blocked, then unblock `starter`.
+    drop(spawn_fut);
+    let _ = proceed_tx.send(());
+
+    assert!(watched.gone().await, "cancelled spawn child {pid} should be terminated");
+    for _ in 0..80 {
+        if !crate::containment::is_known_child(pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!crate::containment::is_known_child(pid), "cancelled spawn child {pid} leaked in KNOWN");
 }
 
 async fn run_in(spec: Spec, registry: &Arc<Registry>) -> Arc<Finished> {

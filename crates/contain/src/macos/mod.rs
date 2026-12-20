@@ -131,8 +131,9 @@ fn argmax() -> io::Result<usize> {
     Ok(value.max(4096) as usize)
 }
 
-/// The environment of `pid` from `KERN_PROCARGS2` (K1v V9): `argc`, the exec path, padding,
-/// `argc` arguments, then the environment up to an empty string.
+/// The strings of `pid` from `KERN_PROCARGS2` (K1v V9): the environment, together with the
+/// arguments and Apple's strings, because an empty `argv[0]` cannot be told apart from padding
+/// ([`crate::common::procargs`]). Callers only look for `NAME=` entries.
 pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, raw_pid(pid)?];
     let mut buf = vec![0u8; argmax()?];
@@ -143,17 +144,7 @@ pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(len);
-    Ok(parse_procargs(&buf).unwrap_or_default())
-}
-
-/// Splits a `KERN_PROCARGS2` buffer; `None` when it is too short to hold `argc`.
-fn parse_procargs(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).max(0) as usize;
-    let mut fields = buf[4..].split(|&b| b == 0);
-    fields.next()?; // exec path
-    let mut rest = fields.skip_while(|f| f.is_empty());
-    rest.by_ref().take(argc).for_each(drop);
-    Some(rest.take_while(|f| !f.is_empty()).map(<[u8]>::to_vec).collect())
+    Ok(crate::common::procargs::procargs_strings(&buf).map(|(_, strings)| strings).unwrap_or_default())
 }
 
 /// `pvi_cdir` of `proc_pidinfo(PROC_PIDVNODEPATHINFO)`: the real path (symbolic links resolved,
@@ -199,24 +190,21 @@ pub(crate) fn peek_exit(pid: Pid, block: bool) -> io::Result<Option<ExitInfo>> {
         if si_pid == 0 {
             return Ok(None);
         }
-        return Ok(Some(match info.si_code {
-            libc::CLD_EXITED => ExitInfo::exited(si_status),
-            _ => ExitInfo::signalled(si_status),
-        }));
+        match info.si_code {
+            libc::CLD_EXITED => return Ok(Some(ExitInfo::exited(si_status))),
+            libc::CLD_KILLED | libc::CLD_DUMPED => return Ok(Some(ExitInfo::signalled(si_status))),
+            // Darwin's waitid also reports a stopped (or continued) child although only WEXITED
+            // was asked for (seen with SIGSTOP on macos-15-intel); with WNOWAIT the report stays.
+            // It is not an exit: say "still running", and when blocking, look again shortly.
+            _ if !block => return Ok(None),
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn procargs_buffers_are_split_into_the_environment() {
-        let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/bin/sleep\0\0\0\0/bin/sleep\x0030\0A=1\0B=2\0\0junk\0");
-        assert_eq!(parse_procargs(&buf).unwrap(), [b"A=1".to_vec(), b"B=2".to_vec()]);
-        assert_eq!(parse_procargs(&[1, 0]), None);
-    }
 
     #[test]
     fn own_row_is_in_the_table() {
@@ -226,5 +214,21 @@ mod tests {
         assert_eq!(Some(row.start), start_time(me).unwrap());
         assert!(row.start != StartTime(0));
         assert_eq!(row.uid, nix::unistd::geteuid().as_raw());
+    }
+
+    #[test]
+    fn a_stopped_child_is_not_an_exit() {
+        use nix::sys::signal::{Signal, kill};
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let target = nix::unistd::Pid::from_raw(pid as i32);
+        kill(target, Signal::SIGSTOP).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(peek_exit(pid, false).unwrap(), None, "stopped, not exited");
+        kill(target, Signal::SIGCONT).unwrap();
+        kill(target, Signal::SIGKILL).unwrap();
+        assert_eq!(peek_exit(pid, true).unwrap(), Some(ExitInfo::signalled(libc::SIGKILL)));
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL), "reaped only now");
     }
 }

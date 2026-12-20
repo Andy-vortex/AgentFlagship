@@ -1,22 +1,31 @@
 //! The Linux containment shim (`--contain-shim`, design `stage1-process-containment.md` 2.2,
 //! 2.2.1). Owned by K1a (8.2).
 //!
-//! The kernel starts it through portable-pty, so it is the session leader on the pseudoterminal.
+//! Two ways to stand in front of a CLI ([`crate::common::ShimStdio`]): on a pseudoterminal for executor
+//! terminals (the kernel starts it through portable-pty, so it is the session leader), or with
+//! plain pipes for the process layer (the caller starts it as the leader of a new process group).
 //! In order it:
 //!
 //! 1. reads [`SHIM_ADDR_ENV`] and [`SHIM_KEY_ENV`] (both are kept out of the CLI's environment);
 //! 2. ignores `SIGHUP`, `SIGTERM`, `SIGINT` and `SIGQUIT` for itself (K1v V12: a Ctrl+C on the
 //!    terminal reaches the whole foreground group, and the shim must survive it);
 //! 3. becomes a child subreaper, so every orphaned descendant of the CLI is re-parented to it;
-//! 4. connects to the kernel (5 s, every 50 ms), sends `hello`, waits for `go` (5 s); any failure
-//!    ends it with exit code 125 and one line on the terminal, and the CLI is never started;
-//! 5. starts the CLI in its own process group (the terminal's foreground group) with those four
-//!    signals reset to their defaults between fork and exec, so the CLI does not inherit "ignored"
-//!    (K1v V12), and with [`TOKEN_ENV`] set;
+//! 4. connects to the kernel (5 s, every 50 ms), sends `hello` with
+//!    [`crate::common::protocol::PROTOCOL_VERSION`], waits
+//!    for `go` (5 s); any failure ends it with exit code 125 and one line on standard error, and
+//!    the CLI is never started;
+//! 5. starts the CLI in the shim's own process group (on a terminal: the foreground group) with
+//!    those four signals reset to their defaults between fork and exec, so the CLI does not
+//!    inherit "ignored" (K1v V12), and with [`TOKEN_ENV`] set; with pipes it then points its own
+//!    standard descriptors at `/dev/null`, so the caller's pipes end when the CLI's tree closes
+//!    them;
 //! 6. reaps every child (`waitpid(-1)` is safe here: all its children are the executor's), reports
 //!    the CLI's exit once, keeps running and answers `list`, `signal`, `kill-tree` and `exit`;
-//! 7. on end of file or an error on the connection (the kernel died) kills its subtree, waits until
-//!    it is empty (at most 5 s) and exits with 137.
+//! 7. empties its subtree before leaving: every round stops all members (`SIGSTOP`, so nothing
+//!    forks while it is being killed), then kills them, for at most 5 s; `bye` tells the kernel
+//!    whether the subtree was seen empty and how many members were left;
+//! 8. on end of file or an error on the connection (the kernel died) empties its subtree the same
+//!    way and exits with 137.
 //!
 //! macOS has no shim (design 2.3); there [`run`] reports that and exits with 125.
 
@@ -24,7 +33,7 @@ use std::ffi::OsString;
 
 #[cfg(target_os = "linux")]
 use crate::common::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV};
-use crate::common::{SHIM_SETUP_FAILED, ShimArgs};
+use crate::common::{SHIM_SETUP_FAILED, ShimLine};
 
 /// Writes one line for the person looking at the terminal.
 fn say(text: &str) {
@@ -34,7 +43,7 @@ fn say(text: &str) {
 /// The shim entry for `main`: `None` when `argv` (arguments without the program name) is not a
 /// shim command line; otherwise runs the shim and returns its exit code.
 pub fn divert(argv: &[OsString]) -> Option<i32> {
-    match ShimArgs::parse(argv)? {
+    match ShimLine::parse(argv)? {
         Ok(args) => Some(run(args)),
         Err(reason) => {
             say(&format!("bad command line: {reason}"));
@@ -45,13 +54,13 @@ pub fn divert(argv: &[OsString]) -> Option<i32> {
 
 /// Runs the shim for `args` and returns the exit code to leave with.
 #[cfg(target_os = "linux")]
-pub fn run(args: ShimArgs) -> i32 {
+pub fn run(args: ShimLine) -> i32 {
     linux::run(args)
 }
 
 /// No shim on macOS (design 2.3): the kernel starts the CLI directly.
 #[cfg(not(target_os = "linux"))]
-pub fn run(args: ShimArgs) -> i32 {
+pub fn run(args: ShimLine) -> i32 {
     let _ = args;
     say("the containment shim only exists on Linux");
     SHIM_SETUP_FAILED
@@ -70,10 +79,10 @@ mod linux {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
     use super::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV, say};
-    use crate::common::protocol::{KernelMessage, MAX_MESSAGE, ShimMessage, TreeSignal, decode_line, write_message};
+    use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, TreeSignal, decode_line, write_message};
     use crate::common::{
         Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
-        ShimArgs, ShimKey, descendants,
+        ShimKey, ShimLine, ShimStdio, descendants,
     };
     use crate::linux::control::Address;
     use crate::posix::{ExitInfo, Signal, process_table, signal_all};
@@ -94,13 +103,42 @@ mod linux {
         SHIM_SETUP_FAILED
     }
 
-    pub(super) fn run(args: ShimArgs) -> i32 {
+    /// Points descriptors 0, 1 and 2 at `/dev/null` (pipe mode, after the CLI started or failed to
+    /// start), so the caller's pipes are held only by the CLI's tree.
+    fn release_stdio() {
+        let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") else { return };
+        let null_fd = std::os::fd::AsRawFd::as_raw_fd(&null);
+        for target in 0..3 {
+            if null_fd == target {
+                continue;
+            }
+            loop {
+                // SAFETY: `dup2` onto one of the standard descriptors, from a descriptor we own
+                // and keep open for the duration of the call; it touches no memory.
+                let r = unsafe { libc::dup2(null_fd, target) };
+                if r >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break;
+                }
+            }
+        }
+        if null_fd < 3 {
+            // `null` already occupies a standard descriptor; dropping it would close that fd.
+            std::mem::forget(null);
+        }
+    }
+
+    pub(super) fn run(args: ShimLine) -> i32 {
         let Some(address) = std::env::var_os(SHIM_ADDR_ENV).as_deref().and_then(Address::from_env) else {
             return fail("no kernel address; not starting the program");
         };
         let Some(key) = std::env::var(SHIM_KEY_ENV).ok().as_deref().and_then(ShimKey::parse) else {
             return fail("no shim key; not starting the program");
         };
+        // With pipes the caller pins this process as a group leader and signals the group; refuse
+        // to run any other way (on a terminal portable-pty made it a session leader).
+        if args.stdio == ShimStdio::Pipes && nix::unistd::getpgrp() != nix::unistd::getpid() {
+            return fail("not the leader of its own process group (start it with process_group(0)); not starting the program");
+        }
         ignore_shielded();
         if let Err(e) = crate::linux::set_child_subreaper() {
             return fail(&format!("cannot become a child subreaper ({e}); not starting the program"));
@@ -131,9 +169,15 @@ mod linux {
             Ok(child) => {
                 // Reaped below with waitpid(-1); std's `Child` never reaps on drop.
                 shim.cli = Some(child.id());
+                if args.stdio == ShimStdio::Pipes {
+                    release_stdio();
+                }
             }
             Err(e) => {
                 say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
+                if args.stdio == ShimStdio::Pipes {
+                    release_stdio();
+                }
                 shim.cli_exit = Some(ExitInfo::exited(127));
                 if shim.link.send(&cli_exited(ExitInfo::exited(127))).is_err() {
                     return shim.kernel_gone();
@@ -176,7 +220,7 @@ mod linux {
         }
 
         fn handshake(&mut self, key: &ShimKey) -> io::Result<()> {
-            self.send(&ShimMessage::Hello { key: key.to_hex(), pid: std::process::id() })?;
+            self.send(&ShimMessage::Hello { key: key.to_hex(), pid: std::process::id(), version: PROTOCOL_VERSION })?;
             let deadline = Instant::now() + SHIM_GO_LIMIT;
             loop {
                 if let Some(message) = self.next_message()? {
@@ -297,22 +341,42 @@ mod linux {
             }
         }
 
-        /// Kills the subtree and waits until it is empty, at most [`SHIM_DRAIN_LIMIT`].
-        fn drain(&mut self) {
+        /// Empties the subtree, at most [`SHIM_DRAIN_LIMIT`]: each round stops every member first
+        /// (a stopped process cannot fork, so a fork bomb cannot outrun the kill), then kills the
+        /// members found after that, then reaps. Returns `(drained, remaining)`: drained only when
+        /// the subtree was seen empty in a whole process table on two consecutive scans (M1).
+        fn drain(&mut self) -> (bool, u32) {
             let deadline = Instant::now() + SHIM_DRAIN_LIMIT;
+            let mut empty_scans = 0u8;
             loop {
-                self.signal_tree(Signal::Kill);
                 self.reap();
                 let (left, complete) = self.subtree();
-                if (left.is_empty() && complete) || Instant::now() >= deadline {
-                    return;
+                if left.is_empty() && complete {
+                    empty_scans += 1;
+                    if empty_scans >= 2 {
+                        return (true, 0);
+                    }
+                    if Instant::now() >= deadline {
+                        return (false, 1);
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
+                empty_scans = 0;
+                if Instant::now() >= deadline {
+                    return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
+                }
+                signal_all(&left, Signal::Stop);
+                signal_all(&self.subtree().0, Signal::Kill);
                 thread::sleep(Duration::from_millis(20));
             }
         }
 
         fn kernel_gone(&mut self) -> i32 {
-            self.drain();
+            let (drained, remaining) = self.drain();
+            if !drained {
+                say(&format!("the kernel is gone and {remaining} process(es) of the subtree are still alive"));
+            }
             SHIM_KERNEL_GONE
         }
 
@@ -353,9 +417,9 @@ mod linux {
                         ShimMessage::Signalled { signalled, failed }
                     }
                     KernelMessage::Exit => {
-                        self.drain();
+                        let (drained, remaining) = self.drain();
                         let code = self.exit_code();
-                        let _ = self.link.send(&ShimMessage::Bye { code });
+                        let _ = self.link.send(&ShimMessage::Bye { code, drained, remaining });
                         return code;
                     }
                     // Not expected after the handshake; ignore rather than die.
