@@ -477,24 +477,69 @@ async fn first_line_of(program: &str, args: &[&str], limit: Duration) -> Option<
     text.trim().lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
 }
 
-async fn find_binary(name: &str, home: &Path) -> Option<PathBuf> {
-    if cfg!(windows) {
-        for candidate in [format!("{name}.exe"), format!("{name}.cmd"), format!("{name}.ps1"), name.to_string()] {
-            if let Some(line) = first_line_of("where", &[&candidate], Duration::from_millis(2500)).await {
-                let path = PathBuf::from(line);
-                if path.exists() {
-                    return Some(path);
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Parses a Windows `;`-separated `PATH` value into ordered, deduplicated directory paths,
+/// stripping surrounding quotes and skipping empty entries.
+fn windows_path_dirs(path_env: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for raw in path_env.split(';') {
+        let trimmed = raw.trim().trim_matches('"').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let dir = PathBuf::from(trimmed);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Searches `path_dirs` (never the current working directory) and then `%APPDATA%\npm` for a
+/// regular file matching `name` using Windows extension precedence:
+/// - Across `path_dirs`: `.exe`, then `.cmd`, then `.ps1`, then no extension.
+/// - In `%APPDATA%\npm`: `.cmd`, then `.exe`, then `.ps1`, then no extension.
+fn find_binary_windows(name: &str, path_dirs: &[PathBuf], app_data: Option<&Path>) -> Option<PathBuf> {
+    let mut existing_dirs: Vec<&Path> = Vec::new();
+    for dir in path_dirs {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            continue;
+        }
+        if !existing_dirs.contains(&dir.as_path()) {
+            existing_dirs.push(dir.as_path());
+        }
+    }
+    for ext in [".exe", ".cmd", ".ps1", ""] {
+        let file_name = format!("{name}{ext}");
+        for dir in &existing_dirs {
+            let candidate = dir.join(&file_name);
+            if is_regular_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(app_data) = app_data {
+        let npm_dir = app_data.join("npm");
+        if npm_dir.is_dir() {
+            for ext in [".cmd", ".exe", ".ps1", ""] {
+                let candidate = npm_dir.join(format!("{name}{ext}"));
+                if is_regular_file(&candidate) {
+                    return Some(candidate);
                 }
             }
         }
-        let app_data = std::env::var_os("APPDATA")?;
-        for ext in [".cmd", ".exe", ".ps1", ""] {
-            let path = PathBuf::from(&app_data).join("npm").join(format!("{name}{ext}"));
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        return None;
+    }
+    None
+}
+
+async fn find_binary(name: &str, home: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let path_dirs = std::env::var_os("PATH").map(|p| windows_path_dirs(&p.to_string_lossy())).unwrap_or_default();
+        let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+        return find_binary_windows(name, &path_dirs, app_data.as_deref());
     }
     for dir in candidate_dirs(home) {
         let candidate = dir.join(name);
@@ -819,5 +864,117 @@ mod tests {
         for name in ["claude", "agy", "cursor-agent", "agent", "cbc", "kiro-cli", "q", "cn", "continue", "acli", "rovodev"] {
             assert!(names.contains(&name), "{name}");
         }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("af-cli-find-test-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn windows_find_binary_prefers_extensions_across_directories() {
+        let root = TempDir::new("ext-prio");
+        let dir1 = root.path().join("dir1");
+        let dir2 = root.path().join("dir2");
+        let dir3 = root.path().join("dir3");
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::create_dir_all(&dir3).unwrap();
+
+        std::fs::write(dir1.join("tool.cmd"), b"cmd").unwrap();
+        std::fs::write(dir2.join("tool.exe"), b"exe").unwrap();
+        std::fs::write(dir3.join("tool.ps1"), b"ps1").unwrap();
+        std::fs::write(dir1.join("tool"), b"bare").unwrap();
+
+        let dirs = vec![dir1.clone(), dir2.clone(), dir3.clone()];
+        assert_eq!(find_binary_windows("tool", &dirs, None), Some(dir2.join("tool.exe")));
+
+        std::fs::remove_file(dir2.join("tool.exe")).unwrap();
+        assert_eq!(find_binary_windows("tool", &dirs, None), Some(dir1.join("tool.cmd")));
+
+        std::fs::remove_file(dir1.join("tool.cmd")).unwrap();
+        assert_eq!(find_binary_windows("tool", &dirs, None), Some(dir3.join("tool.ps1")));
+
+        std::fs::remove_file(dir3.join("tool.ps1")).unwrap();
+        assert_eq!(find_binary_windows("tool", &dirs, None), Some(dir1.join("tool")));
+    }
+
+    #[test]
+    fn windows_find_binary_respects_directory_order_and_skips_missing_or_directories() {
+        let root = TempDir::new("dir-order");
+        let missing = root.path().join("does-not-exist");
+        let dir1 = root.path().join("dir1");
+        let dir2 = root.path().join("dir2");
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&dir2).unwrap();
+
+        // A directory with the exact candidate name must not match.
+        std::fs::create_dir_all(dir1.join("cli.exe")).unwrap();
+        std::fs::write(dir2.join("cli.exe"), b"real").unwrap();
+
+        let dirs = vec![missing.clone(), dir1.clone(), dir2.clone()];
+        assert_eq!(find_binary_windows("cli", &dirs, None), Some(dir2.join("cli.exe")));
+
+        // When both directories have the same extension, the earlier directory wins.
+        std::fs::write(dir1.join("same.cmd"), b"first").unwrap();
+        std::fs::write(dir2.join("same.cmd"), b"second").unwrap();
+        assert_eq!(find_binary_windows("same", &dirs, None), Some(dir1.join("same.cmd")));
+    }
+
+    #[test]
+    fn windows_path_dirs_handles_quotes_empty_entries_and_dedup() {
+        let root = TempDir::new("path-parse");
+        let dir1 = root.path().join("with space");
+        let dir2 = root.path().join("second");
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir1.join("app.exe"), b"exe").unwrap();
+
+        let raw_path = format!("; \"\" ; \"{}\" ; ; {} ; \"{}\" ;", dir1.display(), dir2.display(), dir1.display());
+        let parsed = windows_path_dirs(&raw_path);
+        assert_eq!(parsed, vec![dir1.clone(), dir2.clone()]);
+        assert_eq!(find_binary_windows("app", &parsed, None), Some(dir1.join("app.exe")));
+    }
+
+    #[test]
+    fn windows_find_binary_falls_back_to_appdata_npm_and_returns_none_when_absent() {
+        let root = TempDir::new("appdata-fallback");
+        let path_dir = root.path().join("bin");
+        let app_data = root.path().join("AppData");
+        let npm_dir = app_data.join("npm");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(&npm_dir).unwrap();
+
+        let dirs = [path_dir];
+        // APPDATA\npm keeps its own order: .cmd before .exe before .ps1 before bare.
+        std::fs::write(npm_dir.join("npmcli.exe"), b"exe").unwrap();
+        std::fs::write(npm_dir.join("npmcli.cmd"), b"cmd").unwrap();
+        assert_eq!(find_binary_windows("npmcli", &dirs, Some(&app_data)), Some(npm_dir.join("npmcli.cmd")));
+
+        // A directory in APPDATA\npm with the same name is ignored.
+        std::fs::remove_file(npm_dir.join("npmcli.cmd")).unwrap();
+        std::fs::create_dir_all(npm_dir.join("npmcli.cmd")).unwrap();
+        assert_eq!(find_binary_windows("npmcli", &dirs, Some(&app_data)), Some(npm_dir.join("npmcli.exe")));
+
+        // Missing everywhere returns None.
+        assert_eq!(find_binary_windows("nonexistent", &dirs, Some(&app_data)), None);
     }
 }
