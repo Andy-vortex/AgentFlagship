@@ -190,10 +190,15 @@ pub(crate) fn peek_exit(pid: Pid, block: bool) -> io::Result<Option<ExitInfo>> {
         if si_pid == 0 {
             return Ok(None);
         }
-        return Ok(Some(match info.si_code {
-            libc::CLD_EXITED => ExitInfo::exited(si_status),
-            _ => ExitInfo::signalled(si_status),
-        }));
+        match info.si_code {
+            libc::CLD_EXITED => return Ok(Some(ExitInfo::exited(si_status))),
+            libc::CLD_KILLED | libc::CLD_DUMPED => return Ok(Some(ExitInfo::signalled(si_status))),
+            // Darwin's waitid also reports a stopped (or continued) child although only WEXITED
+            // was asked for (seen with SIGSTOP on macos-15-intel); with WNOWAIT the report stays.
+            // It is not an exit: say "still running", and when blocking, look again shortly.
+            _ if !block => return Ok(None),
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
     }
 }
 
@@ -209,5 +214,21 @@ mod tests {
         assert_eq!(Some(row.start), start_time(me).unwrap());
         assert!(row.start != StartTime(0));
         assert_eq!(row.uid, nix::unistd::geteuid().as_raw());
+    }
+
+    #[test]
+    fn a_stopped_child_is_not_an_exit() {
+        use nix::sys::signal::{Signal, kill};
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let target = nix::unistd::Pid::from_raw(pid as i32);
+        kill(target, Signal::SIGSTOP).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(peek_exit(pid, false).unwrap(), None, "stopped, not exited");
+        kill(target, Signal::SIGCONT).unwrap();
+        kill(target, Signal::SIGKILL).unwrap();
+        assert_eq!(peek_exit(pid, true).unwrap(), Some(ExitInfo::signalled(libc::SIGKILL)));
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL), "reaped only now");
     }
 }

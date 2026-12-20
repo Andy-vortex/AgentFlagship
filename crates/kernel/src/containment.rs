@@ -1,50 +1,982 @@
-//! The kernel side of process-tree containment (design `stage1-process-containment.md` 2.0, 2.2,
-//! 2.2.1, 3.5). Owned by K4; until then the hooks below exist and do nothing.
+//! The kernel side of process-tree containment (design `stage1-process-containment.md` 2.0, 2.1,
+//! 2.2, 2.2.1, 2.3, 3.5, 5, 6). Owned by K4.
 //!
 //! Order in `main`: `divert_shim_args` first, then `init_process`; `start` once the app state
 //! exists; `finish` as the last shutdown step, after the database is closed.
+//!
+//! Per terminal (`pty.rs`): [`begin`] decides how the executor starts (through the shim on Windows
+//! and Linux, directly on macOS or when the shim cannot be used) and issues the attempt's token;
+//! after portable-pty has started the process, [`Start::adopt`] turns it into a [`Contained`]:
+//!
+//! - Windows: the shim's creator handle goes into a fresh kill-on-close Job right away; the shim
+//!   starts the CLI only once it is alone in that Job. Stop and confirm through the Job.
+//! - Linux: the shim is pinned (`waitid … WNOWAIT`) and connects back to the kernel's control
+//!   socket; the CLI's exit, the member list, signals and the subtree kill go over that link.
+//!   Processes adopted by the kernel count only by token.
+//! - macOS (and Linux without a control socket): the CLI itself is pinned and leads its own
+//!   session; members are its process group, its session and the token.
+//!
+//! Kernel-wide (Linux): the kernel is a child subreaper (`init_process`), listens on the control
+//! socket, and every 2 s looks at the children it adopted: zombies are reaped with a directed
+//! `waitpid`, processes with a token of an attempt that has ended are killed when no terminal
+//! runs (and at shutdown), everything else is only reported (2.2, 9.2 #5).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
+#[cfg(unix)]
+use contain::common::StartTime;
+use contain::common::protocol::TreeSignal;
+use contain::common::{Containment, Pid, ShimArgs, ShimMode, TOKEN_ENV, Token};
+
+use crate::logging;
 use crate::server::Shared;
+use serde_json::json;
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// Runs the containment shim when the kernel was started as one
 /// (`agentflagship-kernel --contain-shim <mode> <token> -- <program> <args…>`, design 2.0) and
 /// returns its exit code; `None` for a normal start. `main` calls it before anything else is set
 /// up: no runtime, no data folder, no database, no panic hook. `argv` excludes the program name
 /// and is read without UTF-8 conversion, so the CLI's own arguments pass through unchanged.
-///
-/// Empty until K4: no argument is a shim argument yet.
 pub fn divert_shim_args(argv: &[OsString]) -> Option<i32> {
-    let _ = argv;
-    None
+    if argv.first().is_none_or(|first| first != contain::common::SHIM_FLAG) {
+        return None;
+    }
+    platform_divert(argv)
 }
 
-/// Process-wide setup that must happen as early as possible, right after the shim check and
-/// before the async runtime or any child process exists: on Linux the kernel becomes the
-/// fallback child subreaper (design 2.2). Logging is not set up yet here, so a failure has to be
-/// kept and reported later (for example from `start`). Runs in `--mcp-stdio` mode too.
-///
-/// Empty until K4.
+#[cfg(windows)]
+fn platform_divert(argv: &[OsString]) -> Option<i32> {
+    contain::shim_windows::divert(argv)
+}
+
+#[cfg(unix)]
+fn platform_divert(argv: &[OsString]) -> Option<i32> {
+    // On macOS this reports that there is no shim and returns 125 (design 2.3).
+    contain::shim_unix::divert(argv)
+}
+
+#[cfg(target_os = "linux")]
+static SUBREAPER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+
+/// Process-wide setup right after the shim check, before the async runtime or any child exists:
+/// hardens the current process (Windows DACL/privileges; no-op elsewhere), and on Linux makes the
+/// kernel the fallback child subreaper (design 2.2, skipped in `--mcp-stdio` mode, 8.4 #6).
+/// Logging is not set up yet, so outcomes are kept for `start`.
 pub fn init_process() {
     let _ = contain::harden_current_process(); // outcome kept for contain::hardening_outcome(), to log once logging is up
+    #[cfg(target_os = "linux")]
+    if !std::env::args_os().skip(1).any(|a| a == "--mcp-stdio") {
+        let _ = SUBREAPER.set(contain::linux::set_child_subreaper().map_err(|e| e.to_string()));
+    }
 }
 
-/// Kernel-side containment services, started once the app state exists and before any worker
-/// terminal can start: on Linux the control socket the shims connect back to (2.2.1, falls back to
-/// degraded mode with a warning, so it never fails the start) and the directed reaping of adopted
-/// zombies (2.2).
+// ---------------------------------------------------------------------------------------------
+// Tokens and known children.
+
+struct Issued {
+    token: Token,
+    running: bool,
+}
+
+/// Every token this kernel start issued (design 2.0: "内核在内存里保存本次启动发出过的所有令牌").
+static ISSUED: Mutex<Vec<Issued>> = Mutex::new(Vec::new());
+
+/// A fresh token for one executor attempt, recorded as running.
+pub(crate) fn issue_token() -> io::Result<Token> {
+    let token = Token::generate()?;
+    lock(&ISSUED).push(Issued { token, running: true });
+    Ok(token)
+}
+
+/// The attempt that carried `token` has ended (its terminal was released).
+pub(crate) fn attempt_ended(token: &Token) {
+    if let Some(issued) = lock(&ISSUED).iter_mut().find(|i| i.token == *token) {
+        issued.running = false;
+    }
+}
+
+/// How a token found in a process's environment relates to this kernel start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum TokenState {
+    /// No token in the environment (or it could not be read).
+    Absent,
+    /// A token this kernel start never issued.
+    Foreign,
+    /// The token of an attempt that still runs.
+    Running,
+    /// The token of an attempt that has ended.
+    Ended,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn token_state(token: Option<&Token>) -> TokenState {
+    let Some(token) = token else { return TokenState::Absent };
+    match lock(&ISSUED).iter().find(|i| i.token == *token) {
+        None => TokenState::Foreign,
+        Some(i) if i.running => TokenState::Running,
+        Some(_) => TokenState::Ended,
+    }
+}
+
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// The kernel-wide lock around starting a child process. Hold the guard across every spawn
+/// (`Command::spawn`, tokio's or std's, and the terminal's `openpty` → `spawn_command`).
 ///
-/// Empty until K4.
+/// Why (POSIX): portable-pty 0.9.0 calls `libc::openpty` and only afterwards sets `FD_CLOEXEC`
+/// on the two descriptors (`unix.rs:22-66`); a child forked by another thread in between keeps
+/// the master or slave of another executor's terminal for life (it could type into that
+/// executor's CLI or read its output, and an inherited slave keeps the pseudoterminal from
+/// closing). With every spawn under this lock no fork can fall into that window. portable-pty's
+/// own child closes every inherited descriptor above 2 (`close_random_fds`), so only children
+/// started some other way are at risk, but the lock is taken for all.
+///
+/// Windows needs no lock (std and tokio serialise their spawns internally, portable-pty creates
+/// the pseudoconsole's pipes not inheritable and calls `CreateProcessW` with
+/// `bInheritHandles = FALSE`); the lock is the same there, merely unneeded.
+///
+/// Never spawn while holding it from a thread that waits for another spawn, and keep the section
+/// short: no waiting for the child.
+pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    lock(&SPAWN)
+}
+
+/// Children the kernel started itself and waits for (pinned terminal leaders; the process layer
+/// may register its children too). The adopted-children sweep never touches them (design 2.2:
+/// "已知表来自 process/pty 的登记").
+static KNOWN: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
+
+/// Records a child this process started and will reap itself.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn register_child(pid: Pid) {
+    lock(&KNOWN).insert(pid);
+}
+
+/// Forgets a child recorded with [`register_child`], once it has been reaped.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn unregister_child(pid: Pid) {
+    lock(&KNOWN).remove(&pid);
+}
+
+/// What to do with one process the kernel adopted as subreaper (design 2.2, 6, 9.2 #5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum Adopted {
+    /// A zombie: reap it with a directed `waitpid`.
+    Reap,
+    /// Carries the token of a running attempt: that executor's confirmation handles it.
+    Leave,
+    /// Carries the token of an ended attempt, but executors run: kill it later.
+    Wait,
+    /// Carries the token of an ended attempt and nothing runs (or the kernel shuts down): kill it.
+    Kill,
+    /// No token of ours: only report it, never signal it.
+    Report,
+}
+
+/// The rules of 2.2 for one adopted process. `idle` is true when no executor terminal runs, or
+/// at shutdown.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn judge_adopted(zombie: bool, token: TokenState, idle: bool) -> Adopted {
+    if zombie {
+        return Adopted::Reap;
+    }
+    match token {
+        TokenState::Running => Adopted::Leave,
+        TokenState::Ended if idle => Adopted::Kill,
+        TokenState::Ended => Adopted::Wait,
+        TokenState::Absent | TokenState::Foreign => Adopted::Report,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kernel services.
+
+#[cfg(target_os = "linux")]
+static CONTROL: std::sync::OnceLock<Option<contain::linux::control::ControlServer>> = std::sync::OnceLock::new();
+
+/// The control server the Linux shims connect back to (2.2.1), bound on first use. `None` when no
+/// address could be bound: executors then start without the shim (degraded, logged once).
+#[cfg(target_os = "linux")]
+fn control() -> Option<&'static contain::linux::control::ControlServer> {
+    use contain::linux::control::{ControlServer, ControlSocket};
+    CONTROL
+        .get_or_init(|| match ControlSocket::bind().and_then(ControlServer::start) {
+            Ok(server) => Some(server),
+            Err(error) => {
+                logging::warn(
+                    "CONTAIN",
+                    "无法监听收容垫片的控制套接字，执行成员改为降级启动（只有进程组和令牌）",
+                    json!({ "error": error.to_string() }),
+                );
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// Kernel-side containment services of the HTTP kernel, started once the app state exists and
+/// before any worker terminal can start: on Linux the control socket (falls back to degraded mode with a warning,
+/// never fails the start), the subreaper and cgroup reports, and the sweep of adopted children.
 pub async fn start(state: &Shared) {
+    #[cfg(target_os = "linux")]
+    linux_start(state);
+    #[cfg(not(target_os = "linux"))]
     let _ = state;
 }
 
-/// Shutdown step 6 (design 3.5): adopted orphans that carry one of this start's tokens are killed
-/// after an identity check; those without a token are left alone. Runs after the database is
-/// closed, so it must not use it.
-///
-/// Empty until K4.
+#[cfg(target_os = "linux")]
+fn linux_start(state: &Shared) {
+    match SUBREAPER.get() {
+        Some(Ok(())) => logging::info("CONTAIN", "内核已设为子进程收割者（subreaper）", json!({})),
+        Some(Err(error)) => logging::warn("CONTAIN", "无法把内核设为子进程收割者", json!({ "error": error })),
+        None => {}
+    }
+    let cgroup = contain::linux::probe_cgroup();
+    logging::info(
+        "CONTAIN",
+        "cgroup v2 检测（本批只检测不启用）",
+        json!({ "path": cgroup.path, "hasKill": cgroup.has_kill, "writable": cgroup.writable, "usable": cgroup.usable() }),
+    );
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let removed = contain::linux::control::clean_stale_sockets(runtime_dir.as_deref(), std::path::Path::new("/tmp"));
+    if removed > 0 {
+        logging::info("CONTAIN", "已清理遗留的控制套接字", json!({ "count": removed }));
+    }
+    if let Some(server) = control() {
+        logging::info(
+            "CONTAIN",
+            "收容垫片控制套接字已就绪",
+            json!({ "kind": match server.address() {
+            contain::linux::control::Address::Abstract(_) => "abstract",
+            contain::linux::control::Address::Path { .. } => "path",
+        } }),
+        );
+    }
+    let weak = std::sync::Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(SWEEP_EVERY).await;
+            let Some(state) = weak.upgrade() else { break };
+            let idle = state.pty.running() == 0;
+            drop(state);
+            let _ = tokio::task::spawn_blocking(move || sweep_adopted(idle)).await;
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+const SWEEP_EVERY: Duration = Duration::from_secs(2);
+
+/// Adopted processes already reported, so each is logged once.
+#[cfg(target_os = "linux")]
+static REPORTED: LazyLock<Mutex<HashSet<contain::common::Identity>>> = LazyLock::new(Mutex::default);
+
+/// One pass over the children the kernel adopted (design 2.2). Children the kernel started itself
+/// are skipped: the registered ones ([`register_child`]) and, until the process layer registers
+/// its children, every child that leads its own process group inside the kernel's session (how the
+/// process layer starts children; executor trees live in the shim's session, and git's daemons
+/// call `setsid`).
+#[cfg(target_os = "linux")]
+fn sweep_adopted(idle: bool) {
+    use contain::posix::{Signal, Verified, own_pid, own_uid, process_table, read_token};
+    // Only a subreaper adopts anything; the MCP process (`--mcp-stdio`) is not one.
+    if !matches!(SUBREAPER.get(), Some(Ok(()))) {
+        return;
+    }
+    let me = own_pid();
+    let Ok(table) = process_table() else { return };
+    let my_sid = table.entries.iter().find(|e| e.pid == me).and_then(|e| e.sid);
+    let known = lock(&KNOWN).clone();
+    let uid = own_uid();
+    for entry in table.entries.iter().filter(|e| e.ppid == me && e.pid != me && !known.contains(&e.pid)) {
+        if entry.pgid == entry.pid && entry.sid.is_some() && entry.sid == my_sid {
+            continue;
+        }
+        let token = if entry.uid == uid && !entry.zombie { read_token(entry.pid).ok().flatten() } else { None };
+        let state = token_state(token.as_ref());
+        match judge_adopted(entry.zombie, state, idle) {
+            Adopted::Reap => {
+                let _ = contain::linux::reap_adopted(entry);
+                lock(&REPORTED).remove(&entry.identity());
+            }
+            Adopted::Leave | Adopted::Wait => {}
+            Adopted::Kill => {
+                let killed = Verified::open(&entry.identity()).ok().flatten().is_some_and(|v| v.signal(Signal::Kill).unwrap_or(false));
+                logging::info("CONTAIN", "已结束带本次令牌、过继给内核的遗留进程", json!({ "pid": entry.pid, "killed": killed }));
+            }
+            Adopted::Report => {
+                if lock(&REPORTED).insert(entry.identity()) {
+                    logging::info(
+                        "CONTAIN",
+                        "发现过继给内核的进程（不带本次令牌，只报告、不发信号）",
+                        json!({ "pid": entry.pid, "pgid": entry.pgid, "sid": entry.sid, "foreignToken": state == TokenState::Foreign }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Shutdown step 6 (design 3.5): terminals still confirming are given up (a last kill, then
+/// released), and adopted orphans that carry one of this start's tokens are killed after an
+/// identity check; those without a token are left alone. Runs after the database is closed and
+/// does not use it.
 pub async fn finish(state: &Shared) {
-    let _ = state;
+    let left = state.pty.abandon_all(Duration::from_secs(3)).await;
+    if left > 0 {
+        logging::warn("CONTAIN", "关机时仍有终端未释放", json!({ "terminals": left }));
+    }
+    #[cfg(target_os = "linux")]
+    let _ = tokio::task::spawn_blocking(|| sweep_adopted(true)).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One terminal.
+//
+// Everything below is per process and needs none of the services above: the Windows Job is the
+// terminal's own, and the Linux control socket is bound on first use ([`control`]) at an address
+// made of this process's pid and a random name. So any process that starts terminals with
+// `pty::PtyManager` contains them the same way, the MCP process (`--mcp-stdio`, `dispatch_worker`)
+// included, and two kernel processes on one machine (the HTTP kernel and an MCP process) never
+// share or contest a socket, a Job or a token: each serves only the shims it started. What only
+// the HTTP kernel does is the subreaper and its sweep of adopted children (skipped in
+// `--mcp-stdio` mode, 8.4 #6); there a shim killed from outside leaves its subtree to init, as
+// before. When the MCP process ends, its Jobs close (Windows kill-on-close) and its shims see end
+// of file (Linux), so no worker tree outlives it unmanaged; `finish` releases what is left first.
+
+/// How the terminal's process is started when it goes through the shim: this program with these
+/// arguments, plus these environment entries.
+pub(crate) struct ShimLaunch {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// The decision [`begin`] made for one terminal, until the process exists.
+pub(crate) struct Start {
+    token: Token,
+    shim: Option<ShimLaunch>,
+    #[cfg(windows)]
+    job: Option<contain::windows::Job>,
+    #[cfg(target_os = "linux")]
+    key: Option<contain::common::ShimKey>,
+}
+
+/// Arguments of the test binary that make it run [`tests::shim_entry`] (the kernel binary's
+/// `main` is not in a test build); the shim command line travels in [`TEST_SHIM_ARGV`].
+#[cfg(test)]
+pub(crate) const TEST_SHIM_ARGV: &str = "AF_KERNEL_TEST_SHIM_ARGV";
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn shim_launch(token: Token, program: OsString, args: Vec<OsString>) -> io::Result<ShimLaunch> {
+    let line = ShimArgs { mode: ShimMode::Pty, token, program, args }.to_args();
+    let exe = std::env::current_exe()?.into_os_string();
+    #[cfg(not(test))]
+    {
+        Ok(ShimLaunch { program: exe, args: line, env: Vec::new() })
+    }
+    #[cfg(test)]
+    {
+        let line: Vec<String> = line.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let json = serde_json::to_string(&line).map_err(io::Error::other)?;
+        let args = ["containment::tests::shim_entry", "--exact", "--nocapture", "--test-threads=1", "-q"].map(OsString::from).to_vec();
+        Ok(ShimLaunch { program: exe, args, env: vec![(TEST_SHIM_ARGV.into(), json.into())] })
+    }
+}
+
+/// Decides how one executor terminal starts (`program` and `args` are the CLI's) and issues its
+/// token. Never fails for want of containment: when the shim cannot be used the start is
+/// degraded and a warning is logged.
+pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start> {
+    let token = issue_token()?;
+    #[cfg(windows)]
+    {
+        let job = match contain::windows::Job::new() {
+            Ok(job) => Some(job),
+            Err(error) => {
+                logging::warn("CONTAIN", "无法创建收容 Job，执行成员改为降级启动", json!({ "error": error.to_string() }));
+                None
+            }
+        };
+        let shim = match &job {
+            Some(_) => Some(shim_launch(token, program, args)?),
+            None => None,
+        };
+        Ok(Start { token, shim, job })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(server) = control() else { return Ok(Start { token, shim: None, key: None }) };
+        let key = server.gate().issue()?;
+        let mut shim = shim_launch(token, program, args)?;
+        shim.env.push((contain::common::SHIM_ADDR_ENV.into(), server.address().to_env().into()));
+        shim.env.push((contain::common::SHIM_KEY_ENV.into(), key.to_hex().into()));
+        Ok(Start { token, shim: Some(shim), key: Some(key) })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (program, args);
+        Ok(Start { token, shim: None })
+    }
+}
+
+impl Start {
+    /// The command to start instead of the CLI, when the shim is used.
+    pub(crate) fn shim(&self) -> Option<&ShimLaunch> {
+        self.shim.as_ref()
+    }
+
+    /// The token's environment entry; set on the started process in every mode.
+    pub(crate) fn token_env(&self) -> (OsString, OsString) {
+        (TOKEN_ENV.into(), self.token.to_hex().into())
+    }
+
+    /// Forgets the decision when the process could not be started.
+    pub(crate) fn abandon(self) {
+        #[cfg(target_os = "linux")]
+        if let (Some(key), Some(server)) = (&self.key, control()) {
+            server.gate().revoke(key);
+        }
+        attempt_ended(&self.token);
+    }
+
+    /// Takes the started process (`child`, from portable-pty) into containment. Called right
+    /// after the spawn, before anything could reap it. On error the process has been ended where
+    /// that was possible.
+    pub(crate) fn adopt(self, child: &dyn portable_pty::Child) -> io::Result<Contained> {
+        let pid = child.process_id().ok_or_else(|| io::Error::other("the terminal's process has no id"))?;
+        #[cfg(windows)]
+        {
+            let raw = child.as_raw_handle().ok_or_else(|| io::Error::other("the terminal's process has no handle"))?;
+            let process = contain::windows::Process::from_raw_pinned(raw, pid)?;
+            let containment = match &self.job {
+                Some(job) => {
+                    if let Err(error) = job.assign(&process) {
+                        let _ = process.terminate(contain::windows::TERMINATED_EXIT_CODE);
+                        attempt_ended(&self.token);
+                        return Err(error);
+                    }
+                    Containment::Job
+                }
+                None => Containment::Degraded,
+            };
+            Ok(Contained {
+                token: self.token,
+                pid,
+                containment,
+                leader_gone: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+                process,
+                job: Mutex::new(self.job),
+            })
+        }
+        #[cfg(unix)]
+        {
+            let leader = match contain::posix::Pinned::group_leader(pid) {
+                Ok(leader) => leader,
+                Err(error) => {
+                    attempt_ended(&self.token);
+                    return Err(error);
+                }
+            };
+            register_child(pid);
+            let not_before = contain::posix::start_time(pid).ok().flatten();
+            #[cfg(target_os = "linux")]
+            {
+                let containment = match (&self.key, control()) {
+                    (Some(key), Some(server)) => {
+                        server.gate().bind_pid(key, pid);
+                        Containment::Subreaper
+                    }
+                    _ => Containment::Degraded,
+                };
+                Ok(Contained {
+                    token: self.token,
+                    pid,
+                    containment,
+                    leader_gone: AtomicBool::new(false),
+                    released: AtomicBool::new(false),
+                    leader,
+                    not_before,
+                    key: self.key,
+                    link: Mutex::new(LinkState::Pending),
+                })
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Ok(Contained {
+                    token: self.token,
+                    pid,
+                    containment: Containment::Group,
+                    leader_gone: AtomicBool::new(false),
+                    released: AtomicBool::new(false),
+                    leader,
+                    not_before,
+                })
+            }
+        }
+    }
+}
+
+/// How the terminal's leader ended (design 3.3 step 1: the shim's report of the CLI on Linux, the
+/// shim's exit on Windows, the pinned CLI's exit on macOS).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LeaderExit {
+    pub code: Option<u32>,
+    pub signal: Option<String>,
+    /// Set when the shim never let the CLI start (Linux: it did not authenticate in time).
+    pub setup_failed: Option<String>,
+}
+
+#[cfg(unix)]
+fn signal_name(signal: i32) -> String {
+    nix::sys::signal::Signal::try_from(signal).map(|s| s.as_str().to_string()).unwrap_or_else(|_| signal.to_string())
+}
+
+#[cfg(unix)]
+fn leader_exit(code: Option<i32>, signal: Option<i32>) -> LeaderExit {
+    LeaderExit { code: code.map(|c| c as u32), signal: signal.map(signal_name), setup_failed: None }
+}
+
+/// The result of one confirmation check (design 3.2): `confirmed` when no member is left and the
+/// list was complete; `pids` are the members still seen (for reporting).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub confirmed: bool,
+    pub pids: Vec<Pid>,
+}
+
+#[cfg(target_os = "linux")]
+type Request = (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
+
+#[cfg(target_os = "linux")]
+enum LinkState {
+    /// Not authenticated yet (or never: degraded).
+    Pending,
+    /// Requests go to the thread that owns the link.
+    Up(std::sync::mpsc::Sender<Request>),
+    /// The link ended or never came up.
+    Gone,
+}
+
+/// One executor's containment. All methods block (signals, process scans, requests to the shim):
+/// call them from a blocking thread.
+pub(crate) struct Contained {
+    token: Token,
+    pid: Pid,
+    containment: Containment,
+    /// The leader's exit was observed (pause and resume are refused from then on, design 5).
+    leader_gone: AtomicBool,
+    released: AtomicBool,
+    #[cfg(windows)]
+    process: contain::windows::Process,
+    #[cfg(windows)]
+    job: Mutex<Option<contain::windows::Job>>,
+    #[cfg(unix)]
+    leader: contain::posix::Pinned,
+    #[cfg(unix)]
+    not_before: Option<StartTime>,
+    #[cfg(target_os = "linux")]
+    key: Option<contain::common::ShimKey>,
+    #[cfg(target_os = "linux")]
+    link: Mutex<LinkState>,
+}
+
+/// How long the kernel waits for the shim's answer to one request.
+#[cfg(target_os = "linux")]
+const REQUEST_LIMIT: Duration = Duration::from_secs(3);
+
+impl Contained {
+    /// The pid of the started process (the shim on Windows and Linux).
+    pub(crate) fn pid(&self) -> Pid {
+        self.pid
+    }
+
+    /// The containment this executor runs under (`exitConfirmation.containment`, 4.2).
+    pub(crate) fn containment(&self) -> Containment {
+        self.containment
+    }
+
+    #[cfg(target_os = "linux")]
+    fn uses_shim(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// Blocks until the leader has exited and returns how. Call once.
+    pub(crate) fn wait_leader(&self) -> LeaderExit {
+        let exit = self.wait_leader_inner();
+        self.leader_gone.store(true, Ordering::SeqCst);
+        exit
+    }
+
+    #[cfg(windows)]
+    fn wait_leader_inner(&self) -> LeaderExit {
+        while !self.process.wait(Duration::from_secs(3600)) {}
+        LeaderExit { code: self.process.exit_code().ok().flatten(), ..LeaderExit::default() }
+    }
+
+    #[cfg(unix)]
+    fn wait_direct(&self) -> LeaderExit {
+        match self.leader.wait_exit() {
+            Ok(exit) => leader_exit(exit.code, exit.signal),
+            Err(_) => LeaderExit::default(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_leader_inner(&self) -> LeaderExit {
+        self.wait_direct()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_leader_inner(&self) -> LeaderExit {
+        let (Some(key), Some(server)) = (&self.key, control()) else { return self.wait_direct() };
+        let deadline = std::time::Instant::now() + contain::common::SHIM_AUTH_LIMIT;
+        let link = loop {
+            match server.wait_for(self.pid, Duration::from_millis(100)) {
+                Ok(link) => break Some(link),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+                Err(_) => break None,
+            }
+            if std::time::Instant::now() >= deadline || matches!(self.leader.try_exit(), Ok(Some(_))) {
+                break None;
+            }
+        };
+        server.gate().revoke(key);
+        for line in server.take_log() {
+            logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
+        }
+        let Some(link) = link else {
+            *lock(&self.link) = LinkState::Gone;
+            logging::warn("CONTAIN", "收容垫片未连上，执行器没有启动", json!({ "pid": self.pid }));
+            let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+            let _ = self.leader.wait_exit();
+            return LeaderExit { setup_failed: Some("收容垫片未连上".into()), ..LeaderExit::default() };
+        };
+        let (requests, inbox) = std::sync::mpsc::channel::<Request>();
+        let (report, reported) = std::sync::mpsc::channel();
+        *lock(&self.link) = LinkState::Up(requests);
+        let started = std::thread::Builder::new().name("af-shim-link".into()).spawn(move || link_loop(link, inbox, report));
+        if started.is_err() {
+            *lock(&self.link) = LinkState::Gone;
+        }
+        match reported.recv() {
+            Ok(Some((code, signal))) => leader_exit(code, signal),
+            // The link ended without a report: the shim died or closed it. Its own exit, when known.
+            _ => {
+                *lock(&self.link) = LinkState::Gone;
+                match self.leader.try_exit() {
+                    Ok(Some(exit)) => leader_exit(exit.code, exit.signal),
+                    _ => LeaderExit::default(),
+                }
+            }
+        }
+    }
+
+    /// Sends one request to the shim; `None` when the link is not (or no longer) up.
+    #[cfg(target_os = "linux")]
+    fn ask(&self, message: contain::common::protocol::KernelMessage) -> Option<contain::common::protocol::ShimMessage> {
+        let sender = match &*lock(&self.link) {
+            LinkState::Up(sender) => sender.clone(),
+            _ => return None,
+        };
+        let (reply, answer) = std::sync::mpsc::channel();
+        sender.send((message, reply)).ok()?;
+        answer.recv().ok()?.ok()
+    }
+
+    /// The claim of design 6 for scans of the process table: the token (not before the leader
+    /// started), the pinned leader's group and session while the leader is the CLI itself, and on
+    /// Linux nothing adopted by the kernel through group or session.
+    #[cfg(unix)]
+    fn claim(&self) -> contain::posix::Claim {
+        let me = contain::posix::own_pid();
+        #[cfg(target_os = "linux")]
+        let (group, skip, adopted_by) = {
+            let link_up = matches!(*lock(&self.link), LinkState::Up(_));
+            if self.uses_shim() && link_up {
+                // The shim's subtree comes from the shim; skip the shim itself.
+                (None, vec![me, self.pid], Some(me))
+            } else {
+                // Direct start, or the link is not (or no longer) up: the pinned process's own
+                // group (a live shim counts as a member then).
+                ((!self.leader.is_reaped()).then_some(self.pid), vec![me], Some(me))
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let (group, skip, adopted_by) = ((!self.leader.is_reaped()).then_some(self.pid), vec![me], None);
+        contain::posix::Claim {
+            subtree: None,
+            group,
+            adopted_by,
+            tokens: vec![self.token],
+            not_before: self.not_before,
+            uid: Some(contain::posix::own_uid()),
+            skip,
+        }
+    }
+
+    /// Sends a stop step, pause or resume to the whole tree. `false` when nothing was signalled:
+    /// always on Windows (the polite step is `\x03` on the terminal, which `pty.rs` writes; the
+    /// forced step is [`Contained::kill_tree`]; there is no pause, platforms.md 16), and for pause
+    /// and resume once the leader has exited (design 5).
+    pub(crate) fn signal(&self, signal: TreeSignal) -> bool {
+        if self.released.load(Ordering::SeqCst) {
+            return false;
+        }
+        if matches!(signal, TreeSignal::Pause | TreeSignal::Resume) && self.leader_gone.load(Ordering::SeqCst) {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
+        #[cfg(unix)]
+        {
+            #[cfg(target_os = "linux")]
+            if self.uses_shim() {
+                use contain::common::protocol::{KernelMessage, ShimMessage};
+                if let Some(ShimMessage::Signalled { signalled, .. }) = self.ask(KernelMessage::Signal { signal }) {
+                    return signalled > 0;
+                }
+            }
+            self.leader.signal_group(contain::posix::Signal::from(signal)).unwrap_or(false)
+        }
+    }
+
+    /// The forced step for the whole tree (design 3.2 "强杀"): Windows `TerminateJobObject` (or,
+    /// degraded, the snapshot tree kill); Linux the shim's `kill-tree`; POSIX `killpg` through the
+    /// pinned leader; and everywhere on POSIX every process claimed by token, through pidfd or a
+    /// start-time check.
+    pub(crate) fn kill_tree(&self) {
+        if self.released.load(Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            match &*lock(&self.job) {
+                Some(job) => {
+                    let _ = job.terminate(contain::windows::TERMINATED_EXIT_CODE);
+                }
+                None => {
+                    let _ = contain::windows::degraded::kill_tree(&self.process);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            #[cfg(target_os = "linux")]
+            let through_shim = self.uses_shim() && self.ask(contain::common::protocol::KernelMessage::KillTree).is_some();
+            #[cfg(not(target_os = "linux"))]
+            let through_shim = false;
+            if !through_shim {
+                let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+            }
+            if let Ok((members, _)) = contain::posix::members(&self.claim()) {
+                let ids: Vec<_> = members.iter().map(|m| m.id).collect();
+                contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
+            }
+        }
+    }
+
+    /// Whether the tree is gone (design 3.2). A list that could not be made completely is not a
+    /// confirmation (3.2 c).
+    pub(crate) fn check(&self) -> Check {
+        #[cfg(windows)]
+        {
+            match &*lock(&self.job) {
+                Some(job) => match job.active_processes() {
+                    Ok(0) => Check { confirmed: true, pids: Vec::new() },
+                    Ok(_) => Check { confirmed: false, pids: job.process_ids().unwrap_or_default() },
+                    Err(_) => Check { confirmed: false, pids: Vec::new() },
+                },
+                // Degraded (2.1): the snapshot kill is best effort; only the root can be checked.
+                None => {
+                    let running = self.process.is_running();
+                    Check { confirmed: !running, pids: if running { vec![self.pid] } else { Vec::new() } }
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            let mut pids: Vec<Pid> = Vec::new();
+            let mut complete = true;
+            #[cfg(target_os = "linux")]
+            if self.uses_shim() && matches!(*lock(&self.link), LinkState::Up(_)) {
+                use contain::common::protocol::{KernelMessage, ShimMessage};
+                match self.ask(KernelMessage::List) {
+                    Some(ShimMessage::Members { members, complete: whole }) => {
+                        pids.extend(members.iter().map(|m| m.pid));
+                        complete &= whole;
+                    }
+                    _ => complete = false,
+                }
+            }
+            match contain::posix::members(&self.claim()) {
+                Ok((members, whole)) => {
+                    complete &= whole;
+                    for member in members {
+                        if !pids.contains(&member.id.pid) {
+                            pids.push(member.id.pid);
+                        }
+                    }
+                }
+                Err(_) => complete = false,
+            }
+            Check { confirmed: complete && pids.is_empty(), pids }
+        }
+    }
+
+    /// Ends containment (design 2.0 `release()`): Windows closes the Job (kill-on-close ends
+    /// whatever is left); Linux tells the shim `exit` (it kills its subtree, waits for it and
+    /// leaves) and reaps it; POSIX reaps the pinned leader (a leader still alive gets `SIGKILL`
+    /// and is reaped by a thread of its own once it exits). The token's attempt is marked ended.
+    pub(crate) fn release(&self) {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            drop(lock(&self.job).take());
+        }
+        #[cfg(target_os = "linux")]
+        if self.uses_shim() && self.ask(contain::common::protocol::KernelMessage::Exit).is_none() {
+            let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            *lock(&self.link) = LinkState::Gone;
+        }
+        #[cfg(unix)]
+        self.reap_leader();
+        attempt_ended(&self.token);
+    }
+
+    #[cfg(unix)]
+    fn reap_leader(&self) {
+        // A Linux shim told to `exit` leaves right after its `bye`; give it a moment of its own.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !matches!(self.leader.try_exit(), Ok(Some(_)) | Err(_)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if matches!(self.leader.try_exit(), Ok(Some(_))) {
+            let _ = self.leader.reap();
+            unregister_child(self.pid);
+            return;
+        }
+        let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+        if self.leader.wait_exit().is_ok() {
+            let _ = self.leader.reap();
+        }
+        unregister_child(self.pid);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn link_loop(
+    mut link: contain::linux::control::ShimLink,
+    inbox: std::sync::mpsc::Receiver<Request>,
+    report: std::sync::mpsc::Sender<Option<(Option<i32>, Option<i32>)>>,
+) {
+    use contain::common::protocol::KernelMessage;
+    use std::sync::mpsc::TryRecvError;
+    let mut reported = false;
+    loop {
+        match inbox.try_recv() {
+            Ok((message, reply)) => {
+                let leaving = matches!(message, KernelMessage::Exit);
+                let limit = if leaving { contain::common::SHIM_DRAIN_LIMIT + REQUEST_LIMIT } else { REQUEST_LIMIT };
+                let answer = link.request(&message, limit);
+                let failed = answer.is_err();
+                let _ = reply.send(answer);
+                if failed || leaving {
+                    break;
+                }
+            }
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => match link.recv(Some(std::time::Instant::now() + Duration::from_millis(20))) {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+                Err(_) => break,
+            },
+        }
+        if !reported && let Some(exit) = link.cli_exit() {
+            reported = true;
+            let _ = report.send(Some(exit));
+        }
+    }
+    if !reported {
+        let _ = report.send(link.cli_exit());
+    }
+    link.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not a test of its own: when the kernel's unit tests start a terminal, the "shim" is this test
+    /// binary running only this function (see `shim_launch`). Does nothing in a normal run.
+    #[test]
+    fn shim_entry() {
+        let Some(spec) = std::env::var_os(TEST_SHIM_ARGV) else { return };
+        let argv: Vec<String> = serde_json::from_str(&spec.to_string_lossy()).expect("shim argv");
+        let argv: Vec<OsString> = argv.into_iter().map(OsString::from).collect();
+        std::process::exit(divert_shim_args(&argv).unwrap_or(99));
+    }
+
+    #[test]
+    fn only_a_shim_command_line_is_diverted() {
+        assert_eq!(divert_shim_args(&[]), None);
+        assert_eq!(divert_shim_args(&["--mcp-stdio".into()]), None);
+        assert_eq!(divert_shim_args(&["--ready-file".into(), contain::common::SHIM_FLAG.into()]), None);
+        // A malformed shim command line is the shim's setup failure, not a kernel start.
+        assert_eq!(divert_shim_args(&[contain::common::SHIM_FLAG.into()]), Some(contain::common::SHIM_SETUP_FAILED));
+    }
+
+    #[test]
+    fn tokens_are_remembered_with_their_attempt() {
+        let token = issue_token().unwrap();
+        assert_eq!(token_state(Some(&token)), TokenState::Running);
+        attempt_ended(&token);
+        assert_eq!(token_state(Some(&token)), TokenState::Ended);
+        assert_eq!(token_state(Some(&Token::generate().unwrap())), TokenState::Foreign);
+        assert_eq!(token_state(None), TokenState::Absent);
+    }
+
+    #[test]
+    fn adopted_processes_follow_the_token_rules() {
+        // Zombies are only reaped, whoever they are.
+        for token in [TokenState::Absent, TokenState::Foreign, TokenState::Running, TokenState::Ended] {
+            assert_eq!(judge_adopted(true, token, false), Adopted::Reap);
+        }
+        // Without one of our tokens: report only, never a signal, even when idle (9.2 #5).
+        assert_eq!(judge_adopted(false, TokenState::Absent, true), Adopted::Report);
+        assert_eq!(judge_adopted(false, TokenState::Foreign, true), Adopted::Report);
+        // A running attempt's process is that executor's member.
+        assert_eq!(judge_adopted(false, TokenState::Running, true), Adopted::Leave);
+        // An ended attempt's process is killed only when nothing runs (or at shutdown).
+        assert_eq!(judge_adopted(false, TokenState::Ended, false), Adopted::Wait);
+        assert_eq!(judge_adopted(false, TokenState::Ended, true), Adopted::Kill);
+    }
+
+    #[test]
+    fn known_children_are_registered_and_forgotten() {
+        register_child(4_000_000_001);
+        assert!(lock(&KNOWN).contains(&4_000_000_001));
+        unregister_child(4_000_000_001);
+        assert!(!lock(&KNOWN).contains(&4_000_000_001));
+    }
 }
