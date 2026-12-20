@@ -74,6 +74,9 @@ export class Orchestrator implements SupervisorToolHandlers {
   private pumpQueued = false;
   private pumpOffset = 0;
   private shuttingDown = false;
+  // Member work and batch acceptance still running, so shutdown can let them stop
+  // before the caller closes the database or removes their folders.
+  private readonly inFlight = new Set<Promise<void>>();
   private readonly threadRunIdMap = new Map<string, string>();
   private readonly sessionLastGoal = new Map<string, string>();
   private readonly threadThinkingMap = new Map<string, ComplexityAssessment>();
@@ -592,7 +595,14 @@ export class Orchestrator implements SupervisorToolHandlers {
   }
 
   private finishManagedRun(batch: RunBatchState): Promise<void> {
-    return scheduling.finishManagedRun.call(this.ports, batch);
+    return this.track(scheduling.finishManagedRun.call(this.ports, batch));
+  }
+
+  private track(work: Promise<void>): Promise<void> {
+    const settled = work.then(() => undefined, () => undefined);
+    this.inFlight.add(settled);
+    void settled.then(() => this.inFlight.delete(settled));
+    return work;
   }
 
   private requeueReviewedTasks(batch: RunBatchState, run: ManagedRun, reasons: readonly import('./run-review.js').RunReviewReason[]): boolean {
@@ -633,7 +643,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     routeDecision: ModelRouteDecision | undefined,
     managed: { run: ManagedRun; task: ProposedTask; base: string },
   ): Promise<void> {
-    return lifecycle.runThreadLifecycle.call(this.ports, threadId, agent, workspacePath, routeDecision, managed);
+    return this.track(lifecycle.runThreadLifecycle.call(this.ports, threadId, agent, workspacePath, routeDecision, managed));
   }
 
   private pruneMapHead<K, V>(map: Map<K, V>, maxSize: number): void {
@@ -932,6 +942,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     const owner = this;
     return {
       get activeThreads() { return owner.activeThreads; },
+      get inFlight() { return owner.inFlight; },
       appendThreadLog: (...args: Parameters<Orchestrator['appendThreadLog']>) => owner.appendThreadLog(...args),
       approvePlan: (...args: Parameters<Orchestrator['approvePlan']>) => owner.approvePlan(...args),
       get blueprintService() { return owner.blueprintService; },

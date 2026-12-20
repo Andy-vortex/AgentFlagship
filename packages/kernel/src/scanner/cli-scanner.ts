@@ -413,7 +413,7 @@ export class CliScanner {
     const candidates = [`${binaryName}.exe`, `${binaryName}.cmd`, `${binaryName}.ps1`, binaryName];
     for (const candidate of candidates) {
       try {
-        const { stdout } = await execFileAsync('where', [candidate], { timeout: 2500 });
+        const { stdout } = await execFileAsync('where', [candidate], { timeout: 2500, windowsHide: true });
         const firstLine = stdout
           .split(/\r?\n/)
           .map((l) => l.trim())
@@ -446,7 +446,7 @@ export class CliScanner {
 
     // 兜底使用 which
     try {
-      const { stdout } = await execFileAsync('which', [binaryName], { timeout: 2000 });
+      const { stdout } = await execFileAsync('which', [binaryName], { timeout: 2000, windowsHide: true });
       const found = stdout.trim().split(/\r?\n/)[0]?.trim();
       if (found && this.isExecutableFile(found)) {
         return found;
@@ -461,6 +461,7 @@ export class CliScanner {
     try {
       const { stdout, stderr } = await execFileAsync(executablePath, ['--version'], {
         timeout: 3000,
+        windowsHide: true,
       });
       const text = (stdout || stderr || '').trim();
       const firstLine = text.split(/\r?\n/)[0]?.trim();

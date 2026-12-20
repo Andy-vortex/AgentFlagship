@@ -94,7 +94,7 @@ export async function approvePlan(this: Port, sessionId: string, req: PlanApprov
   const { originalGoal, attachments } = this.getPlanOrigin(msg);
   if (msg.planPayload.previousStageSha) {
     const cwd = this.deps.repo.getSessionById(sessionId)!.workspacePath;
-    const { stdout } = await runGitFile('git', ['rev-parse', 'HEAD'], { cwd, timeout: 5000 });
+    const { stdout } = await runGitFile('git', ['rev-parse', 'HEAD'], { cwd, timeout: 5000, windowsHide: true });
     if (stdout.trim() !== msg.planPayload.previousStageSha) throw new Error('工作区与上阶段交付提交不一致，请重新规划。');
   }
   const schema = { strict: msg.planPayload.graphVersion === 1 };

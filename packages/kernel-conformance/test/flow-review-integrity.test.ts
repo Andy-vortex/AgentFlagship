@@ -209,11 +209,15 @@ describe('prepare: a declared dependency is missing, the user approves an offlin
         mkdirSync(pack);
         writeFileSync(path.join(pack, 'package.json'), JSON.stringify({ name: PACKAGE, version: '1.0.0' }));
         writeFileSync(path.join(pack, 'index.js'), 'module.exports = true;\n');
-        const npm = (...args: string[]) => execFileSync(process.execPath, [cli!, ...args], { cwd: pack, encoding: 'utf8', windowsHide: true, env: {
-          PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, HOME: home, USERPROFILE: home, npm_config_cache: path.join(home, '.npm'),
+        const npm = (cache: string, ...args: string[]) => execFileSync(process.execPath, [cli!, ...args], { cwd: pack, encoding: 'utf8', windowsHide: true, env: {
+          PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, HOME: home, USERPROFILE: home, npm_config_cache: cache,
           npm_config_offline: 'true', npm_config_ignore_scripts: 'true', npm_config_update_notifier: 'false', npm_config_audit: 'false', npm_config_fund: 'false' } });
-        npm('pack', '--silent');
-        npm('cache', 'add', './' + TARBALL);
+        npm(path.join(home, '.npm'), 'pack', '--silent');
+        // Where the kernel looks for the user's npm cache differs on Windows: the Rust kernel uses
+        // <home>/.npm everywhere, this repository's TypeScript kernel npm's own Windows default,
+        // %LOCALAPPDATA%\npm-cache (<home>\npm-cache here, as the kernel runs without LOCALAPPDATA).
+        // The package is in both, so either kernel finds it.
+        for (const cache of process.platform === 'win32' ? ['.npm', 'npm-cache'] : ['.npm']) npm(path.join(home, cache), 'cache', 'add', './' + TARBALL);
         const integrity = 'sha512-' + createHash('sha512').update(readFileSync(path.join(pack, TARBALL))).digest('base64');
         const manifest = { name: 'prepared', private: true, scripts: { test: 'node check.cjs' }, devDependencies: { [PACKAGE]: '1.0.0' } };
         writeFileSync(path.join(workspace, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');

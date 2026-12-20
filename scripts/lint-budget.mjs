@@ -4,59 +4,64 @@
 //
 //   node scripts/lint-budget.mjs           check (used by `pnpm lint` and CI)
 //   node scripts/lint-budget.mjs --write   record the current counts after paying debt down
-import { readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+//   --budget <file>                        use another budget file (tests)
+//
+// This file is only the command line: it always runs, however its path was written.
+// The helpers live in lint-budget-lib.mjs.
+import { writeFileSync } from 'node:fs';
+import { budgetPath, compareBudget, countWarnings, readBudget, repoRoot } from './lint-budget-lib.mjs';
 
-export const budgetPath = fileURLToPath(new URL('./lint-budget.json', import.meta.url));
-
-export function countWarnings(results) {
-  const counts = {};
-  for (const result of results) {
-    for (const message of result.messages) {
-      if (message.severity !== 1) continue;
-      const rule = message.ruleId ?? '(no rule)';
-      counts[rule] = (counts[rule] ?? 0) + 1;
-    }
+function parseArgs(argv) {
+  const options = { write: false, budget: budgetPath };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--write') options.write = true;
+    else if (arg === '--budget' && i + 1 < argv.length) options.budget = argv[++i];
+    else throw new Error(`unknown argument ${arg}`);
   }
-  return counts;
-}
-
-export function compareBudget(counts, budget) {
-  const over = [];
-  const under = [];
-  for (const rule of new Set([...Object.keys(counts), ...Object.keys(budget)])) {
-    const actual = counts[rule] ?? 0;
-    const allowed = budget[rule] ?? 0;
-    if (actual > allowed) over.push({ rule, actual, allowed });
-    else if (actual < allowed) under.push({ rule, actual, allowed });
-  }
-  const sort = (list) => list.sort((a, b) => a.rule.localeCompare(b.rule));
-  return { over: sort(over), under: sort(under) };
+  return options;
 }
 
 async function main() {
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`lint budget: ${error.message}`);
+    console.error('usage: node scripts/lint-budget.mjs [--write] [--budget <file>]');
+    return 2;
+  }
+
+  let budget;
+  if (!options.write) {
+    // Read the budget before linting, so a broken budget fails fast and loudly.
+    try {
+      budget = readBudget(options.budget);
+    } catch (error) {
+      console.error(`lint budget: ${error.message}`);
+      return 1;
+    }
+  }
+
   const { ESLint } = await import('eslint');
-  const root = path.dirname(path.dirname(budgetPath));
-  const eslint = new ESLint({ cwd: root });
+  const eslint = new ESLint({ cwd: repoRoot });
   const results = await eslint.lintFiles(['.']);
   const formatter = await eslint.loadFormatter('stylish');
   const errors = results.reduce((sum, r) => sum + r.errorCount + r.fatalErrorCount, 0);
   const counts = countWarnings(results);
 
-  if (process.argv.includes('--write')) {
+  if (options.write) {
     if (errors > 0) {
       process.stdout.write(await formatter.format(results));
       console.error('lint budget: fix the errors before recording warning counts.');
-      process.exit(1);
+      return 1;
     }
     const sorted = Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
-    writeFileSync(budgetPath, JSON.stringify(sorted, null, 2) + '\n');
+    writeFileSync(options.budget, JSON.stringify(sorted, null, 2) + '\n');
     console.log('lint budget: recorded', sorted);
-    return;
+    return 0;
   }
 
-  const budget = JSON.parse(readFileSync(budgetPath, 'utf8'));
   const { over, under } = compareBudget(counts, budget);
   const output = await formatter.format(errors > 0 || over.length > 0 ? results : results.filter((r) => r.errorCount > 0));
   if (output) process.stdout.write(output);
@@ -69,11 +74,10 @@ async function main() {
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   if (errors > 0 || over.length > 0) {
     console.error(`lint budget: failed (${errors} errors, ${over.length} rules over budget).`);
-    process.exit(1);
+    return 1;
   }
   console.log(`lint budget: ok, 0 errors, ${total} known warnings within budget.`);
+  return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main();
-}
+process.exitCode = await main();

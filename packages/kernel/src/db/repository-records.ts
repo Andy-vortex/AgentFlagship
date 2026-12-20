@@ -217,13 +217,15 @@ export interface ManagedRunSnapshot extends Partial<RunEvidence> {
 export function approvalWorkspace(workspaceKey: string): Pick<ManagedRunSnapshot, 'workspace' | 'repository' | 'originalBranch' | 'originalSha'> {
   let workspace = workspaceKey;
   try {
-    workspace = realpathSync(workspaceKey);
+    // The native resolver matches fs/promises realpath in RunIntegration, which also expands
+    // Windows short names such as RUNNER~1; the JavaScript one keeps them.
+    workspace = realpathSync.native(workspaceKey);
     const output = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD', '--symbolic-full-name', 'HEAD'], {
-      cwd: workspace, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: workspace, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
     const [commonDir, originalSha, originalBranch] = output.trimEnd().split(/\r?\n/);
     if (isAbsolute(commonDir) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(originalSha) && originalBranch?.startsWith('refs/heads/')) {
-      return { workspace, repository: realpathSync(commonDir), originalBranch, originalSha };
+      return { workspace, repository: realpathSync.native(commonDir), originalBranch, originalSha };
     }
   } catch { /* 无法核实基线时不补造审批证据 */ }
   return { workspace };

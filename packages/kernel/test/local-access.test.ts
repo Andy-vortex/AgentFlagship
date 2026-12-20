@@ -12,11 +12,12 @@ import { CliScanner } from '../src/scanner/cli-scanner.js';
 import { SOCKET_PROTOCOL } from '../src/local-access.js';
 
 async function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
-  const home = process.env.HOME;
-  process.env.HOME = root;
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
+  const home = process.env.HOME, userProfile = process.env.USERPROFILE;
+  process.env.HOME = process.env.USERPROFILE = root;
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);
@@ -113,6 +114,8 @@ test('authenticated approval dispatches once through HTTP, SQLite, queue and iso
   const { kernel, headers, base, workspace } = await fixture(t);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, stdio: 'pipe' });
   git('init', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.eol', 'lf');
   git('config', 'user.name', 'Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
   git('commit', '--allow-empty', '-m', 'start');

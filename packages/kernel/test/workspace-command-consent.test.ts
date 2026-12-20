@@ -20,8 +20,13 @@ function tempDir(t: TestContext, prefix: string) {
 }
 
 function store(t: TestContext) {
-  const db = initDatabase(join(tempDir(t, 'af-cmd-db-'), 'state.sqlite'));
-  t.after(() => { if (db.isOpen) db.close(); });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'af-cmd-db-')));
+  const db = initDatabase(join(dir, 'state.sqlite'));
+  // One hook, in order: Windows refuses to delete a database file that is still open.
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return new ConsentStore(db);
 }
 
@@ -135,7 +140,9 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
     writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: [command] } }));
     git('add', '.'); git('commit', '-qm', 'config');
   };
-  const command = `node -e "require('fs').writeFileSync('setup-ran.txt','x')"`;
+  // A script file and a plain argument; the quoted form has its own test below.
+  writeFileSync(join(dir, 'mark.cjs'), "require('fs').writeFileSync(process.argv[2], 'x');\n");
+  const command = 'node mark.cjs setup-ran.txt';
   setup(command);
 
   // No confirmation hook at all: nothing runs.
@@ -144,7 +151,7 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
   assert.equal(existsSync(join(root, '.agenthub', 'worktrees', 'sess', 'thread1')), false, 'the half-made worktree is removed');
 
   const s = store(t);
-  const manager = new WorktreeManager((check) => s.checkCommands(check).status);
+  const manager = new WorktreeManager({ confirmCommands: (check) => s.checkCommands(check).status });
   const first = await manager.prepareWorktree(dir, 'sess', 'thread2').catch((e: unknown) => e);
   assert.ok(first instanceof WorkspaceCommandsNotApprovedError);
   assert.equal(first.status, 'pending');
@@ -169,6 +176,33 @@ test('setup commands from .agentoffice.json never run unapproved, and a change a
   assert.ok(refused instanceof WorkspaceCommandsNotApprovedError);
   assert.equal(refused.status, 'refused');
   assert.match(refused.message, /不执行/);
+});
+
+test('an approved setup command with its own double quotes runs as written', async (t) => {
+  const root = tempDir(t, 'af-cmd-quoted-');
+  const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = root;
+  t.after(() => {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const dir = join(root, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'local@example.invalid');
+  // The shape a user writes in .agentoffice.json; on Windows cmd.exe must get the quotes as they are.
+  const command = `node -e "require('fs').writeFileSync('setup-ran.txt','x')"`;
+  writeFileSync(join(dir, '.agentoffice.json'), JSON.stringify({ worktree: { setupCommands: [command] } }));
+  git('add', '.'); git('commit', '-qm', 'config');
+  const s = store(t);
+  const manager = new WorktreeManager({ confirmCommands: (check) => s.checkCommands(check).status });
+  await assert.rejects(manager.prepareWorktree(dir, 'sess', 'quoted1'), WorkspaceCommandsNotApprovedError);
+  const [pending] = s.listCommandRequests(dir);
+  s.decideCommands(pending.id, 'approve', pending.contentHash);
+  const ctx = await manager.prepareWorktree(dir, 'sess', 'quoted2');
+  assert.ok(existsSync(join(ctx.executionPath, 'setup-ran.txt')), JSON.stringify(ctx.setupNotes));
+  await manager.cleanupWorktree(ctx);
 });
 
 // ---- End-to-end through the orchestrator: queued, resumed and MCP-dispatched runs ----
