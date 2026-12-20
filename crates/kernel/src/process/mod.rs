@@ -497,16 +497,11 @@ pub fn launch_for(program: &str, child_env: &[(std::ffi::OsString, std::ffi::OsS
     resolve::resolve(program, &rules, &RealFiles)
 }
 
-fn own_children() -> std::sync::MutexGuard<'static, std::collections::HashSet<u32>> {
-    static CHILDREN: OnceLock<Mutex<std::collections::HashSet<u32>>> = OnceLock::new();
-    CHILDREN.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Process ids of the layer's children that are started and not released yet (POSIX: not reaped).
+/// Process ids of the kernel's children that are started and not released yet (POSIX: not reaped).
 /// Whoever reaps the kernel's children by id (the kernel as subreaper, design 2.2) must leave these
 /// alone: the layer pins them until it is done with their tree.
 pub fn child_pids() -> Vec<u32> {
-    own_children().iter().copied().collect()
+    crate::containment::known_children()
 }
 
 /// Starts the command contained (see `group.rs`): Windows suspended, into its own Job, resumed;
@@ -527,8 +522,13 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
         flags |= contain::windows::CREATE_SUSPENDED;
     }
     command.creation_flags(flags);
-    let mut child = command.spawn().map_err(SpawnError::Start)?;
-    own_children().insert(child.id());
+    let mut child = {
+        let _spawning = crate::containment::spawn_lock();
+        let child = command.spawn().map_err(SpawnError::Start)?;
+        crate::containment::register_child(child.id());
+        child
+    };
+    let pid = child.id();
     match Tree::adopt(&child, job) {
         Ok(tree) => Ok((child, tree)),
         Err(error) => {
@@ -536,7 +536,7 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
             // handle `std` holds and wait, so nothing is left behind.
             let _ = child.kill();
             let _ = child.wait();
-            own_children().remove(&child.id());
+            crate::containment::unregister_child(pid);
             Err(SpawnError::Start(error))
         }
     }
@@ -546,10 +546,22 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
 fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let child = command.spawn().map_err(SpawnError::Start)?;
-    own_children().insert(child.id());
-    let tree = Tree::pin_group_leader(child.id()).map_err(SpawnError::Start)?;
-    Ok((child, tree))
+    let mut child = {
+        let _spawning = crate::containment::spawn_lock();
+        let child = command.spawn().map_err(SpawnError::Start)?;
+        crate::containment::register_child(child.id());
+        child
+    };
+    let pid = child.id();
+    match Tree::pin_group_leader(pid) {
+        Ok(tree) => Ok((child, tree)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::containment::unregister_child(pid);
+            Err(SpawnError::Start(error))
+        }
+    }
 }
 
 /// Takes the child's pipes into the async runtime.
@@ -570,7 +582,7 @@ fn abandon(tree: Arc<Tree>) {
     let _ = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
         tree.wait_exit();
         tree.release();
-        own_children().remove(&pid);
+        crate::containment::unregister_child(pid);
     });
 }
 
@@ -668,7 +680,7 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
             );
         }
         tree.release();
-        own_children().remove(&pid);
+        crate::containment::unregister_child(pid);
         guard.disarm();
         control.stdin.lock().await.take();
         let (stdout, cut_out) = collect(stdout).await;

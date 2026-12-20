@@ -489,6 +489,7 @@ async fn a_remembered_descendant_whose_pid_was_reused_is_not_signalled() {
     tree.kill_all();
     tree.wait_exit();
     tree.release();
+    crate::containment::unregister_child(tree.pid());
     assert!(real_watch.gone().await, "the remembered process itself is ended");
     assert!(still_growing(&family.dir.join("reused.log")).await, "a process that only shares the pid is not");
     let _ = reused.kill();
@@ -507,9 +508,24 @@ async fn a_finished_run_signals_nothing_more() {
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(0));
     assert!(!child_pids().contains(&pid));
+    assert!(!crate::containment::is_known_child(pid));
     assert!(!running.pause());
     assert!(!running.resume());
     assert_eq!(running.stop().await.code, Some(0), "a stop after the end changes nothing");
+}
+
+/// A running process-layer child is registered in containment's known-children table and removed
+/// once its tree is released.
+#[tokio::test]
+async fn a_running_child_is_in_the_known_table_and_removed_when_it_ends() {
+    let running = spawn_in(node("setInterval(() => {}, 1000);", &[]), &registry()).unwrap();
+    let pid = running.pid().unwrap();
+    assert!(crate::containment::is_known_child(pid));
+    assert!(child_pids().contains(&pid));
+    let finished = running.stop().await;
+    assert!(finished.stopped);
+    assert!(!crate::containment::is_known_child(pid));
+    assert!(!child_pids().contains(&pid));
 }
 
 /// Design 5 "结构性约束" (K3 acceptance ②): outside `crates/contain`, the kernel's product code

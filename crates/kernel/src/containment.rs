@@ -151,21 +151,29 @@ pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
     lock(&SPAWN)
 }
 
-/// Children the kernel started itself and waits for (pinned terminal leaders; the process layer
-/// may register its children too). The adopted-children sweep never touches them (design 2.2:
-/// "已知表来自 process/pty 的登记").
+/// Children the kernel started itself and waits for (pinned terminal leaders and process-layer
+/// children). The adopted-children sweep never touches them (design 2.2: "已知表来自 process/pty
+/// 的登记").
 static KNOWN: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
 
 /// Records a child this process started and will reap itself.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn register_child(pid: Pid) {
     lock(&KNOWN).insert(pid);
 }
 
 /// Forgets a child recorded with [`register_child`], once it has been reaped.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn unregister_child(pid: Pid) {
     lock(&KNOWN).remove(&pid);
+}
+
+/// Snapshot of all currently registered child process ids.
+pub fn known_children() -> Vec<Pid> {
+    lock(&KNOWN).iter().copied().collect()
+}
+
+#[cfg(test)]
+pub(crate) fn is_known_child(pid: Pid) -> bool {
+    lock(&KNOWN).contains(&pid)
 }
 
 /// What to do with one process the kernel adopted as subreaper (design 2.2, 6, 9.2 #5).
@@ -311,11 +319,14 @@ const SWEEP_EVERY: Duration = Duration::from_secs(2);
 #[cfg(target_os = "linux")]
 static REPORTED: LazyLock<Mutex<HashSet<contain::common::Identity>>> = LazyLock::new(Mutex::default);
 
+/// Selects direct children of `me` that are not in `known` (i.e. adopted orphans).
+#[cfg(target_os = "linux")]
+fn adopted_children<'a>(table: &'a contain::posix::ProcTable, me: Pid, known: &HashSet<Pid>) -> Vec<&'a contain::posix::ProcEntry> {
+    table.entries.iter().filter(|e| e.ppid == me && e.pid != me && !known.contains(&e.pid)).collect()
+}
+
 /// One pass over the children the kernel adopted (design 2.2). Children the kernel started itself
-/// are skipped: the registered ones ([`register_child`]) and, until the process layer registers
-/// its children, every child that leads its own process group inside the kernel's session (how the
-/// process layer starts children; executor trees live in the shim's session, and git's daemons
-/// call `setsid`).
+/// (both terminals and the process layer) are registered with [`register_child`] and skipped here.
 #[cfg(target_os = "linux")]
 fn sweep_adopted(idle: bool) {
     use contain::posix::{Signal, Verified, own_pid, own_uid, process_table, read_token};
@@ -325,13 +336,9 @@ fn sweep_adopted(idle: bool) {
     }
     let me = own_pid();
     let Ok(table) = process_table() else { return };
-    let my_sid = table.entries.iter().find(|e| e.pid == me).and_then(|e| e.sid);
     let known = lock(&KNOWN).clone();
     let uid = own_uid();
-    for entry in table.entries.iter().filter(|e| e.ppid == me && e.pid != me && !known.contains(&e.pid)) {
-        if entry.pgid == entry.pid && entry.sid.is_some() && entry.sid == my_sid {
-            continue;
-        }
+    for entry in adopted_children(&table, me, &known) {
         let token = if entry.uid == uid && !entry.zombie { read_token(entry.pid).ok().flatten() } else { None };
         let state = token_state(token.as_ref());
         match judge_adopted(entry.zombie, state, idle) {
@@ -999,9 +1006,28 @@ mod tests {
     #[test]
     fn known_children_are_registered_and_forgotten() {
         register_child(4_000_000_001);
-        assert!(lock(&KNOWN).contains(&4_000_000_001));
+        assert!(is_known_child(4_000_000_001));
         unregister_child(4_000_000_001);
-        assert!(!lock(&KNOWN).contains(&4_000_000_001));
+        assert!(!is_known_child(4_000_000_001));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn sweep_adopted_skips_running_process_layer_children() {
+        let registry = std::sync::Arc::new(crate::process::Registry::default());
+        let spec = crate::process::Spec::new("sleep", ["30"]);
+        let running = crate::process::spawn_in(spec, &registry).unwrap();
+        let pid = running.pid().unwrap();
+        assert!(is_known_child(pid));
+
+        let me = contain::posix::own_pid();
+        let table = contain::posix::process_table().unwrap();
+        assert!(table.entries.iter().any(|e| e.pid == pid && e.ppid == me));
+        let known = lock(&KNOWN).clone();
+        assert!(adopted_children(&table, me, &known).iter().all(|e| e.pid != pid));
+
+        let _ = running.stop().await;
+        assert!(!is_known_child(pid));
     }
 
     #[test]
