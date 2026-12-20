@@ -1264,6 +1264,29 @@ impl Contained {
     }
 }
 
+impl Drop for Contained {
+    fn drop(&mut self) {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            lock(&self.link).set_gone();
+            if let (Some(key), Some(server)) = (&self.key, control()) {
+                server.gate().revoke(key);
+            }
+        }
+        #[cfg(unix)]
+        {
+            if !self.leader.is_reaped() && matches!(self.leader.try_exit(), Ok(Some(_))) {
+                let _ = self.leader.reap();
+            }
+            unregister_child(self.pid);
+        }
+        attempt_ended(&self.token);
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn link_loop(
     mut link: contain::linux::control::ShimLink,
