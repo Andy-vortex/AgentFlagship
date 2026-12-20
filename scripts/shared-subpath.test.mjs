@@ -30,6 +30,10 @@ const ALLOWLIST = new Map([
     'Contains a string-literal sample (`require(\'../../shared/src/protocol\')`) to self-test its own forbidden-import regex; not an actual import.',
   ],
   [
+    'scripts/contract/generate.mts',
+    'The contract generator is a root-level script, not a workspace package: the root has no dependency on @agent-office/shared, so the package name does not resolve from there. It reads the route and error-code tables straight from the source.',
+  ],
+  [
     selfRel,
     'Contains string-literal samples to self-test the forbidden-import regex.',
   ],
