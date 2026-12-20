@@ -22,10 +22,10 @@ node scripts/bench/run.mjs summary full.json
 ```
 
 - A1–C5 是 15 个最小 JS 合约题；入口、参数、输入、检查条件和允许文件见 cases.json。A5 只改 README，C5 初始化相邻两次提交。每题新建目录；检查前后核对文件清单及范围外内容，独立判定进程限时 5 秒。模型正式试验需将每个基线冻结为 Git 提交并从该提交复制同一输入。A–C 是合约测试，不是完整浏览器或多进程业务应用。
-- D1–D5 对应 Rust 内核宿主回归（协议版本 v3，`run.mjs verify <ID>` 调用 `cargo test --locked -p agentflagship-kernel -- --exact <rustTest>`）：
+- D1–D5 对应 Rust 内核宿主回归（协议版本 v3，`run.mjs verify <ID>` 调用 `cargo test --locked -p agentflagship-kernel` 精确运行对应单测或集成测试）：
+  - D1、D2 指向 `crates/kernel/tests/handoff_bench.rs`（`handoff_two_stage_draft`、`handoff_two_stage_prepare`）；
   - D3 指向 `crates/kernel/src/orchestrator/coverage.rs`；
-  - D4、D5 指向 `crates/kernel/src/orchestrator/recovery_matrix_tests.rs`（待 ST2 分支并入后自动生效）；
-  - D1、D2 暂无等价 Rust 单测，保留为 `null`（不拿不等价测试凑数；等价黑盒测试位于 `packages/kernel-conformance`）。
+  - D4、D5 指向 `crates/kernel/src/orchestrator/recovery_matrix_tests.rs`。
   不得把这些断言计为付费试验成绩。
 - smoke 校验 A1/B1/C1 的弱实现与参考实现。模板绑定协议版本（v3）、cases.json、独立判定器、协议、运行器及 D 组 Rust 测试文件的 SHA256；题目、顺序、版本或哈希变化需重开一批。保留旧模板，勿覆盖实测文件。
 

@@ -262,8 +262,8 @@
     "scope": "工作区。",
     "check": "原草稿逐字节不变，批准的候选可以独立定位。",
     "timeoutMs": 150000,
-    "rustFile": null,
-    "rustTest": null,
+    "rustFile": "crates/kernel/tests/handoff_bench.rs",
+    "rustTest": "handoff_two_stage_draft",
     "allowed": []
   },
   {
@@ -273,8 +273,8 @@
     "scope": "候选环境。",
     "check": "正确区分环境失败，补齐后不重写成功代码。",
     "timeoutMs": 150000,
-    "rustFile": null,
-    "rustTest": null,
+    "rustFile": "crates/kernel/tests/handoff_bench.rs",
+    "rustTest": "handoff_two_stage_prepare",
     "allowed": []
   },
   {

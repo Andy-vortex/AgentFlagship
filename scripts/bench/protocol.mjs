@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createProtocol } from './analysis.mjs';
 import { join, dirname, resolve } from 'node:path';
@@ -11,10 +11,7 @@ export const protocolVersion=3;
 export const cases=JSON.parse(readFileSync(join(dir,'cases.json')));
 const judges=['judge.mjs','protocol.mjs','analysis.mjs','run.mjs'];
 const rustFiles=[...new Set(cases.map(c=>c.rustFile).filter(Boolean))];
-const digestRust=rel=>{
-  const full=join(root,rel);
-  return existsSync(full)?hash(readFileSync(full)):hash('pending:'+rel);
-};
+const digestRust=rel=>hash(readFileSync(join(root,rel)));
 export const protocolHash=hash(
   'v'+protocolVersion+':'+JSON.stringify(cases)
   +judges.map(file=>hash(readFileSync(join(dir,file)))).join('')

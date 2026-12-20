@@ -176,7 +176,7 @@ test('Beta 2 · 小数金额累计触顶，汇总不丢失预算边界',()=>{
   assert.equal(view.next.hold,true);
 });
 
-test('协议 v3 · 版本号递增、拒绝跨版本模板，D 组仅指向 Rust 测试或显式空位',()=>{
+test('协议 v3 · 版本号递增、拒绝跨版本模板，D 组全部指向真实 Rust 测试',()=>{
   assert.equal(protocolVersion,3);
   assert.equal(manifest.protocolVersion,3);
   assert.match(protocolHash,/^[0-9a-f]{64}$/);
@@ -188,15 +188,14 @@ test('协议 v3 · 版本号递增、拒绝跨版本模板，D 组仅指向 Rust
   for(const c of dCases){
     assert.equal(c.test,undefined,c.id+' 不得再引用 TS 测试');
     assert.equal(c.pattern,undefined,c.id+' 不得再引用 TS pattern');
-    if(c.rustTest){
-      assert.ok(c.rustFile.startsWith('crates/kernel/'),c.id);
-    }else{
-      assert.equal(c.rustFile,null,c.id);
-    }
+    assert.ok(c.rustTest,c.id+' 必须指向真实 Rust 测试');
+    assert.ok(c.rustFile.startsWith('crates/kernel/'),c.id);
   }
   const byId=Object.fromEntries(dCases.map(c=>[c.id,c]));
-  assert.equal(byId.D1.rustTest,null);
-  assert.equal(byId.D2.rustTest,null);
+  assert.equal(byId.D1.rustFile,'crates/kernel/tests/handoff_bench.rs');
+  assert.equal(byId.D1.rustTest,'handoff_two_stage_draft');
+  assert.equal(byId.D2.rustFile,'crates/kernel/tests/handoff_bench.rs');
+  assert.equal(byId.D2.rustTest,'handoff_two_stage_prepare');
   assert.equal(byId.D3.rustFile,'crates/kernel/src/orchestrator/coverage.rs');
   assert.equal(byId.D4.rustFile,'crates/kernel/src/orchestrator/recovery_matrix_tests.rs');
   assert.equal(byId.D5.rustFile,'crates/kernel/src/orchestrator/recovery_matrix_tests.rs');
