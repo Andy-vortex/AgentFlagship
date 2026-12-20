@@ -962,7 +962,7 @@ async fn prompt_with_line_breaks_quotes_and_special_chars_reaches_cli_byte_for_b
     let program = {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("fake-cli");
-        std::fs::write(&script, format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", node_path(), rec.display())).unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", node_path().display(), rec.display())).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         script
     };
