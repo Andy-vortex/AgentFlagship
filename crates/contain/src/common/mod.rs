@@ -22,6 +22,7 @@ pub mod identity;
 pub mod member;
 pub mod procargs;
 pub mod protocol;
+pub mod scan;
 pub mod shim_args;
 pub mod token;
 pub mod tree;

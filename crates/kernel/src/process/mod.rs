@@ -1025,13 +1025,13 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
     // `std`'s child value neither waits for nor ends the process when dropped; the tree owns it now.
     drop(child);
 
-    #[cfg(all(test, target_os = "linux"))]
-    let stdout = if tree.containment() == contain::common::Containment::Subreaper {
+    #[cfg(all(test, unix))]
+    let stdout = if tree.is_pipe_shim() {
         read_pipe(stdout.map(StripTestShimHeader::new), &spec.output, false)
     } else {
         read_pipe(stdout, &spec.output, false)
     };
-    #[cfg(not(all(test, target_os = "linux")))]
+    #[cfg(not(all(test, unix)))]
     let stdout = read_pipe(stdout, &spec.output, false);
     let stderr = read_pipe(stderr, &spec.output, true);
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();

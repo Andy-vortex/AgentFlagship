@@ -238,11 +238,19 @@ pub(crate) fn judge_adopted(zombie: bool, token: TokenState, idle: bool) -> Adop
 #[cfg(unix)]
 static CONTROL: std::sync::OnceLock<Option<contain::posix::control::ControlServer>> = std::sync::OnceLock::new();
 
+#[cfg(all(unix, not(test)))]
+static CONTROL_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The control server the Unix shims connect back to (2.2.1, MSH), bound on first use. `None` when
-/// no address could be bound: callers then start without the shim (degraded, logged once).
+/// no address could be bound or after [`finish`] closed the control server: callers then start
+/// without the shim (degraded, logged once).
 #[cfg(unix)]
 fn control() -> Option<&'static contain::posix::control::ControlServer> {
     use contain::posix::control::{ControlServer, ControlSocket};
+    #[cfg(not(test))]
+    if CONTROL_CLOSED.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
     CONTROL
         .get_or_init(|| match ControlSocket::bind().and_then(ControlServer::start) {
             Ok(server) => Some(server),
@@ -414,9 +422,16 @@ pub async fn finish(state: &Shared) {
     }
     #[cfg(target_os = "linux")]
     let _ = tokio::task::spawn_blocking(|| sweep_adopted(true)).await;
-    #[cfg(unix)]
-    if let Some(Some(server)) = CONTROL.get() {
-        server.cleanup_socket_files();
+    // In unit tests all tests share the process-wide `CONTROL` server, and tests such as MCP
+    // `serve_inner` call `finish()` before other tests start shims — leave the socket files intact
+    // under `cfg(test)`. In production builds, mark the server closed first so any late caller of
+    // `control()` degrades immediately instead of waiting 5 s on a removed socket path.
+    #[cfg(all(unix, not(test)))]
+    {
+        CONTROL_CLOSED.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(Some(server)) = CONTROL.get() {
+            server.cleanup_socket_files();
+        }
     }
 }
 

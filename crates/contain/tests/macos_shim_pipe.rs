@@ -49,7 +49,10 @@ fn role_entry() {
     if let Some(out) = std::env::var_os(ROLE_KERNEL) {
         let out = PathBuf::from(out);
         let cli_mode = std::env::var("FAKE_CLI_MODE").unwrap_or_else(|_| "hang".into());
-        let server = server();
+        // Bind the stand-in kernel's control socket inside `out` so when the test SIGKILLs this
+        // process, `TreeGuard` removes the socket directory together with `out` (no `/tmp/af-*`
+        // leak).
+        let server = ControlServer::start(ControlSocket::bind_with(&Placement::TempDir(out.clone())).unwrap()).unwrap();
         let (shim, launch) = start_pipe_shim_cli(&server, &cli_mode, &out, true);
         let _pinned = Pinned::group_leader(shim.id()).unwrap();
         server.gate().bind_pid(&launch.key, shim.id());
@@ -167,6 +170,20 @@ fn read_pid(file: &Path) -> u32 {
     fs::read_to_string(file).unwrap().trim().parse().unwrap()
 }
 
+struct DirGuard(PathBuf);
+
+impl DirGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct TreeGuard {
     kernel: Option<Child>,
     identities: Vec<contain::common::Identity>,
@@ -188,9 +205,9 @@ impl Drop for TreeGuard {
 
 #[test]
 fn with_pipes_the_output_ends_when_the_cli_ends_and_bye_reports_a_drained_tree() {
-    let out = scratch("eof");
+    let out = DirGuard(scratch("eof"));
     let server = server();
-    let (mut shim, launch) = start_pipe_shim_sh(&server, "echo from-the-cli; exit 4", &out, true);
+    let (mut shim, launch) = start_pipe_shim_sh(&server, "echo from-the-cli; exit 4", out.path(), true);
     let pinned = Pinned::group_leader(shim.id()).unwrap();
     server.gate().bind_pid(&launch.key, shim.id());
     let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
@@ -211,7 +228,6 @@ fn with_pipes_the_output_ends_when_the_cli_ends_and_bye_reports_a_drained_tree()
     assert_eq!(pinned.reap().unwrap().code, Some(4));
     server.gate().revoke(&launch.key);
     let _ = shim.wait();
-    fs::remove_dir_all(&out).unwrap();
 }
 
 #[test]
@@ -269,11 +285,12 @@ fn when_the_kernel_is_killed_the_pipe_shim_ends_its_whole_tree() {
 
 #[test]
 fn shim_setup_failures_report_errors_and_never_start_the_cli() {
-    let out = scratch("setup-fail");
+    let out_guard = DirGuard(scratch("setup-fail"));
+    let out = out_guard.path();
     let server = server();
 
     // 1. Not a process group leader.
-    let (mut shim, launch) = start_pipe_shim_sh(&server, r#"touch "$OUT/nogroup""#, &out, false);
+    let (mut shim, launch) = start_pipe_shim_sh(&server, r#"touch "$OUT/nogroup""#, out, false);
     server.gate().bind_pid(&launch.key, shim.id());
     let status = wait_with_limit(&mut shim, LIMIT);
     let mut err = String::new();
@@ -289,7 +306,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
         ShimStdio::Terminal,
         "/bin/sh".into(),
         vec!["-c".into(), r#"touch "$OUT/pty""#.into()],
-        &out,
+        out,
         true,
         &[],
     );
@@ -319,7 +336,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
         .env_remove(ROLE_CLI)
         .env_remove(contain::common::SHIM_ADDR_ENV)
         .env_remove(contain::common::SHIM_KEY_ENV)
-        .env("OUT", &out)
+        .env("OUT", out)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -334,7 +351,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
 
     // 4. Missing CLI program closes stdio and reports 127.
     let missing = out.join("no-such-program");
-    let (mut shim, launch) = start_pipe_shim_program(&server, ShimStdio::Pipes, missing.into_os_string(), Vec::new(), &out, true, &[]);
+    let (mut shim, launch) = start_pipe_shim_program(&server, ShimStdio::Pipes, missing.into_os_string(), Vec::new(), out, true, &[]);
     let pinned = Pinned::group_leader(shim.id()).unwrap();
     server.gate().bind_pid(&launch.key, shim.id());
     let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
@@ -365,12 +382,12 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
     assert_eq!(pinned.reap().unwrap().code, Some(127));
     server.gate().revoke(&launch.key);
     let _ = shim.wait();
-    fs::remove_dir_all(&out).unwrap();
 }
 
 #[test]
 fn file_socket_permissions_path_limit_drop_cleanup_and_stale_socket_cleanup() {
-    let base = scratch("sock");
+    let base_guard = DirGuard(scratch("sock"));
+    let base = base_guard.path();
 
     // Abstract namespace is unsupported on macOS.
     assert_eq!(ControlSocket::bind_with(&Placement::Abstract).unwrap_err().kind(), io::ErrorKind::Unsupported);
@@ -378,7 +395,7 @@ fn file_socket_permissions_path_limit_drop_cleanup_and_stale_socket_cleanup() {
     // TempDir placement creates 0700 folder and 0600 socket, authenticates peer credentials, and
     // removes both on Drop.
     let (socket_path, dir_path) = {
-        let sock = ControlSocket::bind_with(&Placement::TempDir(base.clone())).unwrap();
+        let sock = ControlSocket::bind_with(&Placement::TempDir(base.to_path_buf())).unwrap();
         let (socket_path, dir_path) = match sock.address() {
             Address::Path { socket, dir: Some(dir) } => (socket.clone(), dir.clone()),
             other => panic!("expected Path with dir, got {other:?}"),
@@ -434,8 +451,6 @@ fn file_socket_permissions_path_limit_drop_cleanup_and_stale_socket_cleanup() {
     assert!(live_rt.exists());
     assert!(!stale_dir.exists());
     assert!(live_dir.exists());
-
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
@@ -458,4 +473,50 @@ fn a_hello_of_another_protocol_version_is_refused() {
     again.set_read_timeout(Some(LIMIT)).unwrap();
     let go: Option<KernelMessage> = read_message(&mut BufReader::new(&again)).unwrap();
     assert_eq!(go, Some(KernelMessage::Go));
+}
+
+/// On macOS, a zombie process's `KERN_PROCARGS2` is routinely unreadable, yet it runs no code and
+/// holds no directory. Verify on the real Darwin process table that a same-user zombie started
+/// after the shim (and outside the shim's subtree/group/session) does not make the scan incomplete
+/// or block `Bye { drained: true }`.
+///
+/// Note: deterministically creating a long-lived same-euid non-zombie process whose
+/// `KERN_PROCARGS2` fails is not feasible for an unprivileged macOS test (setuid binaries run with
+/// euid 0, and `execve` `EINVAL` windows last microseconds); that branch is covered by the
+/// platform-neutral unit tests in `contain::common::scan::tests`.
+#[test]
+fn same_user_zombie_does_not_block_drained_confirmation() {
+    struct ReapGuard(Option<Child>);
+    impl Drop for ReapGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let out = DirGuard(scratch("zombie"));
+    let server = server();
+    let (mut shim, launch) = start_pipe_shim_sh(&server, "exit 0", out.path(), true);
+    let pinned = Pinned::group_leader(shim.id()).unwrap();
+    server.gate().bind_pid(&launch.key, shim.id());
+    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+
+    // Spawn an unrelated same-user process AFTER the shim started and leave it unreaped so it
+    // sits in the process table as a zombie with `start >= not_before`.
+    let zombie = Command::new("/usr/bin/true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let zombie_pid = zombie.id();
+    let _reap_zombie = ReapGuard(Some(zombie));
+    assert!(
+        until(LIMIT, || posix::process_table().unwrap().entries.iter().any(|e| e.pid == zombie_pid && e.zombie)),
+        "child {zombie_pid} should become a zombie"
+    );
+
+    assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
+    let end = link.finish(LIMIT).unwrap();
+    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) });
+    assert_eq!(pinned.reap().unwrap().code, Some(0));
+    server.gate().revoke(&launch.key);
+    let _ = shim.wait();
 }

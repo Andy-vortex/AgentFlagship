@@ -167,6 +167,12 @@ impl Tree {
         self.containment
     }
 
+    /// Whether this tree was launched through a Unix pipe-mode containment shim.
+    #[cfg(test)]
+    pub(crate) fn is_pipe_shim(&self) -> bool {
+        self.shim.is_some()
+    }
+
     fn known(&self) -> std::sync::MutexGuard<'_, Vec<Identity>> {
         self.known.lock().unwrap_or_else(|p| p.into_inner())
     }
