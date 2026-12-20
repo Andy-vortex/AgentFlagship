@@ -330,17 +330,6 @@ pub fn mark_abandoned(state: &Shared, thread_id: &str, transition: AbandonTransi
     true
 }
 
-/// Removes an active record without touching overlays (used when an attempt exits on shutdown or
-/// fails before entering confirmation).
-pub fn unregister(state: &Shared, thread_id: &str, generation: u64) {
-    let mut store = lock_store();
-    let Some(inst) = store.find_instance_id(state) else { return };
-    let key = (inst, thread_id.to_string());
-    if store.active.get(&key).is_some_and(|r| r.generation == generation) {
-        store.active.remove(&key);
-    }
-}
-
 /// Whether `abandon_all` has already run for this `AppState`.
 pub fn is_shutdown_abandoned(state: &Shared) -> bool {
     let mut store = lock_store();
@@ -380,6 +369,10 @@ pub fn overlay_session(state: &Shared, detail: &mut Value) {
 /// Note (ruling 3): `ShutdownAbandoned` never blocks a worker from recording `exitedAt` on its
 /// run attempt before the database closes.
 pub async fn abandon_all(state: &Shared) {
+    abandon_all_with_wait(state, ABANDON_WAIT).await;
+}
+
+async fn abandon_all_with_wait(state: &Shared, wait: Duration) {
     let remaining: Vec<(String, ActiveRecord)> = {
         let mut store = lock_store();
         let inst = store.instance_id(state);
@@ -407,7 +400,7 @@ pub async fn abandon_all(state: &Shared) {
         let state = state.clone();
         async move {
             let (confirmed, pids) = if let Some(watched) = &rec.watched {
-                match tokio::time::timeout(ABANDON_WAIT, watched.wait()).await {
+                match tokio::time::timeout(wait, watched.wait()).await {
                     Ok((exit, _)) if !exit.abandoned => (true, Vec::new()),
                     Ok((exit, _)) => {
                         let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
@@ -416,13 +409,14 @@ pub async fn abandon_all(state: &Shared) {
                     Err(_) => (false, rec.last_pids.clone()),
                 }
             } else if state.pty.has(&tid) {
-                match tokio::time::timeout(ABANDON_WAIT, state.pty.wait(&tid)).await.ok().flatten() {
-                    Some(exit) if !exit.abandoned => (true, Vec::new()),
-                    Some(exit) => {
+                match tokio::time::timeout(wait, state.pty.wait(&tid)).await {
+                    Ok(Some(exit)) if !exit.abandoned => (true, Vec::new()),
+                    Ok(Some(exit)) => {
                         let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
                         (false, pids)
                     }
-                    None => (rec.since_ms.is_none(), rec.last_pids.clone()),
+                    Ok(None) => (rec.since_ms.is_none(), rec.last_pids.clone()),
+                    Err(_) => (false, rec.last_pids.clone()),
                 }
             } else {
                 // Terminal handle is already gone from `pty`: if this record never entered
@@ -432,12 +426,23 @@ pub async fn abandon_all(state: &Shared) {
             };
             if !confirmed {
                 let reason = if rec.last_reason.is_empty() { SHUTDOWN_REASON.to_string() } else { rec.last_reason.clone() };
+                let quarantined = worktree_quarantine::quarantine(&state, &rec.target, Kind::Shutdown, &reason, &pids).await;
+                let message = if quarantined {
+                    "关机收尾放弃未确认的执行器，工作树已写入隔离清单"
+                } else {
+                    "关机收尾放弃未确认的执行器，工作树写入隔离清单失败"
+                };
                 logging::warn(
                     "DISPATCH",
-                    "关机收尾放弃未确认的执行器，工作树已写入隔离清单",
-                    json!({ "threadId": tid, "path": rec.target.path.to_string_lossy(), "pids": pids, "reason": reason }),
+                    message,
+                    json!({
+                        "threadId": tid,
+                        "path": rec.target.path.to_string_lossy(),
+                        "pids": pids,
+                        "reason": reason,
+                        "quarantined": quarantined,
+                    }),
                 );
-                let _ = worktree_quarantine::quarantine(&state, &rec.target, Kind::Shutdown, &reason, &pids).await;
             }
         }
     }))
@@ -457,6 +462,33 @@ pub(crate) fn clear_for_test(state: &Shared) {
 }
 
 #[cfg(test)]
+pub(super) fn test_state(tag: &str) -> (crate::util::TestDir, Shared) {
+    let dir = crate::util::test_dir(tag);
+    let db = crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn);
+    let hub = Arc::new(crate::server::Hub::default());
+    let state = Arc::new(AppState {
+        access: crate::access::Access::new(0, false),
+        db,
+        secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
+        pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+        hub,
+        installs: crate::install::Installs::default(),
+        home: dir.to_path_buf(),
+        data_dir: dir.to_path_buf(),
+        workspace: dir.to_string_lossy().into_owned(),
+        ui: None,
+        cli_store: std::sync::RwLock::new(vec![]),
+        first_installed_cli: "claude".into(),
+        orchestrator: crate::orchestrator::Orchestrator::default(),
+        quotas: crate::quota::Tracker::load(&dir),
+        skills: crate::skills::Library::open(&dir),
+        relays: crate::relays::Cache::default(),
+        code_index: crate::code_index::Indexer::default(),
+    });
+    (dir, state)
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
@@ -467,7 +499,6 @@ mod tests {
 
     use super::*;
     use crate::pty::{CONFIRM_QUICK, EXIT_UNCONFIRMED, STOP_UNCONFIRMED};
-    use crate::server::AppState;
     use crate::util;
 
     const QUICK_POLL: Duration = Duration::from_millis(100);
@@ -1040,32 +1071,6 @@ mod tests {
         assert!(matches!(result, State::Abandoned { .. } | State::ShutdownAbandoned { .. }), "{result:?}");
     }
 
-    fn test_state(tag: &str) -> (crate::util::TestDir, Shared) {
-        let dir = crate::util::test_dir(tag);
-        let db = crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn);
-        let hub = Arc::new(crate::server::Hub::default());
-        let state = Arc::new(AppState {
-            access: crate::access::Access::new(0, false),
-            db,
-            secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
-            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
-            hub,
-            installs: crate::install::Installs::default(),
-            home: dir.to_path_buf(),
-            data_dir: dir.to_path_buf(),
-            workspace: dir.to_string_lossy().into_owned(),
-            ui: None,
-            cli_store: std::sync::RwLock::new(vec![]),
-            first_installed_cli: "claude".into(),
-            orchestrator: crate::orchestrator::Orchestrator::default(),
-            quotas: crate::quota::Tracker::load(&dir),
-            skills: crate::skills::Library::open(&dir),
-            relays: crate::relays::Cache::default(),
-            code_index: crate::code_index::Indexer::default(),
-        });
-        (dir, state)
-    }
-
     #[test]
     fn attempt_restart_generation_ignores_stale_confirmation_updates() {
         // Race 4: thread restarts (attempt + 1) while an old confirmation handle tries to update.
@@ -1332,5 +1337,40 @@ mod tests {
         overlay_thread(&state1, &mut node1_after);
         assert_eq!(node1_after["exitConfirmation"]["state"], json!("unconfirmed"));
         clear_for_test(&state1);
+    }
+
+    #[tokio::test]
+    async fn abandon_all_fallback_timeout_quarantines_even_without_unconfirmed_since_ms() {
+        // K5-R2 #2: when `watched` is `None` and the terminal is still in `pty`, a timeout on
+        // `pty.wait` must be treated as unconfirmed (and quarantined), NOT conflated with
+        // `Ok(None)` / `rec.since_ms.is_none()`.
+        let (dir, state) = test_state("exit-confirm-fallback-timeout");
+        let wt = dir.join("worktrees").join("s1").join("t-fallback-timeout");
+        std::fs::create_dir_all(&wt).unwrap();
+        let tid = format!("t-fallback-timeout-{}", util::uuid_prefix(8));
+        let spec = crate::pty::PtySpec::new(&tid, "s1", "node", vec!["-e".into(), "setTimeout(() => {}, 10000)".into()], wt.clone());
+        state.pty.create(spec).expect("spawn long-lived terminal");
+        assert!(state.pty.has(&tid));
+
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: dir.to_path_buf(),
+            branch_name: Some("agentoffice/t-fallback-timeout".into()),
+            thread_id: Some(tid.clone()),
+        };
+        // Register without `watched` and without calling `mark_unconfirmed` (so `since_ms` is None).
+        let _gen = register(&state, &tid, target, None);
+
+        // Zero wait triggers `Err(Elapsed)` immediately while `state.pty.wait(&tid)` is pending.
+        abandon_all_with_wait(&state, Duration::ZERO).await;
+
+        let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
+        let entries = worktrees.quarantine_list().list().await;
+        assert_eq!(entries.len(), 1, "timeout on pty.wait must quarantine even when since_ms is None");
+        assert_eq!(entries[0].kind(), Some("shutdown"));
+
+        let _ = state.pty.abandon_all(Duration::from_secs(2)).await;
+        let _ = worktrees.quarantine_list().remove(&wt).await;
+        clear_for_test(&state);
     }
 }

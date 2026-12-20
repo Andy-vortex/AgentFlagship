@@ -318,14 +318,37 @@ async fn execute(
     };
     observer.abort();
 
-    let (code, abandoned_info) = if pty_exit.abandoned {
+    let (code, abandoned_info) = finish_exit_confirmation(state, &rt.thread_id, confirm_gen, &target, &pty_exit).await;
+    {
+        let mut log = rt.log.lock().unwrap_or_else(|p| p.into_inner());
+        let (head, tail) = split_marker(&log);
+        *log = js_tail(&format!("{head}{output}{tail}"), LOG_CHARS).to_string();
+    }
+    let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
+    rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
+    RunOutcome {
+        exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
+        abandoned: abandoned_info,
+        setup_failed: pty_exit.setup_failed.clone(),
+    }
+}
+
+/// Handles post-wait exit confirmation bookkeeping for a CLI worker.
+async fn finish_exit_confirmation(
+    state: &Shared,
+    thread_id: &str,
+    confirm_gen: u64,
+    target: &Target,
+    pty_exit: &crate::pty::PtyExit,
+) -> (Option<i64>, Option<AbandonedInfo>) {
+    if pty_exit.abandoned {
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-            exit_confirm::unregister(state, &rt.thread_id, confirm_gen);
+            // Leave any active record in place for `abandon_all` to quarantine with
+            // `Kind::Shutdown`; if `abandon_all` already drained it, this is a no-op.
             (pty_exit.code.map(i64::from), None)
-        } else if let Some(claimed) = exit_confirm::claim_abandoned(state, &rt.thread_id, confirm_gen, util::now_ms(), pty_exit.containment)
-        {
+        } else if let Some(claimed) = exit_confirm::claim_abandoned(state, thread_id, confirm_gen, util::now_ms(), pty_exit.containment) {
             let q_reason = "执行器退出后仍有进程存活";
-            let quarantined = worktree_quarantine::quarantine(state, &target, Kind::Unconfirmed, q_reason, &pty_exit.survivors).await;
+            let quarantined = worktree_quarantine::quarantine(state, target, Kind::Unconfirmed, q_reason, &pty_exit.survivors).await;
             let q_path = worktree_quarantine::resolve(&target.path).to_string_lossy().into_owned();
             let pid_suffix = if pty_exit.survivors.is_empty() {
                 String::new()
@@ -340,7 +363,7 @@ async fn execute(
             };
             exit_confirm::publish_abandoned_overlay(
                 state,
-                &rt.thread_id,
+                thread_id,
                 AbandonTransition {
                     generation: confirm_gen,
                     since_ms: claimed.since_ms,
@@ -352,8 +375,8 @@ async fn execute(
             );
             logging::error(
                 "DISPATCH",
-                &format!("线程 {} 等待 {} 秒仍无法确认进程结束", rt.thread_id, exit_confirm::EXIT_CONFIRM_LIMIT.as_secs()),
-                json!({ "threadId": rt.thread_id, "pids": pty_exit.survivors, "path": q_path, "quarantined": quarantined }),
+                &format!("线程 {thread_id} 等待 {} 秒仍无法确认进程结束", exit_confirm::EXIT_CONFIRM_LIMIT.as_secs()),
+                json!({ "threadId": thread_id, "pids": pty_exit.survivors, "path": q_path, "quarantined": quarantined }),
             );
             let info = AbandonedInfo { path: q_path, reason: q_reason.into(), pids: pty_exit.survivors.clone(), quarantined };
             (None, Some(info))
@@ -362,20 +385,8 @@ async fn execute(
             (None, None)
         }
     } else {
-        exit_confirm::mark_confirmed(state, &rt.thread_id, confirm_gen);
+        exit_confirm::mark_confirmed(state, thread_id, confirm_gen);
         (Some(pty_exit.code.map(i64::from).unwrap_or(1)), None)
-    };
-    {
-        let mut log = rt.log.lock().unwrap_or_else(|p| p.into_inner());
-        let (head, tail) = split_marker(&log);
-        *log = js_tail(&format!("{head}{output}{tail}"), LOG_CHARS).to_string();
-    }
-    let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
-    rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
-    RunOutcome {
-        exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
-        abandoned: abandoned_info,
-        setup_failed: pty_exit.setup_failed.clone(),
     }
 }
 
@@ -728,5 +739,83 @@ mod tests {
         assert_eq!(call_status(false, &Exit { code: Some(1), timed_out: false, started: true }), "failed");
         assert_eq!(call_status(true, &Exit { code: Some(0), timed_out: true, started: true }), "interrupted");
         assert_eq!(call_status(true, &Exit { code: Some(0), timed_out: false, started: true }), "interrupted");
+    }
+
+    #[tokio::test]
+    async fn shutdown_window_abandoned_worker_leaves_record_for_abandon_all() {
+        // K5-R2 #1(a): shutdown has started (`shutting_down() == true`) while `abandon_all` has
+        // not yet run, and the worker returns `pty_exit.abandoned == true`. The worker must leave
+        // the active record intact so `abandon_all` quarantines the worktree once with
+        // `Kind::Shutdown`.
+        let (dir, state) = exit_confirm::test_state("worker-shutdown-before-abandon-all");
+        let wt = dir.join("worktrees").join("s1").join("t-shutdown-a");
+        std::fs::create_dir_all(&wt).unwrap();
+        let tid = format!("t-shutdown-a-{}", util::uuid_prefix(8));
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: dir.to_path_buf(),
+            branch_name: Some("agentoffice/t-shutdown-a".into()),
+            thread_id: Some(tid.clone()),
+        };
+        let confirm_gen = exit_confirm::register(&state, &tid, target.clone(), None);
+        assert!(exit_confirm::mark_unconfirmed(&state, &tid, confirm_gen, 1000, crate::pty::EXIT_UNCONFIRMED, &[4321], None).is_some());
+
+        state.orchestrator.shut_down();
+        assert!(state.orchestrator.shutting_down());
+        assert!(!exit_confirm::is_shutdown_abandoned(&state));
+
+        let pty_exit = crate::pty::PtyExit { abandoned: true, survivors: vec![4321], ..Default::default() };
+        let (code, abandoned_info) = finish_exit_confirmation(&state, &tid, confirm_gen, &target, &pty_exit).await;
+        assert_eq!(code, None);
+        assert!(abandoned_info.is_none());
+
+        let worktrees = Worktrees::new(&state.data_dir);
+        assert!(!worktrees.is_quarantined(&wt).await, "worker must defer quarantine to abandon_all during shutdown");
+
+        exit_confirm::abandon_all(&state).await;
+        let entries = worktrees.quarantine_list().list().await;
+        assert_eq!(entries.len(), 1, "abandon_all must quarantine the worktree exactly once");
+        assert_eq!(entries[0].kind(), Some("shutdown"));
+
+        let _ = worktrees.quarantine_list().remove(&wt).await;
+        exit_confirm::clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn abandoned_worker_returning_after_abandon_all_is_noop() {
+        // K5-R2 #1(b): `abandon_all` has already drained the active record and quarantined the
+        // worktree before the worker returns `pty_exit.abandoned == true`. The worker side must
+        // do nothing: no duplicate quarantine, no overwrite, and no error.
+        let (dir, state) = exit_confirm::test_state("worker-shutdown-after-abandon-all");
+        let wt = dir.join("worktrees").join("s1").join("t-shutdown-b");
+        std::fs::create_dir_all(&wt).unwrap();
+        let tid = format!("t-shutdown-b-{}", util::uuid_prefix(8));
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: dir.to_path_buf(),
+            branch_name: Some("agentoffice/t-shutdown-b".into()),
+            thread_id: Some(tid.clone()),
+        };
+        let confirm_gen = exit_confirm::register(&state, &tid, target.clone(), None);
+        assert!(exit_confirm::mark_unconfirmed(&state, &tid, confirm_gen, 1000, crate::pty::EXIT_UNCONFIRMED, &[5432], None).is_some());
+
+        state.orchestrator.shut_down();
+        exit_confirm::abandon_all(&state).await;
+
+        let worktrees = Worktrees::new(&state.data_dir);
+        let before = worktrees.quarantine_list().list().await;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].kind(), Some("shutdown"));
+
+        let pty_exit = crate::pty::PtyExit { abandoned: true, survivors: vec![5432], ..Default::default() };
+        let (code, abandoned_info) = finish_exit_confirmation(&state, &tid, confirm_gen, &target, &pty_exit).await;
+        assert_eq!(code, None);
+        assert!(abandoned_info.is_none());
+
+        let after = worktrees.quarantine_list().list().await;
+        assert_eq!(after, before, "worker returning after abandon_all must not duplicate or overwrite quarantine");
+
+        let _ = worktrees.quarantine_list().remove(&wt).await;
+        exit_confirm::clear_for_test(&state);
     }
 }
