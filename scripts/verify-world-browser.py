@@ -13,7 +13,7 @@ P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focu
 on Escape and hand focus back; the command palette names members by their world name.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
-import json, shutil, socket, subprocess, sys, tempfile
+import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
@@ -22,6 +22,32 @@ root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏和左栏撑破' * 3  # 84 characters
+# The Rust kernel serves the eight `x-kernel: rust-only` /api/world routes (docs/kernel-contract/README.md,
+# world-operations.json), whereas the TS kernel returns 404. The *-hidden checks below verify how the UI
+# degrades when a kernel has no world routes, so on Rust they simulate that 404 at the browser route layer.
+SIMULATE_NO_WORLD = os.environ.get('AF_FIXTURE_KERNEL') != 'ts'
+
+
+def fulfill_no_world(route):
+    route.fulfill(status=404, content_type='application/json', body='{"error":"接口不存在","code":"NOT_FOUND"}')
+
+
+def route_without_world(url):
+    def handle(route):
+        if not route.request.url.startswith(url):
+            return route.abort()
+        if SIMULATE_NO_WORLD and '/api/world' in route.request.url:
+            return fulfill_no_world(route)
+        route.continue_()
+    return handle
+
+
+def fixture_env(tmp):
+    env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
 
 
 def check_wallet_hidden(browser, url, tmp):
@@ -35,7 +61,7 @@ def check_wallet_hidden(browser, url, tmp):
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
     page.on('pageerror', lambda e: page_errors.append(str(e)))
     page.on('response', lambda r: world_answers.append((r.url, r.status)) if '/api/world' in r.url else None)
-    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    page.route('**/*', route_without_world(url))
     try:
         page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
         page.locator('[data-kernel-status=connected]').wait_for()
@@ -141,7 +167,10 @@ def check_looks_hidden(browser, url, tmp):
         expect(page.locator('nav').get_by_text('小世界', exact=True)).to_have_count(0)
         hold['on'] = False
         for route in held:
-            route.continue_()
+            if SIMULATE_NO_WORLD:
+                fulfill_no_world(route)
+            else:
+                route.continue_()
         page.wait_for_timeout(800)
         expect(page.get_by_test_id('settings-tab-worldOffice')).to_have_count(0)  # answered 404: still none
         page.keyboard.press('Escape')
@@ -515,7 +544,7 @@ def check_payroll_hidden(browser, url, tmp):
     console, page_errors = [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
     page.on('pageerror', lambda e: page_errors.append(str(e)))
-    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    page.route('**/*', route_without_world(url))
     try:
         page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
         page.locator('[data-kernel-status=connected]').wait_for()
@@ -840,7 +869,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     url = f'http://127.0.0.1:{port}/'
     proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, stdout=subprocess.PIPE, text=True,
-                            env=dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1'))
+                            env=fixture_env(tmp))
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
@@ -855,6 +884,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             return route.abort()
         if '/api/world' in req.url:
             world_calls.append(req.method + ' ' + req.url[len(url) - 1:])
+            if SIMULATE_NO_WORLD:
+                return fulfill_no_world(route)
         if req.method == 'PATCH' and '/api/sessions/' in req.url:
             patches.append(json.loads(req.post_data or '{}'))
             if hold['on']:

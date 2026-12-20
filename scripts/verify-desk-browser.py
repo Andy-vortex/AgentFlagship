@@ -1,8 +1,14 @@
 """Real Chrome, production renderer and local kernel; no model calls. Only generated projects."""
-import shutil, socket, subprocess, sys, tempfile
+import os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
+
+def fixture_env(tmp):
+    env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
+    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+        if os.environ.get(key): env[key]=os.environ[key]
+    return env
 
 def open_from_tag(page,tag):
     # A name tag opens the member's card; the card's 「去处理」 button does the navigation.
@@ -43,8 +49,11 @@ def check_camera_keys(page):
     zone=lambda: view.get_attribute('data-camera-zone')
     expect(view).to_have_attribute('data-camera-zone','home')
     # Tab reaches the new toolbar buttons right after the existing ones.
+    # On the Rust kernel, the `x-kernel: rust-only` /api/world routes (docs/kernel-contract/README.md,
+    # world-operations.json) are active, so the 商店 and 换装 buttons sit between 布置 and the zone buttons.
+    world_btns=['office3d-shop-btn','office3d-wardrobe-btn'] if os.environ.get('AF_FIXTURE_KERNEL')!='ts' else []
     page.get_by_test_id('office3d-arrange-btn').focus()
-    for name in [f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
+    for name in world_btns+[f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
         page.keyboard.press('Tab'); expect(page.get_by_test_id(name)).to_be_focused()
     targets={}
     for i,z in enumerate(ZONES):
@@ -100,7 +109,7 @@ def check_idle_motion(browser,root,out):
         url=f'http://127.0.0.1:{port}/'
         proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
             'scripts/delivery-fixture.mts',str(port),'EMPTY'],cwd=root,stdout=subprocess.PIPE,text=True,
-            env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'))
+            env=fixture_env(tmp))
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout)
             for reduced in (False,True):
@@ -174,7 +183,7 @@ with sync_playwright() as api:
             url=f'http://127.0.0.1:{port}/'
             proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
                 'scripts/delivery-fixture.mts',str(port),'AWAITING_MERGE' if case=='TARGET_CHANGED' else case],cwd=root,stdout=subprocess.PIPE,text=True,
-                env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'))
+                env=fixture_env(tmp))
             page=browser.new_page(viewport={'width':1440,'height':960},locale='zh-CN')
             page.set_default_timeout(12000)
             errors=[]; mutations=[]
