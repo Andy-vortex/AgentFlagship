@@ -596,4 +596,37 @@ mod tests {
         assert!(finished.stdout.contains("1:none"), "{finished:?}");
         db.close();
     }
+
+    // TS: workspace-command-consent.test.ts — approval is remembered by content and workspace; any change asks again
+    #[test]
+    fn renaming_command_or_moving_workspace_requires_new_approval() {
+        let conn = conn("consent-variants");
+        let base = CommandSet {
+            workspace_key: "/w/alpha".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", "node --test")],
+        };
+        let first = check_commands(&conn, &base).unwrap();
+        let base_id = first["id"].as_str().unwrap().to_string();
+        let base_hash = first["contentHash"].as_str().unwrap().to_string();
+        let approved = decide(&conn, &base_id, true, &base_hash).unwrap().unwrap();
+        assert_eq!(approved["status"], "approved");
+        assert!(is_approved(&conn, &base.workspace_key, &base.source, &base.commands).unwrap());
+
+        let mut renamed = base.clone();
+        renamed.commands[0].name = "check".into();
+        let mut elsewhere = base.clone();
+        elsewhere.workspace_key = "/w/beta".into();
+
+        for (label, variant) in [("renamed", renamed), ("elsewhere", elsewhere)] {
+            assert!(
+                !is_approved(&conn, &variant.workspace_key, &variant.source, &variant.commands).unwrap(),
+                "{label} must not be approved"
+            );
+            let pending = check_commands(&conn, &variant).unwrap();
+            assert_eq!(pending["status"], "pending", "{label} must return pending");
+            assert_ne!(pending["contentHash"].as_str().unwrap(), base_hash, "{label} must have a distinct contentHash");
+        }
+    }
 }

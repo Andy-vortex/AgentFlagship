@@ -309,6 +309,46 @@ mod tests {
         assert_eq!(secrets.open("afsec:v1:AAAA"), Opened::NoKey);
     }
 
+    const SECRET_LOG_HELPER_ENV: &str = "AF_KERNEL_TEST_SECRET_LOG_DIR";
+
+    /// Subprocess helper for `missing_or_wrong_key_warns_without_logging_plaintext_key`.
+    /// Does nothing in normal test runs.
+    #[test]
+    fn secret_log_helper_entry() {
+        let Some(dir) = std::env::var_os(SECRET_LOG_HELPER_ENV) else { return };
+        let dir = PathBuf::from(dir);
+        crate::logging::init(&dir);
+        let key_file = dir.join("secret.key");
+        let sealed = SecretBox::new(key_file.clone()).seal("sk-secret-must-never-appear-in-log").unwrap();
+        // Overwrite with a wrong 32-byte key so decryption fails.
+        fs::remove_file(&key_file).unwrap();
+        fsutil::write_new_private_file(&key_file, &[0xAB; 32]).unwrap();
+        let opened = SecretBox::new(key_file).open_or_empty("prov-1", &sealed);
+        assert_eq!(opened, "");
+    }
+
+    // TS: secret-storage.test.ts — a missing or wrong key file yields an absent key, not a crash or garbage
+    #[test]
+    fn missing_or_wrong_key_warns_without_logging_plaintext_key() {
+        let dir = util::test_dir("secret-warn-log");
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["secret::tests::secret_log_helper_entry", "--exact", "--test-threads=1", "-q"])
+            .env(SECRET_LOG_HELPER_ENV, &*dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(contain::windows::CREATE_NO_WINDOW);
+        }
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "secret log helper failed: {status}");
+        let log = fs::read_to_string(dir.join("logs").join("kernel.log")).expect("kernel.log must be written");
+        assert!(log.contains("无法解密"), "expected decryption warning in log: {log}");
+        assert!(!log.contains("sk-secret-must-never-appear-in-log"), "plaintext key leaked into log: {log}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_key_file_without_read_permission_fails_the_seal_and_is_not_renamed() {

@@ -119,4 +119,18 @@ mod tests {
             }
         }
     }
+
+    // TS: external-source-consent.test.ts — consent routes list every source as not agreed, and grant and withdraw per source
+    #[test]
+    fn describe_preserves_catalog_order_and_marks_ccswitch_secrets() {
+        let list = describe(Path::new("home"), &[]);
+        let ids: Vec<&str> = list.iter().map(|s| s["id"].as_str().unwrap()).collect();
+        let expected: Vec<&str> = CATALOG.iter().map(|e| e.id).collect();
+        assert_eq!(ids, expected, "describe order must match CATALOG order");
+        assert!(list.iter().all(|s| s["granted"] == false));
+
+        let cc = list.iter().find(|s| s["id"] == "cc-switch").unwrap();
+        assert_eq!(cc["includesSecrets"], true);
+        assert!(cc["reads"].as_str().unwrap().contains("导入"), "cc-switch reads: {}", cc["reads"]);
+    }
 }

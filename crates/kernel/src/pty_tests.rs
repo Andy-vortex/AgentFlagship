@@ -707,3 +707,194 @@ async fn writing_while_terminal_exits_and_after_exit_leaves_manager_usable() {
     assert_eq!(after_exit.code, Some(0));
     assert!(output(&data, "t-after").contains("survived"), "{}", output(&data, "t-after"));
 }
+
+// TS: exit-confirm.test.ts — 进程池放弃退出确认后，迟到的退出、重试与超时都不再回调
+#[tokio::test]
+async fn abandon_all_freezes_confirmation_and_emits_exit_only_once() {
+    let (manager, _, exits, order) = manager();
+    let mut spec = node("t-aband-once", "for(const s of ['SIGTERM','SIGHUP','SIGINT'])process.on(s,()=>{});setInterval(()=>{},60000)", &[]);
+    spec.grace = Duration::from_secs(4);
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    let mut confirm_rx = watched.confirmation();
+
+    let _ = manager.abandon_all(Duration::from_secs(10)).await;
+    let (first_exit, _) =
+        tokio::time::timeout(Duration::from_secs(10), watched.wait()).await.expect("terminal must exit after abandon_all");
+    assert!(first_exit.stopped || first_exit.abandoned, "expected stopped/abandoned, got {first_exit:?}");
+
+    let final_confirm = confirm_rx.borrow_and_update().clone();
+    // Waiting again returns the same single exit without emitting any further confirmation or exit event.
+    let (second_exit, _) = watched.wait().await;
+    assert!(Arc::ptr_eq(&first_exit, &second_exit), "wait() must resolve to the same single exit");
+    // Observe longer than `EXIT_CONFIRM_RETRY` (2 s) to verify late retry timers never fire again.
+    let observe = contain::common::EXIT_CONFIRM_RETRY + Duration::from_millis(300);
+    assert!(
+        tokio::time::timeout(observe, confirm_rx.changed()).await.is_err() || *confirm_rx.borrow() == final_confirm,
+        "confirmation state must not change after abandon_all"
+    );
+    let exit_events: Vec<_> = lock(&order).iter().filter(|(id, kind)| id == "t-aband-once" && *kind == "exit").cloned().collect();
+    assert_eq!(exit_events.len(), 1, "exit event must fire exactly once");
+    assert_eq!(lock(&exits).iter().filter(|(id, _)| id == "t-aband-once").count(), 1);
+}
+
+// TS: pty-exit.test.ts — 终端：子进程正常响应 SIGTERM 后不留下孙进程
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_child_obeying_sigterm_leaves_no_grandchild() {
+    let dir = crate::util::test_dir("pty-sigterm-gc");
+    let pids = dir.join("pids.json");
+    let probe = dir.join("probe.0");
+    let script = concat!(
+        "const fs=require('fs'),{spawn}=require('child_process');",
+        "const [pids,probe]=process.argv.slice(1);",
+        "const w=`for(const s of ['SIGTERM','SIGHUP','SIGINT'])process.on(s,()=>{});",
+        "setInterval(()=>require('fs').appendFileSync(process.argv[1],'x'),100)`;",
+        "const g=spawn(process.execPath,['-e',w,probe],{stdio:'ignore'});g.unref();",
+        "process.on('SIGTERM',()=>process.exit(0));",
+        "const t=setInterval(()=>{try{if(fs.statSync(probe).size>0){clearInterval(t);",
+        "fs.writeFileSync(pids,JSON.stringify({child:process.pid,writers:[g.pid]}));}}catch{}},50);",
+        "setInterval(()=>{},1000);"
+    );
+    let (manager, _, _, _) = manager();
+    let spec = node("t-obey-gc", script, &[&pids.to_string_lossy(), &probe.to_string_lossy()]);
+    manager.create(spec).unwrap();
+    assert!(until(Duration::from_secs(30), || read_spawned(&pids).is_some()).await, "stand-in did not start");
+    let spawned = read_spawned(&pids).unwrap();
+    let mut all = spawned.writers.clone();
+    all.push(spawned.child);
+    let tracked = Tracked::take(&all);
+
+    let exit = manager.stop("t-obey-gc").await.unwrap();
+    let survivors = survivors_at_exit(&tracked).await;
+    tracked.end();
+    assert!(exit.stopped && !exit.abandoned, "expected stopped exit: {exit:?}");
+    assert!(survivors.is_empty(), "grandchild survived SIGTERM stop: {survivors:?}");
+    assert!(stopped_growing(&probe).await, "grandchild probe kept growing after stop");
+}
+
+// TS: pty-windows-exit.test.ts — Windows: 自然退出的伪终端只关闭控制台，不 fork 进程列表助手、不杀旧 PID、不留工作线程和管道
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_natural_exit_closes_console_without_leaking_workers_or_handles() {
+    // `#![forbid(unsafe_code)]` and no `windows-sys` dependency in `agentflagship-kernel`:
+    // query the current process HandleCount via PowerShell (without spawning a window) and also
+    // verify every terminal closes its master/writer and stops its reader thread.
+    let handle_count = || -> u32 {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {}).HandleCount", std::process::id())])
+            .creation_flags(contain::windows::CREATE_NO_WINDOW)
+            .output()
+            .expect("powershell HandleCount query failed");
+        assert!(out.status.success(), "HandleCount query failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().expect("numeric HandleCount")
+    };
+
+    let (manager, data, _, _) = manager();
+    let run_batch = |batch: usize| {
+        let manager = manager.clone();
+        let data = data.clone();
+        async move {
+            let mut group = Vec::new();
+            for idx in 0..4 {
+                let id = format!("tw-{batch}-{idx}");
+                let (_, watched) = manager.create_watched(node(&id, "process.stdout.write('bye');process.exit(0)", &[])).unwrap();
+                group.push((id, watched));
+            }
+            for (id, watched) in group {
+                let (exit, scrollback) = watched.wait().await;
+                assert_eq!(exit.code, Some(0), "terminal {id} exit: {exit:?}");
+                assert!(!manager.has(&id), "terminal {id} still registered after exit");
+                assert!(scrollback.contains("bye") || output(&data, &id).contains("bye"), "missing output for {id}");
+                assert!(lock(&watched.0.master).is_none(), "master still open for {id}");
+                assert!(lock(&watched.0.writer).is_none(), "writer still open for {id}");
+                assert!(
+                    until(Duration::from_secs(10), || watched.0.output_ended.load(Ordering::SeqCst)).await,
+                    "reader thread still running for {id}"
+                );
+            }
+        }
+    };
+
+    // Run batch 0 (4 concurrent terminals) first so all one-time ConPTY / worker-pool handles are
+    // established before taking the baseline.
+    run_batch(0).await;
+    let handles_after_batch1 = handle_count();
+
+    // Run 5 more batches (20 terminals total). A leak of even 1 handle per terminal would grow
+    // HandleCount by >= 20, exceeding the +12 margin; +12 absorbs transient handle churn from
+    // sibling tests sharing the cargo test process while still catching a 1-handle/terminal leak.
+    for batch in 1..=5 {
+        run_batch(batch).await;
+    }
+
+    assert!(
+        until(Duration::from_secs(10), || handle_count() <= handles_after_batch1.saturating_add(12)).await,
+        "process handle count leaked across 20 terminals: after_batch1={handles_after_batch1}, after_batch6={}",
+        handle_count()
+    );
+}
+
+// TS: program-launch.test.ts — node-pty: a prompt with line breaks, quotes and cmd.exe characters reaches an installed CLI byte for byte
+#[tokio::test]
+async fn pty_prompt_with_line_breaks_quotes_and_special_chars_reaches_cli_byte_for_byte() {
+    let dir = crate::util::test_dir("pty-argv-exact");
+    let out = dir.join("argv.json");
+    let rec = dir.join("rec.cjs");
+    std::fs::write(
+        &rec,
+        format!(
+            "require('fs').writeFileSync({}, JSON.stringify(process.argv.slice(2)));\n",
+            serde_json::to_string(&out.to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+
+    const PROMPT: &str =
+        "写入 src/core.ts\n第二行: \"quoted\" & | < > ^ % ! (x) 100% !VAR! %PATH%\r\nemoji 👨\u{200d}💻 tab\there \\\"\\ trailing\\";
+    let args = ["-p", PROMPT, "\"starts and ends with quotes\"", "", "C:\\dir\\", "plain"];
+
+    #[cfg(windows)]
+    let program = {
+        let shim = dir.join("fake-cli.cmd");
+        let content = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\rec.cjs\" %*\r\n";
+        std::fs::write(&shim, content).unwrap();
+        shim
+    };
+    #[cfg(unix)]
+    let program = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-cli");
+        std::fs::write(&script, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", rec.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+
+    let (manager, _, _, _) = manager();
+    let spec = PtySpec::new(
+        "t-argv-exact",
+        "session-a",
+        program.to_string_lossy().into_owned(),
+        args.iter().map(|s| s.to_string()).collect(),
+        dir.to_path_buf(),
+    );
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    let (exit, scrollback) = watched.wait().await;
+    assert_eq!(exit.code, Some(0), "pty scrollback: {scrollback}");
+    let got: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(got, args);
+}
+
+// TS: program-launch.test.ts — Windows launches: npm shim as node, other batch files only through the narrow cmd.exe path, the rest refused
+#[cfg(windows)]
+#[tokio::test]
+async fn pty_refuses_non_shim_batch_file() {
+    // Intentional difference from TS (documented in platforms.md:56): PTY mode refuses all
+    // non-shim batch files at launch instead of routing them through cmd.exe.
+    let dir = crate::util::test_dir("pty-refuse-bat");
+    let bat = dir.join("tool.bat");
+    std::fs::write(&bat, "@echo off\r\necho hi\r\n").unwrap();
+    let (manager, _, _, _) = manager();
+    let spec = PtySpec::new("t-bat", "session-a", bat.to_string_lossy().into_owned(), vec![], dir.to_path_buf());
+    assert!(matches!(manager.create(spec), Err(PtyError::Spawn(_))));
+}

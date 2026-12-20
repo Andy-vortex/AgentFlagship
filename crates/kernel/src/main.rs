@@ -583,4 +583,30 @@ mod tests {
     fn fault_injection_is_disabled_by_default() {
         const { assert!(!cfg!(feature = "fault-injection")) };
     }
+
+    // TS: ready-file.test.ts — ready file: --ready-file <path> is read from argv, other forms are ignored
+    #[test]
+    fn ready_file_flag_without_value_or_empty_argv_yields_none() {
+        assert_eq!(parse_args(&argv(&[])).ready_file, None);
+        assert_eq!(parse_args(&argv(&["--ready-file"])).ready_file, None);
+    }
+
+    // TS: ready-file.test.ts — ready file: written whole through a rename, owner-only, replacing an old file
+    #[test]
+    fn ready_file_replaces_stale_content_and_errors_on_missing_parent() {
+        let dir = util::test_dir("ready-replace");
+        let file = dir.join("ready.json");
+        std::fs::write(&file, "stale").unwrap();
+        let token = "t".repeat(43);
+        write_ready_file(&file, 4321, &token).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, format!("{{\"type\":\"kernel-ready\",\"port\":4321,\"token\":\"{token}\"}}"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only ready.json must remain after atomic replace");
+
+        let missing_dir = dir.join("missing");
+        let missing_file = missing_dir.join("ready.json");
+        assert!(write_ready_file(&missing_file, 4321, &token).is_err());
+        assert!(!missing_dir.exists(), "missing parent must not be created or left with temp files");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left on failure");
+    }
 }

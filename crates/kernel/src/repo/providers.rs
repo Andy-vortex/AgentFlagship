@@ -665,6 +665,44 @@ mod tests {
         assert_eq!(stored_key(&conn, &id), "");
     }
 
+    // TS: secret-storage.test.ts — saved keys are encrypted in the column and readable through the repository; in-memory databases work
+    #[test]
+    fn editing_same_base_url_with_masked_key_preserves_original_secret() {
+        let conn = util::test_conn("providers-masked-edit");
+        let secrets = SecretBox::new(conn.dir().join("secret.key"));
+        let key = "sk-live-secret-987654";
+        let saved = upsert_provider(&conn, &secrets, input(None, key, "https://api.a.example/v1")).unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+        let masked = saved["apiKey"].as_str().unwrap().to_string();
+        assert_eq!(masked, crate::secret::mask_api_key(key));
+        assert!(!stored_key(&conn, &id).contains(key), "stored column must be encrypted");
+
+        let mut edit = input(Some(&id), &masked, "https://api.a.example/v1");
+        edit.name = "Updated".into();
+        upsert_provider(&conn, &secrets, edit).unwrap();
+
+        let raw = provider_with_key(&conn, &secrets, &id).unwrap().unwrap();
+        assert_eq!(raw["apiKey"], key);
+    }
+
+    // TS: secret-storage.test.ts — moving a saved key to another Base URL requires typing the key again
+    #[test]
+    fn moving_saved_key_with_empty_key_is_refused_and_new_key_succeeds() {
+        let conn = util::test_conn("providers-move-new-key");
+        let secrets = SecretBox::new(conn.dir().join("secret.key"));
+        let saved = upsert_provider(&conn, &secrets, input(None, "sk-old-secret-1234", "https://api.a.example/v1")).unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+
+        let refused = upsert_provider(&conn, &secrets, input(Some(&id), "", "https://api.b.example/v1")).unwrap_err();
+        assert_eq!(refused.code, Some("API_KEY_REQUIRED"));
+        assert_eq!(base_url(&conn, &id), "https://api.a.example/v1");
+
+        let moved = upsert_provider(&conn, &secrets, input(Some(&id), "sk-new", "https://api.b.example/v1")).unwrap();
+        assert_eq!(moved["baseUrl"], "https://api.b.example/v1");
+        let raw = provider_with_key(&conn, &secrets, &id).unwrap().unwrap();
+        assert_eq!(raw["apiKey"], "sk-new");
+    }
+
     #[test]
     fn the_connectivity_test_never_gets_a_key_it_cannot_open() {
         // `test_provider` reuses a saved key only through `stored_provider` + `plan_test`. A saved

@@ -714,4 +714,91 @@ mod tests {
         state.db.close();
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    // TS: kernel-contract-drift.test.ts — every route registered on the running app is in openapi.yaml
+    #[test]
+    fn every_registered_api_route_is_in_contract_operations() {
+        let param_re = regex::Regex::new(r"\{[^/]+\}").unwrap();
+        let normalize = |op: &str| {
+            let (m, p) = op.split_once(' ').unwrap();
+            format!("{m} {}", param_re.replace_all(p, "{}"))
+        };
+        let documented: std::collections::HashSet<String> = CONTRACT_OPERATIONS.iter().map(|op| normalize(op)).collect();
+
+        // axum 0.8 Router does not expose registered route enumeration; inspect every route file
+        // mounted by `routes::api` via `include_str!`.
+        let route_sources: &[(&str, &str)] = &[
+            ("routes.rs", include_str!("routes.rs")),
+            ("code_index/routes.rs", include_str!("code_index/routes.rs")),
+            ("workspace_files.rs", include_str!("workspace_files.rs")),
+            ("workbench.rs", include_str!("workbench.rs")),
+            ("relays/routes.rs", include_str!("relays/routes.rs")),
+            ("provider_routes.rs", include_str!("provider_routes.rs")),
+            ("settings_routes.rs", include_str!("settings_routes.rs")),
+            ("world/routes.rs", include_str!("world/routes.rs")),
+            ("run_routes.rs", include_str!("run_routes.rs")),
+            ("plan_routes.rs", include_str!("plan_routes.rs")),
+            ("consent.rs", include_str!("consent.rs")),
+        ];
+        let method_re = regex::Regex::new(r"(?:^|[^A-Za-z0-9_])(get|post|put|patch|delete)\s*\(").unwrap();
+
+        let mut registered = Vec::new();
+        for (file, src) in route_sources {
+            let mut offset = 0usize;
+            while let Some(pos) = src[offset..].find(".route(") {
+                let start = offset + pos + ".route(".len();
+                let bytes = src.as_bytes();
+                let mut depth = 1usize;
+                let mut i = start;
+                let mut in_str = false;
+                let mut escaped = false;
+                while i < bytes.len() && depth > 0 {
+                    let b = bytes[i];
+                    if in_str {
+                        if escaped {
+                            escaped = false;
+                        } else if b == b'\\' {
+                            escaped = true;
+                        } else if b == b'"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match b {
+                            b'"' => in_str = true,
+                            b'(' => depth += 1,
+                            b')' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+                let call = &src[start..i.saturating_sub(1)];
+                offset = i;
+
+                let trimmed = call.trim_start();
+                if let Some(rest) = trimmed.strip_prefix('"')
+                    && let Some(end_q) = rest.find('"')
+                {
+                    let path = &rest[..end_q];
+                    if !path.starts_with("/api/") {
+                        continue;
+                    }
+                    let handler_part = &rest[end_q + 1..];
+                    for cap in method_re.captures_iter(handler_part) {
+                        let method = cap[1].to_ascii_uppercase();
+                        registered.push((format!("{method} {path}"), *file));
+                    }
+                }
+            }
+        }
+
+        assert!(!registered.is_empty(), "must find registered /api routes");
+        let mut undocumented = Vec::new();
+        for (op, file) in &registered {
+            if !documented.contains(&normalize(op)) {
+                undocumented.push(format!("{op} ({file})"));
+            }
+        }
+        assert!(undocumented.is_empty(), "registered routes not in CONTRACT_OPERATIONS: {undocumented:?}");
+    }
 }

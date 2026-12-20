@@ -1443,4 +1443,25 @@ mod tests {
         assert_eq!(fs::read(&pre_backup).unwrap(), pre_bytes, "history.db.pre-1.7.0.bak must never be modified");
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    // TS: secret-storage.test.ts — data directory, database, WAL, backup, key and log files are owner-only on POSIX
+    #[cfg(unix)]
+    #[test]
+    fn database_wal_and_shm_files_are_owner_only_on_posix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::util::test_dir("db-wal-mode");
+        let opened = open_database(&dir).unwrap();
+        // Perform a write so SQLite materializes -wal and -shm files, then reopen to verify tightening.
+        opened.conn.execute("INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES ('k', '1', 1)", []).unwrap();
+        let db_path = dir.join("history.db");
+        let wal_path = sibling(&db_path, "-wal");
+        let shm_path = sibling(&db_path, "-shm");
+        assert!(wal_path.exists(), "-wal file must exist while connection is open");
+        assert!(shm_path.exists(), "-shm file must exist while connection is open");
+        for path in [&db_path, &wal_path, &shm_path] {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected 0600 for {}", path.display());
+        }
+        drop(opened);
+    }
 }

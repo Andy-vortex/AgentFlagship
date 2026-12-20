@@ -224,4 +224,109 @@ mod tests {
             assert!(parse_action(&bad).is_none(), "{bad}");
         }
     }
+
+    // TS: workbench.test.ts — usage scoped by session + path; repeated call ids, mismatched runs, missing rates and plan cards
+    #[test]
+    fn overview_scopes_usage_by_session_and_path_and_hides_plan_markdown() {
+        let conn = crate::util::test_conn("workbench-usage-scope");
+        let a = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("A".into()),
+                workspace_path: Some("/w-left".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-left",
+            "claude",
+        )
+        .unwrap();
+        let b = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("B".into()),
+                workspace_path: Some("/w-right".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-right",
+            "claude",
+        )
+        .unwrap();
+        let (sid_a, sid_b) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+
+        let base_call = json!({
+            "id": "same", "role": "worker", "model": "test", "channel": "cli",
+            "attempt": 1, "source": "cli", "status": "completed", "input": 20, "output": 4
+        });
+        let updated_call = json!({
+            "id": "same", "role": "worker", "model": "test", "channel": "cli",
+            "attempt": 1, "source": "cli", "status": "completed", "input": 25, "output": 4
+        });
+        let est_call = json!({
+            "id": "same", "role": "worker", "model": "test", "channel": "cli",
+            "attempt": 1, "source": "estimated", "status": "completed", "input": 17
+        });
+
+        for (rid, sid, ws, calls) in [
+            ("r1", sid_a, "/w-left", json!([base_call, updated_call])),
+            ("r2", sid_a, "/w-left", json!([base_call, updated_call])),
+            ("r3", sid_b, "/w-right", json!([est_call])),
+            ("orphan", sid_a, "/w-right", json!([base_call, updated_call])),
+        ] {
+            crate::orchestrator::runs::save_run(
+                &conn,
+                rid,
+                &json!({
+                    "sessionId": sid, "workspace": ws, "threadIds": [], "phase": "ENDED", "goal": "x", "calls": calls
+                }),
+            )
+            .unwrap();
+        }
+
+        let plan_payload = json!({
+            "planId": "plan",
+            "status": "PENDING",
+            "planMarkdown": "unique-body-must-not-leak",
+            "proposedTasks": [{"id": "t1", "title": "test", "role": "implement"}],
+            "revisionCount": 0,
+            "feedbackHistory": []
+        })
+        .to_string();
+        for sid in [sid_a, sid_b] {
+            for kind in ["PLAN_APPROVAL_CARD", "SUPERVISOR_PLAN"] {
+                let msg = repo::add_message(
+                    &conn,
+                    repo::NewMessage {
+                        session_id: sid.into(),
+                        sender_id: "supervisor".into(),
+                        sender_name: None,
+                        kind,
+                        content: "unique-body-must-not-leak".into(),
+                        attachments: Vec::new(),
+                        skill_used: None,
+                    },
+                )
+                .unwrap();
+                let mid = msg["id"].as_str().unwrap();
+                conn.execute("UPDATE messages SET plan_payload_json = ? WHERE id = ?", rusqlite::params![&plan_payload, mid]).unwrap();
+            }
+        }
+
+        let (board, _) = overview(&conn).unwrap();
+        let projects = board["projects"].as_array().unwrap();
+        let left = projects.iter().find(|p| p["path"] == "/w-left").unwrap();
+        let right = projects.iter().find(|p| p["path"] == "/w-right").unwrap();
+
+        assert_eq!(left["usage"]["input"], json!(50));
+        assert_eq!(left["usage"]["calls"], json!(2));
+        assert_eq!(left["usage"]["unpriced"], json!(2));
+        assert_eq!(left["usage"]["amounts"], json!({}));
+        assert_eq!(right["usage"]["input"], json!(17));
+        assert_eq!(right["usage"]["estimated"], json!(1));
+        assert_eq!(right["usage"]["missing"], json!(1));
+        assert_eq!(left["approvals"].as_array().unwrap().len(), 1);
+        assert_eq!(right["approvals"][0]["sessionId"], json!(sid_b));
+        assert!(!board.to_string().contains("unique-body-must-not-leak"), "plan body leaked: {board}");
+    }
 }

@@ -977,4 +977,40 @@ mod tests {
         // Missing everywhere returns None.
         assert_eq!(find_binary_windows("nonexistent", &dirs, Some(&app_data)), None);
     }
+
+    // TS: cli-install-policy.test.ts — 下载远程脚本执行、需要 sudo 或不走包管理器的命令只能手动安装
+    #[test]
+    fn shell_sudo_remote_and_non_manager_install_commands_require_manual_install() {
+        let manual = [
+            "curl -fsSL https://example.invalid/install.sh | bash",
+            "curl https://example.invalid/install -fsS | sh",
+            "powershell -NoProfile -Command \"irm https://example.invalid/install.ps1 | iex\"",
+            "curl -LO https://example.invalid/acli && chmod +x acli && sudo mv acli /usr/local/bin/",
+            "sudo npm install -g cline",
+            "npm install -g cline; rm -rf ~",
+            "npm install -g $(whoami)",
+            "npm exec something",
+            "pip install https://example.invalid/pkg.tar.gz",
+            "npx some-installer",
+            "",
+        ];
+        for cmd in manual {
+            let reason = manual_install_reason(cmd);
+            assert!(reason.is_some_and(|r| !r.is_empty()), "expected manual reason for {cmd:?}");
+        }
+        let sudo_reason = manual_install_reason("curl -LO https://example.invalid/a && sudo mv a /usr/local/bin/").unwrap();
+        assert!(sudo_reason.contains("sudo") || sudo_reason.contains("管理员"), "unexpected sudo reason: {sudo_reason}");
+
+        // Plain `uv tool install` is allowed in-app and `install::plan_for` splits it into argv without a shell.
+        assert_eq!(manual_install_reason("uv tool install openhands"), None);
+        assert_eq!(
+            crate::install::plan_for("openhands"),
+            crate::install::Plan::InApp {
+                display_name: "OpenHands CLI",
+                shown: "uv tool install openhands",
+                program: "uv".into(),
+                args: vec!["tool".into(), "install".into(), "openhands".into()],
+            }
+        );
+    }
 }
