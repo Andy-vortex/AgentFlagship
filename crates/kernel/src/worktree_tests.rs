@@ -237,6 +237,11 @@ impl Outsider {
         self.0.id()
     }
 
+    #[cfg(unix)]
+    fn is_alive(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+
     fn stop(self) {}
 }
 
@@ -902,5 +907,107 @@ async fn approved_setup_command_preserves_quoted_argument_with_spaces() {
     assert_eq!(std::fs::read_to_string(context.execution_path.join("quoted.txt")).unwrap(), "two words");
 
     worktrees.cleanup(&context).await;
+    db.close();
+}
+
+// TS: exit-confirm.test.ts — 清理前发现进程停留在工作树内：只报告不结束，隔离该目录，返工改用新目录
+// TS: exit-confirm.test.ts — 内核重启：回收已无进程的隔离目录，仍有进程的继续隔离
+// TS: exit-confirm.test.ts — 运行集成移除候选工作树前发现进程停留：只报告不结束，隔离而不移除；无进程后可回收
+#[cfg(unix)]
+#[tokio::test]
+async fn outsider_process_stays_alive_across_cleanup_reclaim_and_candidate_close() {
+    let ws = repo("wq-outsider-alive").await;
+    let data = test_dir("wq-outsider-alive-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-outsider-alive-db");
+
+    // 1. Cleanup and reclaim keep the outsider alive.
+    let first = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
+    let mut outsider_wt = Outsider::start(&first.execution_path);
+    worktrees.cleanup(&first).await;
+    assert!(outsider_wt.is_alive(), "outsider in worktree must not be killed by cleanup");
+    let kept = worktrees.reclaim_quarantined().await;
+    assert_eq!(kept.kept.len(), 1);
+    assert!(outsider_wt.is_alive(), "outsider in worktree must not be killed by reclaim");
+
+    // 2. Preparing again skips the occupied folder without killing the outsider.
+    let second = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
+    assert_eq!(second.execution_path, worktrees.base().join("s1").join("t1-r2"));
+    assert!(outsider_wt.is_alive(), "outsider must stay alive after rework prepare");
+    worktrees.cleanup(&second).await;
+    outsider_wt.stop();
+
+    // 3. Candidate worktree close quarantines without killing the outsider and records workspace_path.
+    let run = RunIntegration::open(&ws, "run_alive").await.unwrap();
+    let cand_path = run.execution_path.clone();
+    let mut outsider_cand = Outsider::start(&cand_path);
+    assert!(run.close(false).await.is_err());
+    assert!(outsider_cand.is_alive(), "outsider in candidate worktree must not be killed on close");
+    let global = Quarantine::global();
+    let entry = global.list().await.into_iter().find(|e| path_key(Path::new(e.path())) == path_key(&cand_path)).unwrap();
+    assert_eq!(path_key(Path::new(entry.workspace_path())), path_key(&ws));
+    outsider_cand.stop();
+    let _ = global.remove(&cand_path).await;
+    db.close();
+}
+
+// TS: exit-confirm.test.ts — 运行集成移除候选工作树前发现进程停留：只报告不结束，隔离而不移除；无进程后可回收
+#[tokio::test]
+async fn candidate_quarantine_entry_records_workspace_path() {
+    let ws = repo("wq-cand-ws").await;
+    let run = RunIntegration::open(&ws, "run_ws_path").await.unwrap();
+    let path = run.execution_path.clone();
+    let outsider = Outsider::start(&path);
+    assert!(run.close(false).await.is_err());
+    let global = Quarantine::global();
+    let entry = global.list().await.into_iter().find(|e| path_key(Path::new(e.path())) == path_key(&path)).unwrap();
+    assert_eq!(path_key(Path::new(entry.workspace_path())), path_key(&ws));
+    outsider.stop();
+    global.remove(&path).await.unwrap();
+    let text = Value::Array(vec![Value::Object(entry.fields_for_test())]).to_string();
+    let data = test_dir("wq-cand-ws-data");
+    let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+}
+
+// TS: workspace-command-consent.test.ts — setup commands from .agentoffice.json never run unapproved, and a change asks again
+#[tokio::test]
+async fn setup_commands_from_agentoffice_json_reask_on_change_and_format_refusal() {
+    let ws = repo("wt-consent-change").await;
+    let first_cmd = "git config --local agentoffice.setup v1";
+    std::fs::write(ws.join(".agentoffice.json"), format!(r#"{{"worktree":{{"setupCommands":["{first_cmd}"]}}}}"#)).unwrap();
+    let data_dir = test_dir("wt-consent-change-data");
+    let worktrees = private(&data_dir);
+    let (db, _db_dir) = db("wt-consent-change-db");
+
+    let first_err = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap_err();
+    assert!(first_err.to_string().contains("确认"), "pending error text: {first_err}");
+    let WorktreeError::NotApproved { request: first_req, refused: false } = first_err else { panic!("unexpected error") };
+    assert_eq!(first_req["source"], ".agentoffice.json");
+    assert_eq!(first_req["commands"], json!([{ "name": "setup 1", "command": first_cmd }]));
+
+    let (id, hash) = (first_req["id"].as_str().unwrap().to_string(), first_req["contentHash"].as_str().unwrap().to_string());
+    db.call(move |conn| consent::decide(conn, &id, true, &hash)).await.unwrap();
+    let ok_ctx = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert_eq!(git(&ok_ctx.execution_path, &["config", "--get", "agentoffice.setup"]).await.stdout.trim(), "v1");
+    worktrees.cleanup(&ok_ctx).await;
+
+    // Changing .agentoffice.json invalidates the previous approval and asks again.
+    let second_cmd = "git config --local agentoffice.setup v2";
+    std::fs::write(ws.join(".agentoffice.json"), format!(r#"{{"worktree":{{"setupCommands":["{second_cmd}"]}}}}"#)).unwrap();
+    let changed_err = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap_err();
+    assert!(changed_err.to_string().contains("确认"), "changed pending error text: {changed_err}");
+    let WorktreeError::NotApproved { request: second_req, refused: false } = changed_err else { panic!("unexpected error") };
+    assert_eq!(second_req["source"], ".agentoffice.json");
+    assert_eq!(second_req["commands"], json!([{ "name": "setup 1", "command": second_cmd }]));
+    assert_ne!(second_req["contentHash"], first_req["contentHash"]);
+
+    // Refusing the new command set reports refused=true with "不执行".
+    let (id2, hash2) = (second_req["id"].as_str().unwrap().to_string(), second_req["contentHash"].as_str().unwrap().to_string());
+    db.call(move |conn| consent::decide(conn, &id2, false, &hash2)).await.unwrap();
+    let refused_err = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap_err();
+    assert!(refused_err.to_string().contains("不执行"), "refused error text: {refused_err}");
+    assert!(matches!(refused_err, WorktreeError::NotApproved { refused: true, .. }));
     db.close();
 }

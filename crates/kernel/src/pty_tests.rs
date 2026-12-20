@@ -707,3 +707,30 @@ async fn writing_while_terminal_exits_and_after_exit_leaves_manager_usable() {
     assert_eq!(after_exit.code, Some(0));
     assert!(output(&data, "t-after").contains("survived"), "{}", output(&data, "t-after"));
 }
+
+// TS: exit-confirm.test.ts — 进程池放弃退出确认后，迟到的退出、重试与超时都不再回调
+#[tokio::test]
+async fn abandon_all_freezes_confirmation_and_emits_exit_only_once() {
+    let (manager, _, exits, order) = manager();
+    let mut spec = node("t-aband-once", "for(const s of ['SIGTERM','SIGHUP','SIGINT'])process.on(s,()=>{});setInterval(()=>{},60000)", &[]);
+    spec.grace = Duration::from_secs(4);
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    let mut confirm_rx = watched.confirmation();
+
+    let _ = manager.abandon_all(Duration::from_secs(10)).await;
+    let (first_exit, _) =
+        tokio::time::timeout(Duration::from_secs(10), watched.wait()).await.expect("terminal must exit after abandon_all");
+    assert!(first_exit.stopped || first_exit.abandoned, "expected stopped/abandoned, got {first_exit:?}");
+
+    let final_confirm = confirm_rx.borrow_and_update().clone();
+    // Waiting again returns the same single exit without emitting any further confirmation or exit event.
+    let (second_exit, _) = watched.wait().await;
+    assert!(Arc::ptr_eq(&first_exit, &second_exit), "wait() must resolve to the same single exit");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), confirm_rx.changed()).await.is_err() || *confirm_rx.borrow() == final_confirm,
+        "confirmation state must not change after abandon_all"
+    );
+    let exit_events: Vec<_> = lock(&order).iter().filter(|(id, kind)| id == "t-aband-once" && *kind == "exit").cloned().collect();
+    assert_eq!(exit_events.len(), 1, "exit event must fire exactly once");
+    assert_eq!(lock(&exits).iter().filter(|(id, _)| id == "t-aband-once").count(), 1);
+}

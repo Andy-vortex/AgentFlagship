@@ -855,4 +855,68 @@ mod tests {
         assert!(summary.contains("9999"));
         assert!(rec.get("quarantine").is_none(), "must omit quarantine object when quarantine() failed: {rec}");
     }
+
+    // TS: worker-timeout.test.ts — 收不到执行状态时不把未知退出当作成功
+    #[tokio::test]
+    async fn unknown_exit_code_without_abandon_is_failed_receipt() {
+        let dir = crate::util::test_dir("receipt-unknown-exit");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t-unk", "title": "说明方案", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "design", "writeScope": []});
+        let exit = Exit { code: None, timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: "partial output",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "说明方案",
+                prior: &[],
+                assistant: "已经完成全部设计说明。",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, abandoned: None, setup_failed: None },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("未取得执行器退出状态"), "unexpected summary: {summary}");
+    }
+
+    // TS: worker-timeout.test.ts — 用户终止同样等进程组真实退出后才释放工位
+    #[tokio::test]
+    async fn user_abort_exit_produces_failed_receipt_with_manual_abort_summary() {
+        let dir = crate::util::test_dir("receipt-user-abort");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t-abort", "title": "说明方案", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "design", "writeScope": []});
+        let exit = Exit { code: Some(143), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: "aborted output",
+                aborted: true,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "说明方案",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, abandoned: None, setup_failed: None },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("用户手动终止"), "unexpected summary: {summary}");
+    }
 }

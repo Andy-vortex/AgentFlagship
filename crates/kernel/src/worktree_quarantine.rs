@@ -1228,4 +1228,65 @@ pub(crate) mod tests {
         assert_eq!(path_key(Path::new(entries[0].path())), path_key(&folder));
         reopened.db.close();
     }
+
+    // TS: worktree-quarantine.test.ts — 隔离清单存储的 JSON 损坏：不抛错，按空清单处理，并写一条内核日志
+    #[tokio::test]
+    async fn corrupt_json_degrades_to_empty_logs_once_and_recovers_after_insert() {
+        let data = crate::util::test_dir("wq-corrupt-json");
+        let wt = data.join("worktrees").join("s1").join("t1");
+        let list = Quarantine::memory_with(Some("{not json"));
+
+        assert!(list.list().await.is_empty());
+        assert_eq!(list.warn_count_for_test(), 1, "first corrupt read logs once");
+        assert!(list.list().await.is_empty());
+        assert_eq!(list.warn_count_for_test(), 1, "repeated identical corruption must not log again");
+
+        let trees = Worktrees::with_quarantine(&data, list.clone());
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: data.to_path_buf(),
+            branch_name: Some("agentoffice/t1".into()),
+            thread_id: Some("t1".into()),
+        };
+        assert!(trees.quarantine(&target, Kind::Unconfirmed, "退出未确认", &[42]).await);
+
+        let entries = list.list().await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(path_key(Path::new(entries[0].path())), path_key(&wt));
+        assert_eq!(list.warn_count_for_test(), 1, "valid list after insert must not add warnings");
+    }
+
+    // TS: worktree-quarantine.test.ts — 隔离清单读取异常、非数组、含无效条目：均降级处理并各记一条日志
+    #[tokio::test]
+    async fn non_array_and_read_failure_degrade_and_deduplicate_warnings() {
+        let data = crate::util::test_dir("wq-non-array");
+        let wt = data.join("worktrees").join("s1").join("t2");
+        let non_array = Quarantine::memory_with(Some("{}"));
+
+        assert!(non_array.list().await.is_empty());
+        assert_eq!(non_array.warn_count_for_test(), 1, "non-array object logs once");
+        assert!(non_array.list().await.is_empty());
+        assert_eq!(non_array.warn_count_for_test(), 1, "repeated non-array must not log again");
+
+        let trees = Worktrees::with_quarantine(&data, non_array.clone());
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: data.to_path_buf(),
+            branch_name: Some("agentoffice/t2".into()),
+            thread_id: Some("t2".into()),
+        };
+        assert!(trees.quarantine(&target, Kind::Outsider, "ok", &[]).await);
+        assert_eq!(non_array.list().await.len(), 1);
+        assert_eq!(non_array.warn_count_for_test(), 1, "normal read after valid write must not log");
+
+        // Closed database triggers the read-failure fallback branch and logs once.
+        let state = test_state(&data);
+        let db_list = Quarantine::memory();
+        db_list.use_database(&state);
+        state.db.close();
+        assert!(db_list.list().await.is_empty());
+        assert_eq!(db_list.warn_count_for_test(), 1, "read failure must log once");
+        assert!(db_list.list().await.is_empty());
+        assert_eq!(db_list.warn_count_for_test(), 1, "repeated identical read failure is deduplicated");
+    }
 }
