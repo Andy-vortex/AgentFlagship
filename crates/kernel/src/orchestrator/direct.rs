@@ -287,6 +287,19 @@ pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path
 /// structured CLIs' terminal text and answer deltas, Codex's raw output and the deltas of its
 /// answer section. The answer is the parser's final text (for Codex, the raw output when its
 /// answer section is empty).
+/// Builds the process spec for a direct-chat member AI CLI invocation.
+/// Requests full-subtree containment so Linux runs it through the pipe-mode shim (ruling M2).
+fn direct_cli_spec(
+    executable: &str,
+    args: Vec<String>,
+    cwd: &str,
+    env: Vec<(String, Option<String>)>,
+    limit: Duration,
+    output: Output,
+) -> Spec {
+    Spec::new(executable, args).cwd(cwd).env(Env::Worker(env)).time_limit(limit).output(output).contain_subtree()
+}
+
 pub(super) async fn run_cli(
     state: &Shared,
     id: &str,
@@ -308,11 +321,7 @@ pub(super) async fn run_cli(
     }
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
     let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
-    let spec = Spec::new(executable, args)
-        .cwd(cwd)
-        .env(Env::Worker(env))
-        .time_limit(limit)
-        .output(Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
+    let spec = direct_cli_spec(executable, args, cwd, env, limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
     let running = process::spawn(spec).ok()?;
     let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
@@ -420,6 +429,22 @@ fn reported_total(raw: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_cli_spec_requests_subtree_containment() {
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let (err_tx, _err_rx) = mpsc::channel(1);
+        let spec = direct_cli_spec(
+            "codex",
+            vec!["exec".into()],
+            "/w",
+            vec![],
+            Duration::from_secs(30),
+            Output::Channels { stdout: out_tx, stderr: err_tx },
+        );
+        assert!(spec.contain_subtree);
+        assert!(!spec.stdin);
+    }
 
     #[test]
     fn codex_reports_its_total_after_tokens_used() {

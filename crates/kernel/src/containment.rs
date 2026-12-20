@@ -431,6 +431,60 @@ fn shim_launch(token: Token, program: OsString, args: Vec<OsString>) -> io::Resu
     }
 }
 
+/// Everything the process layer needs to spawn one Linux pipe-mode containment shim
+/// (design `stage1-process-containment.md` 2.2, ruling M2).
+#[cfg(target_os = "linux")]
+pub(crate) struct PipeShimPrepared {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub key: contain::common::ShimKey,
+    pub token: Token,
+    pub server: &'static contain::linux::control::ControlServer,
+}
+
+/// Prepares a Linux pipe-mode containment shim for a process-layer AI CLI.
+/// Returns `Ok(None)` when the control server could not be bound (caller degrades with a warning).
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_pipe_shim(program: OsString, args: Vec<OsString>) -> io::Result<Option<PipeShimPrepared>> {
+    let Some(server) = control() else { return Ok(None) };
+    let token = issue_token()?;
+    let prepared = match server.prepare_shim(contain::common::ShimStdio::Pipes, token, program, args) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            attempt_ended(&token);
+            return Err(error);
+        }
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe.into_os_string(),
+        Err(error) => {
+            server.gate().revoke(&prepared.key);
+            attempt_ended(&token);
+            return Err(error);
+        }
+    };
+    #[cfg(not(test))]
+    let (shim_program, shim_args, shim_env) = (exe, prepared.args, prepared.env);
+    #[cfg(test)]
+    let (shim_program, shim_args, shim_env) = {
+        let line: Vec<String> = prepared.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let json = match serde_json::to_string(&line) {
+            Ok(json) => json,
+            Err(error) => {
+                server.gate().revoke(&prepared.key);
+                attempt_ended(&token);
+                return Err(io::Error::other(error));
+            }
+        };
+        let args = ["containment::tests::shim_entry", "--exact", "--nocapture", "--test-threads=1", "-q"].map(OsString::from).to_vec();
+        let mut env = prepared.env;
+        env.push((TEST_SHIM_ARGV.into(), json.into()));
+        (exe, args, env)
+    };
+    Ok(Some(PipeShimPrepared { program: shim_program, args: shim_args, env: shim_env, key: prepared.key, token, server }))
+}
+
 /// Decides how one executor terminal starts (`program` and `args` are the CLI's) and issues its
 /// token. Never fails for want of containment: when the shim cannot be used the start is
 /// degraded and a warning is logged.
@@ -611,7 +665,7 @@ impl ReleaseOutcome {
 /// `Bye { drained: true, .. }` counts as confirmed; `drained: false` or a missing/unexpected reply
 /// is unconfirmed.
 #[cfg(any(target_os = "linux", test))]
-fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
+pub(crate) fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
     match answer {
         Some(contain::common::protocol::ShimMessage::Bye { drained: true, .. }) => ReleaseOutcome::confirmed(),
         Some(contain::common::protocol::ShimMessage::Bye { drained: false, remaining, .. }) => {
@@ -622,9 +676,11 @@ fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> Release
 }
 
 #[cfg(target_os = "linux")]
-type Request = (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
+pub(crate) type Request =
+    (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
 
 #[cfg(target_os = "linux")]
+#[derive(Clone)]
 enum LinkState {
     /// Not authenticated yet (or never: degraded).
     Pending,
@@ -657,6 +713,18 @@ pub(crate) struct Contained {
     key: Option<contain::common::ShimKey>,
     #[cfg(target_os = "linux")]
     link: Mutex<LinkState>,
+}
+
+/// Sends one request over a shim link channel; `None` when the link thread has exited or the
+/// request failed.
+#[cfg(target_os = "linux")]
+pub(crate) fn ask_sender(
+    sender: &std::sync::mpsc::Sender<Request>,
+    message: contain::common::protocol::KernelMessage,
+) -> Option<contain::common::protocol::ShimMessage> {
+    let (reply, answer) = std::sync::mpsc::channel();
+    sender.send((message, reply)).ok()?;
+    answer.recv().ok()?.ok()
 }
 
 /// How long the kernel waits for the shim's answer to one request.
@@ -757,9 +825,7 @@ impl Contained {
             LinkState::Up(sender) => sender.clone(),
             _ => return None,
         };
-        let (reply, answer) = std::sync::mpsc::channel();
-        sender.send((message, reply)).ok()?;
-        answer.recv().ok()?.ok()
+        ask_sender(&sender, message)
     }
 
     /// The claim of design 6 for scans of the process table: the token (not before the leader
@@ -880,24 +946,24 @@ impl Contained {
             let mut complete = true;
             #[cfg(target_os = "linux")]
             if self.uses_shim() {
-                let state = match &*lock(&self.link) {
-                    LinkState::Up(_) => 1u8,
-                    LinkState::Gone => 2u8,
-                    LinkState::Pending | LinkState::NeverUp => 0u8,
-                };
-                if state == 1 {
-                    use contain::common::protocol::{KernelMessage, ShimMessage};
-                    match self.ask(KernelMessage::List) {
-                        Some(ShimMessage::Members { members, complete: whole }) => {
-                            pids.extend(members.iter().map(|m| m.pid));
-                            complete &= whole;
+                let link_state = lock(&self.link).clone();
+                match link_state {
+                    LinkState::Up(sender) => {
+                        use contain::common::protocol::{KernelMessage, ShimMessage};
+                        match ask_sender(&sender, KernelMessage::List) {
+                            Some(ShimMessage::Members { members, complete: whole }) => {
+                                pids.extend(members.iter().map(|m| m.pid));
+                                complete &= whole;
+                            }
+                            _ => complete = false,
                         }
-                        _ => complete = false,
                     }
-                } else if state == 2 {
-                    // The shim's control link dropped after the CLI started; without the shim we
-                    // cannot confirm its subtree is empty (design 2.2.1, 3.2).
-                    complete = false;
+                    LinkState::Gone => {
+                        // The shim's control link dropped after the CLI started; without the shim we
+                        // cannot confirm its subtree is empty (design 2.2.1, 3.2).
+                        complete = false;
+                    }
+                    LinkState::Pending | LinkState::NeverUp => {}
                 }
             }
             match contain::posix::members(&self.claim()) {
@@ -994,7 +1060,7 @@ impl Contained {
 }
 
 #[cfg(target_os = "linux")]
-fn link_loop(
+pub(crate) fn link_loop(
     mut link: contain::linux::control::ShimLink,
     inbox: std::sync::mpsc::Receiver<Request>,
     report: std::sync::mpsc::Sender<Option<(Option<i32>, Option<i32>)>>,

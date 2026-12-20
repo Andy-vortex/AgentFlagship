@@ -99,6 +99,10 @@ pub struct Spec {
     pub time_limit: Option<Duration>,
     pub grace: Duration,
     pub output: Output,
+    /// Whether this child is an AI CLI whose whole subtree must be contained on Linux through the
+    /// pipe-mode containment shim (design `stage1-process-containment.md` 2.2, ruling M2).
+    /// Defaults to `false` (git, checks, setup and probes stay on process-group containment).
+    pub contain_subtree: bool,
 }
 
 impl Spec {
@@ -112,6 +116,7 @@ impl Spec {
             time_limit: None,
             grace: KILL_GRACE,
             output: Output::Capture(DEFAULT_CAPTURE_BYTES),
+            contain_subtree: false,
         }
     }
 
@@ -143,6 +148,54 @@ impl Spec {
     pub fn with_stdin(mut self) -> Spec {
         self.stdin = true;
         self
+    }
+
+    /// Requests full-subtree containment via the Linux pipe-mode shim (no-op on macOS/Windows).
+    pub fn contain_subtree(mut self) -> Spec {
+        self.contain_subtree = true;
+        self
+    }
+}
+
+/// Whether a process-layer spawn should use the Linux pipe-mode containment shim.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShimDecision {
+    /// Start directly (not requested, or non-Linux platform).
+    Direct,
+    /// Start through the Linux pipe-mode containment shim.
+    PipeShim,
+    /// Requested on Linux, but the control server is unavailable: degrade to process-group
+    /// containment with a warning.
+    DegradedNoControl,
+}
+
+/// Pure decision for whether a process-layer call uses the Linux pipe-mode shim.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn pipe_shim_decision(is_linux: bool, contain_subtree: bool, control_available: bool) -> ShimDecision {
+    if !is_linux || !contain_subtree {
+        return ShimDecision::Direct;
+    }
+    if control_available { ShimDecision::PipeShim } else { ShimDecision::DegradedNoControl }
+}
+
+/// Why a Linux pipe-mode shim start fell back to process-group containment.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PipeShimFallback {
+    NoControlServer,
+    PrepareFailed,
+    AuthFailed,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl PipeShimFallback {
+    pub(crate) fn warn_message(self) -> &'static str {
+        match self {
+            PipeShimFallback::NoControlServer => "收容垫片控制服务不可用，进程层 AI CLI 改为降级启动（进程组方式）",
+            PipeShimFallback::PrepareFailed => "准备收容垫片失败，进程层 AI CLI 改为降级启动（进程组方式）",
+            PipeShimFallback::AuthFailed => "收容垫片认证失败，进程层 AI CLI 改为降级启动（进程组方式）",
+        }
     }
 }
 
@@ -242,6 +295,11 @@ pub struct Running {
 impl Running {
     pub fn pid(&self) -> Option<u32> {
         self.control.pid
+    }
+
+    #[cfg(test)]
+    pub(crate) fn containment(&self) -> contain::common::Containment {
+        self.control.tree.containment()
     }
 
     /// Writes to the child's input. `false` when there is no input pipe or it is closed; the
@@ -543,7 +601,15 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
 }
 
 #[cfg(unix)]
-fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
+fn start_contained(command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
+    start_contained_direct(command, contain::common::Containment::Group)
+}
+
+#[cfg(unix)]
+fn start_contained_direct(
+    mut command: std::process::Command,
+    containment: contain::common::Containment,
+) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
     let mut child = {
@@ -553,7 +619,7 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
         child
     };
     let pid = child.id();
-    match Tree::pin_group_leader(pid) {
+    match Tree::pin_group_leader(pid, containment) {
         Ok(tree) => Ok((child, tree)),
         Err(error) => {
             let _ = child.kill();
@@ -561,6 +627,147 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
             crate::containment::unregister_child(pid);
             Err(SpawnError::Start(error))
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn launch_target_argv(launch: &Launch, args: &[String]) -> Result<(std::ffi::OsString, Vec<std::ffi::OsString>), SpawnError> {
+    match launch {
+        Launch::Direct(path) => Ok((path.as_os_str().to_os_string(), args.iter().map(Into::into).collect())),
+        Launch::Node { node, script } => {
+            let mut full = Vec::with_capacity(args.len() + 1);
+            full.push(script.as_os_str().to_os_string());
+            full.extend(args.iter().map(Into::into));
+            Ok((node.as_os_str().to_os_string(), full))
+        }
+        Launch::Batch(path) => Err(SpawnError::Resolve(ResolveError::Unsupported(path.clone()))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_pipe_shim_auth(
+    server: &contain::linux::control::ControlServer,
+    pinned: &contain::posix::Pinned,
+    pid: u32,
+) -> Result<contain::linux::control::ShimLink, String> {
+    let deadline = std::time::Instant::now() + contain::common::SHIM_AUTH_LIMIT;
+    loop {
+        match server.wait_for(pid, Duration::from_millis(50)) {
+            Ok(link) => return Ok(link),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if matches!(pinned.try_exit(), Ok(Some(_))) {
+            return Err("垫片在完成认证前已退出".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("垫片认证超时".into());
+        }
+    }
+}
+
+/// Starts a process-layer AI CLI on Linux through the pipe-mode containment shim, degrading to
+/// process-group containment with a warning if the control service is unavailable or the shim
+/// cannot authenticate (design 2.2, ruling M2).
+#[cfg(target_os = "linux")]
+fn start_pipe_shim_or_degrade(
+    spec: &Spec,
+    launch: Launch,
+    child_env: &[(std::ffi::OsString, std::ffi::OsString)],
+    prepared: std::io::Result<Option<crate::containment::PipeShimPrepared>>,
+) -> Result<(std::process::Child, Tree), SpawnError> {
+    use std::os::unix::process::CommandExt;
+
+    let fallback = |reason: PipeShimFallback, detail: Option<String>, launch: Launch| -> Result<(std::process::Child, Tree), SpawnError> {
+        match detail {
+            Some(detail) => logging::warn("PROC", reason.warn_message(), json!({ "program": spec.program, "detail": detail })),
+            None => logging::warn("PROC", reason.warn_message(), json!({ "program": spec.program })),
+        }
+        let mut command = command_for(launch, &spec.args, child_env)?;
+        configure_command(&mut command, spec, child_env);
+        start_contained_direct(command, contain::common::Containment::Degraded)
+    };
+
+    let prepared = match prepared {
+        Ok(maybe) => match pipe_shim_decision(true, spec.contain_subtree, maybe.is_some()) {
+            ShimDecision::PipeShim => maybe.expect("control_available is true"),
+            ShimDecision::DegradedNoControl => return fallback(PipeShimFallback::NoControlServer, None, launch),
+            ShimDecision::Direct => {
+                let mut command = command_for(launch, &spec.args, child_env)?;
+                configure_command(&mut command, spec, child_env);
+                return start_contained_direct(command, contain::common::Containment::Group);
+            }
+        },
+        Err(error) => return fallback(PipeShimFallback::PrepareFailed, Some(error.to_string()), launch),
+    };
+
+    let mut shim_cmd = std::process::Command::new(&prepared.program);
+    shim_cmd.args(&prepared.args);
+    configure_command(&mut shim_cmd, spec, child_env);
+    // Append shim control variables after `env_clear().envs(child_env)` (design 2.0.1 / KM-B2 #4);
+    // the shim removes SHIM_ADDR_ENV and SHIM_KEY_ENV before spawning the CLI.
+    shim_cmd.envs(prepared.env.iter().map(|(k, v)| (k, v)));
+    shim_cmd.process_group(0);
+
+    let mut child = {
+        let _spawning = crate::containment::spawn_lock();
+        match shim_cmd.spawn() {
+            Ok(child) => {
+                crate::containment::register_child(child.id());
+                child
+            }
+            Err(error) => {
+                prepared.server.gate().revoke(&prepared.key);
+                crate::containment::attempt_ended(&prepared.token);
+                return fallback(PipeShimFallback::PrepareFailed, Some(error.to_string()), launch);
+            }
+        }
+    };
+
+    let pid = child.id();
+    prepared.server.gate().bind_pid(&prepared.key, pid);
+    let pinned = match contain::posix::Pinned::group_leader(pid) {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::containment::unregister_child(pid);
+            prepared.server.gate().revoke(&prepared.key);
+            crate::containment::attempt_ended(&prepared.token);
+            return Err(SpawnError::Start(error));
+        }
+    };
+
+    // Wait for shim authentication outside `spawn_lock()`.
+    let auth = wait_pipe_shim_auth(prepared.server, &pinned, pid);
+    prepared.server.gate().revoke(&prepared.key);
+    for line in prepared.server.take_log() {
+        logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
+    }
+
+    match auth {
+        Ok(link) => Ok((child, Tree::with_pipe_shim(pinned, link, prepared.token))),
+        Err(reason) => {
+            let _ = pinned.signal_group(contain::posix::Signal::Kill);
+            let _ = pinned.wait_exit();
+            let _ = pinned.reap();
+            crate::containment::unregister_child(pid);
+            crate::containment::attempt_ended(&prepared.token);
+            drop(child);
+            fallback(PipeShimFallback::AuthFailed, Some(reason), launch)
+        }
+    }
+}
+
+fn configure_command(command: &mut std::process::Command, spec: &Spec, child_env: &[(std::ffi::OsString, std::ffi::OsString)]) {
+    command
+        .env_clear()
+        .envs(child_env.iter().map(|(k, v)| (k, v)))
+        .stdin(if spec.stdin { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
     }
 }
 
@@ -581,7 +788,7 @@ fn abandon(tree: Arc<Tree>) {
     let pid = tree.pid();
     let _ = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
         tree.wait_exit();
-        tree.release();
+        let _ = tree.release();
         crate::containment::unregister_child(pid);
     });
 }
@@ -594,17 +801,44 @@ pub fn spawn(spec: Spec) -> Result<Running, SpawnError> {
 pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
     let child_env = child_env(&spec.env);
     let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
-    let mut command = command_for(launch, &spec.args, &child_env)?;
-    command
-        .env_clear()
-        .envs(child_env.iter().map(|(k, v)| (k, v)))
-        .stdin(if spec.stdin { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(cwd) = &spec.cwd {
-        command.current_dir(cwd);
-    }
-    let (mut child, tree) = start_contained(command)?;
+    #[cfg(target_os = "linux")]
+    let (child, tree) = if spec.contain_subtree {
+        let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
+        let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
+        start_pipe_shim_or_degrade(&spec, launch, &child_env, prepared)?
+    } else {
+        let mut command = command_for(launch, &spec.args, &child_env)?;
+        configure_command(&mut command, &spec, &child_env);
+        start_contained(command)?
+    };
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let (child, tree) = {
+        let mut command = command_for(launch, &spec.args, &child_env)?;
+        configure_command(&mut command, &spec, &child_env);
+        start_contained(command)?
+    };
+    #[cfg(windows)]
+    let (child, tree) = {
+        let mut command = command_for(launch, &spec.args, &child_env)?;
+        configure_command(&mut command, &spec, &child_env);
+        start_contained(command)?
+    };
+    spawn_from_started(child, tree, spec, registry)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn spawn_in_with_pipe_shim(
+    spec: Spec,
+    registry: &Arc<Registry>,
+    prepared: std::io::Result<Option<crate::containment::PipeShimPrepared>>,
+) -> Result<Running, SpawnError> {
+    let child_env = child_env(&spec.env);
+    let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
+    let (child, tree) = start_pipe_shim_or_degrade(&spec, launch, &child_env, prepared)?;
+    spawn_from_started(child, tree, spec, registry)
+}
+
+fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
     let tree = Arc::new(tree);
     let pid = tree.pid();
     let (stdin, stdout, stderr) = match async_pipes(&mut child) {
@@ -671,7 +905,10 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
         };
         // The child is gone (and still pinned): end whatever it left, then make sure it is all
         // gone before the run is reported and the child released.
-        tree.kill_all();
+        let kill_tree = tree.clone();
+        if tokio::task::spawn_blocking(move || kill_tree.kill_all()).await.is_err() {
+            tree.kill_all();
+        }
         if !group::wait_empty(&tree, TREE_GONE_LIMIT).await {
             logging::warn(
                 "PROC",
@@ -679,7 +916,10 @@ pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnEr
                 json!({ "pid": pid, "containment": tree.containment() }),
             );
         }
-        tree.release();
+        let release_tree = tree.clone();
+        if tokio::task::spawn_blocking(move || release_tree.release()).await.is_err() {
+            let _ = tree.release();
+        }
         crate::containment::unregister_child(pid);
         guard.disarm();
         control.stdin.lock().await.take();

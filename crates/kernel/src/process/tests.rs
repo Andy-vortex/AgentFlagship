@@ -730,6 +730,82 @@ async fn worker_time_limits_are_clamped_like_the_typescript_kernel() {
     assert_eq!(clamp_worker_timeout(f64::NAN), Duration::from_secs(30));
 }
 
+#[test]
+fn pipe_shim_decision_only_enables_subtree_specs_on_linux() {
+    assert!(!Spec::new("git", ["status"]).contain_subtree);
+    assert!(Spec::new("claude", ["-p", "hi"]).contain_subtree().contain_subtree);
+
+    assert_eq!(pipe_shim_decision(false, true, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(false, false, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, false, true), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, false, false), ShimDecision::Direct);
+    assert_eq!(pipe_shim_decision(true, true, true), ShimDecision::PipeShim);
+    assert_eq!(pipe_shim_decision(true, true, false), ShimDecision::DegradedNoControl);
+
+    let messages = [
+        PipeShimFallback::NoControlServer.warn_message(),
+        PipeShimFallback::PrepareFailed.warn_message(),
+        PipeShimFallback::AuthFailed.warn_message(),
+    ];
+    assert!(messages.iter().all(|m| !m.is_empty()));
+    assert_ne!(messages[0], messages[1]);
+    assert_ne!(messages[1], messages[2]);
+    assert_ne!(messages[0], messages[2]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_runs_command_preserves_output_and_clears_known_table() {
+    let reg = registry();
+    let script = "process.stdout.write(JSON.stringify({marker:'PIPE_SHIM_MARKER',addr:process.env.AGENT_OFFICE_SHIM_ADDR??null,key:process.env.AGENT_OFFICE_SHIM_KEY??null})+'\\n');process.exit(7);";
+    let running = spawn_in(node(script, &[]).contain_subtree(), &reg).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(7));
+    assert!(!finished.timed_out && !finished.stopped);
+    // In `cargo test`, the test binary itself acts as the shim and libtest prints only a blank
+    // line and `running 1 test` before `shim_entry` runs; tolerate only those two header lines.
+    let lines: Vec<&str> = finished.stdout.lines().filter(|l| !l.is_empty() && *l != "running 1 test").collect();
+    assert_eq!(lines.len(), 1, "unexpected stdout: {:?}", finished.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(parsed["marker"], "PIPE_SHIM_MARKER");
+    assert!(parsed["addr"].is_null(), "SHIM_ADDR_ENV leaked to CLI");
+    assert!(parsed["key"].is_null(), "SHIM_KEY_ENV leaked to CLI");
+    assert!(!crate::containment::is_known_child(pid));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_kills_setsid_grandchild_on_release() {
+    let dir = crate::util::test_dir("pipe-shim-setsid");
+    let pid_file = dir.join("grandchild.pid");
+    let script = "const fs=require('fs'),cp=require('child_process');const c=cp.spawn('sleep',['60'],{detached:true,stdio:'ignore'});c.unref();fs.writeFileSync(process.argv[1],String(c.pid));process.exit(0);";
+    let running = spawn_in(node(script, &[pid_file.to_str().unwrap()]).contain_subtree(), &registry()).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert_eq!(finished.code, Some(0));
+    let grandchild: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let alive = contain::posix::process_table().unwrap().entries.iter().any(|e| e.pid == grandchild && !e.zombie);
+    assert!(!alive, "setsid grandchild {grandchild} survived release");
+    assert!(!crate::containment::is_known_child(pid));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_pipe_shim_degrades_when_control_server_unavailable() {
+    let reg = registry();
+    let running = spawn_in_with_pipe_shim(node("process.stdout.write('DEGRADED_OK')", &[]).contain_subtree(), &reg, Ok(None)).unwrap();
+    assert_eq!(running.containment(), contain::common::Containment::Degraded);
+    let pid = running.pid().unwrap();
+    let finished = running.wait().await;
+    assert!(finished.success());
+    assert_eq!(finished.stdout, "DEGRADED_OK");
+    assert!(!crate::containment::is_known_child(pid));
+}
+
 async fn run_in(spec: Spec, registry: &Arc<Registry>) -> Arc<Finished> {
     spawn_in(spec, registry).unwrap().wait().await
 }

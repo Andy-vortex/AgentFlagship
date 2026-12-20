@@ -67,6 +67,23 @@ fn the_template_splits_verification_for_file_goals() {
 }
 
 #[test]
+fn claude_spec_requests_subtree_containment() {
+    let (out_tx, _out_rx) = mpsc::channel(1);
+    let (err_tx, _err_rx) = mpsc::channel(1);
+    let spec = claude_spec(
+        "claude",
+        vec!["-p".into()],
+        "/w",
+        vec![],
+        Duration::from_secs(30),
+        Output::Channels { stdout: out_tx, stderr: err_tx },
+        true,
+    );
+    assert!(spec.contain_subtree);
+    assert!(spec.stdin);
+}
+
+#[test]
 fn members_are_found_by_id_alias_or_name() {
     let agents = [json!({"id": "qwen", "name": "qwen", "displayName": "Qwen Code"})];
     assert!(find_agent(&agents, "千问").is_some());
