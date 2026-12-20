@@ -143,16 +143,17 @@ export interface KernelTimings {
 }
 
 /**
- * 就绪时限两条路径都是 15 秒（沿用现有值；设计稿建议 Rust 放宽到 30 秒，切换前再按 S0 的实测定）。
+ * 就绪时限：TS 保持 15 秒；Rust 放宽到 30 秒（Windows 负载下冷启动实测约 9–10.5 秒，且杀软首次扫描可能更慢，15 秒余量太小）。
  * 关闭：TS 是 SIGTERM 后 3 秒 SIGKILL；Rust 是关 stdin 后最多 10 秒，POSIX 上 8 秒时补一次 SIGTERM。
  */
 export function defaultKernelTimings(mode: KernelMode, platform: NodeJS.Platform = process.platform): KernelTimings {
-  const shared = { readyTimeoutMs: 15_000, healthPollMs: 150, healthRequestTimeoutMs: 600, readyFilePollMs: 50 };
+  const shared = { healthPollMs: 150, healthRequestTimeoutMs: 600, readyFilePollMs: 50 };
   if (mode === 'ts') {
-    return { ...shared, stopGraceMs: 3000, stopSigtermAtMs: null, killWaitMs: 0 };
+    return { ...shared, readyTimeoutMs: 15_000, stopGraceMs: 3000, stopSigtermAtMs: null, killWaitMs: 0 };
   }
   return {
     ...shared,
+    readyTimeoutMs: 30_000,
     stopGraceMs: 10_000,
     stopSigtermAtMs: platform === 'win32' ? null : 8000,
     killWaitMs: 2000,

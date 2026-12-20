@@ -54,6 +54,10 @@
         "to": "kernel/node_modules"
       },
       {
+        "from": "bundle/kernel-rs",
+        "to": "kernel-rs"
+      },
+      {
         "from": "bundle/ui",
         "to": "ui"
       }
