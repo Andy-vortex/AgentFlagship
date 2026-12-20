@@ -82,7 +82,7 @@ export function resolvePackagedAppExecutable(targetDir, options = {}) {
   if (platform === 'win32') {
     const preferred = path.join(abs, 'AgentFlagship.exe');
     if (fs.existsSync(preferred) && fs.statSync(preferred).isFile()) {
-      return { executable: preferred, appRoot: abs, platform };
+      return { executable: preferred, appRoot: abs, platform, resolution: 'preferred' };
     }
     const entries = fs.readdirSync(abs, { withFileTypes: true })
       .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.exe'))
@@ -90,7 +90,7 @@ export function resolvePackagedAppExecutable(targetDir, options = {}) {
       .map((e) => path.join(abs, e.name))
       .sort();
     if (entries.length === 1) {
-      return { executable: entries[0], appRoot: abs, platform };
+      return { executable: entries[0], appRoot: abs, platform, resolution: 'fallback' };
     }
     throw new Error(`未在 Windows 解包目录中找到主程序 AgentFlagship.exe: ${abs}`);
   }
@@ -116,31 +116,26 @@ export function resolvePackagedAppExecutable(targetDir, options = {}) {
       if (!fs.existsSync(macosDir) || !fs.statSync(macosDir).isDirectory()) continue;
       const preferred = path.join(macosDir, 'AgentFlagship');
       if (fs.existsSync(preferred) && fs.statSync(preferred).isFile()) {
-        return { executable: preferred, appRoot: bundle, platform };
+        return { executable: preferred, appRoot: bundle, platform, resolution: 'preferred' };
       }
       const files = fs.readdirSync(macosDir, { withFileTypes: true })
         .filter((e) => e.isFile())
         .map((e) => path.join(macosDir, e.name))
         .sort();
       if (files.length === 1) {
-        return { executable: files[0], appRoot: bundle, platform };
+        return { executable: files[0], appRoot: bundle, platform, resolution: 'fallback' };
       }
     }
     throw new Error(`未在 macOS 解包目录中找到 .app/Contents/MacOS 主程序: ${abs}`);
   }
 
-  // Linux unpacked directory
-  const linuxCandidates = [
-    '@agent-office-desktop',
-    'agent-office-desktop',
-    'desktop',
-    'agentflagship',
-    'AgentFlagship',
-  ];
+  // Linux unpacked directory: prefer `agentflagship` (configured via build.linux.executableName),
+  // with ELF fallback if packaging metadata changes.
+  const linuxCandidates = ['agentflagship'];
   for (const name of linuxCandidates) {
     const candidate = path.join(abs, name);
     if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      return { executable: candidate, appRoot: abs, platform };
+      return { executable: candidate, appRoot: abs, platform, resolution: 'preferred' };
     }
   }
   const fallback = fs.readdirSync(abs, { withFileTypes: true })
@@ -158,9 +153,9 @@ export function resolvePackagedAppExecutable(targetDir, options = {}) {
     })
     .sort();
   if (fallback.length === 1) {
-    return { executable: fallback[0], appRoot: abs, platform };
+    return { executable: fallback[0], appRoot: abs, platform, resolution: 'fallback' };
   }
-  throw new Error(`未在 Linux 解包目录中找到主程序可执行文件: ${abs}（候选: ${linuxCandidates.join(', ')}）`);
+  throw new Error(`未在 Linux 解包目录中找到主程序可执行文件: ${abs}（首选: ${linuxCandidates.join(', ')}）`);
 }
 
 /**
@@ -306,6 +301,155 @@ export function sanitizeLogText(text, extraSecrets = []) {
   );
 
   return out;
+}
+
+const DESKTOP_KERNEL_STOP_PATTERN =
+  /^\[([^\]]+)\]\s+\[pid:(\d+)\]\s+\[(INFO|WARN|ERROR)\]\s+\[STOP\]\s+内核已停止（(exited|sigterm|killed)，(\d+)\s*ms，code=([^,]+),\s*signal=([^）]+)）$/;
+
+/**
+ * Parse `[STOP]` records written to `desktop-kernel.log` by `KernelLauncher.stop()`
+ * (`packages/desktop/src/kernel-launch.ts` + `logger.ts`).
+ */
+export function parseDesktopKernelStopRecords(content) {
+  if (typeof content !== 'string' || content.length === 0) return [];
+  const lines = content.split(/\r?\n/);
+  const records = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const match = DESKTOP_KERNEL_STOP_PATTERN.exec(line);
+    if (!match) continue;
+    const rawCode = match[6].trim();
+    const rawSignal = match[7].trim();
+    const code = rawCode === 'null' ? null : Number(rawCode);
+    const signal = rawSignal === 'null' ? null : rawSignal;
+    let kernelPid = null;
+    const nextLine = (lines[i + 1] ?? '').trim();
+    if (nextLine.startsWith('{') && nextLine.endsWith('}')) {
+      try {
+        const detail = JSON.parse(nextLine);
+        if (Number.isInteger(detail?.pid)) kernelPid = detail.pid;
+      } catch {
+        // Ignore non-JSON detail lines.
+      }
+    }
+    records.push({
+      timestamp: match[1],
+      appPid: Number(match[2]),
+      level: match[3],
+      how: match[4],
+      elapsedMs: Number(match[5]),
+      code: Number.isNaN(code) ? null : code,
+      signal,
+      kernelPid,
+      raw: line,
+    });
+  }
+  return records;
+}
+
+/**
+ * Assert that `desktop-kernel.log` contains a `[STOP]` record proving the desktop main process
+ * ran `before-quit -> kernelManager.stop()` and the Rust kernel exited cleanly on its own.
+ */
+export function assertDesktopKernelStopLog(content, options = {}) {
+  const records = parseDesktopKernelStopRecords(content);
+  if (records.length === 0) {
+    throw new Error(
+      'desktop-kernel.log 中未找到 [STOP] 记录（应用未走 before-quit -> kernelManager.stop() 正常退出链路，可能被直接结束）',
+    );
+  }
+  const appPid = options.appPid;
+  const matching = Number.isInteger(appPid)
+    ? records.filter((r) => r.appPid === appPid)
+    : records;
+  if (matching.length === 0) {
+    const foundPids = [...new Set(records.map((r) => r.appPid))].join(', ');
+    throw new Error(
+      `desktop-kernel.log 中的 [STOP] 记录不属于本次主进程（期望 pid=${appPid}，实际记录 pid=${foundPids}）`,
+    );
+  }
+  const record = matching[matching.length - 1];
+  if (record.how === 'killed') {
+    throw new Error(
+      `desktop-kernel.log 的 [STOP] 记录表明内核超时被强杀（how=killed, elapsedMs=${record.elapsedMs}, code=${record.code}, signal=${record.signal}），未自行正常退出`,
+    );
+  }
+  if (record.how !== 'exited') {
+    throw new Error(
+      `desktop-kernel.log 的 [STOP] 记录表明内核未在关闭 stdin 后自行退出（how=${record.how}, elapsedMs=${record.elapsedMs}, code=${record.code}, signal=${record.signal}）`,
+    );
+  }
+  if (record.code !== 0 || record.signal !== null) {
+    throw new Error(
+      `desktop-kernel.log 的 [STOP] 记录退出码异常（how=${record.how}, code=${record.code}, signal=${record.signal}, elapsedMs=${record.elapsedMs}），期望 code=0 且 signal=null`,
+    );
+  }
+  const kernelPids = options.kernelPids;
+  if (Array.isArray(kernelPids) && kernelPids.length > 0 && record.kernelPid !== null && !kernelPids.includes(record.kernelPid)) {
+    throw new Error(
+      `desktop-kernel.log 的 [STOP] 记录内核 PID 不匹配（记录 pid=${record.kernelPid}，本次追踪到的内核 PID=${kernelPids.join(', ')}）`,
+    );
+  }
+  return {
+    ...record,
+    summary: `self-exit (exited) code=${record.code} signal=${record.signal ?? 'null'} in ${record.elapsedMs} ms`,
+  };
+}
+
+/**
+ * Assert that `kernel.log` contains the Rust kernel's graceful shutdown entry
+ * (`crates/kernel/src/main.rs`: `logging::info("KERNEL", "内核正在退出", json!({ "reason": ... }))`)
+ * triggered by stdin EOF (`StdinClosed`) with no fatal panic entry.
+ */
+export function assertKernelShutdownLog(content, options = {}) {
+  if (typeof content !== 'string' || content.trim().length === 0) {
+    throw new Error('kernel.log 为空，未找到内核正常收尾记录（component="KERNEL", message="内核正在退出"）');
+  }
+  const entries = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      entries.push(JSON.parse(line));
+    } catch {
+      // Ignore malformed/partial lines.
+    }
+  }
+  const fatalEntry = entries.find(
+    (e) => e?.level === 'ERROR' && e?.component === 'KERNEL' && e?.message === '内核内部错误，正在退出',
+  );
+  if (fatalEntry) {
+    throw new Error(`kernel.log 中出现内核致命错误退出记录: ${sanitizeLogText(JSON.stringify(fatalEntry))}`);
+  }
+  const shutdownEntries = entries.filter(
+    (e) => e?.level === 'INFO' && e?.component === 'KERNEL' && e?.message === '内核正在退出',
+  );
+  if (shutdownEntries.length === 0) {
+    throw new Error('kernel.log 中未找到内核正常收尾记录（component="KERNEL", message="内核正在退出"）');
+  }
+  const kernelPids = options.kernelPids;
+  const matching = Array.isArray(kernelPids) && kernelPids.length > 0
+    ? shutdownEntries.filter((e) => kernelPids.includes(e.pid))
+    : shutdownEntries;
+  if (matching.length === 0) {
+    const foundPids = [...new Set(shutdownEntries.map((e) => e.pid))].join(', ');
+    throw new Error(
+      `kernel.log 中的退出记录不属于本次内核进程（期望 pid=${kernelPids.join(', ')}，实际记录 pid=${foundPids}）`,
+    );
+  }
+  const entry = matching[matching.length - 1];
+  const reason = entry?.fields?.reason ?? null;
+  if (reason !== 'StdinClosed') {
+    throw new Error(
+      `kernel.log 的正常收尾记录原因异常（reason=${String(reason)}，期望 StdinClosed）`,
+    );
+  }
+  return {
+    pid: entry.pid ?? null,
+    time: entry.time ?? null,
+    reason,
+    summary: `reason=${reason} pid=${entry.pid ?? 'unknown'}`,
+  };
 }
 
 export function isProcessAlive(pid) {
@@ -636,6 +780,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const logDir = options.logDir ? path.resolve(options.logDir) : null;
   const listProcesses = options.listProcesses ?? listSystemProcesses;
   const createCdp = options.createCdp ?? ((url) => new CdpClient(url));
+  const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
   const startedAt = Date.now();
   const overallDeadline = startedAt + totalTimeoutMs;
@@ -643,7 +788,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
   let currentStep = 'resolve-executable';
   const resolved = options.spawnPlan
-    ? { executable: targetDir ?? '<custom>', appRoot: targetDir ?? '<custom>', platform }
+    ? { executable: targetDir ?? '<custom>', appRoot: targetDir ?? '<custom>', platform, resolution: 'custom' }
     : resolvePackagedAppExecutable(targetDir, { platform });
 
   currentStep = 'prepare-isolated-env';
@@ -725,6 +870,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let kernelPids = [];
   let pageUrl = null;
   let kernelPort = null;
+  let shutdownMethod = null;
+  let stopRecord = null;
+  let kernelShutdown = null;
   let failedError = null;
 
   const ensureNotTimedOut = () => {
@@ -923,52 +1071,48 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 在应用进程树（rootPid=${appPid}）中未找到 Rust 内核子进程（后代进程: ${summary}）${tailText()}`);
     }
 
-    // 4. Normal shutdown via CDP Browser.close (+ SIGTERM on macOS if app stays open after window close)
+    // 4. Normal shutdown through the app's own `before-quit -> kernelManager.stop() -> app.exit(0)` path:
+    // - Windows & Linux: close the main window via CDP `Target.closeTarget`, which triggers
+    //   `window-all-closed -> app.quit() -> before-quit`.
+    // - macOS: closing the last window intentionally keeps the app running (`main.ts` skips
+    //   `app.quit()` on darwin), so send `SIGTERM` to the Electron main process (handled by
+    //   Electron's POSIX signal handler -> `Browser::Quit()` -> `before-quit`).
     currentStep = 'shutdown-app';
     const stopStartedAt = Date.now();
-    await Promise.race([
-      cdp.send('Browser.close', {}, undefined, 5000).catch(() => {}),
-      sleep(5000),
-    ]);
-    cdp.close();
-    cdp = null;
-
-    let stopResult;
     if (platform === 'darwin') {
-      const firstWait = Math.min(5000, stopTimeoutMs, remainingMs());
-      stopResult = await Promise.race([
-        exitedPromise,
-        sleep(firstWait).then(() => ({ timedOut: true })),
-      ]);
-      if (stopResult.timedOut && exitInfo === null && appPid) {
-        // On macOS, main.ts does not call app.quit() on window-all-closed; SIGTERM triggers
-        // Electron's normal before-quit -> kernelManager.stop() -> app.exit(0) path.
+      shutdownMethod = 'sigterm';
+      cdp.close();
+      cdp = null;
+      if (appPid) {
         try {
-          process.kill(appPid, 'SIGTERM');
+          sendSignal(appPid, 'SIGTERM');
         } catch {
           // Process may have just exited.
         }
-        const restWait = Math.max(1000, Math.min(stopTimeoutMs - firstWait, remainingMs()));
-        stopResult = await Promise.race([
-          exitedPromise,
-          sleep(restWait).then(() => ({ timedOut: true })),
-        ]);
       }
     } else {
-      const waitMs = Math.min(stopTimeoutMs, remainingMs());
-      stopResult = await Promise.race([
-        exitedPromise,
-        sleep(waitMs).then(() => ({ timedOut: true })),
+      shutdownMethod = 'cdp-close-target';
+      await Promise.race([
+        cdp.send('Target.closeTarget', { targetId: pageTarget.targetId }, undefined, 5000).catch(() => {}),
+        sleep(5000),
       ]);
+      cdp.close();
+      cdp = null;
     }
+
+    const waitMs = Math.min(stopTimeoutMs, remainingMs());
+    const stopResult = await Promise.race([
+      exitedPromise,
+      sleep(waitMs).then(() => ({ timedOut: true })),
+    ]);
 
     if (stopResult.timedOut) {
       ensureNotTimedOut();
-      throw new Error(`步骤 [${currentStep}] 发送正常关闭指令后，应用主进程未在 ${stopTimeoutMs} ms 内退出${tailText()}`);
+      throw new Error(`步骤 [${currentStep}] 发送正常关闭指令（${shutdownMethod}）后，应用主进程未在 ${stopTimeoutMs} ms 内退出${tailText()}`);
     }
     const stopMs = Date.now() - stopStartedAt;
     if (stopResult.code !== 0 || stopResult.signal !== null) {
-      throw new Error(`步骤 [${currentStep}] 应用主进程未以退出码 0 正常退出（code=${stopResult.code}, signal=${stopResult.signal}）${tailText()}`);
+      throw new Error(`步骤 [${currentStep}] 应用主进程未以退出码 0 正常退出（method=${shutdownMethod}, code=${stopResult.code}, signal=${stopResult.signal}）${tailText()}`);
     }
 
     // 5. Verify recorded kernel PIDs have also exited
@@ -984,14 +1128,39 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 应用退出后内核子进程仍存活: PID=${lingeringKernelPids.join(', ')}${tailText()}`);
     }
 
+    // 6. Verify shutdown traces in desktop-kernel.log ([STOP]) and kernel.log ("内核正在退出")
+    currentStep = 'assert-shutdown-logs';
+    const desktopKernelLogPath = path.join(logsDir, 'desktop-kernel.log');
+    const kernelLogPath = path.join(logsDir, 'kernel.log');
+    const desktopKernelLogText = fs.existsSync(desktopKernelLogPath)
+      ? fs.readFileSync(desktopKernelLogPath, 'utf8')
+      : '';
+    try {
+      stopRecord = assertDesktopKernelStopLog(desktopKernelLogText, { appPid, kernelPids });
+    } catch (err) {
+      throw new Error(`步骤 [${currentStep}] ${err instanceof Error ? err.message : String(err)}${tailText()}`, { cause: err });
+    }
+    const kernelLogText = fs.existsSync(kernelLogPath)
+      ? fs.readFileSync(kernelLogPath, 'utf8')
+      : '';
+    try {
+      kernelShutdown = assertKernelShutdownLog(kernelLogText, { kernelPids });
+    } catch (err) {
+      throw new Error(`步骤 [${currentStep}] ${err instanceof Error ? err.message : String(err)}${tailText()}`, { cause: err });
+    }
+
     currentStep = 'done';
     return {
       executable: resolved.executable,
+      executableResolution: resolved.resolution,
       platform,
       appPid,
       pageUrl,
       kernelPort,
       kernelPids,
+      shutdownMethod,
+      stopRecord: stopRecord.summary,
+      kernelShutdown: kernelShutdown.summary,
       totalMs: Date.now() - startedAt,
       stopMs,
       exitCode: stopResult.code,
@@ -1026,10 +1195,14 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         step: currentStep,
         platform,
         executable: resolved.executable,
+        executableResolution: resolved.resolution,
         appPid,
         pageUrl,
         kernelPort,
         kernelPids,
+        shutdownMethod,
+        stopRecord: stopRecord?.summary ?? null,
+        kernelShutdown: kernelShutdown?.summary ?? null,
         elapsedMs: Date.now() - startedAt,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,
@@ -1085,12 +1258,15 @@ async function main() {
       totalTimeoutMs: parsed.totalTimeoutMs,
     });
     console.log('[verify-packaged-app] 通过:');
-    console.log(`  - executable: ${result.executable}`);
-    console.log(`  - pageUrl:    ${result.pageUrl}`);
-    console.log(`  - kernelPids: ${result.kernelPids.join(', ')}`);
-    console.log(`  - stopMs:     ${result.stopMs} ms`);
-    console.log(`  - totalMs:    ${result.totalMs} ms`);
-    console.log(`  - exitCode:   ${result.exitCode}`);
+    console.log(`  - executable:     ${result.executable} (${result.executableResolution})`);
+    console.log(`  - pageUrl:        ${result.pageUrl}`);
+    console.log(`  - kernelPids:     ${result.kernelPids.join(', ')}`);
+    console.log(`  - shutdownMethod: ${result.shutdownMethod}`);
+    console.log(`  - stopRecord:     ${result.stopRecord}`);
+    console.log(`  - kernelShutdown: ${result.kernelShutdown}`);
+    console.log(`  - stopMs:         ${result.stopMs} ms`);
+    console.log(`  - totalMs:        ${result.totalMs} ms`);
+    console.log(`  - exitCode:       ${result.exitCode}`);
     return 0;
   } catch (error) {
     const msg = sanitizeLogText(error instanceof Error ? error.message : String(error));
