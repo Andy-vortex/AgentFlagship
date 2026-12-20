@@ -10,6 +10,7 @@ import type { Duplex } from 'node:stream';
 import { createAdaptorServer } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { localAccess, SOCKET_PROTOCOL } from './local-access.js';
+import { closeHttpServer, trackRequests } from './http-shutdown.js';
 import { uiContentSecurityPolicies } from './ui-csp.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -1711,6 +1712,7 @@ export async function startKernelServer(options?: {
   // ==========================================================================
 
   const httpServer = createAdaptorServer({ fetch: app.fetch }) as http.Server;
+  const requests = trackRequests(httpServer);
   const wss = new WebSocketServer({ noServer: true, handleProtocols: () => SOCKET_PROTOCOL });
 
   wss.on('connection', (socket: WebSocket) => {
@@ -1794,16 +1796,9 @@ export async function startKernelServer(options?: {
     orchestrator,
     close: async () => {
       await orchestrator.shutdown();
-      for (const client of wsClients) {
-        client.socket.close();
-      }
+      // Bounded: connections a client still holds (even one that never sent a request) cannot hold the exit.
+      await closeHttpServer(httpServer, wss, requests);
       wsClients.clear();
-      await new Promise<void>((resolve) => {
-        wss.close(() => resolve());
-      });
-      await new Promise<void>((resolve) => {
-        httpServer.close(() => resolve());
-      });
       db.close();
     },
   };

@@ -97,7 +97,7 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
-Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client resetting the connection during a handshake (the kernel stays up), resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX). Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
+Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client resetting the connection during a handshake (the kernel stays up), resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX), a clean stop that exits within 5 s while a client holds an unused TCP connection, a kept-alive connection and a WebSocket. Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
 
 ### Members the contract cannot describe
 

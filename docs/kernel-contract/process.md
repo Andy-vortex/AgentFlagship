@@ -54,6 +54,7 @@ Once the HTTP server listens, the kernel publishes one message:
 ## Shutdown
 
 - `SIGINT` or `SIGTERM`: stop orchestration, close every WebSocket, close the HTTP server and the database, exit with code 0.
+- Shutdown completes in bounded time and does not wait for clients to close their connections. Requests already being answered get a short grace (TypeScript kernel 2 s, `packages/kernel/src/http-shutdown.ts`; the Rust kernel gives the HTTP server 3 s); then every connection still open, including one that never sent a request (browsers keep one after a page load) and an idle keep-alive one, and every WebSocket are closed from the kernel's side. `test/shutdown-idle-connection.test.ts` expects exit 0 within 5 s with such connections open.
 - When started with an IPC channel (and not `--dev-ui`), losing the parent (`disconnect`) has the same effect. With `--exit-when-stdin-closes`, end of file on stdin has the same effect.
 - On Windows the Rust kernel treats Ctrl-C and Ctrl-Break (console control events) like `SIGINT`/`SIGTERM` and exits 0. The close steps (sockets, HTTP server, database) have 5 s; if they take longer the Rust kernel exits 1.
 - The desktop app sends `SIGTERM` and `SIGKILL`s after 3 s. On Windows `child.kill()` ends the process at once, so none of the clean-up above runs; the database relies on SQLite's WAL recovery.
