@@ -366,7 +366,7 @@ impl Tree {
                     None => crate::logging::warn("PROC", message, serde_json::json!({ "pid": self.pid() })),
                 }
             }
-            let reaped = self.reap_shim();
+            let reaped = self.reap_pinned("发送 SIGKILL 后收容垫片仍未在时限内退出，无法回收，视为退出未确认");
             // Always unregister from `KNOWN` once we stop waiting on `self.pinned`: if the shim
             // timed out (e.g. stuck in D state), `sweep_adopted` will reap its zombie once it
             // eventually exits (the OS cannot reuse the PID until it is reaped).
@@ -374,15 +374,15 @@ impl Tree {
             crate::containment::attempt_ended(&shim.token);
             return crate::containment::apply_reap_outcome(outcome, reaped);
         }
-        let _ = self.pinned.reap();
-        if self.pinned.is_reaped() {
-            self.known_guard.unregister();
-        }
-        ReleaseOutcome::confirmed()
+        let reaped = self.reap_pinned("发送 SIGKILL 后子进程仍未在时限内退出，无法回收，视为退出未确认");
+        self.known_guard.unregister();
+        crate::containment::apply_reap_outcome(ReleaseOutcome::confirmed(), reaped)
     }
 
-    #[cfg(target_os = "linux")]
-    fn reap_shim(&self) -> bool {
+    fn reap_pinned(&self, timeout_message: &str) -> bool {
+        if self.pinned.is_reaped() {
+            return true;
+        }
         if crate::containment::wait_exit_bounded(&self.pinned, crate::containment::REAP_WAIT_LIMIT) {
             let _ = self.pinned.reap();
             return true;
@@ -392,11 +392,7 @@ impl Tree {
             let _ = self.pinned.reap();
             return true;
         }
-        crate::logging::warn(
-            "PROC",
-            "发送 SIGKILL 后收容垫片仍未在时限内退出，无法回收，视为退出未确认",
-            serde_json::json!({ "pid": self.pid() }),
-        );
+        crate::logging::warn("PROC", timeout_message, serde_json::json!({ "pid": self.pid() }));
         false
     }
 }
