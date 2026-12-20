@@ -2,7 +2,8 @@
 // are written straight to the elements after each rendered frame (no React render per frame); the layout
 // (logic/tags.ts) keeps tags disjoint, off the toolbar and the pending strip, within the room coverage cap,
 // and stable with hysteresis.
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, type CSSProperties } from 'react';
+import { getCliTheme } from '../../utils/cliTheme';
 import {
   TAG_PRIORITY,
   estimateRoomRect,
@@ -43,8 +44,10 @@ interface TagLayerProps {
 /** Caption size (class) like the line; the waiting colour comes from the badge itself. */
 const TAG_STATUS = { flex: 'none', fontWeight: 600, color: 'var(--ao-text-secondary)' } as const;
 
-/** Gap between the head point and the bottom of the tag. */
-const HEAD_GAP = 6;
+/** Gap between the head point and the bottom of the tag (lifted high enough that badges clear hair/faces). */
+const HEAD_GAP = 14;
+/** Viewport size delta (CSS px) that counts as a layout/mode resize and resets stale hysteresis state. */
+const RESIZE_RESET_THRESHOLD = 24;
 /** Band kept free above a paid member's tag for the coin float (ui/CoinFloat.tsx sits in it). */
 export const COIN_BAND = 32;
 /** Fallback selectors for controls over the view when `getObstacles` is not provided. */
@@ -113,10 +116,21 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
 
   const last = useRef('');
   const lastInput = useRef('');
+  const lastView = useRef({ width: 0, height: 0 });
   const lastCall = useRef<{ anchors: TagInput[]; view: { width: number; height: number }; reserved?: ReadonlySet<string> } | null>(null);
 
   const place = useCallback((anchors: TagInput[], view: { width: number; height: number }, reserved?: ReadonlySet<string>) => {
     lastCall.current = { anchors, view, reserved };
+    if (
+      lastView.current.width > 0
+      && (Math.abs(view.width - lastView.current.width) > RESIZE_RESET_THRESHOLD
+        || Math.abs(view.height - lastView.current.height) > RESIZE_RESET_THRESHOLD)
+    ) {
+      // Clear previous size locks on major viewport resizes (e.g. floating -> maximized) so the new
+      // viewport never inherits stale minimal badges from a smaller window.
+      previous.current.clear();
+    }
+    lastView.current = { width: view.width, height: view.height };
     const {
       members: curMembers,
       selectedId: curSelected,
@@ -309,6 +323,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         if (!profile) return null;
         const { name, tool } = nameWithTool(profile);
         const line = lineBesideStatus(m);
+        const brandColor = getCliTheme(profile.avatar.brand, profile.avatar.kind).brandColor;
         return (
           <button
             key={m.id}
@@ -334,6 +349,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             data-hidden=""
             disabled={!connected}
             className="o3d-tag"
+            style={{ '--o3d-brand': brandColor } as CSSProperties}
             onMouseEnter={() => setHovered(m.id)}
             onMouseLeave={() => setHovered(null)}
             onClick={() => onOpen(m.id)}
