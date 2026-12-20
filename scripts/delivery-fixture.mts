@@ -7,7 +7,12 @@ import { CliScanner } from '../packages/kernel/src/scanner/cli-scanner.ts';
 import { homedir } from 'node:os';
 
 const [, , port, scenario] = process.argv;
-if (!/^af-browser-/.test(homedir().split('/').at(-1)!) || !port) throw new Error('仅供隔离的浏览器测试调用');
+if (!/^af-browser-/.test(homedir().split(/[\\/]/).at(-1)!) || !port) throw new Error('仅供隔离的浏览器测试调用');
+if (process.env.AF_FIXTURE_KERNEL !== 'ts') {
+  const { runRustFixture } = await import(new URL('./delivery-fixture-rust.mts', import.meta.url).href);
+  await runRustFixture(port, scenario);
+  process.exit(0);
+}
 const workspace = join(homedir(),'last-seat');
 mkdirSync(workspace);
 // 有线程的场景，线程都挂在“已装好”的成员身上：3D 办公室只让已装好的成员入座、显示名牌；

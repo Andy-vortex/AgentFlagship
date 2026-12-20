@@ -9,7 +9,7 @@ Checks, in this order (P3 of the small-world UI line):
   5. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
      failed and why; the original text is behind 「详情」; the bar can be closed.
 """
-import json, shutil, socket, subprocess, sys, tempfile
+import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}/'
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
                             stdout=subprocess.PIPE, text=True)

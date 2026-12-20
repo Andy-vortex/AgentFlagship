@@ -158,9 +158,13 @@ const home = mkdtempSync(path.join(out, 'af-browser-'));
 const env = homeDir => {
   // The fixture insists on a home folder named af-browser-*; it splits on '/', so give it forward slashes.
   const homeArg = homeDir.split(path.sep).join('/');
+  const extra = {
+    ...(process.env.AF_FIXTURE_KERNEL ? { AF_FIXTURE_KERNEL: process.env.AF_FIXTURE_KERNEL } : {}),
+    ...(process.env.AF_KERNEL_BIN ? { AF_KERNEL_BIN: process.env.AF_KERNEL_BIN } : {}),
+  };
   return process.platform === 'win32'
-    ? { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: homeArg, USERPROFILE: homeArg, TEMP: homeDir, TMP: homeDir, LANG: 'en_US.UTF-8', GIT_CONFIG_NOSYSTEM: '1' }
-    : { HOME: homeDir, TMPDIR: homeDir, LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' };
+    ? { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: homeArg, USERPROFILE: homeArg, TEMP: homeDir, TMP: homeDir, LANG: 'en_US.UTF-8', GIT_CONFIG_NOSYSTEM: '1', ...extra }
+    : { HOME: homeDir, TMPDIR: homeDir, LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', ...extra };
 };
 
 /** One isolated fixture kernel in its own af-browser-* home; `ready` resolves once it prints AF_READY. */
