@@ -16,6 +16,59 @@ export interface ProcessSnapshot {
   commandLine: string;
 }
 
+/** Timeout for a single Windows PowerShell helper invocation (helper runtime, not a kernel assertion). */
+export const WINDOWS_POWERSHELL_TIMEOUT_MS = 30_000;
+/** Threshold above which a single Windows PowerShell invocation logs its duration to stderr. */
+export const WINDOWS_POWERSHELL_SLOW_MS = 3_000;
+
+export interface ProcessQueryDeps {
+  execFile?: (
+    file: string,
+    args: readonly string[],
+    options: {
+      encoding: 'utf8';
+      stdio: ['ignore', 'pipe', 'ignore'];
+      windowsHide?: boolean;
+      timeout: number;
+    },
+  ) => string;
+  kill?: (pid: number, signal: number) => void;
+  now?: () => number;
+  writeStderr?: (line: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function defaultExecFile(
+  file: string,
+  args: readonly string[],
+  options: {
+    encoding: 'utf8';
+    stdio: ['ignore', 'pipe', 'ignore'];
+    windowsHide?: boolean;
+    timeout: number;
+  },
+): string {
+  return execFileSync(file, args, options);
+}
+
+function defaultKill(pid: number, signal: number): void {
+  process.kill(pid, signal);
+}
+
+function defaultWriteStderr(line: string): void {
+  process.stderr.write(line + '\n');
+}
+
+function isPidAlive(pid: number, kill: (pid: number, signal: number) => void = defaultKill): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
 /** Parses `/proc/<pid>/stat`; returns undefined for a zombie/dead or malformed line. */
 export function parseLinuxStat(stat: string): { state: string; startToken: string } | undefined {
   const end = stat.lastIndexOf(')');
@@ -49,8 +102,12 @@ export function parseWindowsProcessLine(text: string): ProcessSnapshot | undefin
   return { startToken, commandLine };
 }
 
-function readProcessSnapshot(pid: number, platform: NodeJS.Platform = process.platform): ProcessSnapshot | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+export function readProcessSnapshot(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+  deps: ProcessQueryDeps = {},
+): ProcessSnapshot | undefined {
+  if (!isPidAlive(pid, deps.kill)) return undefined;
   if (platform === 'linux') {
     try {
       const stat = parseLinuxStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
@@ -69,7 +126,8 @@ function readProcessSnapshot(pid: number, platform: NodeJS.Platform = process.pl
   }
   if (platform === 'darwin') {
     try {
-      const out = execFileSync('ps', ['-o', 'stat=,lstart=,command=', '-p', String(pid)], {
+      const execFile = deps.execFile ?? defaultExecFile;
+      const out = execFile('ps', ['-o', 'stat=,lstart=,command=', '-p', String(pid)], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 10_000,
@@ -80,25 +138,57 @@ function readProcessSnapshot(pid: number, platform: NodeJS.Platform = process.pl
     }
   }
   if (platform === 'win32') {
-    try {
-      const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($p) { $t = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().Ticks } else { '' }; "$t|$($p.CommandLine)" }`;
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-        timeout: 10_000,
-      });
-      return parseWindowsProcessLine(out);
-    } catch {
-      return undefined;
+    const execFile = deps.execFile ?? defaultExecFile;
+    const now = deps.now ?? Date.now;
+    const writeStderr = deps.writeStderr ?? defaultWriteStderr;
+    const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($p) { $t = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().Ticks } else { '' }; "$t|$($p.CommandLine)" }`;
+    let out: string | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const startedAt = now();
+      try {
+        out = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+          timeout: WINDOWS_POWERSHELL_TIMEOUT_MS,
+        });
+        const elapsedMs = Math.max(0, now() - startedAt);
+        if (elapsedMs > WINDOWS_POWERSHELL_SLOW_MS) {
+          writeStderr(`[process] powershell.exe pid=${pid} took ${elapsedMs}ms`);
+        }
+        break;
+      } catch (error) {
+        const elapsedMs = Math.max(0, now() - startedAt);
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (elapsedMs > WINDOWS_POWERSHELL_SLOW_MS) {
+          writeStderr(`[process] powershell.exe pid=${pid} took ${elapsedMs}ms (${code ?? 'error'})`);
+        }
+        if (code === 'ETIMEDOUT' && attempt === 0) {
+          writeStderr(`[process] powershell.exe timed out for pid=${pid} after ${elapsedMs}ms; retrying once`);
+          continue;
+        }
+        throw error;
+      }
     }
+    if (!out || out.trim().length === 0) return undefined;
+    const parsed = parseWindowsProcessLine(out);
+    if (!parsed) {
+      throw new Error(`failed to parse Windows process snapshot for pid ${pid}: ${JSON.stringify(out.slice(0, 200))}`);
+    }
+    return parsed;
   }
   return undefined;
 }
 
 /** Captures a process's identity while it is running so later liveness checks can reject PID reuse. */
-export function captureProcessIdentity(pid: number, marker?: string, platform: NodeJS.Platform = process.platform): ProcessIdentity {
-  const snapshot = readProcessSnapshot(pid, platform);
+export function captureProcessIdentity(
+  pid: number,
+  marker?: string,
+  platform: NodeJS.Platform = process.platform,
+  deps: ProcessQueryDeps = {},
+): ProcessIdentity {
+  if (!isPidAlive(pid, deps.kill)) return { pid, marker, startToken: undefined };
+  const snapshot = readProcessSnapshot(pid, platform, deps);
   return { pid, marker, startToken: snapshot?.startToken };
 }
 
@@ -107,14 +197,16 @@ export function captureProcessIdentity(pid: number, marker?: string, platform: N
  * Returns `false` if the PID is gone, is a zombie, or now belongs to a different process
  * (different start time or command line missing `marker`).
  */
-export function isSameProcessAlive(identity: ProcessIdentity, platform: NodeJS.Platform = process.platform): boolean {
-  if (!Number.isInteger(identity.pid) || identity.pid <= 0) return false;
-  try {
-    process.kill(identity.pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') return false;
-  }
-  const snapshot = readProcessSnapshot(identity.pid, platform);
+export function isSameProcessAlive(
+  identity: ProcessIdentity,
+  platform: NodeJS.Platform = process.platform,
+  deps: ProcessQueryDeps = {},
+): boolean {
+  if (!isPidAlive(identity.pid, deps.kill)) return false;
+  // On Windows there are no POSIX zombies: when neither startToken nor marker needs to be verified,
+  // the zero-subprocess kill(pid, 0) probe is already decisive and avoids spawning PowerShell.
+  if (platform === 'win32' && !identity.startToken && !identity.marker) return true;
+  const snapshot = readProcessSnapshot(identity.pid, platform, deps);
   if (!snapshot) return false;
   if (identity.startToken && snapshot.startToken && snapshot.startToken !== identity.startToken) return false;
   if (identity.marker) {
@@ -125,16 +217,41 @@ export function isSameProcessAlive(identity: ProcessIdentity, platform: NodeJS.P
   return true;
 }
 
-/** Polls until `identity` is no longer alive (by PID + startToken), or throws on timeout. */
-export async function waitForProcessGone(identity: ProcessIdentity, label: string, timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  const stepMs = process.platform === 'win32' ? 150 : 50;
+/**
+ * Polls until `identity` is no longer alive (by PID + startToken), or throws on timeout.
+ *
+ * Timing rule: `timeoutMs` is the budget given to the process to exit, NOT to our helper probe.
+ * We accumulate only the non-probe wait time (`waitedMs`, i.e. the sleep intervals between probes)
+ * against `timeoutMs`, excluding the synchronous time spent inside `isSameProcessAlive` (such as a
+ * slow PowerShell cold start on Windows).
+ *
+ * Why this does not turn a failing test into a passing one:
+ * - The only way to return successfully is `!isSameProcessAlive(identity)` (the process is actually gone).
+ * - If the kernel failed to kill a long-lived descendant, every probe keeps returning `true` and
+ *   `waitedMs` advances monotonically by `stepMs` per round until it reaches `timeoutMs` and throws.
+ * - If the helper itself hangs or errors (second ETIMEDOUT, non-zero exit, malformed output),
+ *   `isSameProcessAlive` throws immediately rather than extending the wait.
+ */
+export async function waitForProcessGone(
+  identity: ProcessIdentity,
+  label: string,
+  timeoutMs = 30_000,
+  options: { platform?: NodeJS.Platform; deps?: ProcessQueryDeps } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const deps = options.deps ?? {};
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const stepMs = platform === 'win32' ? 150 : 50;
+  let waitedMs = 0;
   for (;;) {
-    if (!isSameProcessAlive(identity)) return;
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for process ${identity.pid} (${label}) to exit`);
+    if (!isSameProcessAlive(identity, platform, deps)) return;
+    if (waitedMs >= timeoutMs) {
+      throw new Error(`timed out waiting for process ${identity.pid} (${label}) to exit (waited ${waitedMs}ms excluding probe overhead)`);
     }
-    await new Promise(resolve => setTimeout(resolve, stepMs));
+    const sleepStart = now();
+    await sleep(stepMs);
+    waitedMs += Math.max(0, now() - sleepStart);
   }
 }
 

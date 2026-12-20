@@ -4,7 +4,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
-import { captureProcessIdentity, isSameProcessAlive, type ProcessIdentity } from '../src/process.js';
+import { captureProcessIdentity, waitForProcessGone, type ProcessIdentity } from '../src/process.js';
 
 // An interrupted run: the kernel stops while a worker is running, starts again on the same data
 // folder, shows the run as interrupted, and the recoveries route resumes it to a finished thread.
@@ -90,6 +90,6 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
     assert.ok(pid);
     const identity = firstWorker ?? { pid, marker: path.basename(first.root) };
     assert.equal(identity.pid, pid);
-    await until(() => !isSameProcessAlive(identity), 'the first worker process exited', 30_000);
+    await waitForProcessGone(identity, 'the first worker process', 30_000);
   });
 });
