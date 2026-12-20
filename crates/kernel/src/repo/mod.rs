@@ -503,4 +503,213 @@ mod tests {
             assert!(parse_draft(&bad).is_none(), "{bad}");
         }
     }
+
+    fn insert_msg(conn: &Connection, sid: &str, id: &str, kind: &str, content: &str, ts: i64, plan_payload: Option<&Value>) {
+        let payload = plan_payload.map(Value::to_string);
+        conn.execute(
+            "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
+             VALUES (?, ?, 'user', NULL, ?, ?, '[]', NULL, ?, NULL, ?)",
+            params![id, sid, kind, content, payload, ts],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn n12_timeline_pages_207_equal_timestamp_messages_in_both_directions() {
+        let conn = util::test_conn("timeline-207");
+        let sess = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/fixture".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/fixture",
+            "lead",
+        )
+        .unwrap();
+        let sid = sess["id"].as_str().unwrap();
+
+        assert_eq!(timeline(&conn, sid, &Cursor::default()).unwrap().unwrap()["history"]["total"], 0);
+        let mut expected = Vec::with_capacity(207);
+        for i in 0..207 {
+            let mid = format!("msg_{i:04}");
+            insert_msg(&conn, sid, &mid, "USER_TEXT", &i.to_string(), 42, None);
+            expected.push(mid);
+        }
+        insert_msg(&conn, sid, "noise_1", "THREAD_CARD", "内部卡片", 42, None);
+        insert_msg(&conn, sid, "noise_2", "SYSTEM_EVENT", "触发第 2 次返工", 42, None);
+        insert_msg(&conn, sid, "noise_3", "SYSTEM_EVENT", "未通过质检", 42, None);
+
+        assert_eq!(session_detail(&conn, sid, None).unwrap().unwrap()["messages"].as_array().unwrap().len(), 210);
+        let tail = session_detail(&conn, sid, Some(&Cursor::default())).unwrap().unwrap()["history"].clone();
+        assert_eq!(tail["total"], 207);
+
+        let tail_first = tail["ids"][0].as_str().unwrap().to_string();
+        let mid = timeline(&conn, sid, &Cursor { before: Some(tail_first), ..Default::default() }).unwrap().unwrap()["history"].clone();
+        let mid_first = mid["ids"][0].as_str().unwrap().to_string();
+        let first = timeline(&conn, sid, &Cursor { before: Some(mid_first), ..Default::default() }).unwrap().unwrap()["history"].clone();
+
+        assert_eq!([first["start"].as_i64(), mid["start"].as_i64(), tail["start"].as_i64()], [Some(0), Some(7), Some(107)]);
+        let ids_of = |h: &Value| h["ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let mut all = ids_of(&first);
+        all.extend(ids_of(&mid));
+        all.extend(ids_of(&tail));
+        assert_eq!(all, expected);
+
+        let first_last = ids_of(&first).last().unwrap().clone();
+        let mid_last = ids_of(&mid).last().unwrap().clone();
+        assert_eq!(timeline(&conn, sid, &Cursor { after: Some(first_last), ..Default::default() }).unwrap().unwrap()["history"], mid);
+        assert_eq!(timeline(&conn, sid, &Cursor { after: Some(mid_last), ..Default::default() }).unwrap().unwrap()["history"], tail);
+    }
+
+    #[test]
+    fn n12_foreign_cursor_is_rejected_and_deleted_anchor_falls_back_to_latest() {
+        let conn = util::test_conn("timeline-cursor");
+        let s1 = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/a".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/a",
+            "lead",
+        )
+        .unwrap();
+        let s2 = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/b".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/b",
+            "lead",
+        )
+        .unwrap();
+        let sid = s1["id"].as_str().unwrap();
+        let other = s2["id"].as_str().unwrap();
+
+        insert_msg(&conn, other, "m_foreign", "USER_TEXT", "other", 42, None);
+        insert_msg(&conn, sid, "m_anchor", "USER_TEXT", "old", 42, None);
+        insert_msg(&conn, sid, "m_new", "USER_TEXT", "new", 42, None);
+
+        assert!(timeline(&conn, sid, &Cursor { before: Some("m_foreign".into()), ..Default::default() }).unwrap().is_none());
+        assert!(timeline(&conn, sid, &Cursor { after: Some("m_foreign".into()), ..Default::default() }).unwrap().is_none());
+        assert_eq!(
+            timeline(&conn, sid, &Cursor { end: Some("m_anchor".into()), ..Default::default() }).unwrap().unwrap()["history"]["total"],
+            2
+        );
+
+        conn.execute("DELETE FROM messages WHERE id = 'm_anchor'", []).unwrap();
+        assert_eq!(
+            timeline(&conn, sid, &Cursor { end: Some("m_anchor".into()), ..Default::default() }).unwrap(),
+            timeline(&conn, sid, &Cursor::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn n12_pending_approval_outside_page_is_unique_released_when_resolved_and_replan_is_session_scoped() {
+        let conn = util::test_conn("timeline-pending");
+        let s1 = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/a".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/a",
+            "lead",
+        )
+        .unwrap();
+        let s2 = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/b".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/b",
+            "lead",
+        )
+        .unwrap();
+        let sid = s1["id"].as_str().unwrap();
+        let other = s2["id"].as_str().unwrap();
+
+        insert_msg(&conn, sid, "m_goal", "USER_TEXT", "exact original", 42, None);
+        let plan = json!({
+            "planId": "plan", "runId": "run", "originMessageId": "m_goal",
+            "planMarkdown": "task", "status": "PENDING", "revisionCount": 0, "proposedTasks": []
+        });
+        insert_msg(&conn, sid, "m_card", "PLAN_APPROVAL_CARD", "task", 42, Some(&plan));
+        for i in 0..101 {
+            insert_msg(&conn, sid, &format!("m_{i:03}"), "USER_TEXT", "m", 42, None);
+        }
+
+        let page = timeline(&conn, sid, &Cursor::default()).unwrap().unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 101);
+        assert_eq!(page["messages"][0]["id"], "m_card");
+
+        let before_id = page["history"]["ids"][0].as_str().unwrap().to_string();
+        let earlier = timeline(&conn, sid, &Cursor { before: Some(before_id), ..Default::default() }).unwrap().unwrap();
+        let card_count = earlier["messages"].as_array().unwrap().iter().filter(|m| m["id"] == "m_card").count();
+        assert_eq!(card_count, 1);
+
+        assert_eq!(original_instruction(&conn, sid, "run").unwrap().as_deref(), Some("exact original"));
+        insert_msg(&conn, other, "m_other_card", "PLAN_APPROVAL_CARD", "other", 42, Some(&plan));
+        assert_eq!(original_instruction(&conn, other, "run").unwrap(), None);
+
+        let mut approved = plan.clone();
+        approved["status"] = json!("APPROVED");
+        conn.execute("UPDATE messages SET plan_payload_json = ? WHERE id = 'm_card'", [approved.to_string()]).unwrap();
+        assert_eq!(timeline(&conn, sid, &Cursor::default()).unwrap().unwrap()["messages"].as_array().unwrap().len(), 100);
+    }
+
+    #[test]
+    fn n12_changed_text_new_rows_and_deleted_ids_update_versions() {
+        let conn = util::test_conn("timeline-versions");
+        let sess = create_session(
+            &conn,
+            NewSession {
+                title: None,
+                workspace_path: Some("/v".into()),
+                supervisor_agent_id: Some("lead".into()),
+                require_plan_approval: None,
+            },
+            "/v",
+            "lead",
+        )
+        .unwrap();
+        let sid = sess["id"].as_str().unwrap();
+
+        insert_msg(&conn, sid, "m_a", "USER_TEXT", "a", 42, None);
+        insert_msg(&conn, sid, "m_b", "USER_TEXT", "b", 42, None);
+        insert_msg(&conn, sid, "m_c", "USER_TEXT", "c", 42, None);
+        let old = timeline(&conn, sid, &Cursor::default()).unwrap().unwrap();
+
+        conn.execute("UPDATE messages SET content = 'edited' WHERE id = 'm_a'", []).unwrap();
+        conn.execute("DELETE FROM messages WHERE id = 'm_b'", []).unwrap();
+        insert_msg(&conn, sid, "m_d", "USER_TEXT", "d", 42, None);
+        let next = timeline(&conn, sid, &Cursor::default()).unwrap().unwrap();
+
+        let old_v = &old["history"]["versions"];
+        let next_v = &next["history"]["versions"];
+        let diff: Vec<&str> = next["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                let id = m["id"].as_str().unwrap();
+                old_v.get(id) != next_v.get(id)
+            })
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(diff, ["edited", "d"]);
+    }
 }

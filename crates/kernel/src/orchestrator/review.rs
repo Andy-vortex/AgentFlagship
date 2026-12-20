@@ -586,4 +586,517 @@ mod tests {
         c.output = "ℹ tests 2\n".into();
         assert_eq!(check_evidence(&c)["counts"], "incomplete");
     }
+
+    // -----------------------------------------------------------------------------------------
+    // N6 (quality-gate) & N18 (scripts/verify-run-review.mjs)
+
+    fn review_fixture() -> ReviewInput {
+        ReviewInput {
+            objective: "Render the real greeting.".into(),
+            criteria: vec![("C1".into(), "Print the greeting.".into(), vec!["T1".into()])],
+            task_ids: vec!["T1".into(), "T2".into()],
+            candidate: SHA.into(),
+            diff: "diff --git a/main.js b/main.js\n--- a/main.js\n+++ a/main.js\n@@ -0,0 +1 @@\n+console.log(\"hello\")\n".into(),
+            diff_truncated: false,
+            required: vec!["test".into()],
+            checks: vec![Check {
+                name: "test".into(),
+                sha: SHA.into(),
+                exit_code: Some(0),
+                output: "private log not forwarded".into(),
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn pass_reason() -> Value {
+        json!({
+            "message": "The diff prints the greeting and tests passed.",
+            "evidenceIds": ["diff", "check:test"],
+            "taskIds": ["T1"],
+            "criterionIds": ["C1"]
+        })
+    }
+
+    fn pass_reply() -> Value {
+        json!({ "verdict": "PASS", "candidateSha": SHA, "reasons": [pass_reason()] })
+    }
+
+    #[tokio::test]
+    async fn n6_validator_rejects_empty_task_ids_and_expanded_criteria_and_rework_without_diff() {
+        let inp = ReviewInput {
+            objective: "demo".into(),
+            criteria: vec![("api:1".into(), "api".into(), vec!["api".into()]), ("docs:1".into(), "docs".into(), vec!["docs".into()])],
+            task_ids: vec!["api".into(), "docs".into()],
+            candidate: SHA.into(),
+            diff: "diff --git a/f b/f\n+x\n".into(),
+            diff_truncated: false,
+            required: vec!["test".into()],
+            checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+        };
+        for item in [
+            json!({"message": "m", "taskIds": [], "criterionIds": ["api:1"], "evidenceIds": ["diff", "check:test"]}),
+            json!({"message": "m", "taskIds": ["api"], "criterionIds": ["api:1", "docs:1"], "evidenceIds": ["diff", "check:test"]}),
+            json!({"message": "m", "taskIds": ["api"], "criterionIds": ["api:1"], "evidenceIds": []}),
+        ] {
+            let reply = json!({"verdict": "NEEDS_REWORK", "candidateSha": SHA, "reasons": [item]}).to_string();
+            let v = review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(reply) }), Duration::from_secs(5))
+                .await;
+            assert_eq!(v.verdict, "BLOCKED");
+        }
+    }
+
+    #[tokio::test]
+    async fn n6_partial_and_split_evidence_cannot_pass_across_criteria() {
+        let inp = ReviewInput {
+            objective: "预约".into(),
+            criteria: vec![
+                ("api:1".into(), "只有一个名额".into(), vec!["api".into()]),
+                ("api:2".into(), "重复请求不会扣减名额".into(), vec!["api".into()]),
+            ],
+            task_ids: vec!["api".into()],
+            candidate: SHA.into(),
+            diff: "diff --git a/api.txt b/api.txt\n+ok\n".into(),
+            diff_truncated: false,
+            required: vec!["test".into()],
+            checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+        };
+        let partial = json!({
+            "verdict": "PASS", "candidateSha": SHA,
+            "reasons": [{"message": "ok", "taskIds": ["api"], "criterionIds": ["api:1"], "evidenceIds": ["diff", "check:test"]}]
+        })
+        .to_string();
+        let v =
+            review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(partial) }), Duration::from_secs(5)).await;
+        assert_eq!(v.verdict, "BLOCKED");
+        assert!(v.partial.is_some());
+
+        let split = json!({
+            "verdict": "PASS", "candidateSha": SHA,
+            "reasons": [
+                {"message": "d", "taskIds": ["api"], "criterionIds": ["api:1"], "evidenceIds": ["diff"]},
+                {"message": "c", "taskIds": ["api"], "criterionIds": ["api:2"], "evidenceIds": ["diff", "check:test"]}
+            ]
+        })
+        .to_string();
+        let v =
+            review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(split) }), Duration::from_secs(5)).await;
+        assert_eq!(v.verdict, "BLOCKED");
+        assert!(v.partial.is_some());
+    }
+
+    #[tokio::test]
+    async fn n18_accepts_grounded_verdict_and_withholds_raw_check_logs() {
+        let inp = review_fixture();
+        let reply = pass_reply().to_string();
+        let v = review_run(
+            &inp,
+            Some(move |system: &'static str, prompt: String| async move {
+                assert!(system.to_ascii_lowercase().contains("untrusted"));
+                assert!(!prompt.contains("private log not forwarded"));
+                Ok::<_, String>(reply)
+            }),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(v.verdict, "PASS");
+        assert_eq!(v.reasons.len(), 1);
+        assert_eq!(v.reasons[0].tasks, ["T1"]);
+        assert_eq!(v.reasons[0].criteria, ["C1"]);
+    }
+
+    #[tokio::test]
+    async fn n18_accepts_graph_valid_task_ids_and_144_criteria() {
+        let mut inp = review_fixture();
+        inp.task_ids = vec!["_T1".into(), "-T2".into()];
+        inp.criteria = vec![("C1".into(), "Print the greeting.".into(), vec!["_T1".into(), "-T2".into()])];
+        let reply = json!({
+            "verdict": "PASS", "candidateSha": SHA,
+            "reasons": [{"message": "ok", "evidenceIds": ["diff", "check:test"], "taskIds": ["_T1", "-T2"], "criterionIds": ["C1"]}]
+        })
+        .to_string();
+        let v =
+            review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(reply) }), Duration::from_secs(5)).await;
+        assert_eq!(v.verdict, "PASS");
+
+        // 12 tasks x 12 criteria = 144 criteria
+        let task_ids: Vec<String> = (0..12).map(|i| format!("T{i}")).collect();
+        let mut criteria = Vec::new();
+        let mut reasons = Vec::new();
+        for tid in &task_ids {
+            let cids: Vec<String> = (0..12).map(|i| format!("{tid}:C{i}")).collect();
+            for cid in &cids {
+                criteria.push((cid.clone(), "Print the greeting.".into(), vec![tid.clone()]));
+            }
+            reasons.push(json!({"message": "ok", "evidenceIds": ["diff", "check:test"], "taskIds": [tid], "criterionIds": cids}));
+        }
+        let big = ReviewInput { task_ids, criteria, ..review_fixture() };
+        let reply = json!({"verdict": "PASS", "candidateSha": SHA, "reasons": reasons}).to_string();
+        let v =
+            review_run(&big, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(reply) }), Duration::from_secs(5)).await;
+        assert_eq!(v.verdict, "PASS");
+        assert_eq!(v.reasons.len(), 12);
+    }
+
+    #[tokio::test]
+    async fn n18_invalid_inputs_never_call_the_model() {
+        type Mutate = fn(&mut ReviewInput);
+        let cases: &[(&str, Mutate, &str)] = &[
+            ("no required check policy", |i| i.required.clear(), "BLOCKED"),
+            ("missing check", |i| i.checks.clear(), "BLOCKED"),
+            ("unexecuted check", |i| i.checks[0].exit_code = None, "BLOCKED"),
+            ("failed check", |i| i.checks[0].exit_code = Some(3), "NEEDS_REWORK"),
+            ("wrong check SHA", |i| i.checks[0].sha = "b".repeat(40), "BLOCKED"),
+            (
+                "conflicting check records",
+                |i| i.checks.push(Check { name: "test".into(), sha: SHA.into(), exit_code: Some(3), ..Default::default() }),
+                "BLOCKED",
+            ),
+            ("truncated diff", |i| i.diff_truncated = true, "BLOCKED"),
+            ("oversize diff", |i| i.diff = "界".repeat(25_000), "BLOCKED"),
+            ("empty diff", |i| i.diff.clear(), "BLOCKED"),
+            ("task mapping outside run", |i| i.criteria = vec![("C1".into(), "Check".into(), vec!["T9".into()])], "BLOCKED"),
+        ];
+        for &(name, mutate, expected) in cases {
+            let mut inp = review_fixture();
+            mutate(&mut inp);
+            let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = called.clone();
+            let v = review_run(
+                &inp,
+                Some(move |_: &'static str, _: String| async move {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok::<_, String>(pass_reply().to_string())
+                }),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(!called.load(std::sync::atomic::Ordering::SeqCst), "{name}: model must not be called");
+            assert_eq!(v.verdict, expected, "{name}");
+            assert!(!v.reasons.is_empty(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn n18_rejects_malformed_or_ungrounded_model_responses() {
+        let inp = review_fixture();
+        let make = |r: Value| json!({"verdict": "PASS", "candidateSha": SHA, "reasons": [r]});
+        let cases: Vec<(&str, Value)> = vec![
+            ("wrong candidate SHA", json!({"verdict": "PASS", "candidateSha": "b".repeat(40), "reasons": [pass_reason()]})),
+            (
+                "fabricated evidence",
+                make(json!({"message": "m", "evidenceIds": ["diff", "check:unknown"], "taskIds": ["T1"], "criterionIds": ["C1"]})),
+            ),
+            (
+                "worker summary as evidence",
+                make(json!({"message": "m", "evidenceIds": ["worker:T1"], "taskIds": ["T1"], "criterionIds": ["C1"]})),
+            ),
+            (
+                "unknown task",
+                make(json!({"message": "m", "evidenceIds": ["diff", "check:test"], "taskIds": ["T84"], "criterionIds": ["C1"]})),
+            ),
+            (
+                "unmapped task",
+                make(json!({"message": "m", "evidenceIds": ["diff", "check:test"], "taskIds": ["T2"], "criterionIds": ["C1"]})),
+            ),
+            (
+                "unknown criterion",
+                make(json!({"message": "m", "evidenceIds": ["diff", "check:test"], "taskIds": ["T1"], "criterionIds": ["C9"]})),
+            ),
+            (
+                "incomplete criterion coverage",
+                make(json!({"message": "m", "evidenceIds": ["diff", "check:test"], "taskIds": ["T1"], "criterionIds": []})),
+            ),
+            (
+                "missing diff citation",
+                make(json!({"message": "m", "evidenceIds": ["check:test"], "taskIds": ["T1"], "criterionIds": ["C1"]})),
+            ),
+            ("missing check citation", make(json!({"message": "m", "evidenceIds": ["diff"], "taskIds": ["T1"], "criterionIds": ["C1"]}))),
+            (
+                "unexpected tool action",
+                json!({"verdict": "PASS", "candidateSha": SHA, "reasons": [pass_reason()], "commands": ["npm test"]}),
+            ),
+            ("missing rationale", json!({"verdict": "PASS", "candidateSha": SHA, "reasons": []})),
+        ];
+        for (name, output) in cases {
+            let reply = output.to_string();
+            let v = review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(reply) }), Duration::from_secs(5))
+                .await;
+            assert_eq!(v.verdict, "BLOCKED", "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn n18_preserves_valid_rework_fails_closed_and_enforces_deadline() {
+        let inp = review_fixture();
+        let rework = json!({
+            "verdict": "NEEDS_REWORK", "candidateSha": SHA,
+            "reasons": [{"message": "Does not print a newline.", "evidenceIds": ["diff", "check:test"], "taskIds": ["T1"], "criterionIds": ["C1"]}]
+        })
+        .to_string();
+        let v =
+            review_run(&inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(rework) }), Duration::from_secs(5)).await;
+        assert_eq!(v.verdict, "NEEDS_REWORK");
+        assert_eq!(v.reasons[0].message, "Does not print a newline.");
+
+        // Unavailable model
+        let v =
+            review_run(&inp, None::<fn(&'static str, String) -> std::future::Ready<Result<String, String>>>, Duration::from_secs(1)).await;
+        assert_eq!(v.verdict, "BLOCKED");
+        // Invalid JSON
+        let v = review_run(
+            &inp,
+            Some(|_: &'static str, _: String| async { Ok::<_, String>("```json\n{}\n```".into()) }),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(v.verdict, "BLOCKED");
+        // Rejected model error must not leak provider secret
+        let v = review_run(
+            &inp,
+            Some(|_: &'static str, _: String| async { Err::<String, _>("provider secret".into()) }),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(v.verdict, "BLOCKED");
+        assert!(!v.reasons[0].message.contains("provider secret"));
+
+        // Hanging adapter times out at the review deadline
+        let v = review_run(
+            &inp,
+            Some(|_: &'static str, _: String| async { std::future::pending::<Result<String, String>>().await }),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(v.verdict, "BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn n18_sensitive_diff_blocks_review_before_model_call() {
+        let mut inp = review_fixture();
+        inp.diff.push_str("+api_key=\"synthetic-private-value-for-test\"\n");
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = called.clone();
+        let v = review_run(
+            &inp,
+            Some(move |_: &'static str, _: String| async move {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok::<_, String>(pass_reply().to_string())
+            }),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(v.verdict, "BLOCKED");
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn n18_mixed_rework_triage_keeps_satisfied_tasks_out_of_rework() {
+        let mut inp = review_fixture();
+        inp.criteria.push(("C2".into(), "Help".into(), vec!["T2".into()]));
+        let change = json!({"message": "缺失换行。", "evidenceIds": ["diff", "check:test"], "taskIds": ["T1"], "criterionIds": ["C1"], "disposition": "fix"});
+        let keep = json!({"message": "帮助符合要求。", "evidenceIds": ["diff", "check:test"], "taskIds": ["T2"], "criterionIds": ["C2"], "disposition": "keep"});
+        let run_reasons = |reasons: Value| {
+            let reply = json!({"verdict": "NEEDS_REWORK", "candidateSha": SHA, "reasons": reasons}).to_string();
+            let inp = &inp;
+            async move {
+                review_run(inp, Some(move |_: &'static str, _: String| async move { Ok::<_, String>(reply) }), Duration::from_secs(5)).await
+            }
+        };
+        let ok = run_reasons(json!([change, keep])).await;
+        assert_eq!(ok.verdict, "NEEDS_REWORK");
+        assert_eq!(ok.reasons.iter().flat_map(|r| r.tasks.clone()).collect::<Vec<_>>(), ["T1"]);
+        // Invalid triage combinations must be BLOCKED
+        assert_eq!(run_reasons(json!([keep])).await.verdict, "BLOCKED");
+        let mut bad_disp = keep.clone();
+        bad_disp["disposition"] = json!("maybe");
+        assert_eq!(run_reasons(json!([change, bad_disp])).await.verdict, "BLOCKED");
+        let mut conflict = change.clone();
+        conflict["disposition"] = json!("keep");
+        assert_eq!(run_reasons(json!([change, conflict])).await.verdict, "BLOCKED");
+        assert_eq!(run_reasons(json!([change, pass_reason()])).await.verdict, "BLOCKED");
+        let mut no_disp = keep.clone();
+        no_disp.as_object_mut().unwrap().remove("disposition");
+        assert_eq!(run_reasons(json!([pass_reason(), no_disp])).await.verdict, "BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn n18_structured_evidence_rejects_truncation_zero_conflicts_and_partial_failures() {
+        let summary = ["ℹ tests 3", "ℹ pass 3", "ℹ fail 0", "ℹ cancelled 0", "ℹ skipped 0", "ℹ todo 0"].join("\n");
+        let capture = |output: String, truncated: bool| async move {
+            let mut inp = review_fixture();
+            inp.checks = vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), output, truncated, ..Default::default() }];
+            let captured = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+            let slot = captured.clone();
+            let v = review_run(
+                &inp,
+                Some(move |_: &'static str, prompt: String| async move {
+                    *slot.lock().unwrap() = serde_json::from_str::<Value>(&prompt).ok();
+                    Ok::<_, String>(pass_reply().to_string())
+                }),
+                Duration::from_secs(5),
+            )
+            .await;
+            let row = captured.lock().unwrap().as_ref().map(|p| p["evidence"]["checks"][0].clone());
+            (v, row)
+        };
+        // Truncated or unrecognized -> unknown / null
+        for (out, cut) in [(summary.clone(), true), ("no cases".into(), false)] {
+            let (v, row) = capture(out, cut).await;
+            assert_eq!(v.verdict, "PASS");
+            let row = row.unwrap();
+            assert_eq!(row["counts"], "unknown");
+            assert_eq!(row["cases"], Value::Null);
+            assert_eq!(row["truncated"], cut);
+        }
+        // Zero tests, conflicting counts, duplicate summary, fail 1 -> BLOCKED before model
+        for text in [
+            summary.replace('3', "0"),
+            summary.replace("pass 3", "pass 1"),
+            format!("{summary}\n{summary}"),
+            summary.replace("pass 3", "pass 2").replace("fail 0", "fail 1"),
+        ] {
+            let (v, row) = capture(text, false).await;
+            assert_eq!(v.verdict, "BLOCKED");
+            assert!(row.is_none());
+        }
+        // Partial output with explicit failure -> BLOCKED regardless of truncated flag
+        for cut in [false, true] {
+            let (v, row) = capture("# fail 1\n".into(), cut).await;
+            assert_eq!(v.verdict, "BLOCKED");
+            assert!(row.is_none());
+        }
+    }
+
+    fn git_sync(cwd: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn check_repo(label: &str, scripts: Value) -> (crate::util::TestDir, String) {
+        let cwd = crate::util::test_dir(label);
+        git_sync(&cwd, &["init", "-q"]);
+        git_sync(&cwd, &["config", "core.autocrlf", "false"]);
+        git_sync(&cwd, &["config", "core.eol", "lf"]);
+        std::fs::write(cwd.join("package.json"), json!({"scripts": scripts}).to_string()).unwrap();
+        std::fs::write(cwd.join(".gitignore"), "marker\n").unwrap();
+        git_sync(&cwd, &["add", "."]);
+        git_sync(
+            &cwd,
+            &["-c", "user.name=Test", "-c", "user.email=verify@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"],
+        );
+        let sha = git_sync(&cwd, &["rev-parse", "HEAD"]);
+        (cwd, sha)
+    }
+
+    #[tokio::test]
+    async fn n18_run_trusted_checks_enforces_consent_base_cleanliness_hooks_bounds_and_structured_evidence() {
+        let timeout = Duration::from_secs(30);
+        // 1. Unconfirmed script never runs
+        let (cwd, sha) = check_repo("review-unconfirmed", json!({"test": "node -e \"require('fs').writeFileSync('marker','check')\""}));
+        let res = run_trusted_checks(&cwd, &sha, &sha, &["test".into()], &["test".into()], |_| false, timeout).await;
+        assert_eq!(res[0].exit_code, None);
+        assert!(!cwd.join("marker").exists());
+        let _ = std::fs::remove_dir_all(&cwd);
+
+        // 2. Changed script relative to trusted base, or invalid base, is refused
+        let (cwd, base) = check_repo("review-changed", json!({"test": "node -e \"process.exit(8)\""}));
+        std::fs::write(cwd.join("package.json"), json!({"scripts": {"test": "node -e \"process.exit(9)\""}}).to_string()).unwrap();
+        git_sync(&cwd, &["add", "package.json"]);
+        git_sync(
+            &cwd,
+            &["-c", "user.name=Test", "-c", "user.email=verify@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "replace"],
+        );
+        let cand = git_sync(&cwd, &["rev-parse", "HEAD"]);
+        let changed = run_trusted_checks(&cwd, &cand, &base, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(changed[0].exit_code, None);
+        let unbound = run_trusted_checks(&cwd, &cand, "", &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(unbound[0].exit_code, None);
+        let _ = std::fs::remove_dir_all(&cwd);
+
+        // 3. Approved script runs without npm lifecycle hooks (pretest ignored) and records exit code
+        let (cwd, sha) = check_repo(
+            "review-hooks",
+            json!({"test": "node -e \"require('fs').writeFileSync('marker','check'); process.exit(7)\"", "pretest": "node -e \"process.exit(95)\""}),
+        );
+        let ran = run_trusted_checks(&cwd, &sha, &sha, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(std::fs::read_to_string(cwd.join("marker")).unwrap(), "check");
+        assert_eq!((ran[0].name.as_str(), ran[0].sha.as_str(), ran[0].exit_code), ("test", sha.as_str(), Some(7)));
+
+        // 4. Unapproved or unallowlisted configured checks do not run
+        let unapp = run_trusted_checks(&cwd, &sha, &sha, &["test".into(), "custom".into()], &["custom".into()], |_| true, timeout).await;
+        assert_eq!((unapp[0].exit_code, unapp[1].exit_code), (None, None));
+
+        // 5. Missing script, mismatched HEAD, or dirty checkout rejected
+        let missing = run_trusted_checks(&cwd, &sha, &sha, &["build".into()], &["build".into()], |_| true, timeout).await;
+        assert_eq!(missing[0].exit_code, None);
+        let wrong_sha = run_trusted_checks(&cwd, SHA, &sha, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(wrong_sha[0].exit_code, None);
+        std::fs::write(cwd.join("untracked.txt"), "dirty").unwrap();
+        let dirty = run_trusted_checks(&cwd, &sha, &sha, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(dirty[0].exit_code, None);
+        let _ = std::fs::remove_dir_all(&cwd);
+
+        // 6. Discards success if the check itself dirties candidate files
+        let (cwd, sha) = check_repo("review-dirty-self", json!({"test": "node -e \"require('fs').appendFileSync('package.json','\\n')\""}));
+        let dirtied = run_trusted_checks(&cwd, &sha, &sha, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(dirtied[0].exit_code, None);
+        let _ = std::fs::remove_dir_all(&cwd);
+
+        // 7. Bounds check output to 16 KiB and marks truncated
+        let (cwd, sha) = check_repo("review-bound", json!({"test": "node -e \"console.log('x'.repeat(100000)); process.exit(3)\""}));
+        let bounded = run_trusted_checks(&cwd, &sha, &sha, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(bounded[0].exit_code, Some(3));
+        assert!(bounded[0].truncated);
+        assert!(bounded[0].output.len() <= CHECK_OUTPUT_BYTES);
+        let _ = std::fs::remove_dir_all(&cwd);
+
+        // 8. Real node:test run produces structured evidence without leaking hidden text or paths
+        let (cwd, _) = check_repo("review-node-test", json!({"test": "node suite.cjs"}));
+        std::fs::write(
+            cwd.join("suite.cjs"),
+            "console.log('HIDDEN_MARK /Users/test/private');const test=require('node:test');for(let n=0;n<3;n++)test('private-case'+n,()=>{});",
+        )
+        .unwrap();
+        git_sync(&cwd, &["add", "suite.cjs"]);
+        git_sync(
+            &cwd,
+            &["-c", "user.name=Test", "-c", "user.email=verify@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "tests"],
+        );
+        let cand = git_sync(&cwd, &["rev-parse", "HEAD"]);
+        let checks = run_trusted_checks(&cwd, &cand, &cand, &["test".into()], &["test".into()], |_| true, timeout).await;
+        assert_eq!(checks[0].exit_code, Some(0), "{}", checks[0].output);
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let slot = captured.clone();
+        let reply = json!({
+            "verdict": "PASS", "candidateSha": cand,
+            "reasons": [{"message": "ok", "evidenceIds": ["diff", "check:test"], "taskIds": ["T1"], "criterionIds": ["C1"]}]
+        })
+        .to_string();
+        let inp = ReviewInput { candidate: cand.clone(), checks, ..review_fixture() };
+        let v = review_run(
+            &inp,
+            Some(move |_: &'static str, prompt: String| async move {
+                *slot.lock().unwrap() = prompt;
+                Ok::<_, String>(reply)
+            }),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(v.verdict, "PASS");
+        let raw_prompt = captured.lock().unwrap().clone();
+        for secret in ["HIDDEN_MARK", "private-case", "suite.cjs", "/Users/test"] {
+            assert!(!raw_prompt.contains(secret), "prompt leaked {secret}");
+        }
+        let payload: Value = serde_json::from_str(&raw_prompt).unwrap();
+        let row = &payload["evidence"]["checks"][0];
+        assert_eq!(
+            (row["sha"].as_str(), row["type"].as_str(), row["result"].as_str()),
+            (Some(cand.as_str()), Some("test"), Some("passed"))
+        );
+        assert_eq!(row["cases"], json!({"total": 3, "passed": 3, "failed": 0, "skipped": 0, "cancelled": 0, "todo": 0}));
+        assert_eq!((row["truncated"].as_bool(), row["counts"].as_str()), (Some(false), Some("reported")));
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
 }

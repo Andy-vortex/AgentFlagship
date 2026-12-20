@@ -542,4 +542,97 @@ mod tests {
             "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
         );
     }
+
+    fn test_state(data: &std::path::Path) -> Shared {
+        let hub = Arc::new(crate::server::Hub::default());
+        Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db: crate::db::Db::start(crate::db::open_database(data).unwrap().conn),
+            secrets: Arc::new(crate::secret::SecretBox::new(data.join("secret.key"))),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+            hub,
+            installs: crate::install::Installs::default(),
+            home: data.to_path_buf(),
+            data_dir: data.to_path_buf(),
+            workspace: data.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(data),
+            skills: crate::skills::Library::open(data),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        })
+    }
+
+    fn dummy_run(workspace_key: &str, policy: Value) -> Run {
+        let (_tx, abort) = tokio::sync::watch::channel(false);
+        Run {
+            run_id: "run_1".into(),
+            session_id: "sess_1".into(),
+            user_goal: "goal".into(),
+            thread_ids: vec![],
+            feedback_emitted: false,
+            workspace: workspace_key.into(),
+            workspace_key: workspace_key.into(),
+            policy,
+            supervisor_id: "claude".into(),
+            tasks: vec![],
+            threads: vec![],
+            states: std::collections::HashMap::new(),
+            commits: std::collections::HashMap::new(),
+            locks: serde_json::Map::new(),
+            levels: std::collections::HashMap::new(),
+            cancelled: false,
+            finalizing: false,
+            evidence: serde_json::Map::new(),
+            integration: None,
+            allow_auto_publish: false,
+            abort,
+            candidate_sha: String::new(),
+            disable_prerequisites: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn n15_cli_review_allowed_and_checks_require_both_run_and_current_policy() {
+        let data = crate::util::test_dir("batch-review-auth");
+        let state = test_state(&data);
+        let key = data.to_string_lossy().into_owned();
+
+        // Neither run nor DB allows cli review
+        let run_none = dummy_run(&key, json!({}));
+        assert!(!cli_review_allowed(&state, &run_none).await);
+        assert!(current_checks(&state, &key).await.is_empty());
+
+        // DB allows, but run snapshot did not -> still false
+        let k1 = key.clone();
+        state
+            .db
+            .call(move |conn| {
+                super::super::store::save_policy(
+                    conn,
+                    &json!({
+                        "cliReviewByWorkspace": { &k1: true },
+                        "approvedVerificationChecksByWorkspace": { &k1: ["test", "build"] }
+                    }),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(!cli_review_allowed(&state, &run_none).await);
+        assert_eq!(current_checks(&state, &key).await, vec!["test", "build"]);
+
+        // Both run snapshot and DB allow -> true
+        let run_ok = dummy_run(&key, json!({"cliReviewByWorkspace": { &key: true }}));
+        assert!(cli_review_allowed(&state, &run_ok).await);
+
+        // Revoked in DB -> false even though run snapshot had true
+        let k2 = key.clone();
+        state.db.call(move |conn| super::super::store::save_policy(conn, &json!({"cliReviewByWorkspace": { &k2: false }}))).await.unwrap();
+        assert!(!cli_review_allowed(&state, &run_ok).await);
+
+        state.db.close();
+    }
 }
