@@ -250,10 +250,64 @@ struct Terminal {
     done: watch::Receiver<Option<Arc<PtyExit>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConfirmTiming {
+    pub quick: Duration,
+    pub retry: Duration,
+    pub limit: Duration,
+}
+
+impl ConfirmTiming {
+    pub(crate) const DEFAULT: ConfirmTiming =
+        ConfirmTiming { quick: CONFIRM_QUICK, retry: contain::common::EXIT_CONFIRM_RETRY, limit: contain::common::EXIT_CONFIRM_LIMIT };
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct TestHooks {
+    /// Replaces the result of each member check (receives the real result, returns the one to use).
+    pub check: Option<Arc<dyn Fn(&containment::Check) -> containment::Check + Send + Sync>>,
+    /// When true, skips forced kills inside `stop_terminal`.
+    pub skip_kill: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(test)]
+type Hooks = TestHooks;
+
+#[cfg(not(test))]
+#[derive(Clone, Copy, Default)]
+struct Hooks;
+
+#[cfg(test)]
+fn apply_check_hook(hooks: &Hooks, result: Check) -> Check {
+    match &hooks.check {
+        Some(f) => f(&result),
+        None => result,
+    }
+}
+
+#[cfg(not(test))]
+fn apply_check_hook(_hooks: &Hooks, result: Check) -> Check {
+    result
+}
+
+#[cfg(test)]
+fn should_skip_kill(hooks: &Hooks) -> bool {
+    hooks.skip_kill.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+#[cfg(not(test))]
+fn should_skip_kill(_hooks: &Hooks) -> bool {
+    false
+}
+
 #[derive(Clone)]
 pub struct PtyManager {
     terminals: Arc<Mutex<HashMap<String, Arc<Terminal>>>>,
     events: PtyEvents,
+    timing: ConfirmTiming,
+    #[cfg(test)]
+    hooks: TestHooks,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -295,7 +349,18 @@ fn exit_of(leader: &LeaderExit, stopped: bool, timed_out: bool, containment: Con
 
 impl PtyManager {
     pub fn new(events: PtyEvents) -> PtyManager {
-        PtyManager { terminals: Arc::default(), events }
+        PtyManager {
+            terminals: Arc::default(),
+            events,
+            timing: ConfirmTiming::DEFAULT,
+            #[cfg(test)]
+            hooks: TestHooks::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_tuning(events: PtyEvents, timing: ConfirmTiming, hooks: TestHooks) -> PtyManager {
+        PtyManager { terminals: Arc::default(), events, timing, hooks }
     }
 
     /// Starts `spec` in a new terminal. Output arrives as `PtyEvent::Data`; the leader's exit as
@@ -484,6 +549,11 @@ impl PtyManager {
         let handle = terminal.clone();
         let (manager, id, events) = (self.clone(), spec.id.clone(), self.events.clone());
         let (grace, limit) = (spec.grace, spec.time_limit);
+        let timing = self.timing;
+        #[cfg(test)]
+        let hooks = self.hooks.clone();
+        #[cfg(not(test))]
+        let hooks = Hooks;
         tokio::spawn(async move {
             let mut leader_exited = leader_exited;
             let mut abandon = abandon_receiver;
@@ -495,8 +565,8 @@ impl PtyManager {
             };
             let (leader, stopped, timed_out) = tokio::select! {
                 exit = &mut leader_exited => (Some(exit.unwrap_or_default()), false, false),
-                _ = stop_receiver => (stop_terminal(&terminal, &mut leader_exited, grace, &confirm_sender, &mut abandon).await, true, false),
-                _ = deadline => (stop_terminal(&terminal, &mut leader_exited, grace, &confirm_sender, &mut abandon).await, false, true),
+                _ = stop_receiver => (stop_terminal(&terminal, &mut leader_exited, grace, timing, &hooks, &confirm_sender, &mut abandon).await, true, false),
+                _ = deadline => (stop_terminal(&terminal, &mut leader_exited, grace, timing, &hooks, &confirm_sender, &mut abandon).await, false, true),
             };
             let containment = terminal.contained.containment();
             if let Some(leader) = &leader {
@@ -509,7 +579,7 @@ impl PtyManager {
                     events(PtyEvent::Data { id: id.clone(), session_id: terminal.session_id.clone(), data: line });
                 }
             }
-            let (abandoned, survivors) = confirm(&terminal, leader.is_some(), &confirm_sender, &mut abandon).await;
+            let (abandoned, survivors) = confirm(&terminal, leader.is_some(), timing, &hooks, &confirm_sender, &mut abandon).await;
             let release = {
                 let contained = terminal.contained.clone();
                 blocking(move || contained.release()).await.unwrap_or_else(|| containment::ReleaseOutcome::unconfirmed(None))
@@ -762,6 +832,8 @@ async fn stop_terminal(
     terminal: &Terminal,
     leader: &mut oneshot::Receiver<LeaderExit>,
     grace: Duration,
+    timing: ConfirmTiming,
+    hooks: &Hooks,
     confirm: &watch::Sender<Confirmation>,
     abandon: &mut watch::Receiver<bool>,
 ) -> Option<LeaderExit> {
@@ -782,19 +854,21 @@ async fn stop_terminal(
     let started = Instant::now();
     let mut since_ms = None;
     loop {
-        kill_tree(&contained).await;
+        if !should_skip_kill(hooks) {
+            kill_tree(&contained).await;
+        }
         tokio::select! {
             exit = &mut *leader => return Some(exit.unwrap_or_default()),
-            _ = tokio::time::sleep(contain::common::EXIT_CONFIRM_RETRY) => {}
+            _ = tokio::time::sleep(timing.retry) => {}
             _ = abandon.wait_for(|a| *a) => {}
         }
         if let Ok(exit) = leader.try_recv() {
             return Some(exit);
         }
-        if started.elapsed() >= contain::common::EXIT_CONFIRM_LIMIT || *abandon.borrow() {
+        if started.elapsed() >= timing.limit || *abandon.borrow() {
             return None;
         }
-        let pids = check(&contained).await.pids;
+        let pids = apply_check_hook(hooks, check(&contained).await).pids;
         let since_ms = *since_ms.get_or_insert_with(crate::util::now_ms);
         confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: STOP_UNCONFIRMED.into(), pids });
     }
@@ -807,13 +881,15 @@ async fn stop_terminal(
 async fn confirm(
     terminal: &Terminal,
     leader_exited: bool,
+    timing: ConfirmTiming,
+    hooks: &Hooks,
     confirm: &watch::Sender<Confirmation>,
     abandon: &mut watch::Receiver<bool>,
 ) -> (bool, Vec<u32>) {
     let contained = terminal.contained.clone();
     if !leader_exited {
         kill_tree(&contained).await;
-        let last = check(&contained).await;
+        let last = apply_check_hook(hooks, check(&contained).await);
         if last.confirmed {
             return (false, Vec::new());
         }
@@ -822,10 +898,10 @@ async fn confirm(
     }
     confirm.send_replace(Confirmation::Confirming);
     kill_tree(&contained).await;
-    let quick = Instant::now() + CONFIRM_QUICK;
+    let quick = Instant::now() + timing.quick;
     let mut last;
     loop {
-        last = check(&contained).await;
+        last = apply_check_hook(hooks, check(&contained).await);
         if last.confirmed {
             return (false, Vec::new());
         }
@@ -838,16 +914,16 @@ async fn confirm(
     let since_ms = crate::util::now_ms();
     confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
     loop {
-        if since.elapsed() >= contain::common::EXIT_CONFIRM_LIMIT || *abandon.borrow() {
+        if since.elapsed() >= timing.limit || *abandon.borrow() {
             confirm.send_replace(Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
             return (true, last.pids);
         }
         tokio::select! {
-            _ = tokio::time::sleep(contain::common::EXIT_CONFIRM_RETRY) => {}
+            _ = tokio::time::sleep(timing.retry) => {}
             _ = abandon.wait_for(|a| *a) => {}
         }
         kill_tree(&contained).await;
-        last = check(&contained).await;
+        last = apply_check_hook(hooks, check(&contained).await);
         if last.confirmed {
             return (false, Vec::new());
         }

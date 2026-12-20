@@ -918,8 +918,15 @@ mod tests {
     }
 
     async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
+        setup_lifecycle_fixture_with_pty(tag, crate::pty::PtyManager::new).await
+    }
+
+    async fn setup_lifecycle_fixture_with_pty(
+        tag: &str,
+        make: impl FnOnce(crate::pty::PtyEvents) -> crate::pty::PtyManager,
+    ) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
         let ws = init_test_repo(&format!("{tag}-ws")).await;
-        let (data_dir, state) = exit_confirm::test_state(&format!("{tag}-data"));
+        let (data_dir, state) = exit_confirm::test_state_with_pty(&format!("{tag}-data"), make);
         worktree_quarantine::bind_database(&state);
         let run_id = format!("run-{}", util::uuid_prefix(8));
         let tid = format!("t-{}", util::uuid_prefix(8));
@@ -1449,6 +1456,236 @@ mod tests {
         );
 
         let _ = worktrees.quarantine_list().remove(&dirs[0]).await;
+        exit_confirm::clear_for_test(&state);
+    }
+
+    struct WorkerTestSurvivor(std::process::Child);
+
+    impl WorkerTestSurvivor {
+        fn spawn() -> WorkerTestSurvivor {
+            let mut cmd = std::process::Command::new("node");
+            cmd.args(["-e", "setInterval(()=>{},1e9)"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(contain::windows::CREATE_NO_WINDOW);
+            }
+            WorkerTestSurvivor(cmd.spawn().expect("spawn survivor node process"))
+        }
+
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
+
+        fn is_alive(&mut self) -> bool {
+            matches!(self.0.try_wait(), Ok(None))
+        }
+    }
+
+    impl Drop for WorkerTestSurvivor {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn write_rework_cli_fixture(dir: &std::path::Path, calls_file: &std::path::Path) -> std::path::PathBuf {
+        let script = dir.join("rework-cli.js");
+        std::fs::write(
+            &script,
+            format!(
+                "const fs = require('fs');\n\
+                 const callsFile = {};\n\
+                 fs.appendFileSync(callsFile, process.cwd() + '\\n');\n\
+                 const lines = fs.readFileSync(callsFile, 'utf8').trim().split('\\n').filter(Boolean);\n\
+                 if (lines.length >= 2) {{\n\
+                   fs.writeFileSync('b.txt', 'reworked\\n');\n\
+                   console.log('Created b.txt');\n\
+                 }} else {{\n\
+                   console.log('Nothing written yet.');\n\
+                 }}\n\
+                 process.exit(0);\n",
+                serde_json::to_string(&calls_file.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        {
+            let shim = dir.join("rework-cli.cmd");
+            let content = "@ECHO off\r\nSET \"dp0=%~dp0\"\r\nSET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\rework-cli.js\" %*\r\n";
+            std::fs::write(&shim, content).unwrap();
+            shim
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.join("rework-cli");
+            std::fs::write(&bin, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display())).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        }
+    }
+
+    fn read_call_dirs(calls_file: &std::path::Path) -> Vec<String> {
+        match std::fs::read_to_string(calls_file) {
+            Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    // TS: exit-confirm.test.ts — 退出未确认期间不释放工位、不清理、不返工；确认结束后照常返工
+    #[tokio::test]
+    async fn unconfirmed_exit_on_a_real_terminal_holds_the_slot_then_reworks_in_the_same_dir() {
+        let mut survivor = WorkerTestSurvivor::spawn();
+        let spid = survivor.pid();
+        let hold = Arc::new(AtomicBool::new(true));
+        let hold_hook = hold.clone();
+        let (_ws, data_dir, state, run_ref, mut job, run_id, tid) = setup_lifecycle_fixture_with_pty("worker-e8-real", move |events| {
+            let timing = crate::pty::ConfirmTiming {
+                quick: Duration::from_millis(50),
+                retry: Duration::from_millis(50),
+                limit: Duration::from_secs(30),
+            };
+            let hooks = crate::pty::TestHooks {
+                check: Some(Arc::new(move |real| {
+                    if hold_hook.load(Ordering::SeqCst) {
+                        crate::containment::Check { confirmed: false, pids: vec![spid] }
+                    } else {
+                        real.clone()
+                    }
+                })),
+                skip_kill: None,
+            };
+            crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
+        })
+        .await;
+
+        let calls_file = data_dir.join("calls.txt");
+        let cli_path = write_rework_cli_fixture(&data_dir, &calls_file);
+        job.agent["installed"] = json!(true);
+        job.agent["executablePath"] = json!(cli_path.to_string_lossy());
+
+        let st_task = state.clone();
+        let run_task = run_ref.clone();
+        let handle = tokio::spawn(async move {
+            lifecycle(&st_task, run_task, job).await;
+        });
+
+        let pid_text = spid.to_string();
+        let saw_unconfirmed = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(th) = get_thread(&state, &tid).await {
+                    let line = th["latestLine"].as_str().unwrap_or_default();
+                    if line.contains("退出未确认") && line.contains(&pid_text) {
+                        return th;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("real terminal must enter 退出未确认 with survivor PID");
+
+        assert_eq!(saw_unconfirmed["status"], json!("RUNNING"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let th_mid = get_thread(&state, &tid).await.expect("thread must exist");
+        assert_eq!(th_mid["status"], json!("RUNNING"), "thread must stay RUNNING while unconfirmed");
+        assert!(!handle.is_finished(), "lifecycle must not finish (slot held) while unconfirmed");
+        assert!(exit_confirm::is_unconfirmed(&state, &tid), "exit_confirm must mark thread unconfirmed");
+        let mid_calls = read_call_dirs(&calls_file);
+        assert_eq!(mid_calls.len(), 1, "must not rework while unconfirmed: {mid_calls:?}");
+        assert!(std::path::Path::new(&mid_calls[0]).exists(), "worktree must remain while unconfirmed");
+
+        let rid = run_id.clone();
+        let saved_mid = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
+        let att_mid = saved_mid["attempts"].as_array().and_then(|a| a.first()).unwrap();
+        assert!(
+            att_mid.get("exitedAt").is_none() || att_mid["exitedAt"].is_null(),
+            "attempt 1 must not have exitedAt while unconfirmed: {att_mid}"
+        );
+
+        hold.store(false, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(120), handle).await.expect("lifecycle must finish within 120 s").unwrap();
+
+        let end_calls = read_call_dirs(&calls_file);
+        assert_eq!(end_calls.len(), 2, "must rework once confirmed: {end_calls:?}");
+        assert_eq!(end_calls[1], end_calls[0], "rework must reuse the same worktree directory");
+
+        let rid2 = run_id.clone();
+        let saved_end = state.db.call(move |conn| super::super::runs::get_run(conn, &rid2)).await.unwrap().unwrap();
+        let attempts = saved_end["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts[0]["exitedAt"].as_i64().is_some(), "attempt 1 must have exitedAt after confirm");
+
+        let worktrees = Worktrees::new(&state.data_dir);
+        assert!(worktrees.quarantine_list().list().await.is_empty(), "quarantine list must stay empty");
+        let th_end = get_thread(&state, &tid).await.unwrap();
+        assert_eq!(th_end["attempt"], json!(2));
+        assert_eq!(th_end["status"], json!("DONE"));
+        assert!(survivor.is_alive(), "unrelated survivor process must remain alive");
+        exit_confirm::clear_for_test(&state);
+    }
+
+    // TS: exit-confirm.test.ts — 超过 60 秒确认时限（注入为短时限）：线程失败、工作树隔离、工位释放，返工改用新目录
+    #[tokio::test]
+    async fn abandoned_exit_on_a_real_terminal_fails_the_thread_and_quarantines_without_rework() {
+        let mut survivor = WorkerTestSurvivor::spawn();
+        let spid = survivor.pid();
+        let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture_with_pty("worker-e9-real", move |events| {
+            let timing = crate::pty::ConfirmTiming {
+                quick: Duration::from_millis(30),
+                retry: Duration::from_millis(30),
+                limit: Duration::from_millis(400),
+            };
+            let hooks = crate::pty::TestHooks {
+                check: Some(Arc::new(move |_| crate::containment::Check { confirmed: false, pids: vec![spid] })),
+                skip_kill: None,
+            };
+            crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
+        })
+        .await;
+
+        let calls_file = data_dir.join("calls.txt");
+        let cli_path = write_rework_cli_fixture(&data_dir, &calls_file);
+        job.agent["installed"] = json!(true);
+        job.agent["executablePath"] = json!(cli_path.to_string_lossy());
+
+        let st_task = state.clone();
+        let run_task = run_ref.clone();
+        let handle = tokio::spawn(async move {
+            lifecycle(&st_task, run_task, job).await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(120), handle).await.expect("lifecycle must finish within 120 s").unwrap();
+
+        let th = get_thread(&state, &tid).await.expect("thread must exist");
+        assert_eq!(th["status"], json!("FAILED"));
+        let pid_text = spid.to_string();
+        let latest = th["latestLine"].as_str().unwrap_or_default();
+        let summary = th["receipt"]["summary"].as_str().unwrap_or_default();
+        assert!(latest.contains("已隔离") && latest.contains(&pid_text), "unexpected latestLine: {latest}");
+        assert!(summary.contains("已隔离") && summary.contains(&pid_text), "unexpected receipt summary: {summary}");
+
+        let calls = read_call_dirs(&calls_file);
+        assert_eq!(calls.len(), 1, "must not rework after abandoned exit: {calls:?}");
+        let quarantined_dir = std::path::PathBuf::from(&calls[0]);
+        assert!(quarantined_dir.exists(), "quarantined worktree directory must remain");
+
+        let worktrees = Worktrees::new(&state.data_dir);
+        assert!(worktrees.is_quarantined(&quarantined_dir).await, "worktree must be quarantined");
+        let entries = worktrees.quarantine_list().list().await;
+        assert_eq!(entries.len(), 1, "expected 1 quarantine entry: {entries:?}");
+        assert_eq!(entries[0].kind(), Some("unconfirmed"));
+        assert_eq!(entries[0].pids(), vec![i64::from(spid)]);
+        assert_eq!(entries[0].branch_name(), Some(format!("agentoffice/{tid}").as_str()));
+        assert!(survivor.is_alive(), "unrelated survivor process must remain alive");
+
+        let _ = worktrees.quarantine_list().remove(&quarantined_dir).await;
         exit_confirm::clear_for_test(&state);
     }
 }
