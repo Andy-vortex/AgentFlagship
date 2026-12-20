@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -111,6 +112,59 @@ function writeOneStub(binDir: string, name: string, scriptPath: string): void {
     const file = path.join(binDir, name);
     writeFileSync(file, `#!${process.execPath}\nimport(${JSON.stringify(scriptPath)});\n`);
     chmodSync(file, 0o755);
+  }
+}
+
+// First 20 built-in CLI binary names in exact `BUILTIN_CLIS` order (crates/kernel/src/cli.rs).
+const CROWD_CLI_BINARIES = [
+  'claude',
+  'codex',
+  'opencode',
+  'aider',
+  'agy',
+  'grok',
+  'cursor-agent',
+  'codebuddy',
+  'gemini',
+  'qwen',
+  'kimi',
+  'copilot',
+  'goose',
+  'amp',
+  'droid',
+  'kiro-cli',
+  'cline',
+  'kilo',
+  'vibe',
+  'auggie',
+] as const;
+
+function removeOneStub(binDir: string, name: string): void {
+  if (process.platform === 'win32') {
+    rmSync(path.join(binDir, `${name}.cmd`), { force: true });
+    rmSync(path.join(binDir, 'node_modules', 'af-stubs', `${name}.mjs`), { force: true });
+  } else {
+    rmSync(path.join(binDir, name), { force: true });
+  }
+}
+
+export function syncCrowdStubs(binDir: string, count: number): number {
+  const clamped = Math.max(0, Math.min(CROWD_CLI_BINARIES.length, Math.trunc(count)));
+  mkdirSync(binDir, { recursive: true });
+  for (let i = 0; i < CROWD_CLI_BINARIES.length; i++) {
+    const name = CROWD_CLI_BINARIES[i];
+    if (i < clamped) writeOneStub(binDir, name, STUB_SCRIPT);
+    else removeOneStub(binDir, name);
+  }
+  return clamped;
+}
+
+function readCrowdSize(homeDir: string): number {
+  try {
+    const n = Number(readFileSync(path.join(homeDir, 'crowd-size'), 'utf8').trim());
+    return Number.isInteger(n) && n >= 0 ? n : 20;
+  } catch {
+    return 20;
   }
 }
 
@@ -393,7 +447,7 @@ async function seedScenario(
   workspace: string,
   scenario: string,
 ): Promise<void> {
-  if (scenario === 'EMPTY') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD') return;
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -842,15 +896,20 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const workspace = path.join(home, 'last-seat');
   mkdirSync(workspace, { recursive: true });
 
-  const installedClis = ['EMPTY', 'INSIGHTS', 'QUALITY', 'QUALITY_PASS', 'RELAY'].includes(scenario)
-    ? []
-    : ['claude', 'codex', 'gemini'];
+  const installedClis =
+    scenario === 'CROWD'
+      ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
+      : ['EMPTY', 'INSIGHTS', 'QUALITY', 'QUALITY_PASS', 'RELAY'].includes(scenario)
+        ? []
+        : ['claude', 'codex', 'gemini'];
+  const scriptedClis = scenario === 'CROWD' ? [] : installedClis;
 
   const kernel = await startRustFixtureKernel({
     homeDir: home,
     workspace,
     port,
     installedClis,
+    scriptedClis,
   });
 
   let stopping = false;
@@ -870,6 +929,18 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   try {
     await seedScenario(kernel, home, workspace, scenario);
     writeFileSync(path.join(home, 'fixture-session'), kernel.token, { mode: 0o600, flag: 'wx' });
+    if (scenario === 'CROWD') {
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on('line', (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const m = /^CROWD\s+(\d+)$/.exec(trimmed);
+        if (m) {
+          const n = syncCrowdStubs(path.join(home, 'bin'), Number(m[1]));
+          console.log(`CROWD_SYNCED ${n}`);
+        }
+      });
+    }
     console.log('AF_READY');
   } catch (err) {
     await kernel.stop();

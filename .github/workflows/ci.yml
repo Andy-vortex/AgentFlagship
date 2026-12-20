@@ -366,10 +366,12 @@ jobs:
       # 20 people in the 3D office: draw calls, triangles, geometries, textures, programs and texture
       # bytes against the caps in scripts/office3d-budget.json (counts only, no frame rate). Node drives
       # the same Google Chrome over the DevTools protocol; the report is printed in this step's log.
-      - name: verify-office3d-perf
+      - name: verify-office3d-perf (Rust kernel)
+        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-desk/office3d-perf-rust"
+      - name: verify-office3d-perf (TS kernel)
         env:
           AF_FIXTURE_KERNEL: ts
-        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-desk/office3d-perf"
+        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-desk/office3d-perf-ts"
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'

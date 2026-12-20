@@ -171,14 +171,36 @@ const env = homeDir => {
 async function startKernel(homeDir, scenario) {
   const port = await freePort();
   const proc = spawn(process.execPath, ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
-    'scripts/delivery-fixture.mts', String(port), scenario], { cwd: root, env: env(homeDir), stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
-  const ready = new Promise((resolve, reject) => {
-    const lines = createInterface({ input: proc.stdout });
-    lines.on('line', line => { if (line.startsWith('AF_READY')) resolve(); });
-    proc.once('exit', code => reject(new Error(`fixture kernel (${scenario}) exited with ${code}`)));
+    'scripts/delivery-fixture.mts', String(port), scenario], { cwd: root, env: env(homeDir), stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const waiters = [];
+  const lines = createInterface({ input: proc.stdout });
+  lines.on('line', line => {
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (waiters[i].match(line)) {
+        const [w] = waiters.splice(i, 1);
+        w.resolve(line);
+      }
+    }
   });
+  const waitLine = (match, label) => new Promise((resolve, reject) => {
+    const waiter = { match, resolve, reject };
+    waiters.push(waiter);
+    proc.once('exit', code => {
+      const idx = waiters.indexOf(waiter);
+      if (idx !== -1) {
+        waiters.splice(idx, 1);
+        reject(new Error(`fixture kernel (${scenario}) exited with ${code} while waiting for ${label}`));
+      }
+    });
+  });
+  const ready = waitLine(line => line.startsWith('AF_READY'), 'AF_READY');
   ready.catch(() => {});
-  return { proc, port, url: `http://127.0.0.1:${port}/`, home: homeDir, ready };
+  const sendControl = async (command, expectedPrefix) => {
+    const ack = waitLine(line => line.startsWith(expectedPrefix), expectedPrefix);
+    proc.stdin.write(command + '\n');
+    await ack;
+  };
+  return { proc, port, url: `http://127.0.0.1:${port}/`, home: homeDir, ready, sendControl };
 }
 
 const kernel = await startKernel(home, 'EMPTY');
@@ -369,6 +391,9 @@ try {
   await clickTab(second, '3d');
   const setPeople = async n => {
     writeFileSync(path.join(crowdHome, 'crowd-size'), String(n));
+    if (process.env.AF_FIXTURE_KERNEL !== 'ts') {
+      await crowd.sendControl(`CROWD ${n}`, `CROWD_SYNCED ${n}`);
+    }
     const res = await fetch(crowd.url + 'api/agents/scan', { method: 'POST', headers: { Authorization: 'Bearer ' + second.token } });
     if (!res.ok) throw new Error(`POST /api/agents/scan answered ${res.status}`);
     await res.arrayBuffer();
