@@ -75,6 +75,7 @@
       ]
     },
     "linux": {
+      "executableName": "agentflagship",
       "icon": "build/icon.png",
       "category": "Development",
       "target": [

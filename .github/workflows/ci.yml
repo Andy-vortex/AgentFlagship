@@ -318,6 +318,43 @@ jobs:
           else
             node scripts/verify-packaged-kernel.mjs packages/desktop/release/mac
           fi
+      - name: Verify packaged desktop app launch (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends xvfb
+          fi
+          # Keep Electron's sandbox enabled on Ubuntu 24.04 (where AppArmor restricts unprivileged
+          # user namespaces) by configuring the unpacked SUID sandbox helper per Electron docs.
+          if [ -f packages/desktop/release/linux-unpacked/chrome-sandbox ]; then
+            sudo chown root:root packages/desktop/release/linux-unpacked/chrome-sandbox
+            sudo chmod 4755 packages/desktop/release/linux-unpacked/chrome-sandbox
+          fi
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" \
+            node scripts/verify-packaged-app.mjs packages/desktop/release/linux-unpacked \
+            --log-dir "$RUNNER_TEMP/desktop-app-smoke"
+      - name: Verify packaged desktop app launch (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/verify-packaged-app.mjs packages/desktop/release/win-unpacked --log-dir "${{ runner.temp }}/desktop-app-smoke"
+      - name: Verify packaged desktop app launch (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -d packages/desktop/release/mac-arm64 ]; then
+            node scripts/verify-packaged-app.mjs packages/desktop/release/mac-arm64 --log-dir "$RUNNER_TEMP/desktop-app-smoke"
+          else
+            node scripts/verify-packaged-app.mjs packages/desktop/release/mac --log-dir "$RUNNER_TEMP/desktop-app-smoke"
+          fi
+      - name: Upload sanitized desktop smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: desktop-app-smoke-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/desktop-app-smoke
+          if-no-files-found: ignore
+          retention-days: 14
       - name: List unpacked release contents on failure
         if: failure()
         shell: bash
