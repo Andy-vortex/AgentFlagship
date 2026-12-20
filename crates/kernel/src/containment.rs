@@ -675,6 +675,35 @@ pub(crate) fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>)
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkPhase {
+    Pending,
+    Up,
+    NeverUp,
+    Gone,
+}
+
+/// Monotonic transition rule for the Linux shim link state: once settled into a terminal state
+/// (`NeverUp` or `Gone`), later writers cannot overwrite it (e.g. `wait_leader_inner` cannot
+/// flip `Gone` or `NeverUp` back to `Up`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn advance_link_phase(current: LinkPhase, next: LinkPhase) -> LinkPhase {
+    match (current, next) {
+        (LinkPhase::Pending, target) => target,
+        (LinkPhase::Up, LinkPhase::Gone) => LinkPhase::Gone,
+        (stable, _) => stable,
+    }
+}
+
+/// Outcome of abandoning or releasing a shim while still in `Pending`: if its one-time gate key
+/// was revoked while still unused, the shim never authenticated and therefore never spawned the
+/// CLI (`NeverUp`); otherwise the CLI may have started (`Gone`, unconfirmed).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn pending_abandon_phase(key_was_unused: bool) -> LinkPhase {
+    if key_was_unused { LinkPhase::NeverUp } else { LinkPhase::Gone }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) type Request =
     (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
@@ -686,10 +715,45 @@ enum LinkState {
     Pending,
     /// Requests go to the thread that owns the link.
     Up(std::sync::mpsc::Sender<Request>),
-    /// The shim failed to authenticate before starting any CLI (`setup_failed`).
+    /// The shim failed to authenticate before starting any CLI (`setup_failed` or abandoned before
+    /// auth). Terminal state.
     NeverUp,
-    /// The link ended after having been up (or after `release`).
+    /// The link ended after having been up (or after `release` when auth may have succeeded).
+    /// Terminal state.
     Gone,
+}
+
+#[cfg(target_os = "linux")]
+impl LinkState {
+    fn phase(&self) -> LinkPhase {
+        match self {
+            LinkState::Pending => LinkPhase::Pending,
+            LinkState::Up(_) => LinkPhase::Up,
+            LinkState::NeverUp => LinkPhase::NeverUp,
+            LinkState::Gone => LinkPhase::Gone,
+        }
+    }
+
+    fn try_set_up(&mut self, sender: std::sync::mpsc::Sender<Request>) -> bool {
+        if advance_link_phase(self.phase(), LinkPhase::Up) == LinkPhase::Up {
+            *self = LinkState::Up(sender);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_never_up(&mut self) {
+        if advance_link_phase(self.phase(), LinkPhase::NeverUp) == LinkPhase::NeverUp {
+            *self = LinkState::NeverUp;
+        }
+    }
+
+    fn set_gone(&mut self) {
+        if advance_link_phase(self.phase(), LinkPhase::Gone) == LinkPhase::Gone {
+            *self = LinkState::Gone;
+        }
+    }
 }
 
 /// One executor's containment. All methods block (signals, process scans, requests to the shim):
@@ -774,6 +838,18 @@ impl Contained {
     }
 
     #[cfg(target_os = "linux")]
+    fn settle_pending(&self, state: &mut LinkState) {
+        if !matches!(*state, LinkState::Pending) {
+            return;
+        }
+        let unused = self.key.as_ref().zip(control()).is_some_and(|(key, server)| server.gate().revoke_unused(key));
+        match pending_abandon_phase(unused) {
+            LinkPhase::NeverUp => state.set_never_up(),
+            _ => state.set_gone(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn wait_leader_inner(&self) -> LeaderExit {
         let (Some(key), Some(server)) = (&self.key, control()) else { return self.wait_direct() };
         let deadline = std::time::Instant::now() + contain::common::SHIM_AUTH_LIMIT;
@@ -783,7 +859,11 @@ impl Contained {
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
                 Err(_) => break None,
             }
-            if std::time::Instant::now() >= deadline || matches!(self.leader.try_exit(), Ok(Some(_))) {
+            if self.released.load(Ordering::SeqCst)
+                || !matches!(*lock(&self.link), LinkState::Pending)
+                || std::time::Instant::now() >= deadline
+                || matches!(self.leader.try_exit(), Ok(Some(_)))
+            {
                 break None;
             }
         };
@@ -792,7 +872,7 @@ impl Contained {
             logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
         }
         let Some(link) = link else {
-            *lock(&self.link) = LinkState::NeverUp;
+            lock(&self.link).set_never_up();
             logging::warn("CONTAIN", "收容垫片未连上，执行器没有启动", json!({ "pid": self.pid }));
             let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             let _ = self.leader.wait_exit();
@@ -800,16 +880,25 @@ impl Contained {
         };
         let (requests, inbox) = std::sync::mpsc::channel::<Request>();
         let (report, reported) = std::sync::mpsc::channel();
-        *lock(&self.link) = LinkState::Up(requests);
+        let installed = lock(&self.link).try_set_up(requests);
+        if !installed {
+            // `kill_tree` or `release` already settled the state while we were waiting; do not
+            // overwrite it or leak a link thread.
+            link.close();
+            return match self.leader.try_exit() {
+                Ok(Some(exit)) => leader_exit(exit.code, exit.signal),
+                _ => LeaderExit::default(),
+            };
+        }
         let started = std::thread::Builder::new().name("af-shim-link".into()).spawn(move || link_loop(link, inbox, report));
         if started.is_err() {
-            *lock(&self.link) = LinkState::Gone;
+            lock(&self.link).set_gone();
         }
         match reported.recv() {
             Ok(Some((code, signal))) => leader_exit(code, signal),
             // The link ended without a report: the shim died or closed it. Its own exit, when known.
             _ => {
-                *lock(&self.link) = LinkState::Gone;
+                lock(&self.link).set_gone();
                 match self.leader.try_exit() {
                     Ok(Some(exit)) => leader_exit(exit.code, exit.signal),
                     _ => LeaderExit::default(),
@@ -909,6 +998,11 @@ impl Contained {
         #[cfg(unix)]
         {
             #[cfg(target_os = "linux")]
+            if self.uses_shim() {
+                let mut guard = lock(&self.link);
+                self.settle_pending(&mut guard);
+            }
+            #[cfg(target_os = "linux")]
             let through_shim = self.uses_shim() && self.ask(contain::common::protocol::KernelMessage::KillTree).is_some();
             #[cfg(not(target_os = "linux"))]
             let through_shim = false;
@@ -958,12 +1052,13 @@ impl Contained {
                             _ => complete = false,
                         }
                     }
-                    LinkState::Gone => {
-                        // The shim's control link dropped after the CLI started; without the shim we
-                        // cannot confirm its subtree is empty (design 2.2.1, 3.2).
+                    LinkState::Pending | LinkState::Gone => {
+                        // Pending: auth outcome is not settled yet (CLI may have just spawned).
+                        // Gone: control link dropped after the CLI may have started.
+                        // In neither case can we confirm the subtree is empty (design 2.2.1, 3.2).
                         complete = false;
                     }
-                    LinkState::Pending | LinkState::NeverUp => {}
+                    LinkState::NeverUp => {}
                 }
             }
             match contain::posix::members(&self.claim()) {
@@ -999,15 +1094,35 @@ impl Contained {
         let outcome = {
             #[cfg(target_os = "linux")]
             {
-                let skip_bye = !self.uses_shim() || matches!(*lock(&self.link), LinkState::NeverUp);
-                if skip_bye {
+                if !self.uses_shim() {
                     ReleaseOutcome::confirmed()
                 } else {
-                    let answer = self.ask(contain::common::protocol::KernelMessage::Exit);
-                    if answer.is_none() {
-                        let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+                    let state = {
+                        let mut guard = lock(&self.link);
+                        self.settle_pending(&mut guard);
+                        guard.clone()
+                    };
+                    if let (Some(key), Some(server)) = (&self.key, control()) {
+                        server.gate().revoke(key);
                     }
-                    judge_bye(answer.as_ref())
+                    match state {
+                        LinkState::NeverUp => {
+                            let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+                            ReleaseOutcome::confirmed()
+                        }
+                        LinkState::Up(sender) => {
+                            let answer = ask_sender(&sender, contain::common::protocol::KernelMessage::Exit);
+                            lock(&self.link).set_gone();
+                            if answer.is_none() {
+                                let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+                            }
+                            judge_bye(answer.as_ref())
+                        }
+                        LinkState::Gone | LinkState::Pending => {
+                            let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+                            ReleaseOutcome::unconfirmed(None)
+                        }
+                    }
                 }
             }
             #[cfg(not(target_os = "linux"))]
@@ -1028,10 +1143,6 @@ impl Contained {
                     logging::warn("CONTAIN", "收容垫片未返回退出确认（Bye），视为退出未确认", json!({ "pid": self.pid }));
                 }
             }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            *lock(&self.link) = LinkState::Gone;
         }
         #[cfg(unix)]
         self.reap_leader();
@@ -1211,5 +1322,28 @@ mod tests {
         assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: false, remaining: 3 })), ReleaseOutcome::unconfirmed(Some(3)));
         assert_eq!(judge_bye(None), ReleaseOutcome::unconfirmed(None));
         assert_eq!(judge_bye(Some(&ShimMessage::Members { members: Vec::new(), complete: true })), ReleaseOutcome::unconfirmed(None));
+    }
+
+    #[test]
+    fn link_phase_transitions_are_monotonic_and_never_overwrite_terminal_states() {
+        // From Pending, any target is allowed.
+        assert_eq!(advance_link_phase(LinkPhase::Pending, LinkPhase::Up), LinkPhase::Up);
+        assert_eq!(advance_link_phase(LinkPhase::Pending, LinkPhase::NeverUp), LinkPhase::NeverUp);
+        assert_eq!(advance_link_phase(LinkPhase::Pending, LinkPhase::Gone), LinkPhase::Gone);
+
+        // From Up, only Gone is allowed; NeverUp/Pending cannot downgrade it.
+        assert_eq!(advance_link_phase(LinkPhase::Up, LinkPhase::Gone), LinkPhase::Gone);
+        assert_eq!(advance_link_phase(LinkPhase::Up, LinkPhase::NeverUp), LinkPhase::Up);
+        assert_eq!(advance_link_phase(LinkPhase::Up, LinkPhase::Pending), LinkPhase::Up);
+
+        // Terminal states (NeverUp, Gone) can never be overwritten (e.g. by a late wait_leader_inner).
+        for next in [LinkPhase::Pending, LinkPhase::Up, LinkPhase::NeverUp, LinkPhase::Gone] {
+            assert_eq!(advance_link_phase(LinkPhase::NeverUp, next), LinkPhase::NeverUp);
+            assert_eq!(advance_link_phase(LinkPhase::Gone, next), LinkPhase::Gone);
+        }
+
+        // Pending abandon/release decides NeverUp iff the one-time gate key was still unused.
+        assert_eq!(pending_abandon_phase(true), LinkPhase::NeverUp);
+        assert_eq!(pending_abandon_phase(false), LinkPhase::Gone);
     }
 }
