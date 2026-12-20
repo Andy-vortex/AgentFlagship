@@ -105,4 +105,18 @@ mod tests {
         assert!(list.iter().filter(|s| s["id"] != "codex").all(|s| s["granted"] == false && s.get("grantedAt").is_none()));
         assert!(is_source_id("cc-switch") && !is_source_id("nope"));
     }
+
+    #[test]
+    fn source_descriptions_state_whole_file_reads_honestly() {
+        let list = describe(Path::new("home"), &[]);
+        assert_eq!(list.len(), 13);
+        for source in &list {
+            let id = source["id"].as_str().expect("source id");
+            let reads = source["reads"].as_str().expect("source reads");
+            assert!(!reads.contains("不读取"), "{id}: {reads}");
+            if !reads.starts_with('取') {
+                assert!(reads.starts_with("读入整个文件，只取用"), "{id}: {reads}");
+            }
+        }
+    }
 }
