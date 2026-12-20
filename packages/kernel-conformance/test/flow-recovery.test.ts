@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
+import { captureProcessIdentity, isSameProcessAlive, type ProcessIdentity } from '../src/process.js';
 
 // An interrupted run: the kernel stops while a worker is running, starts again on the same data
 // folder, shows the run as interrupted, and the recoveries route resumes it to a finished thread.
-
-/** A process that ended but was not reaped yet (a zombie on Linux) counts as gone. */
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); } catch { return false; }
-  if (process.platform !== 'linux') return true;
-  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
-}
 
 type Recovery = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; reason?: string; tasks: Array<{ id: string }> };
 
@@ -23,6 +17,7 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
   let events: EventSocket<any>;
   let sessionId: string;
   let runId: string;
+  let firstWorker: ProcessIdentity | undefined;
   const cleanups: Array<() => unknown> = [];
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
   before(async () => {
@@ -42,7 +37,9 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
     const approved = await first.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
     assert.equal(approved.status, 200);
     await socket.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'RUNNING' && e.thread.agentId === WORKER, 60_000);
-    await until(() => first.calls().some(c => c.event === 'hang'), 'worker stub waiting');
+    const hung = await until(() => first.calls().find(c => c.event === 'hang'), 'worker stub waiting');
+    assert.ok(hung.pid);
+    firstWorker = captureProcessIdentity(hung.pid, path.basename(first.root));
     assert.deepEqual(socket.invalid.map(e => e.message), []);
     await first.stop();
   });
@@ -91,6 +88,8 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
   it('the worker that was running when the kernel stopped did not outlive it', { timeout: 60_000 }, async () => {
     const pid = second.calls().find(c => c.event === 'hang')?.pid;
     assert.ok(pid);
-    await until(() => !alive(pid), 'the first worker process exited', 30_000);
+    const identity = firstWorker ?? { pid, marker: path.basename(first.root) };
+    assert.equal(identity.pid, pid);
+    await until(() => !isSameProcessAlive(identity), 'the first worker process exited', 30_000);
   });
 });

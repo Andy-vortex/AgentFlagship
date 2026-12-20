@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -131,12 +132,12 @@ test('AF_DESKTOP_KERNEL：不设或为空是 ts，ts/rust 不分大小写，其�
   assert.throws(() => resolveKernelMode({ AF_DESKTOP_KERNEL: 'node' }), /AF_DESKTOP_KERNEL 只能是 ts 或 rust/);
 });
 
-test('时限：两条路径就绪都是 15 秒；TS 关闭 3 秒强杀；Rust 关 stdin 后 10 秒强杀，POSIX 在 8 秒补 SIGTERM', () => {
+test('时限：TS 就绪 15 秒、Rust 就绪 30 秒；TS 关闭 3 秒强杀；Rust 关 stdin 后 10 秒强杀，POSIX 在 8 秒补 SIGTERM', () => {
   const ts = defaultKernelTimings('ts', 'linux');
   assert.deepEqual(ts, { readyTimeoutMs: 15000, healthPollMs: 150, healthRequestTimeoutMs: 600, readyFilePollMs: 50, stopGraceMs: 3000, stopSigtermAtMs: null, killWaitMs: 0 });
   assert.deepEqual(defaultKernelTimings('ts', 'win32'), ts);
   const rust = defaultKernelTimings('rust', 'darwin');
-  assert.equal(rust.readyTimeoutMs, 15000);
+  assert.equal(rust.readyTimeoutMs, 30000);
   assert.equal(rust.stopGraceMs, 10000);
   assert.equal(rust.stopSigtermAtMs, 8000);
   assert.equal(defaultKernelTimings('rust', 'linux').stopSigtermAtMs, 8000);
@@ -557,4 +558,275 @@ test('就绪文件：删除失败不影响启动，但记一条 WARN', async t =
   assert.equal(warning.level, 'WARN');
   assert.match(warning.message, /无法删除就绪文件目录（已读取）/);
   assert.equal(warning.detail.code, 'EPERM');
+});
+
+// ---------------------------------------------------------------------------
+// U3: Rust path restart wiring (old kernel still holding port, max attempts, app quitting)
+
+test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换端口拉起新内核', async t => {
+  const root = tempRoot(t, false);
+  const eventsFile = path.join(root, 'events.jsonl');
+  const crashOnceFile = path.join(root, 'crashed-once');
+  const logs = [];
+  const launcher = new KernelLauncher({
+    log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
+    tmpDir: root,
+  });
+  let holder = null;
+  t.after(async () => {
+    await launcher.stop();
+    if (holder) await new Promise(resolve => holder.close(() => resolve()));
+    removeTree(root);
+  });
+
+  const preferred = await findAvailablePort(22000 + Math.floor(Math.random() * 15000));
+  const workspaceDir = path.join(root, 'workspace');
+  const makePlan = port => ({
+    ...buildRustKernelPlan({
+      bin: process.execPath,
+      port,
+      shellEnv: {
+        ...process.env,
+        FAKE_EVENTS_FILE: eventsFile,
+        FAKE_CRASH_AFTER_MS: '150',
+        FAKE_CRASH_ONCE_FILE: crashOnceFile,
+      },
+      workspaceDir,
+    }),
+    args: [fakeKernel],
+    cwd: root,
+  });
+
+  const statuses = [];
+  let onRestarted;
+  const restartedPromise = new Promise(resolve => { onRestarted = resolve; });
+  const restarter = new KernelRestarter({
+    start: async () => {
+      // Simulate a lingering old kernel (or child) still holding the previous port.
+      holder = net.createServer();
+      await new Promise((resolve, reject) => {
+        holder.once('error', reject);
+        holder.listen(launcher.getPort(), '127.0.0.1', resolve);
+      });
+      return launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+    },
+    stopStarted: () => launcher.stop(),
+    onStatus: (status, result) => {
+      statuses.push(status);
+      if (status.state === 'restarted') onRestarted(result);
+    },
+    schedule: (fn) => {
+      const timer = setTimeout(fn, 0);
+      return { cancel: () => clearTimeout(timer) };
+    },
+  });
+  launcher.onUnexpectedExit = (code, signal) => {
+    restarter.handleUnexpectedExit(`code=${code ?? 'null'},signal=${signal ?? 'null'}`);
+  };
+  t.after(() => restarter.stop());
+
+  const first = await launcher.start({ mode: 'rust', preferredPort: preferred, plan: makePlan });
+  const firstToken = launcher.getSessionToken();
+  const second = await restartedPromise;
+
+  assert.deepEqual(statuses.map(s => s.state), ['restarting', 'restarted']);
+  assert.notEqual(second.port, first.port, 'moved off the port held by the lingering process');
+  assert.notEqual(launcher.getSessionToken(), firstToken);
+  assert.equal(await getStatus(second.port, '/api/health', launcher.getSessionToken()), 200);
+  assert.equal((await launcher.stop()).how, 'exited');
+});
+
+test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不再继续拉起，手动 retry 可恢复', async t => {
+  const root = tempRoot(t, false);
+  const eventsFile = path.join(root, 'events.jsonl');
+  const crashOnceFile = path.join(root, 'crashed-once');
+  const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
+  t.after(async () => {
+    await launcher.stop();
+    removeTree(root);
+  });
+
+  let startCount = 0;
+  let forceFail = true;
+  const workspaceDir = path.join(root, 'workspace');
+  const makePlan = port => {
+    const extraEnv = startCount === 1
+      ? { FAKE_CRASH_AFTER_MS: '120', FAKE_CRASH_ONCE_FILE: crashOnceFile }
+      : forceFail
+        ? { FAKE_MODE: 'exit-early', FAKE_EXIT_CODE: '7', FAKE_STDERR: 'persistent crash' }
+        : {};
+    return {
+      ...buildRustKernelPlan({
+        bin: process.execPath,
+        port,
+        shellEnv: { ...process.env, FAKE_EVENTS_FILE: eventsFile, ...extraEnv },
+        workspaceDir,
+      }),
+      args: [fakeKernel],
+      cwd: root,
+    };
+  };
+
+  const statuses = [];
+  const delays = [];
+  let onGaveUp;
+  const gaveUpPromise = new Promise(resolve => { onGaveUp = resolve; });
+  let onRecovered;
+  const recoveredPromise = new Promise(resolve => { onRecovered = resolve; });
+
+  const restarter = new KernelRestarter({
+    start: () => {
+      startCount += 1;
+      return launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+    },
+    stopStarted: () => launcher.stop(),
+    onStatus: (status, result) => {
+      statuses.push(status);
+      if (status.state === 'gave-up') onGaveUp(status);
+      if (status.state === 'restarted') onRecovered(result);
+    },
+    schedule: (fn, ms) => {
+      delays.push(ms);
+      const timer = setTimeout(fn, 0);
+      return { cancel: () => clearTimeout(timer) };
+    },
+  });
+  launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
+  t.after(() => restarter.stop());
+
+  startCount = 1;
+  await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+  const gaveUp = await gaveUpPromise;
+
+  assert.equal(gaveUp.state, 'gave-up');
+  assert.equal(gaveUp.attempts, DEFAULT_RESTART_POLICY.maxAttempts);
+  assert.deepEqual(delays, [...DEFAULT_RESTART_POLICY.delaysMs]);
+  assert.equal(startCount, 1 + DEFAULT_RESTART_POLICY.maxAttempts);
+  assert.equal(launcher.getPid(), undefined, 'no lingering kernel after giving up');
+
+  // Extra crash notifications while given up must not spawn another kernel.
+  restarter.handleUnexpectedExit('code=7');
+  assert.equal(delays.length, DEFAULT_RESTART_POLICY.maxAttempts);
+
+  // User clicks Retry after the failure clears: kernel comes back cleanly.
+  forceFail = false;
+  restarter.retry();
+  const recovered = await recoveredPromise;
+  assert.equal(await getStatus(recovered.port, '/api/health', launcher.getSessionToken()), 200);
+  assert.equal((await launcher.stop()).how, 'exited');
+});
+
+test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启进行中刚拉起的内核会被立即停掉', async t => {
+  // Part A: app quits while restart is scheduled (pending delay) -> no new process is spawned.
+  {
+    const root = tempRoot(t, false);
+    const eventsFile = path.join(root, 'events.jsonl');
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
+    t.after(async () => {
+      await launcher.stop();
+      removeTree(root);
+    });
+    const workspaceDir = path.join(root, 'workspace');
+    const makePlan = port => ({
+      ...buildRustKernelPlan({
+        bin: process.execPath,
+        port,
+        shellEnv: { ...process.env, FAKE_EVENTS_FILE: eventsFile, FAKE_CRASH_AFTER_MS: '120' },
+        workspaceDir,
+      }),
+      args: [fakeKernel],
+      cwd: root,
+    });
+
+    const statuses = [];
+    let scheduled = null;
+    let onRestarting;
+    const restartingPromise = new Promise(resolve => { onRestarting = resolve; });
+    const restarter = new KernelRestarter({
+      start: () => launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan }),
+      stopStarted: () => launcher.stop(),
+      onStatus: (status) => {
+        statuses.push(status.state);
+        if (status.state === 'restarting') onRestarting();
+      },
+      schedule: (fn) => {
+        scheduled = { fn, cancelled: false };
+        return { cancel: () => { scheduled.cancelled = true; } };
+      },
+    });
+    launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
+
+    await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+    await restartingPromise;
+    assert.ok(scheduled, 'restart was scheduled');
+
+    // Simulate before-quit: stop restarter and launcher.
+    restarter.stop();
+    await launcher.stop();
+    assert.equal(scheduled.cancelled, true);
+    assert.deepEqual(statuses, ['restarting']);
+    assert.equal(readEvents(eventsFile).filter(e => e.event === 'start').length, 1, 'no second kernel started');
+  }
+
+  // Part B: app quits while the replacement Rust kernel is mid-start -> once start resolves,
+  // stopStarted closes stdin and stops the new kernel without reporting 'restarted'.
+  {
+    const root = tempRoot(t, false);
+    const eventsFile = path.join(root, 'events.jsonl');
+    const crashOnceFile = path.join(root, 'crashed-once');
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
+    t.after(async () => {
+      await launcher.stop();
+      removeTree(root);
+    });
+    const workspaceDir = path.join(root, 'workspace');
+    const makePlan = port => ({
+      ...buildRustKernelPlan({
+        bin: process.execPath,
+        port,
+        shellEnv: {
+          ...process.env,
+          FAKE_EVENTS_FILE: eventsFile,
+          FAKE_CRASH_AFTER_MS: '120',
+          FAKE_CRASH_ONCE_FILE: crashOnceFile,
+        },
+        workspaceDir,
+      }),
+      args: [fakeKernel],
+      cwd: root,
+    });
+
+    const statuses = [];
+    let stopStartedDone;
+    const stopStartedPromise = new Promise(resolve => { stopStartedDone = resolve; });
+    const restarter = new KernelRestarter({
+      start: async () => {
+        const startPromise = launcher.start({ mode: 'rust', preferredPort: launcher.getPort(), plan: makePlan });
+        // App begins quitting while the replacement Rust kernel is starting up.
+        restarter.stop();
+        return startPromise;
+      },
+      stopStarted: async () => {
+        const outcome = await launcher.stop();
+        stopStartedDone(outcome);
+      },
+      onStatus: (status) => { statuses.push(status.state); },
+      schedule: (fn) => {
+        const timer = setTimeout(fn, 0);
+        return { cancel: () => clearTimeout(timer) };
+      },
+    });
+    launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
+    t.after(() => restarter.stop());
+
+    await launcher.start({ mode: 'rust', preferredPort: 3001, plan: makePlan });
+    const outcome = await stopStartedPromise;
+    assert.equal(outcome.how, 'exited');
+    assert.equal(outcome.code, 0);
+    assert.deepEqual(statuses, ['restarting'], 'must not report restarted after app quit');
+
+    const starts = readEvents(eventsFile).filter(e => e.event === 'start');
+    assert.equal(starts.length, 2);
+    assert.ok(await waitFor(() => !isAlive(starts[1].pid)), 'replacement kernel exited cleanly');
+  }
 });

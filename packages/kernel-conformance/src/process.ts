@@ -2,133 +2,135 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-/**
- * Process identity: PID paired with OS-reported start time so checks and cleanup never act on a
- * reused PID.
- */
+/** Snapshot of a live process used to tell whether the same process is still alive (not a reused PID). */
 export interface ProcessIdentity {
   pid: number;
-  startTime: string | null;
+  /** Substring expected in the process command line (for example the test's temp folder name). */
+  marker?: string;
+  /** Platform-specific process start token captured while the process was alive. */
+  startToken?: string;
 }
 
-export interface ProcessState {
-  alive: boolean;
-  zombie: boolean;
-  startTime: string | null;
+export interface ProcessSnapshot {
+  startToken?: string;
+  commandLine: string;
 }
 
-/**
- * Reads process state and start time from the OS:
- * - Linux: `/proc/<pid>/stat` (fields after the last `)`: state at [0], starttime at [19])
- * - macOS: `ps -o stat=,lstart= -p <pid>`
- * - Windows: `process.kill(pid, 0)` fast check + PowerShell `StartTime.ToFileTimeUtc()`
- */
-export function inspectProcess(pid: number): ProcessState {
-  if (!Number.isInteger(pid) || pid <= 0) return { alive: false, zombie: false, startTime: null };
+/** Parses `/proc/<pid>/stat`; returns undefined for a zombie/dead or malformed line. */
+export function parseLinuxStat(stat: string): { state: string; startToken: string } | undefined {
+  const end = stat.lastIndexOf(')');
+  if (end < 0) return undefined;
+  const fields = stat.slice(end + 2).trim().split(/\s+/);
+  const state = fields[0];
+  const startToken = fields[19];
+  if (!state || !startToken || state === 'Z' || state === 'X') return undefined;
+  return { state, startToken };
+}
 
-  if (process.platform === 'linux') {
+/** Parses `ps -o stat=,lstart=,command= -p <pid>` output on macOS; returns undefined for a zombie. */
+export function parseDarwinPsLine(text: string): ProcessSnapshot | undefined {
+  const line = text.split(/\r?\n/).find(l => l.trim().length > 0);
+  if (!line) return undefined;
+  const match = /^\s*(\S+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.*)$/.exec(line);
+  if (!match) return undefined;
+  const [, state, startToken, commandLine] = match;
+  if (state.startsWith('Z')) return undefined;
+  return { startToken, commandLine };
+}
+
+/** Parses `<ticks>|<commandLine>` emitted by the Windows CIM query. */
+export function parseWindowsProcessLine(text: string): ProcessSnapshot | undefined {
+  const line = text.split(/\r?\n/).find(l => l.trim().length > 0);
+  if (!line) return undefined;
+  const sep = line.indexOf('|');
+  if (sep < 0) return undefined;
+  const startToken = line.slice(0, sep).trim() || undefined;
+  const commandLine = line.slice(sep + 1);
+  return { startToken, commandLine };
+}
+
+function readProcessSnapshot(pid: number, platform: NodeJS.Platform = process.platform): ProcessSnapshot | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (platform === 'linux') {
     try {
-      const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const close = raw.lastIndexOf(')');
-      if (close < 0) return { alive: false, zombie: false, startTime: null };
-      const fields = raw.slice(close + 2).trim().split(/\s+/);
-      const state = fields[0] ?? '';
-      const startTime = fields[19] ?? null;
-      const zombie = state === 'Z' || state === 'X';
-      return { alive: !zombie, zombie, startTime };
+      const stat = parseLinuxStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      if (!stat) return undefined;
+      let commandLine = '';
+      try {
+        commandLine = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EACCES' && code !== 'EPERM') return undefined;
+      }
+      return { startToken: stat.startToken, commandLine };
     } catch {
-      return { alive: false, zombie: false, startTime: null };
+      return undefined;
     }
   }
-
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     try {
-      const raw = execFileSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], {
+      const out = execFileSync('ps', ['-o', 'stat=,lstart=,command=', '-p', String(pid)], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      if (!raw) return { alive: false, zombie: false, startTime: null };
-      const match = /^(\S+)\s+(.+)$/.exec(raw);
-      if (!match) return { alive: false, zombie: false, startTime: null };
-      const zombie = match[1].startsWith('Z');
-      return { alive: !zombie, zombie, startTime: match[2].trim() };
+        timeout: 10_000,
+      });
+      return parseDarwinPsLine(out);
     } catch {
-      return { alive: false, zombie: false, startTime: null };
+      return undefined;
     }
   }
-
-  // Windows: fast-path ESRCH check via process.kill(pid, 0), then query creation time.
-  try {
-    process.kill(pid, 0);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== 'EPERM') return { alive: false, zombie: false, startTime: null };
-  }
-  const startTime = readWindowsStartTime(pid);
-  // If the process vanished between kill(0) and the query, treat it as gone.
-  if (startTime === null) {
+  if (platform === 'win32') {
     try {
-      process.kill(pid, 0);
-      return { alive: true, zombie: false, startTime: null };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'EPERM') return { alive: true, zombie: false, startTime: null };
-      return { alive: false, zombie: false, startTime: null };
+      const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($p) { $t = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().Ticks } else { '' }; "$t|$($p.CommandLine)" }`;
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      return parseWindowsProcessLine(out);
+    } catch {
+      return undefined;
     }
   }
-  return { alive: true, zombie: false, startTime };
+  return undefined;
 }
 
-function readWindowsStartTime(pid: number): string | null {
-  try {
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToFileTimeUtc() }`,
-      ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 },
-    ).trim();
-    return /^\d+$/.test(out) ? out : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Captures the current identity (PID + OS start time) of a running process. */
-export function captureIdentity(pid: number): ProcessIdentity {
-  return { pid, startTime: inspectProcess(pid).startTime };
+/** Captures a process's identity while it is running so later liveness checks can reject PID reuse. */
+export function captureProcessIdentity(pid: number, marker?: string, platform: NodeJS.Platform = process.platform): ProcessIdentity {
+  const snapshot = readProcessSnapshot(pid, platform);
+  return { pid, marker, startToken: snapshot?.startToken };
 }
 
 /**
- * Checks whether the exact process identified by `identity` is still alive (not exited, not a
- * zombie, and not a different process that reused the same PID).
+ * Checks whether the specific process described by `identity` is still alive.
+ * Returns `false` if the PID is gone, is a zombie, or now belongs to a different process
+ * (different start time or command line missing `marker`).
  */
-export function isProcessAlive(identity: ProcessIdentity): boolean {
+export function isSameProcessAlive(identity: ProcessIdentity, platform: NodeJS.Platform = process.platform): boolean {
   if (!Number.isInteger(identity.pid) || identity.pid <= 0) return false;
-  // Fast path on Windows/POSIX before spawning ps/powershell when PID is already gone.
-  if (process.platform !== 'linux') {
-    try {
-      process.kill(identity.pid, 0);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') return false;
-    }
+  try {
+    process.kill(identity.pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') return false;
   }
-  const state = inspectProcess(identity.pid);
-  if (!state.alive) return false;
-  if (identity.startTime && state.startTime && state.startTime !== identity.startTime) {
-    return false;
+  const snapshot = readProcessSnapshot(identity.pid, platform);
+  if (!snapshot) return false;
+  if (identity.startToken && snapshot.startToken && snapshot.startToken !== identity.startToken) return false;
+  if (identity.marker) {
+    const cmd = platform === 'win32' ? snapshot.commandLine.toLowerCase() : snapshot.commandLine;
+    const needle = platform === 'win32' ? identity.marker.toLowerCase() : identity.marker;
+    if (!cmd.includes(needle)) return false;
   }
   return true;
 }
 
-/** Polls until `identity` is no longer alive (by PID + startTime), or throws on timeout. */
+/** Polls until `identity` is no longer alive (by PID + startToken), or throws on timeout. */
 export async function waitForProcessGone(identity: ProcessIdentity, label: string, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const stepMs = process.platform === 'win32' ? 150 : 50;
   for (;;) {
-    if (!isProcessAlive(identity)) return;
+    if (!isSameProcessAlive(identity)) return;
     if (Date.now() > deadline) {
       throw new Error(`timed out waiting for process ${identity.pid} (${label}) to exit`);
     }
@@ -163,7 +165,7 @@ export async function isProbeFileQuiet(filePath: string, writeEveryMs = 100): Pr
 
 /**
  * Checks that a descendant is truly dead per design 7.1:
- * 1. The process (by PID + startTime) is gone (or zombie on POSIX).
+ * 1. The process (by PID + startToken) is gone (or zombie on POSIX).
  * 2. Its probe file does not grow across 3 consecutive intervals of `writeEveryMs * 3`.
  */
 export async function assertDescendantDead(
@@ -172,7 +174,7 @@ export async function assertDescendantDead(
   writeEveryMs = 100,
   context = '',
 ): Promise<void> {
-  const alive = isProcessAlive(identity);
+  const alive = isSameProcessAlive(identity);
   if (alive) {
     throw new Error(`descendant pid=${identity.pid} is still alive${context ? ' (' + context + ')' : ''}`);
   }
@@ -183,28 +185,14 @@ export async function assertDescendantDead(
 }
 
 /**
- * Kills a process ONLY if its identity (PID + startTime, plus optional Linux cmdline marker)
+ * Kills a process ONLY if its identity (PID + startToken, plus optional cmdline marker)
  * still matches. Safe for test teardown: never kills an unrelated process on PID reuse.
  */
 export function killByIdentity(
   identity: ProcessIdentity,
-  options: { sudo?: boolean; cmdlineIncludes?: string } = {},
+  options: { sudo?: boolean } = {},
 ): boolean {
-  if (!Number.isInteger(identity.pid) || identity.pid <= 0) return false;
-  const state = inspectProcess(identity.pid);
-  if (!state.alive) return false;
-  if (identity.startTime && state.startTime && state.startTime !== identity.startTime) {
-    return false;
-  }
-  if (process.platform === 'linux' && options.cmdlineIncludes) {
-    try {
-      const cmdline = readFileSync(`/proc/${identity.pid}/cmdline`, 'utf8');
-      if (!cmdline.includes(options.cmdlineIncludes)) return false;
-    } catch {
-      // A root-owned sudo process may not expose cmdline or may have exited; if sudo is set, proceed.
-      if (!options.sudo) return false;
-    }
-  }
+  if (!isSameProcessAlive(identity)) return false;
   if (options.sudo && process.platform !== 'win32') {
     try {
       execFileSync('sudo', ['-n', 'kill', '-9', String(identity.pid)], { stdio: 'ignore', timeout: 5_000 });
@@ -264,7 +252,7 @@ export async function spawnOutsider(cwd: string, probeFile: string, writeEveryMs
     }
     await new Promise(resolve => setTimeout(resolve, 30));
   }
-  const identity = captureIdentity(child.pid);
+  const identity = captureProcessIdentity(child.pid);
   let stopped = false;
   const stop = async () => {
     if (stopped) return;

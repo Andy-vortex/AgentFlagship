@@ -155,7 +155,7 @@ describe('process containment (POSIX: P1, P2, P3, E1)', { skip: skipSuite }, () 
       const cleanupState: { sudoSpawned?: ReturnType<typeof spawnedCalls>[number] } = {};
       t.after(() => {
         if (cleanupState.sudoSpawned) {
-          killByIdentity(identityOf(cleanupState.sudoSpawned), { sudo: true, cmdlineIncludes: k.root });
+          killByIdentity({ ...identityOf(cleanupState.sudoSpawned), marker: k.root }, { sudo: true });
         }
       });
 

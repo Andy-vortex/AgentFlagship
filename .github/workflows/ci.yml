@@ -144,7 +144,10 @@ jobs:
           key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # The fault-injection feature only exists for tests/fatal_exit.rs; a release build with it does not compile.
+      - run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
       - run: cargo test --locked -p agentflagship-kernel
+      - run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - run: cargo test --locked -p contain
 
   rust-kernel-conformance:
@@ -213,3 +216,86 @@ jobs:
       # docs/kernel-contract/rust-kernel-progress.json: a pass file must pass in full, a not-yet
       # file must not (it fails as NOW PASS when it does).
       - run: pnpm test:kernel-rs --shard ${{ matrix.shard }}
+      # The desktop launcher against the release binary the step above built: start, health, stop.
+      - name: Desktop launcher smoke test with the real Rust kernel
+        if: startsWith(matrix.shard, '1/')
+        run: node --experimental-strip-types --test packages/desktop/test/kernel-launch.rust-smoke.mjs
+      # The upgrade rehearsal with the release binary: the verify job has no Rust build and runs
+      # these tests against a stand-in.
+      - name: Upgrade rehearsal with the real Rust kernel
+        if: startsWith(matrix.shard, '1/')
+        run: node --experimental-strip-types --test packages/desktop/test/package-mac.test.mjs
+      - name: Isolated macOS disk image with the real Rust kernel
+        if: runner.os == 'macOS' && startsWith(matrix.shard, '1/')
+        run: pnpm --filter @agent-office/desktop test:mac-image
+
+  # Builds the unpacked desktop app (no installer) with the Rust kernel inside and starts that
+  # kernel from the packaged layout: binary present and executable, health, UI with CSP, token
+  # required, clean exit when stdin closes, database at a current schema version.
+  desktop-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ${{ inputs.macos || 'macos-15-intel' }}
+          - windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Keep LF line endings in Git
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Packaged kernel verifier self-test
+        run: node --test scripts/verify-packaged-kernel.test.mjs
+      - name: Build unpacked desktop bundle (TS + Rust kernels)
+        run: pnpm --filter @agent-office/desktop package:dir
+      - name: Verify packaged Rust kernel (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/verify-packaged-kernel.mjs packages/desktop/release/linux-unpacked
+      - name: Verify packaged Rust kernel (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/verify-packaged-kernel.mjs packages/desktop/release/win-unpacked
+      - name: Verify packaged Rust kernel (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -d packages/desktop/release/mac-arm64 ]; then
+            node scripts/verify-packaged-kernel.mjs packages/desktop/release/mac-arm64
+          else
+            node scripts/verify-packaged-kernel.mjs packages/desktop/release/mac
+          fi
+      - name: List unpacked release contents on failure
+        if: failure()
+        shell: bash
+        run: find packages/desktop/release -maxdepth 4 -ls || true

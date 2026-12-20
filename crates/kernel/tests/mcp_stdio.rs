@@ -148,3 +148,62 @@ fn ends_when_its_parent_dies() {
     drop(held_stdin);
     assert!(ended, "the kernel ends within 10 s after its parent died, stdin still open");
 }
+
+/// The parent dies while the kernel is still starting (here: the CLI scan waits 2 s on a slow
+/// `claude --version`). The kernel must judge the parent against the one it started with, not
+/// against whoever it was handed to by the time start-up finished.
+#[cfg(unix)]
+#[test]
+fn ends_when_its_parent_dies_during_start_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    let Some(node) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|n| n.is_file())) else {
+        eprintln!("node not on PATH; skipped");
+        return;
+    };
+    let root = temp_root();
+    // A CLI the scan finds in ~/.local/bin and asks for its version: it answers after 2 s.
+    let bin = root.join("home").join(".local").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let slow = bin.join("claude");
+    std::fs::write(&slow, "#!/bin/sh\n/bin/sleep 2\necho 1.0.0\n").unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = "const c=require('child_process').spawn(process.argv[1],['--mcp-stdio'],{stdio:['inherit','ignore','ignore']});\
+        process.stdout.write(c.pid+'\\n');setInterval(()=>{},1e6);";
+    let mut parent = Command::new(node)
+        .args(["-e", script, env!("CARGO_BIN_EXE_agentflagship-kernel")])
+        .env_clear()
+        .env("PATH", root.join("no-bin"))
+        .env("HOME", root.join("home"))
+        .env("AGENT_OFFICE_WORKSPACE", root.join("project"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held_stdin = parent.stdin.take().unwrap();
+    let mut line = String::new();
+    BufReader::new(parent.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let pid = Pid::from_raw(line.trim().parse().unwrap());
+    // Well inside the 2 s scan.
+    std::thread::sleep(Duration::from_millis(300));
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    let gone = |pid: Pid| {
+        kill(pid, None).is_err()
+            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
+    };
+    let started = Instant::now();
+    while !gone(pid) && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ended = gone(pid);
+    if !ended {
+        let _ = kill(pid, nix::sys::signal::Signal::SIGKILL);
+    }
+    drop(held_stdin);
+    assert!(ended, "the kernel ends within 10 s after its parent died during start-up, stdin still open");
+}

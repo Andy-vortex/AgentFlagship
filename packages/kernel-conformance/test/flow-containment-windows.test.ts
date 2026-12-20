@@ -6,7 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import {
   assertDescendantDead,
   identityOf,
-  isProcessAlive,
+  isSameProcessAlive,
   kernelLogTail,
   policyFor,
   requestPlan,
@@ -202,7 +202,7 @@ describe('process containment (Windows: W1, W2, W3, E1)', { skip: skipSuite }, (
       );
       assert.equal(done.thread.receipt?.status, 'PASSED');
       assert.ok(existsSync(wtPath), 'occupied worktree must not be deleted');
-      assert.equal(isProcessAlive(outsider.identity), true, 'outsider must not be killed');
+      assert.equal(isSameProcessAlive(outsider.identity), true, 'outsider must not be killed');
 
       await waitForDelivery(k, sid, 'run_' + planId, d => d.execution !== 'working', 60_000);
       allInvalid.push(...ev.invalid);

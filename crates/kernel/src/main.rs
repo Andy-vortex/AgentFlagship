@@ -67,6 +67,36 @@ use tokio::sync::mpsc;
 const DEFAULT_PORT: u16 = 3001;
 const FATAL_CLOSE_DEADLINE: Duration = Duration::from_secs(5);
 
+// Test-only fault injection for `tests/fatal_exit.rs`. Must never be enabled in release builds or
+// packaged binaries; without `fault-injection`, none of the hook code is compiled in.
+#[cfg(all(not(debug_assertions), feature = "fault-injection"))]
+compile_error!("`fault-injection` feature must never be enabled in release builds");
+
+#[cfg(feature = "fault-injection")]
+fn fault_inject_mode() -> Option<String> {
+    std::env::var("AF_TEST_FAULT_INJECT").ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(feature = "fault-injection")]
+fn maybe_inject_after_ready(token: String) {
+    if let Some(mode) = fault_inject_mode()
+        && matches!(mode.as_str(), "panic" | "hang-on-close" | "double-panic")
+    {
+        tokio::spawn(async move {
+            panic!("injected fatal panic ({mode}) token={token} Bearer {token}");
+        });
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+async fn maybe_inject_on_close() {
+    match fault_inject_mode().as_deref() {
+        Some("double-panic") => panic!("injected second fatal panic during close"),
+        Some("hang-on-close") => std::future::pending::<()>().await,
+        _ => {}
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Signal,
@@ -79,6 +109,7 @@ static FATAL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
+    version: bool,
     ready_file: Option<PathBuf>,
     dev_ui: bool,
     mcp_stdio: bool,
@@ -91,7 +122,9 @@ fn parse_args(argv: &[String]) -> Args {
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
-        if let Some(value) = arg.strip_prefix("--ready-file=") {
+        if arg == "--version" {
+            args.version = true;
+        } else if let Some(value) = arg.strip_prefix("--ready-file=") {
             if args.ready_file.is_none() && !value.is_empty() {
                 args.ready_file = Some(PathBuf::from(value));
             }
@@ -152,6 +185,40 @@ fn workspace_from_env() -> String {
         }
     }
     std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into())
+}
+
+/// Temporary `af-dev-*/session` directory for `--dev-ui`, removed when dropped.
+struct DevSessionDir(PathBuf);
+
+impl Drop for DevSessionDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Creates a new owner-only `af-dev-*/session` file under `base_tmp` holding only the token.
+fn create_dev_session_file(base_tmp: &Path, token: &str) -> std::io::Result<(DevSessionDir, PathBuf)> {
+    for _ in 0..32 {
+        let dir = base_tmp.join(format!("af-dev-{}", util::hex(&util::random_bytes::<6>())));
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(fsutil::PRIVATE_DIR_MODE).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::DirBuilder::new().create(&dir);
+        match created {
+            Ok(()) => {
+                let guard = DevSessionDir(dir);
+                let file = guard.0.join("session");
+                fsutil::write_new_private_file(&file, token.as_bytes())?;
+                return Ok((guard, file));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "无法生成唯一的开发凭据目录"))
 }
 
 /// Writes the ready message next to `file` (owner-only) and renames it into place.
@@ -246,6 +313,8 @@ fn watch_stdin() {
 }
 
 fn main() {
+    // Before anything else: `--mcp-stdio` ends when its parent dies, judged against this reading.
+    mcp::remember_parent();
     // A containment shim (`--contain-shim …`) runs before anything else is set up.
     if let Some(code) = containment::divert_shim_args(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -253,9 +322,9 @@ fn main() {
     containment::init_process();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
-    if args.dev_ui && !args.mcp_stdio {
-        eprintln!("[AgentFlagship Kernel] Rust 内核暂不支持 --dev-ui（网页开发模式），请使用 TypeScript 内核");
-        std::process::exit(1);
+    if args.version {
+        println!("agentflagship-kernel {}", env!("CARGO_PKG_VERSION"));
+        return;
     }
     install_panic_hook();
 
@@ -325,7 +394,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Err(error) => fail_start(&format!("无法监听 127.0.0.1:{port}: {error}")),
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    let access = access::Access::new(port, false);
+    let access = access::Access::new(port, args.dev_ui);
     logging::add_secret(access.token());
 
     if let Err(error) = mcp::write_supervisor_config(&data_dir) {
@@ -410,12 +479,28 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             .await
     });
 
+    let dev_session = if args.dev_ui {
+        match create_dev_session_file(&std::env::temp_dir(), state.access.token()) {
+            Ok((guard, file)) => {
+                println!("[AgentFlagship] 本机开发凭据文件（请勿分享）: {}", file.display());
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                Some(guard)
+            }
+            Err(error) => fail_start(&format!("无法创建本机开发凭据文件: {error}")),
+        }
+    } else {
+        None
+    };
+
     if let Some(file) = &args.ready_file
         && let Err(error) = write_ready_file(file, port, state.access.token())
     {
+        drop(dev_session);
         fail_start(&format!("无法写入就绪文件: {error}"));
     }
     logging::info("KERNEL", "内核已启动", json!({ "port": port }));
+    #[cfg(feature = "fault-injection")]
+    maybe_inject_after_ready(state.access.token().to_string());
     if args.exit_when_stdin_closes {
         watch_stdin();
     }
@@ -425,6 +510,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         reason = stop.recv() => reason.unwrap_or(Stop::Signal),
     };
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
+    #[cfg(feature = "fault-injection")]
+    maybe_inject_on_close().await;
 
     state.orchestrator.shut_down();
     state.code_index.cancel();
@@ -457,6 +544,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
     // Adopted orphans that carry one of our tokens are killed last.
     containment::finish(&state).await;
+    drop(dev_session);
     if reason == Stop::Fatal || FATAL.load(Ordering::SeqCst) { 1 } else { 0 }
 }
 
@@ -475,6 +563,7 @@ mod tests {
         assert_eq!(parse_args(&argv(&["--ready-file", "--dev-ui"])), Args { ready_file: None, dev_ui: true, ..Default::default() });
         assert!(parse_args(&argv(&["--exit-when-stdin-closes", "--unknown"])).exit_when_stdin_closes);
         assert!(parse_args(&argv(&["--mcp-stdio"])).mcp_stdio);
+        assert!(parse_args(&argv(&["--version"])).version);
     }
 
     #[test]
@@ -490,5 +579,31 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn dev_session_file_is_private_and_removed_on_drop() {
+        let root = util::test_dir("dev-session");
+        let token = "t".repeat(43);
+        let (guard, file) = create_dev_session_file(&root, &token).unwrap();
+        let dir = guard.0.clone();
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("af-dev-"));
+        assert_eq!(file, dir.join("session"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), token);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(guard);
+        assert!(!file.exists());
+        assert!(!dir.exists());
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[test]
+    fn fault_injection_is_disabled_by_default() {
+        const { assert!(!cfg!(feature = "fault-injection")) };
     }
 }

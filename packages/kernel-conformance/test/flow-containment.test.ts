@@ -5,10 +5,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
   assertDescendantDead,
-  captureIdentity,
+  captureProcessIdentity,
   identityOf,
   isProbeFileQuiet,
-  isProcessAlive,
+  isSameProcessAlive,
   kernelLogTail,
   policyFor,
   requestPlan,
@@ -223,8 +223,8 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       );
 
       // The slot must not have been released before both descendants of s1a were dead.
-      assert.equal(isProcessAlive(identityOf(same)), false, 's1-same still alive when s1b started' + kernelLogTail(kernel));
-      assert.equal(isProcessAlive(identityOf(extra)), false, 's1-extra still alive when s1b started' + kernelLogTail(kernel));
+      assert.equal(isSameProcessAlive(identityOf(same)), false, 's1-same still alive when s1b started' + kernelLogTail(kernel));
+      assert.equal(isSameProcessAlive(identityOf(extra)), false, 's1-extra still alive when s1b started' + kernelLogTail(kernel));
       assert.equal(await isProbeFileQuiet(same.probeFile, 100), true, 's1-same probe still growing');
       assert.equal(await isProbeFileQuiet(extra.probeFile, 100), true, 's1-extra probe still growing');
 
@@ -580,7 +580,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
           'shutdown during unconfirmed must record kind:"shutdown" in quarantine list: ' + JSON.stringify(list),
         );
       } else if (outsider) {
-        assert.equal(isProcessAlive(outsider.identity), true, 'outsider must not be killed by kernel shutdown');
+        assert.equal(isSameProcessAlive(outsider.identity), true, 'outsider must not be killed by kernel shutdown');
       }
     } finally {
       await outsider?.stop();
@@ -633,7 +633,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       const workerCall = k.calls().find(c => c.event === 'worker');
       const shimIdentity =
         process.platform === 'linux' && typeof workerCall?.ppid === 'number' && workerCall.ppid > 1
-          ? captureIdentity(workerCall.ppid)
+          ? captureProcessIdentity(workerCall.ppid)
           : undefined;
       allInvalid.push(...ev.invalid);
 

@@ -62,7 +62,7 @@ function readSelfMeta() {
     } catch { /* ignore */ }
     return { pgid: undefined, sid: undefined, startTime: null };
   }
-  // Windows: query own StartTime.ToFileTimeUtc() once at startup for identity verification.
+  // Windows: query own Win32_Process.CreationDate ticks (same token format as src/process.ts).
   try {
     const out = execFileSync(
       'powershell.exe',
@@ -70,7 +70,7 @@ function readSelfMeta() {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `$p = Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToFileTimeUtc() }`,
+        `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${process.pid}'; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().Ticks }`,
       ],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 },
     ).trim();

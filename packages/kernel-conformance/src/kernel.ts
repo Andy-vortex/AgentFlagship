@@ -127,6 +127,8 @@ export interface Kernel {
   output(): string;
   /** Closes the kernel's stdin; only with StartOptions.stdinPipe. */
   closeStdin(): void;
+  /** Closes the Node IPC channel to the kernel (its parent went away); only with StartOptions.ipc. */
+  disconnect(): void;
   /** Resolves with the exit code once the process has ended. */
   exited: Promise<number | null>;
   api<T = unknown>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
@@ -151,6 +153,8 @@ export interface StartOptions {
   args?: string[];
   /** Give the kernel a stdin pipe the test can close (see Kernel.closeStdin). */
   stdinPipe?: boolean;
+  /** Start the kernel with a Node IPC channel, as the desktop app starts the TypeScript kernel (see Kernel.disconnect). */
+  ipc?: boolean;
 }
 
 let readyCounter = 0;
@@ -213,10 +217,11 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const stdinPipe = options.stdinPipe || stdinStop;
   // This repository's TypeScript kernel (no AO_KERNEL_CMD) stops cleanly when its IPC channel
   // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
-  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD;
+  // Under --dev-ui the TypeScript kernel ignores IPC disconnect on purpose, so skip IPC there.
+  const ipcStop = process.platform === 'win32' && !options.command && !process.env.AO_KERNEL_CMD && !args.includes('--dev-ui');
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
-    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(ipcStop ? ['ipc' as const] : [])], windowsHide: true,
+    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(options.ipc || ipcStop ? ['ipc' as const] : [])], windowsHide: true,
   });
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
@@ -274,6 +279,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,
     output: () => output,
     closeStdin: () => { child.stdin?.end(); },
+    disconnect: () => { if (child.connected) child.disconnect(); },
     exited,
     stop,
     async api<T = unknown>(key: string, opts: ApiOptions = {}): Promise<ApiResult<T>> {

@@ -8,17 +8,15 @@ import { killByIdentity, type ProcessIdentity } from './process.js';
 
 export {
   assertDescendantDead,
-  captureIdentity,
-  inspectProcess,
+  captureProcessIdentity,
   isProbeFileQuiet,
-  isProcessAlive,
+  isSameProcessAlive,
   killByIdentity,
   probeFileSize,
   spawnOutsider,
   waitForProcessGone,
   type OutsiderHandle,
   type ProcessIdentity,
-  type ProcessState,
 } from './process.js';
 
 /** The supervisor CLI and the worker CLI the flow tests script. Other CLI names keep the plain stub. */
@@ -161,7 +159,7 @@ export function spawnedCalls(kernel: FlowKernel, name?: string): SpawnedCall[] {
 
 /** Converts a `SpawnedCall` record to a `ProcessIdentity`. */
 export function identityOf(call: Pick<SpawnedCall, 'pid' | 'startTime'>): ProcessIdentity {
-  return { pid: call.pid, startTime: call.startTime ?? null };
+  return { pid: call.pid, startToken: call.startTime ?? undefined };
 }
 
 /** Polls `read` until it returns a truthy value; fails after the deadline. Not a fixed sleep. */
@@ -226,15 +224,15 @@ export function killLeftoverStubs(stubLog: string, root: string): void {
   const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.pid));
   for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.pid)).map(l => l.pid))) {
     if (!pid) continue;
-    killByIdentity({ pid, startTime: null }, { cmdlineIncludes: root });
+    killByIdentity({ pid, marker: root });
   }
   const seenSpawned = new Set<number>();
   for (const entry of lines) {
     if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(entry.pid)) continue;
     seenSpawned.add(entry.pid);
     killByIdentity(
-      { pid: entry.pid, startTime: entry.startTime ?? null },
-      { sudo: entry.kind === 'sudo', cmdlineIncludes: root },
+      { pid: entry.pid, startToken: entry.startTime ?? undefined, marker: root },
+      { sudo: entry.kind === 'sudo' },
     );
   }
 }

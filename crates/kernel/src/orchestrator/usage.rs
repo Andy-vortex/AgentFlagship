@@ -105,10 +105,8 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-/// Changes a thread's usage (`threadUsageMap.set`).
-fn update_thread_usage(thread_id: &str, change: impl FnOnce(&ThreadUsage) -> ThreadUsage) {
-    let mut guard = THREADS.lock().unwrap_or_else(|p| p.into_inner());
-    let (map, order) = &mut *guard;
+fn update_thread_map(store: &mut ThreadMap, thread_id: &str, change: impl FnOnce(&ThreadUsage) -> ThreadUsage) {
+    let (map, order) = store;
     let current = map.get(thread_id).cloned().unwrap_or_default();
     let next = change(&current);
     if map.insert(thread_id.to_string(), next).is_none() {
@@ -119,6 +117,12 @@ fn update_thread_usage(thread_id: &str, change: impl FnOnce(&ThreadUsage) -> Thr
             }
         }
     }
+}
+
+/// Changes a thread's usage (`threadUsageMap.set`).
+fn update_thread_usage(thread_id: &str, change: impl FnOnce(&ThreadUsage) -> ThreadUsage) {
+    let mut guard = THREADS.lock().unwrap_or_else(|p| p.into_inner());
+    update_thread_map(&mut guard, thread_id, change);
 }
 
 /// The usage of a thread so far, if any attempt of it was metered.
@@ -712,12 +716,13 @@ mod tests {
         let mut other = json!({"id": "usage-none"});
         overlay_thread(&mut other);
         assert_eq!(other, json!({"id": "usage-none"}));
+        let mut store = ThreadMap::default();
         for i in 0..(KEPT_THREADS + 5) {
-            update_thread_usage(&format!("usage-bulk-{i}"), |c| c.clone());
+            update_thread_map(&mut store, &format!("usage-bulk-{i}"), |c| c.clone());
         }
-        assert!(thread_usage("usage-bulk-0").is_none());
-        assert!(thread_usage(&format!("usage-bulk-{}", KEPT_THREADS + 4)).is_some());
-        assert!(THREADS.lock().unwrap().0.len() <= KEPT_THREADS);
+        assert!(!store.0.contains_key("usage-bulk-0"));
+        assert!(store.0.contains_key(&format!("usage-bulk-{}", KEPT_THREADS + 4)));
+        assert!(store.0.len() <= KEPT_THREADS);
     }
 
     #[test]

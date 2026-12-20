@@ -252,4 +252,36 @@ mod tests {
         // c already depends on a; the overlap with b adds b, and a is then inherited through b.
         assert_eq!(out[2]["dependsOn"], json!(["b"]));
     }
+
+    #[test]
+    fn rejects_more_than_twelve_tasks_sends_unscoped_to_serial_lane_and_allows_readonly_empty_scope() {
+        // >12 tasks rejected in round mode (full_plan: false)
+        let thirteen: Vec<Value> = (0..13).map(|i| task(&format!("t{i}"), &[&format!("src/t{i}.ts")], &[])).collect();
+        assert_eq!(validate(&thirteen, GraphOptions::default()), Err("每轮方案必须包含 1–12 个子任务"));
+
+        // Independent scoped tasks run concurrently; unscoped legacy write goes to serial lane
+        let mut unscoped = task("c", &[], &[]);
+        unscoped.as_object_mut().unwrap().remove("writeScope");
+        let out = validate(
+            &[task("a", &["src/a.ts"], &[]), task("b", &["src/b.ts"], &[]), unscoped, task("d", &["src/d.ts"], &[])],
+            GraphOptions::default(),
+        )
+        .unwrap();
+        let deps: Vec<&Value> = out.iter().map(|t| &t["dependsOn"]).collect();
+        assert_eq!(deps, vec![&json!([]), &json!([]), &json!(["a", "b"]), &json!(["c"])]);
+
+        // Read-only roles (verify/design) do not require a non-empty writeScope even in strict mode,
+        // whereas implement/docs do.
+        let strict = GraphOptions { strict: true, full_plan: false };
+        for role in ["verify", "design"] {
+            let mut ro = task("ro", &[], &[]);
+            ro["role"] = json!(role);
+            assert!(validate(&[ro], strict).is_ok(), "role {role} should accept empty writeScope");
+        }
+        for role in ["implement", "docs"] {
+            let mut rw = task("rw", &[], &[]);
+            rw["role"] = json!(role);
+            assert_eq!(validate(&[rw], strict), Err("规划任务缺少角色、依赖、写入范围或验收标准"));
+        }
+    }
 }

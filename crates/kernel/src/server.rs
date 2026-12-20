@@ -636,4 +636,68 @@ mod tests {
         assert_eq!(unserved(&Method::GET, "/api/repo/map").status(), StatusCode::NOT_IMPLEMENTED);
         assert_eq!(unserved(&Method::GET, "/api/not-a-route").status(), StatusCode::NOT_FOUND);
     }
+
+    fn minimal_state(data: &std::path::Path) -> Shared {
+        let hub = Arc::new(Hub::default());
+        Arc::new(AppState {
+            access: Access::new(0, false),
+            db: Db::start(crate::db::open_database(data).unwrap().conn),
+            secrets: Arc::new(SecretBox::new(data.join("secret.key"))),
+            pty: crate::pty::PtyManager::new(pty_events(hub.clone())),
+            hub,
+            installs: crate::install::Installs::default(),
+            home: data.to_path_buf(),
+            data_dir: data.to_path_buf(),
+            workspace: data.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(data),
+            skills: crate::skills::Library::open(data),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        })
+    }
+
+    /// Every operation in CONTRACT_OPERATIONS must match a registered route handler in
+    /// `routes::api` and never fall through to `unserved` (501 NOT_IMPLEMENTED).
+    #[tokio::test]
+    async fn every_contract_operation_has_a_handler_and_never_falls_to_501() {
+        let data = crate::util::test_dir("server-contract-handlers");
+        let state = minimal_state(&data);
+        // `route_layer` runs only on matched routes, never on `fallback` or
+        // `method_not_allowed_fallback`, so this verifies route registration without executing
+        // side-effectful handlers.
+        let app = routes::api(Router::new())
+            .route_layer(middleware::from_fn(|_req: Request, _next: Next| async { StatusCode::NO_CONTENT.into_response() }))
+            .fallback(fallback)
+            .method_not_allowed_fallback(|request: Request| async move { unserved(request.method(), request.uri().path()) })
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let param_re = regex::Regex::new(r"\{[^/]+\}").unwrap();
+        let mut missing = Vec::new();
+        for op in CONTRACT_OPERATIONS {
+            let (method_str, template) = op.split_once(' ').unwrap();
+            let method = reqwest::Method::from_bytes(method_str.as_bytes()).unwrap();
+            let concrete = param_re.replace_all(template, "sample");
+            let resp = client.request(method, format!("{base}{concrete}")).send().await.unwrap();
+            if resp.status().as_u16() != 204 {
+                missing.push(format!("{op} -> {}", resp.status()));
+            }
+        }
+        assert!(missing.is_empty(), "contract operations without handlers (or falling to 501): {missing:?}");
+
+        // Sanity check: an unknown /api path still returns 404.
+        let unknown = client.get(format!("{base}/api/not-a-route")).send().await.unwrap();
+        assert_eq!(unknown.status().as_u16(), 404);
+
+        server.abort();
+        state.db.close();
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

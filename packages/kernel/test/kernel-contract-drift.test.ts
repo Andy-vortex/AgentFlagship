@@ -1,25 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { startKernelServer } from '../src/server.js';
 import { CliScanner } from '../src/scanner/cli-scanner.js';
-import { checkWorldOperations, contractDir, generate, repoRoot } from './support/contract/generate.js';
+import { checkWorldOperations, contractDir, generate } from '../../../scripts/contract/generate.mjs';
 
 // Guards docs/kernel-contract against drift from the kernel: the generated files must match the
-// source, every registered route and every protocol message must be in the contract, and each
-// needs a conformance case or a written reason in uncovered.json.
+// source and every registered route must be in the contract. Route and event coverage against
+// uncovered.json lives in packages/kernel-conformance/test/contract-coverage.test.ts.
 
 const generated = generate();
-const suiteDir = path.join(repoRoot, 'packages', 'kernel-conformance', 'test');
-const suiteText = readdirSync(suiteDir).filter(f => f.endsWith('.ts')).map(f => readFileSync(path.join(suiteDir, f), 'utf8')).join('\n');
-const uncovered = JSON.parse(readFileSync(path.join(contractDir, 'uncovered.json'), 'utf8')) as {
-  routes: Record<string, string>;
-  successNotReached: Record<string, string>;
-  serverEvents: Record<string, string>;
-  clientMessages: Record<string, string>;
-};
 
 test('contract files are up to date with the kernel source', () => {
   const stale = Object.entries(generated.files)
@@ -27,7 +19,7 @@ test('contract files are up to date with the kernel source', () => {
       try { return readFileSync(path.join(contractDir, name), 'utf8') !== text; } catch { return true; }
     })
     .map(([name]) => name);
-  assert.deepEqual(stale, [], 'refresh with: pnpm --filter @agent-office/kernel exec tsx test/support/contract/generate.ts --write');
+  assert.deepEqual(stale, [], 'refresh with: pnpm --filter @agent-office/kernel exec tsx ../../scripts/contract/generate.mts --write');
 });
 
 test('the contract has no member whose type gives no information, except the listed ones', () => {
@@ -37,9 +29,12 @@ test('the contract has no member whose type gives no information, except the lis
 test('every route registered on the running app is in openapi.yaml', async t => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-drift-')));
   const home = process.env.HOME;
+  const userProfile = process.env.USERPROFILE;
   process.env.HOME = root;
+  process.env.USERPROFILE = root;
   t.after(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (userProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = userProfile;
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);
@@ -86,27 +81,4 @@ test('world-operations.json is refused when it disagrees with world.ts or with i
   assert.throws(broken(ops => { ops[0].errors = { '401': ['WORLD_LEDGER_CORRUPT'] }; }), /error status 401/);
   assert.throws(broken(ops => { ops[0].responses = { '200': 'import("x")' }; }), /type/);
   assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
-});
-
-test('every route has a conformance case or a reason in uncovered.json', () => {
-  const routeLiteral = (key: string) => suiteText.includes("'" + key + "'");
-  const missing = generated.operations.filter(key => !routeLiteral(key) && !(key in uncovered.routes));
-  assert.deepEqual(missing, [], 'add a case to packages/kernel-conformance/test or a reason to uncovered.json');
-  const stale = Object.keys(uncovered.routes).filter(key => !generated.operations.includes(key) || routeLiteral(key));
-  assert.deepEqual(stale, [], 'uncovered.json lists routes that are covered or do not exist');
-  for (const [key, reason] of Object.entries({ ...uncovered.routes, ...uncovered.successNotReached })) {
-    assert.ok(generated.operations.includes(key), key + ' is not a route');
-    assert.ok(reason.trim().length > 20, key + ' needs a written reason');
-  }
-});
-
-test('every protocol message is observed by the suite or has a reason in uncovered.json', () => {
-  const observed = (type: string) => suiteText.includes("waitFor('" + type + "'");
-  const sent = (type: string) => suiteText.includes("send({ type: '" + type + "'");
-  const missingEvents = generated.serverEvents.filter(type => !observed(type) && !(type in uncovered.serverEvents));
-  assert.deepEqual(missingEvents, [], 'server events without a case or reason');
-  assert.deepEqual(Object.keys(uncovered.serverEvents).filter(type => !generated.serverEvents.includes(type) || observed(type)), [], 'stale uncovered server events');
-  const missingClient = generated.clientMessages.filter(type => !sent(type) && !(type in uncovered.clientMessages));
-  assert.deepEqual(missingClient, [], 'client messages without a case or reason');
-  for (const reason of [...Object.values(uncovered.serverEvents), ...Object.values(uncovered.clientMessages)]) assert.ok(reason.trim().length > 20);
 });

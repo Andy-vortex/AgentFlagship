@@ -461,4 +461,157 @@ mod tests {
         t["acceptance"]["checks"] = json!(["build"]);
         assert!(preview_team(&ctx, &t).unwrap_err().starts_with("本项目尚未授权验收检查：build"));
     }
+
+    #[test]
+    fn n15_team_presets_round_trip_and_recommendations_require_evidence_and_thresholds() {
+        let agents = ["claude", "codex", "gemini"]
+            .into_iter()
+            .map(|id| {
+                json!({
+                    "id": id, "isSupervisor": id == "claude", "installed": true, "kind": "cli",
+                    "name": id, "displayName": id, "status": "IDLE", "executablePath": format!("/fixture/{id}")
+                })
+            })
+            .collect::<Vec<_>>();
+        let tasks = vec![json!({"id": "code", "role": "implement"}), json!({"id": "guide", "role": "docs"})];
+        let make_ctx = |n: i64| {
+            let sample = json!({"role": "implement", "member": "codex", "tasks": n, "first": n, "returned": n, "retried": 0, "timed": 0, "medianMs": null});
+            let dispatch = preview_dispatch(&["session".into(), "repo".into(), "card".into(), "0".into()], &tasks, &agents, &[sample]);
+            Context {
+                dispatch,
+                tasks: tasks.clone(),
+                checks: vec!["test".into(), "typecheck".into(), "build".into()],
+                reviewer: "claude".into(),
+                review_ready: true,
+                concurrency: 3,
+            }
+        };
+
+        // 3 portable presets round-trip via parse without leaking project paths/history/credentials
+        let builtins = catalog(&make_ctx(4))["builtins"].as_array().unwrap().clone();
+        for (i, b) in builtins.iter().enumerate() {
+            let team = &b["template"];
+            let raw = team.to_string();
+            assert_eq!(parse(&serde_json::from_str::<Value>(&raw).unwrap()).unwrap(), *team);
+            for forbidden in ["fixture", "workspace", "session", "samples", "token", "key", "stamp"] {
+                assert!(!raw.contains(forbidden), "preset {i} leaked {forbidden}");
+            }
+            let preview = preview_team(&make_ctx(4), team).unwrap();
+            assert_eq!(preview["assignments"].as_array().unwrap().len(), 2);
+            let distinct: std::collections::HashSet<&str> =
+                preview["assignments"].as_array().unwrap().iter().map(|a| a["member"].as_str().unwrap()).collect();
+            assert_eq!(distinct.len(), if i == 2 { 2 } else { 1 });
+            assert!(preview["assignments"].as_array().unwrap().iter().all(|a| a["recommended"] == false));
+        }
+
+        // Same-role >=5 evidence triggers recommendation only for matching role
+        let mut parallel = builtins[2]["template"].clone();
+        let preview5 = preview_team(&make_ctx(5), &parallel).unwrap();
+        assert_eq!(
+            (preview5["assignments"][0]["member"].as_str(), preview5["assignments"][0]["recommended"].as_bool()),
+            (Some("codex"), Some(true))
+        );
+        assert_eq!(
+            (preview5["assignments"][1]["member"].as_str(), preview5["assignments"][1]["recommended"].as_bool()),
+            (Some("gemini"), Some(false))
+        );
+        // Concurrency 1 triggers warning on parallel template
+        let mut low_conc = make_ctx(5);
+        low_conc.concurrency = 1;
+        parallel["members"][0]["roles"] = json!(["docs"]);
+        parallel["members"][1]["roles"] = json!(["implement"]);
+        assert_eq!(preview_team(&low_conc, &parallel).unwrap()["warnings"].as_array().unwrap().len(), 1);
+
+        // Missing role, unavailable member, review_ready=false, and extra confirm fields rejected
+        let solo = &builtins[0]["template"];
+        assert!(preview_team(&Context { review_ready: false, ..make_ctx(4) }, solo).unwrap_err().contains("独立主控"));
+        let mut no_docs = solo.clone();
+        no_docs["members"][0]["roles"] = json!(["implement"]);
+        assert!(preview_team(&make_ctx(4), &no_docs).unwrap_err().contains("缺少匹配角色"));
+        let mut unavail = solo.clone();
+        unavail["members"][0]["id"] = json!("aider");
+        assert!(preview_team(&make_ctx(4), &unavail).unwrap_err().contains("未就绪"));
+        let p = preview_team(&make_ctx(4), solo).unwrap();
+        assert!(confirm(&make_ctx(4), &json!({"template": solo, "stamp": p["stamp"], "assignments": []})).unwrap_err().contains("预览"));
+    }
+
+    #[test]
+    fn n15_dispatch_advice_thresholds_filtering_and_resolve_validation() {
+        let mk_agent = |id: &str| json!({"id": id, "installed": true, "kind": "cli", "status": "IDLE", "executablePath": "/fixture"});
+        let members = vec![mk_agent("codex"), mk_agent("gemini")];
+        let task = json!({"id": "api", "role": "implement"});
+        let prof =
+            |member: &str, first: i64, tasks: i64, role: &str| json!({"member": member, "first": first, "tasks": tasks, "role": role});
+        let propose = |rows: &[Value]| preview_dispatch(&["current".into()], std::slice::from_ref(&task), &members, rows);
+
+        // <5 tasks or <80% -> no suggestion; cross-role ignored; missing role -> no suggestion
+        assert!(propose(&[prof("codex", 4, 4, "implement")])["hints"][0].get("suggested").is_none());
+        assert!(propose(&[prof("codex", 3, 5, "implement")])["hints"][0].get("suggested").is_none());
+        assert_eq!(propose(&[prof("codex", 4, 5, "implement"), prof("gemini", 5, 5, "docs")])["hints"][0]["suggested"], "codex");
+        assert!(
+            preview_dispatch(&[], &[json!({"id": "api"})], &members, &[prof("codex", 5, 5, "implement")])["hints"][0]
+                .get("suggested")
+                .is_none()
+        );
+
+        // <10pp lead -> no suggestion; exact 10pp lead -> suggested
+        for first in [19, 20] {
+            assert!(
+                propose(&[prof("codex", 5, 5, "implement"), prof("gemini", first, 20, "implement")])["hints"][0].get("suggested").is_none()
+            );
+        }
+        assert_eq!(propose(&[prof("codex", 5, 5, "implement"), prof("gemini", 9, 10, "implement")])["hints"][0]["suggested"], "codex");
+
+        // Excludes supervisor, uninstalled, busy, empty path, api, zero quota, unknown id
+        for patch in [
+            json!({"isSupervisor": true}),
+            json!({"installed": false}),
+            json!({"status": "BUSY"}),
+            json!({"executablePath": ""}),
+            json!({"kind": "api"}),
+            json!({"quota": {"remainingTokens": 0}}),
+            json!({"quota": {"remainingPercent": 0}}),
+            json!({"id": "unknown"}),
+        ] {
+            let mut a = mk_agent("codex");
+            for (k, v) in patch.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            let id = a["id"].as_str().unwrap().to_string();
+            assert_eq!(
+                preview_dispatch(&[], std::slice::from_ref(&task), &[a], &[prof(&id, 5, 5, "implement")])["hints"][0]["candidates"],
+                json!([])
+            );
+        }
+
+        // resolve validation: stale stamp, invalid choices, duplicate, empty; valid accept/decline/change
+        let p = preview_dispatch(
+            &["current".into()],
+            &[task.clone(), json!({"id": "b", "role": "implement"})],
+            &members,
+            &[prof("codex", 5, 5, "implement")],
+        );
+        let stamp = p["stamp"].as_str().unwrap();
+        assert!(
+            resolve(&p, &json!({"stamp": "0".repeat(64), "choices": [{"taskId": "api", "action": "accept", "member": "codex"}]})).is_err()
+        );
+        assert!(resolve(&p, &json!({"stamp": stamp, "choices": []})).is_err());
+        let accept = json!({"taskId": "api", "action": "accept", "member": "codex"});
+        assert!(resolve(&p, &json!({"stamp": stamp, "choices": [accept, accept]})).is_err());
+        for bad in [
+            json!({"taskId": "none", "action": "accept", "member": "codex"}),
+            json!({"taskId": "api", "action": "accept", "member": "gemini"}),
+            json!({"taskId": "api", "action": "change", "member": "claude"}),
+            json!({"taskId": "api", "action": "change"}),
+            json!({"taskId": "api", "action": "decline", "member": "codex"}),
+            json!({"taskId": "api", "action": "invalid", "member": "codex"}),
+        ] {
+            assert!(resolve(&p, &json!({"stamp": stamp, "choices": [bad]})).is_err(), "{bad}");
+        }
+        let declined = resolve(&p, &json!({"stamp": stamp, "choices": [{"taskId": "api", "action": "decline"}]})).unwrap();
+        assert!(declined[0].get("member").is_none());
+        let changed =
+            resolve(&p, &json!({"stamp": stamp, "choices": [{"taskId": "api", "action": "change", "member": "gemini"}]})).unwrap();
+        assert_eq!(changed[0]["member"], "gemini");
+    }
 }
