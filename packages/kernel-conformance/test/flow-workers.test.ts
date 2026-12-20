@@ -85,7 +85,8 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace, { workerTimeoutSeconds: 30 }) })).status, 200);
     try {
       const before = kernel.calls().filter(c => c.event === 'hang').length;
-      const { thread } = await startRun('slow', [{ hang: true, lines: ['处理中'] }]);
+      const beforeWorkers = kernel.calls().filter(c => c.event === 'worker').length;
+      const { runId, thread } = await startRun('slow', [{ hang: true, lines: ['处理中'] }]);
       await hanging(before + 1);
       const failed = await events.waitFor('THREAD_UPDATED', e => e.thread.id === thread.id && e.thread.status === 'FAILED', 60_000);
       const final = await until(async () => {
@@ -94,6 +95,10 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
         return current?.receipt ? current : undefined;
       }, 'receipt of the timed-out thread');
       assert.match(final.receipt.summary, /超时/, JSON.stringify(failed.thread.receipt));
+      const receipt = await waitDelivery(runId, d => d.execution !== 'working');
+      assert.equal(receipt.integration, 'none');
+      assert.equal(kernel.calls().filter(c => c.event === 'worker').length, beforeWorkers + 1, 'timed-out worker is invoked only once');
+      assert.equal(kernel.calls().filter(c => c.event === 'hang').length, before + 1, 'timed-out worker stub only hung once');
     } finally {
       assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace, { workerTimeoutSeconds: 600 }) })).status, 200);
     }
