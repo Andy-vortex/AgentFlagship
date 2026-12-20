@@ -203,7 +203,12 @@ export interface RunningRustKernel {
   dbPath: string;
   readyDir: string;
   output: () => string;
-  api: <T = unknown>(method: string, apiPath: string, body?: unknown) => Promise<{ status: number; body: T }>;
+  api: <T = unknown>(
+    method: string,
+    apiPath: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ) => Promise<{ status: number; body: T }>;
   stop: () => Promise<number | null>;
 }
 
@@ -308,8 +313,13 @@ export async function startRustFixtureKernel(opts: {
   }
 
   const baseUrl = `http://127.0.0.1:${ready.port}`;
-  const api = async <T = unknown>(method: string, apiPath: string, body?: unknown) => {
-    const headers: Record<string, string> = { Authorization: `Bearer ${ready!.token}` };
+  const api = async <T = unknown>(
+    method: string,
+    apiPath: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ) => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${ready!.token}`, ...extraHeaders };
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -361,8 +371,13 @@ async function pollUntil<T>(fn: () => Promise<T | undefined>, timeoutMs: number,
 interface BootstrapSession {
   activeSession: {
     session: { id: string; workspacePath: string; supervisorAgentId: string };
-    messages: Array<{ id: string; type: string; planPayload?: { planId: string; status: string; proposedTasks?: unknown[] } }>;
-    threads: Array<{ id: string; agentId: string; status: string }>;
+    messages: Array<{
+      id: string;
+      type: string;
+      timestamp?: number;
+      planPayload?: { planId: string; runId?: string; status: string; proposedTasks?: unknown[] };
+    }>;
+    threads: Array<{ id: string; agentId: string; status: string; attempt?: number; createdAt?: number }>;
   };
 }
 
@@ -465,10 +480,12 @@ async function seedScenario(
     // Unreachable stably via HTTP + CLI stub because in `crates/kernel/src/orchestrator/worker.rs`:
     // - REVIEWING (line 612) only lasts for local git diff + syntax verification with no external CLI hook;
     // - REWORKING (line 672) is immediately overwritten back to RUNNING on line 513 once attempt 2 enters its worktree.
+    const isReviewing = scenario === 'REVIEWING';
+    const expectedId = isReviewing ? 'thr_fixture_reviewing' : 'thr_fixture_reworking';
+    const expectedAttempt = isReviewing ? 1 : 2;
     const db = openFixtureDb(kernel.dbPath);
     try {
       const now = Date.now();
-      const isReviewing = scenario === 'REVIEWING';
       db.prepare(
         `INSERT INTO thread_nodes (
           id, session_id, agent_id, agent_name, title, status, progress,
@@ -477,7 +494,7 @@ async function seedScenario(
           worktree_path, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
-        isReviewing ? 'thr_fixture_reviewing' : 'thr_fixture_reworking',
+        expectedId,
         sessionId,
         'codex',
         'Codex CLI',
@@ -490,7 +507,7 @@ async function seedScenario(
         isReviewing ? '正在抓取 Diff 并进行质量验收...' : '按验收意见修改',
         'fixture-only',
         null,
-        isReviewing ? 1 : 2,
+        expectedAttempt,
         3,
         null,
         null,
@@ -499,6 +516,12 @@ async function seedScenario(
       );
     } finally {
       db.close();
+    }
+    const readback = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+    if (readback.status !== 200) throw new Error(`${scenario} readback failed (${readback.status})`);
+    const thr = readback.body?.session?.threads?.find((t) => t.id === expectedId);
+    if (!thr || thr.agentId !== 'codex' || thr.status !== scenario || thr.attempt !== expectedAttempt) {
+      throw new Error(`${scenario} readback mismatch: ${JSON.stringify(thr)}`);
     }
     return;
   }
@@ -561,18 +584,20 @@ async function seedScenario(
   // (b) `MISSING_DEPENDENCY` and `INCOMPLETE_DIFF` require synthetic `blockReason`, `coverage.readable=false`,
   //     and `impact` payloads that cannot be driven through a minimal workspace stub.
   const db = openFixtureDb(kernel.dbPath);
+  const userMsgId = 'msg_fixture_user';
+  const planMsgId = 'msg_fixture_plan';
+  const mainThreadId = 'thr_fixture_api';
+  const extraThreads =
+    scenario === 'INCOMPLETE_DIFF'
+      ? [
+          { id: 'thr_fixture_fe', agentId: 'codex', agentName: 'Codex CLI', title: '前端交付' },
+          { id: 'thr_fixture_doc', agentId: 'gemini', agentName: 'Gemini CLI', title: '文档交付' },
+        ]
+      : [];
   try {
-    const now = Date.now();
-    const userMsgId = 'msg_fixture_user';
-    const planMsgId = 'msg_fixture_plan';
-    const mainThreadId = 'thr_fixture_api';
-    const extraThreads =
-      scenario === 'INCOMPLETE_DIFF'
-        ? [
-            { id: 'thr_fixture_fe', agentId: 'codex', agentName: 'Codex CLI', title: '前端交付' },
-            { id: 'thr_fixture_doc', agentId: 'gemini', agentName: 'Gemini CLI', title: '文档交付' },
-          ]
-        : [];
+    // Space timestamps explicitly (1000ms apart) so chat ordering matches TS fixture deterministically:
+    // user message -> plan approval card -> thread dispatch summary ("把活分给了 1 位成员").
+    const baseTs = Date.now() - 5000;
 
     const insertMsg = db.prepare(
       `INSERT INTO messages (
@@ -580,7 +605,7 @@ async function seedScenario(
         attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    insertMsg.run(userMsgId, sessionId, 'user', '我', 'USER_TEXT', goal, '[]', null, null, null, now);
+    insertMsg.run(userMsgId, sessionId, 'user', '我', 'USER_TEXT', goal, '[]', null, null, null, baseTs);
     insertMsg.run(
       planMsgId,
       sessionId,
@@ -604,7 +629,7 @@ async function seedScenario(
         planningInfo: { source: 'cli', stage: 1, stageCount: 2, elapsedMs: 1, repair: false, attempts: [] },
       }),
       null,
-      now + 1,
+      baseTs + 1000,
     );
 
     const insertThread = db.prepare(
@@ -642,10 +667,11 @@ async function seedScenario(
       3,
       null,
       null,
-      now,
-      now,
+      baseTs + 2000,
+      baseTs + 2000,
     );
-    for (const extra of extraThreads) {
+    for (let i = 0; i < extraThreads.length; i++) {
+      const extra = extraThreads[i];
       insertThread.run(
         extra.id,
         sessionId,
@@ -664,8 +690,8 @@ async function seedScenario(
         3,
         null,
         null,
-        now + 1,
-        now + 1,
+        baseTs + 2100 + i * 100,
+        baseTs + 2100 + i * 100,
       );
     }
 
@@ -768,10 +794,43 @@ async function seedScenario(
     db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(
       `orchestration_run:${runId}`,
       JSON.stringify(managedRun),
-      now + 2,
+      baseTs + 3000,
     );
   } finally {
     db.close();
+  }
+
+  // HTTP readback verification for SQL-seeded delivery scenario records.
+  const sessRes = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+  if (sessRes.status !== 200) throw new Error(`${scenario} session readback failed (${sessRes.status})`);
+  const msgs = sessRes.body?.session?.messages ?? [];
+  const thrs = sessRes.body?.session?.threads ?? [];
+  const rbUser = msgs.find((m) => m.id === userMsgId && m.type === 'USER_TEXT');
+  const rbPlan = msgs.find(
+    (m) =>
+      m.id === planMsgId &&
+      m.type === 'PLAN_APPROVAL_CARD' &&
+      m.planPayload?.planId === planId &&
+      m.planPayload?.runId === runId &&
+      m.planPayload?.status === 'APPROVED',
+  );
+  const rbMainThr = thrs.find((t) => t.id === mainThreadId && t.status === 'DONE');
+  if (!rbUser || !rbPlan || !rbMainThr || thrs.length !== 1 + extraThreads.length) {
+    throw new Error(`${scenario} session readback mismatch: msgs=${msgs.length}, thrs=${thrs.length}`);
+  }
+  if ((rbPlan.timestamp ?? 0) >= (rbMainThr.createdAt ?? 0)) {
+    throw new Error(`${scenario} timestamp ordering mismatch: plan=${rbPlan.timestamp} >= thread=${rbMainThr.createdAt}`);
+  }
+  const delivRes = await kernel.api<{ deliveries: Array<{ runId: string; state?: string; status?: string }> }>(
+    'GET',
+    `/api/sessions/${sessionId}/recoveries`,
+    undefined,
+    { 'x-delivery-view': '1' },
+  );
+  if (delivRes.status !== 200) throw new Error(`${scenario} deliveries readback failed (${delivRes.status})`);
+  const rbDeliv = delivRes.body?.deliveries?.find((d) => d.runId === runId);
+  if (!rbDeliv) {
+    throw new Error(`${scenario} delivery readback missing ${runId}: ${JSON.stringify(delivRes.body)}`);
   }
 }
 
