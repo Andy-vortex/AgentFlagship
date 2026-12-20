@@ -203,8 +203,9 @@
 .o3d-tag[data-size='short'] .o3d-card__tool { display: none; }
 .o3d-tag[data-compact] .o3d-status-word,
 .o3d-tag[data-size='short'] .o3d-status-word { display: none; }
-/* Minimal badge in dense crowds (logic/tags.ts): <= 32px circular avatar + status icon badge. */
+/* Minimal badge in dense crowds (logic/tags.ts): <= 32px circular avatar + brand ring + status icon badge. */
 .o3d-tag[data-size='minimal'] {
+  box-sizing: border-box;
   width: 30px;
   height: 30px;
   max-width: 32px;
@@ -213,6 +214,18 @@
   gap: 0;
   justify-content: center;
   border-radius: 50%;
+  border: 2px solid var(--o3d-brand, var(--ao-border-strong));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 2px 6px rgba(15, 23, 42, 0.18);
+}
+[data-theme='dark'] .o3d-tag[data-size='minimal'] {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28), 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.o3d-tag[data-size='minimal'][data-selected] {
+  border-color: var(--ao-accent);
+  box-shadow: 0 0 0 2px var(--ao-focus-ring);
+}
+.o3d-tag[data-size='minimal'][data-focused] {
+  box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent);
 }
 .o3d-tag[data-size='minimal'] .o3d-tag__text { position: static; }
 .o3d-tag[data-size='minimal'] .o3d-tag__name,

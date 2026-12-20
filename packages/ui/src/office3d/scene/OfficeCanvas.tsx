@@ -278,6 +278,8 @@ function TagProjector({
       const { camera, size, plan: curPlan } = stateRef.current;
       if (size.width <= 0 || size.height <= 0) return null;
       const c = roomCache.current;
+      // Ensure matrixWorldInverse matches the latest camera pose before computing view-projection.
+      camera.updateMatrixWorld();
       c.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       let changed = !c.hasCache
         || c.width !== size.width

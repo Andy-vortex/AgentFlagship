@@ -109,10 +109,17 @@ const DEFAULT_GAP = 2;
 const DEFAULT_MARGIN = 8;
 const DEFAULT_MAX_COVERAGE = 0.30;
 const DEFAULT_HEAD_RADIUS = 16;
+const ROOM_PAD_X = 20;
+const ROOM_PAD_TOP = 28;
+const ROOM_PAD_BOTTOM = 16;
 const CROWD_NORMAL_THRESHOLD = 10;
 const HYSTERESIS_COVERAGE_MARGIN = 0.08;
 const LEADER_THRESHOLD = 28;
 const DEFAULT_MAX_DIST: Record<TagSize, number> = { full: 96, short: 64, minimal: 24 };
+
+function isUrgent(priority: TagPriority): boolean {
+  return priority >= TAG_PRIORITY.waiting;
+}
 
 /** True when rectangle `r` strictly enters the circle centered at `(cx, cy)` with `radius`. */
 export function rectHitsCircle(r: Rect, cx: number, cy: number, radius: number): boolean {
@@ -223,7 +230,9 @@ function sizeChain(t: NormTag, start: TagSize): TagSize[] {
   const chain: TagSize[] = [start];
   if (start === 'full' && canShrink(t, 'full', 'short')) chain.push('short');
   const last = chain[chain.length - 1];
-  if (last !== 'minimal' && canShrink(t, last, 'minimal')) chain.push('minimal');
+  // Urgent members (hovered/focused, selected, waiting/error) stop at 'short' in the normal chain so they
+  // always keep a readable name + status; only genuine space exhaustion (overflow) can fall back to minimal.
+  if (!isUrgent(t.priority) && last !== 'minimal' && canShrink(t, last, 'minimal')) chain.push('minimal');
   return chain;
 }
 
@@ -289,20 +298,31 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
 
   const liftRank = (id: string) => {
     const p = prevOf(opts.previous?.get(id));
-    return p ? Math.abs(p.lift) + Math.abs(p.shift) + SIZE_RANK[p.size] : 0;
+    return p ? SIZE_RANK[p.size] * 10000 + Math.abs(p.lift) + Math.abs(p.shift) : 0;
   };
 
+  const baseOrder = [...norm].sort(
+    (a, b) => b.priority - a.priority || b.y - a.y || a.id.localeCompare(b.id),
+  );
   const order = [...norm].sort(
     (a, b) => b.priority - a.priority || liftRank(a.id) - liftRank(b.id) || b.y - a.y || a.id.localeCompare(b.id),
   );
   const heads = norm.filter(t => t.visible);
+  const roomBounds: Rect | null = roomRect
+    ? {
+        left: Math.max(margin, roomRect.left - ROOM_PAD_X),
+        top: Math.max(margin, roomRect.top - ROOM_PAD_TOP),
+        right: Math.min(opts.viewWidth - margin, roomRect.right + ROOM_PAD_X),
+        bottom: Math.min(opts.viewHeight - margin, roomRect.bottom + ROOM_PAD_BOTTOM),
+      }
+    : null;
 
-  const attempt = (startSizes: ReadonlyMap<string, TagSize>, distScale = 1, allowWideScan = false) => {
+  const attempt = (startSizes: ReadonlyMap<string, TagSize>, distScale = 1, allowWideScan = false, ignorePrev = false) => {
     const placed: Placed[] = [];
     const out = new Map<string, TagPlacement>();
     let covering = 0;
 
-    for (const t of order) {
+    for (const t of ignorePrev ? baseOrder : order) {
       if (!t.visible) {
         out.set(t.id, {
           id: t.id, left: 0, top: 0, width: 0, height: 0, lift: 0, shift: 0,
@@ -310,7 +330,7 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
         });
         continue;
       }
-      const prev = prevOf(opts.previous?.get(t.id));
+      const prev = ignorePrev ? null : prevOf(opts.previous?.get(t.id));
       const baseLayer: 0 | 1 = t.priority === TAG_PRIORITY.active ? 1 : 0;
 
       const shape = (size: TagSize) => {
@@ -331,26 +351,42 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
         };
         const inView = (r: Rect) =>
           r.left >= margin && r.right <= opts.viewWidth - margin && r.top >= margin && r.bottom <= opts.viewHeight - margin;
+        const inRoom = (tagRect: Rect) =>
+          !roomBounds
+          || (tagRect.left >= roomBounds.left
+            && tagRect.right <= roomBounds.right
+            && tagRect.top >= roomBounds.top
+            && tagRect.bottom <= roomBounds.bottom);
         const clearOfControls = (r: Rect) => !obstacles.some(o => overlaps(o, r, gap));
-        const withinDist = (tagRect: Rect) => {
+        const withinDist = (tagRect: Rect, maxD = limit) => {
           const cx = (tagRect.left + tagRect.right) / 2;
           const cy = (tagRect.top + tagRect.bottom) / 2;
-          return Math.hypot(cx - t.x, cy - t.y) <= limit;
+          return Math.hypot(cx - t.x, cy - t.y) <= maxD;
         };
+        const clearOfOwnFace = (tagRect: Rect) =>
+          headRadius <= 0 || size === 'minimal' || !rectHitsCircle(tagRect, t.x, t.y + headRadius, headRadius);
         const clearOfHeads = (tagRect: Rect) => {
           if (headRadius <= 0) return true;
+          // Non-minimal tags never drop below their own head anchor onto their own face.
+          if (size !== 'minimal' && rectHitsCircle(tagRect, t.x, t.y + headRadius, headRadius)) return false;
+          // Non-minimal tags also keep clear of other members' faces below their head anchor.
+          const faceDrop = size === 'minimal' ? 0 : Math.round(headRadius * 0.75);
           for (let i = 0; i < heads.length; i++) {
             const h = heads[i];
-            if (h.id !== t.id && rectHitsCircle(tagRect, h.x, h.y, headRadius)) return false;
+            if (h.id === t.id) continue;
+            if (rectHitsCircle(tagRect, h.x, h.y, headRadius)) return false;
+            if (faceDrop > 0 && rectHitsCircle(tagRect, h.x, h.y + faceDrop, headRadius)) return false;
           }
           return true;
         };
-        const free = (m: Move, checkDist: boolean, checkHeads = true) => {
+        const free = (m: Move, checkDist: boolean, checkHeads = true, checkRoom = true, maxD = limit, checkOwnFace = false) => {
           const r = at(m);
           return inView(r.box)
+            && (!checkRoom || inRoom(r.tag))
             && clearOfControls(r.box)
-            && (!checkDist || withinDist(r.tag))
+            && (!checkDist || withinDist(r.tag, maxD))
             && (!checkHeads || clearOfHeads(r.tag))
+            && (!checkOwnFace || clearOfOwnFace(r.tag))
             && !placed.some(p => overlaps(p.rect, r.box, gap));
         };
         const overLines = (m: Move) => {
@@ -369,6 +405,14 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
           const shifts = new Set<number>([0]);
           const lifts = new Set<number>([0]);
           const step = height + gap + 2;
+          if (roomBounds) {
+            const fitRight = Math.floor(roomBounds.right - width - centred);
+            const fitLeft = Math.ceil(roomBounds.left - centred);
+            if (Math.abs(fitRight) <= maxShift) shifts.add(fitRight);
+            if (Math.abs(fitLeft) <= maxShift) shifts.add(fitLeft);
+            const fitTop = Math.floor(baseTop - roomBounds.top);
+            if (fitTop > 0 && fitTop <= maxSteps * step) lifts.add(fitTop);
+          }
           for (let i = 0; i < placed.length; i++) {
             const p = placed[i].rect;
             const right = Math.ceil(p.right + gap - centred);
@@ -393,7 +437,7 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
           }
           if (headRadius > 0) {
             const reachX = width + limit + headRadius;
-            const reachY = height + limit + headRadius;
+            const reachY = height + limit + headRadius * 2;
             for (let i = 0; i < heads.length; i++) {
               const h = heads[i];
               if (h.id === t.id) continue;
@@ -404,7 +448,7 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
               if (Math.abs(left) <= maxShift) shifts.add(left);
               const up = Math.ceil(baseTop + height - (h.y - headRadius));
               if (up > 0 && up <= maxSteps * step) lifts.add(up);
-              const down = Math.floor(baseTop - (h.y + headRadius));
+              const down = Math.floor(baseTop - (h.y + headRadius * 2));
               if (down < 0 && -down <= maxSteps * step) lifts.add(down);
             }
           }
@@ -466,27 +510,57 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
       };
 
       const start = startSizes.get(t.id) ?? 'full';
+      const urgent = isUrgent(t.priority);
       const chain = sizeChain(t, start);
       let chosen: { s: ReturnType<typeof shape>; m: Move; layer: 0 | 1 } | null = null;
 
-      // Pass 1: try each size in the chain, avoiding other members' heads and enforcing maxAnchorDistance
-      // whenever a smaller size is available. For the smallest size, if head clearance cannot be met within
-      // anchor distance, keep its natural place (no further handling).
+      // Pass 1: try each size in the chain, keeping tags inside roomBounds, clear of heads/faces,
+      // and within maxAnchorDistance.
       for (let idx = 0; idx < chain.length && !chosen; idx++) {
         const sz = chain[idx];
         const s = shape(sz);
         const isLast = idx === chain.length - 1;
-        const m = s.pick(mv => s.free(mv, !isLast || headRadius > 0, true))
-          ?? (isLast && headRadius > 0 ? s.pick(mv => s.free(mv, true, false)) : null);
+        let m = s.pick(mv => s.free(mv, !isLast || headRadius > 0 || !!roomBounds, true, true));
+        if (!m && sz === 'short' && !urgent && heads.length <= 8) {
+          // In small/medium groups (e.g. 7-person mode), try scanning within short and full anchor
+          // distance inside roomBounds before dropping a member to a nameless minimal badge.
+          const expandedDist = Math.max(maxDist.full, maxDist.short) * distScale;
+          m = s.scan(mv => s.free(mv, true, true, true), true)
+            ?? s.pick(mv => s.free(mv, true, true, true, expandedDist))
+            ?? s.scan(mv => s.free(mv, true, true, true, expandedDist), true);
+        }
+        if (!m && isLast && urgent) {
+          // Urgent members keep at least 'short': relax distance up to full limit, then relax other-head
+          // keepout (while still protecting own face), then roomBounds, before ever falling back to minimal.
+          const expandedDist = Math.max(maxDist.full, maxDist[sz]) * distScale;
+          m = s.pick(mv => s.free(mv, true, true, true, expandedDist))
+            ?? s.pick(mv => s.free(mv, true, false, true, maxDist[sz] * distScale, true))
+            ?? s.pick(mv => s.free(mv, true, false, true, expandedDist, true))
+            ?? s.pick(mv => s.free(mv, false, false, true, expandedDist, true))
+            ?? s.pick(mv => s.free(mv, false, false, false, expandedDist, true))
+            ?? s.pick(mv => s.free(mv, false, false, false))
+            ?? s.scan(mv => s.free(mv, false, false, false), false);
+        } else if (!m && isLast && headRadius > 0) {
+          // Normal minimal badge that cannot clear surrounding heads within anchor distance keeps its natural place.
+          m = s.pick(mv => s.free(mv, true, false, true))
+            ?? s.pick(mv => s.free(mv, true, false, false));
+        }
         if (m) chosen = { s, m, layer: baseLayer };
       }
 
-      // Pass 2: smallest available size without distance cap (wide scan if needed).
-      const smallest = shape(chain[chain.length - 1]);
+      // Pass 2: if urgent overflow exhausted all space for 'short', allow falling back to 'minimal' for
+      // lower-order urgent tags; for normal tags, try smallest size without distance/room caps.
+      const fallbackSize: TagSize = urgent && canShrink(t, chain[chain.length - 1], 'minimal')
+        ? 'minimal'
+        : chain[chain.length - 1];
+      const smallest = shape(fallbackSize);
       if (!chosen) {
-        const m = smallest.pick(mv => smallest.free(mv, false, true))
-          ?? smallest.pick(mv => smallest.free(mv, false, false))
-          ?? (allowWideScan ? smallest.scan(mv => smallest.free(mv, false, false), false) : null);
+        const allowOverflowScan = allowWideScan || (urgent && fallbackSize === 'minimal');
+        const m = smallest.pick(mv => smallest.free(mv, false, true, true))
+          ?? smallest.pick(mv => smallest.free(mv, false, false, true))
+          ?? smallest.pick(mv => smallest.free(mv, false, true, false))
+          ?? smallest.pick(mv => smallest.free(mv, false, false, false))
+          ?? (allowOverflowScan ? smallest.scan(mv => smallest.free(mv, false, false, false), false) : null);
         if (m) chosen = { s: smallest, m, layer: baseLayer };
       }
 
@@ -534,6 +608,16 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
 
   // Determine initial desired sizes with hysteresis.
   const allFull = new Map<string, TagSize>(norm.map(t => [t.id, 'full']));
+  const rArea = roomRect ? rectArea(roomRect) : 0;
+  let normalCount = 0;
+  let fullArea = 0;
+  for (const t of norm) {
+    if (!t.visible) continue;
+    fullArea += t.width * t.height;
+    if (t.priority === TAG_PRIORITY.normal) normalCount++;
+  }
+  const crowdedNormals = !!roomRect && normalCount >= CROWD_NORMAL_THRESHOLD && rArea > 0 && fullArea > maxCoverage * rArea;
+
   const degradedPrevCount = norm.filter(t => {
     if (!t.visible || t.priority === TAG_PRIORITY.active) return false;
     const p = prevOf(opts.previous?.get(t.id));
@@ -548,7 +632,6 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
     const upgradeCap = Math.max(0.05, maxCoverage - HYSTERESIS_COVERAGE_MARGIN);
     let canPossiblyUpgrade = true;
     if (roomRect) {
-      const rArea = rectArea(roomRect);
       let fullAreaInRoom = 0;
       for (const t of norm) {
         if (!t.visible) continue;
@@ -566,24 +649,79 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
       }
     }
 
-    // Keep previously degraded tags at their previous size to prevent threshold jitter.
+    // Keep previously degraded tags at their previous size to prevent threshold jitter,
+    // EXCEPT when the viewport/room grew enough that the previous crowd degradation no longer applies
+    // (e.g. transitioning from a small floating window to 1024-max where normal tags were locked at minimal).
     let prevNormalMinimal = 0;
     let prevNormalShort = 0;
+    let prevUrgentDegraded = 0;
     for (const t of norm) {
-      if (!t.visible || t.priority !== TAG_PRIORITY.normal) continue;
+      if (!t.visible) continue;
       const p = prevOf(opts.previous?.get(t.id));
-      if (p?.size === 'minimal') prevNormalMinimal++;
-      else if (p?.size === 'short') prevNormalShort++;
-    }
-    const defaultNewNormal: TagSize = prevNormalMinimal > prevNormalShort ? 'minimal' : prevNormalShort > 0 ? 'short' : 'full';
-    for (const t of norm) {
-      if (t.priority === TAG_PRIORITY.active) {
-        startSizes.set(t.id, 'full');
-        continue;
+      if (!p) continue;
+      if (t.priority === TAG_PRIORITY.normal) {
+        if (p.size === 'minimal') prevNormalMinimal++;
+        else if (p.size === 'short') prevNormalShort++;
+      } else if (t.priority !== TAG_PRIORITY.active && p.size !== 'full') {
+        prevUrgentDegraded++;
       }
-      const p = prevOf(opts.previous?.get(t.id));
-      if (p) startSizes.set(t.id, p.size);
-      else if (t.priority === TAG_PRIORITY.normal) startSizes.set(t.id, defaultNewNormal);
+    }
+
+    const shouldReevaluateFresh = (!crowdedNormals && prevNormalMinimal > 0)
+      || (prevUrgentDegraded > 0 && rArea > 0 && norm.some(t => {
+        const p = prevOf(opts.previous?.get(t.id));
+        return t.visible && isUrgent(t.priority) && p !== null && p.size !== 'full';
+      }) && (() => {
+        // Only unlock urgent tags when a fresh layout actually places more urgent tags as full without
+        // violating the coverage cap (prevents jitter in steady 19<->20 crowded views).
+        const probeUrgent = new Map<string, TagSize>(allFull);
+        for (const t of norm) {
+          if (t.priority === TAG_PRIORITY.normal) {
+            const p = prevOf(opts.previous?.get(t.id));
+            if (p) probeUrgent.set(t.id, p.size);
+          }
+        }
+        const probe = attempt(probeUrgent, 0.85, false);
+        const upgradedUrgent = probe.placements.filter(p => {
+          const t = norm.find(x => x.id === p.id)!;
+          return p.visible && isUrgent(t.priority) && p.size === 'full';
+        }).length;
+        const prevFullUrgent = norm.filter(t => {
+          const p = prevOf(opts.previous?.get(t.id));
+          return t.visible && isUrgent(t.priority) && (p === null || p.size === 'full');
+        }).length;
+        return probe.covering === 0 && probe.coverage <= maxCoverage && upgradedUrgent > prevFullUrgent;
+      })());
+
+    const resetFromCrowd = shouldReevaluateFresh && !crowdedNormals && prevNormalMinimal > 0;
+    if (resetFromCrowd) {
+      // Viewport grew out of crowd mode: re-evaluate cleanly from allFull without stale small-window locks.
+      for (const t of norm) startSizes.set(t.id, 'full');
+    } else {
+      const defaultNewNormal: TagSize = prevNormalMinimal > prevNormalShort ? 'minimal' : prevNormalShort > 0 ? 'short' : 'full';
+      for (const t of norm) {
+        if (t.priority === TAG_PRIORITY.active) {
+          startSizes.set(t.id, 'full');
+          continue;
+        }
+        if (shouldReevaluateFresh && isUrgent(t.priority)) {
+          startSizes.set(t.id, 'full');
+          continue;
+        }
+        const p = prevOf(opts.previous?.get(t.id));
+        if (p) startSizes.set(t.id, isUrgent(t.priority) && p.size === 'minimal' ? 'short' : p.size);
+        else if (t.priority === TAG_PRIORITY.normal) startSizes.set(t.id, defaultNewNormal);
+      }
+    }
+    if (resetFromCrowd) {
+      const freshRes = attempt(startSizes, 1, false, true);
+      if (roomRect && freshRes.coverage > maxCoverage) {
+        // Fall through to standard coverage degradation below if needed.
+        const freshSizes = new Map<string, TagSize>(freshRes.placements.map(p => [p.id, p.size]));
+        for (const [id, sz] of freshSizes) startSizes.set(id, sz);
+      } else {
+        return freshRes.placements;
+      }
     }
   }
 
@@ -593,17 +731,8 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
   // progressively degrade normal tags (full -> short -> minimal), then lower-priority urgent tags
   // (full -> short), never degrading hovered/focused tags.
   if (roomRect) {
-    const rArea = rectArea(roomRect);
     const byId = new Map(norm.map(t => [t.id, t]));
     const sizes = new Map<string, TagSize>(res.placements.map(p => [p.id, p.size]));
-    let normalCount = 0;
-    let fullArea = 0;
-    for (const t of norm) {
-      if (!t.visible) continue;
-      fullArea += t.width * t.height;
-      if (t.priority === TAG_PRIORITY.normal) normalCount++;
-    }
-    const crowdedNormals = normalCount >= CROWD_NORMAL_THRESHOLD && rArea > 0 && fullArea > maxCoverage * rArea;
     if (crowdedNormals) {
       let changed = false;
       for (const p of res.placements) {

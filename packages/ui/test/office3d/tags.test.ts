@@ -570,10 +570,10 @@ test('U-P4d: minimal tag keeps its natural position when even a minimal badge ca
     roomRect: { left: 60, top: 240, right: 540, bottom: 340 },
   });
   const trapped = out.find(p => p.id === 'trapped')!;
-  assert.equal(trapped.visible, true, 'trapped minimal tag stays visible');
-  assert.equal(trapped.size, 'minimal', 'trapped tag degrades to minimal');
-  assert.equal(trapped.lift, 0, 'trapped minimal tag keeps its natural vertical position');
-  assert.equal(trapped.shift, 0, 'trapped minimal tag keeps its natural horizontal position');
+  assert.equal(trapped.visible, true, 'trapped selected tag stays visible');
+  assert.equal(trapped.size, 'short', 'U-P5a: selected urgent tag keeps at least short instead of degrading to minimal');
+  assert.equal(trapped.lift, 0, 'trapped tag keeps its natural vertical position');
+  assert.equal(trapped.shift, 0, 'trapped tag keeps its natural horizontal position');
 });
 
 test('U-P4d: falling back to estimateRoomRect when room projection is unavailable matches explicit estimate', () => {
@@ -618,4 +618,235 @@ test('U-P4d: 7 members stay at least short and 3 members stay all full in half-c
   assert.equal(anyOtherHeadCovered(threeOut, three, 16), null);
   assert.ok(roomCoverage(threeOut, roomRect) <= 0.30);
   assert.ok(threeOut.every(p => p.size === 'full'), 'all 3 members stay full');
+});
+
+// ---- U-P5a: urgent never minimal, overflow order, no face overlap, 7-member room tightening, 1024-max consistency ----
+
+test('U-P5a: urgent members (waiting/error) stay at least short in tight 20-member split and shop-confirm views', () => {
+  // 1024-split: 560x330 with two-row toolbar, bottom inbox, and 20 densely packed members (3 waiting/error).
+  const split = { viewWidth: 560, viewHeight: 330 };
+  const splitObs: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 88 },
+    { left: 12, top: 292, right: 548, bottom: 322 },
+  ];
+  const splitRoom: Rect = { left: 60, top: 110, right: 500, bottom: 285 };
+  const splitTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 115 + col * 80 + (row % 2) * 14;
+    const y = 148 + row * 34;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('sp' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const splitOut = layoutTags(splitTags, { ...split, obstacles: splitObs, roomRect: splitRoom });
+  assert.equal(anyPlacedOverlap(splitOut, 2), false, 'no overlap in 1024-split');
+  for (const p of splitOut) {
+    const box = placedBox(p);
+    for (const o of splitObs) assert.ok(!hits(box, o), `${p.id} stays out of obstacles in split`);
+  }
+  for (let i = 0; i < 3; i++) {
+    const p = splitOut.find(x => x.id === 'sp' + String(i).padStart(2, '0'))!;
+    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} must stay at least short in split, got ${p.size}`);
+  }
+
+  // Shop-confirm narrow visible room (1440 dock with right 360px shop panel).
+  const shop = { viewWidth: 440, viewHeight: 680 };
+  const shopObs: Rect[] = [
+    { left: 0, top: 0, right: 440, bottom: 92 },
+    { left: 12, top: 634, right: 428, bottom: 670 },
+  ];
+  const shopRoom: Rect = { left: 40, top: 210, right: 410, bottom: 510 };
+  const shopTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 90 + col * 68 + (row % 2) * 12;
+    const y = 250 + row * 56;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('sh' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const shopOut = layoutTags(shopTags, { ...shop, obstacles: shopObs, roomRect: shopRoom });
+  assert.equal(anyPlacedOverlap(shopOut, 2), false, 'no overlap in shop-confirm');
+  for (let i = 0; i < 3; i++) {
+    const p = shopOut.find(x => x.id === 'sh' + String(i).padStart(2, '0'))!;
+    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} must stay at least short in shop-confirm, got ${p.size}`);
+  }
+});
+
+test('U-P5a: overflow rule when too many urgent members cannot all fit as short preserves priority order', () => {
+  // Compact usable band (340x132 between toolbar and inbox): not all 10 urgent short tags (110x28) can fit,
+  // so higher-priority / frontmost urgent members keep short and excess waiting members fall back to minimal.
+  const tiny = { viewWidth: 340, viewHeight: 260 };
+  const obs: Rect[] = [
+    { left: 0, top: 0, right: 340, bottom: 76 },
+    { left: 8, top: 212, right: 332, bottom: 252 },
+  ];
+  const room: Rect = { left: 20, top: 84, right: 320, bottom: 204 };
+  const tags: TagInput[] = [
+    memberTag('act', 170, 150, TAG_PRIORITY.active),
+    memberTag('sel', 110, 150, TAG_PRIORITY.selected),
+    ...Array.from({ length: 8 }, (_, i) =>
+      memberTag('w' + String(i).padStart(2, '0'), 65 + (i % 4) * 70, 120 + Math.floor(i / 4) * 42, TAG_PRIORITY.waiting),
+    ),
+  ];
+  const out = layoutTags(tags, { ...tiny, obstacles: obs, roomRect: room });
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no overlap even under urgent overflow');
+  for (const p of out) {
+    if (!p.visible) continue;
+    const box = placedBox(p);
+    for (const o of obs) assert.ok(!hits(box, o), `${p.id} stays out of obstacles`);
+  }
+  assert.ok(['full', 'short'].includes(out.find(p => p.id === 'act')!.size), 'active keeps text');
+  assert.ok(['full', 'short'].includes(out.find(p => p.id === 'sel')!.size), 'selected keeps text');
+  const waitingShort = out.filter(p => p.id.startsWith('w') && (p.size === 'short' || p.size === 'full'));
+  assert.ok(waitingShort.length >= 2, `some waiting tags still keep short when overflowing, got ${waitingShort.length}`);
+});
+
+test('U-P5a: normal trapped minimal badge still keeps its natural position when surrounded by heads', () => {
+  const ring: TagInput[] = [memberTag('a_trapped', 300, 300, TAG_PRIORITY.normal)];
+  const offsets = [
+    [-22, -22], [0, -24], [22, -22],
+    [-26, 0], [26, 0],
+  ];
+  offsets.forEach(([dx, dy], i) => {
+    ring.push(memberTag(`h${i}`, 300 + dx, 300 + dy, TAG_PRIORITY.normal));
+  });
+  const out = layoutTags(ring, {
+    viewWidth: 600,
+    viewHeight: 600,
+    obstacles: [
+      { left: 0, top: 0, right: 600, bottom: 240 },
+      { left: 0, top: 306, right: 600, bottom: 600 },
+    ],
+    roomRect: { left: 60, top: 240, right: 540, bottom: 306 },
+  });
+  const trapped = out.find(p => p.id === 'a_trapped')!;
+  assert.equal(trapped.visible, true);
+  assert.equal(trapped.size, 'minimal');
+  assert.equal(trapped.lift, 0);
+  assert.equal(trapped.shift, 0);
+});
+
+test('U-P5a: tags do not drop onto their own face or cover another member face', () => {
+  // Reproduces office3d-states-1440 where a back member sits just behind a front-left member:
+  // the front member tag must not drop below its own head anchor onto its own face, nor cover the back head/face.
+  const dock = { viewWidth: 800, viewHeight: 760 };
+  const obs: Rect[] = [
+    { left: 0, top: 0, right: 800, bottom: 92 },
+    { left: 12, top: 712, right: 788, bottom: 750 },
+  ];
+  const room: Rect = { left: 100, top: 210, right: 700, bottom: 680 };
+  const tags: TagInput[] = [
+    memberTag('qwen', 350, 290, TAG_PRIORITY.waiting),
+    memberTag('copilot', 210, 355, TAG_PRIORITY.normal),
+    memberTag('kimi', 350, 370, TAG_PRIORITY.normal),
+    memberTag('claude', 360, 412, TAG_PRIORITY.normal),
+    memberTag('codex', 490, 350, TAG_PRIORITY.normal),
+    memberTag('cursor', 550, 395, TAG_PRIORITY.normal),
+    memberTag('gemini', 620, 435, TAG_PRIORITY.normal),
+  ];
+  const out = layoutTags(tags, { ...dock, obstacles: obs, roomRect: room });
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no overlap');
+  const heads = tags.map(t => ({ id: t.id, x: Math.round(t.x), y: Math.round(t.y) }));
+  for (const p of out) {
+    const self = heads.find(h => h.id === p.id)!;
+    const box = placedBox(p);
+    // Must not drop down onto its own face circle (centered at self.y + 16, radius 16).
+    assert.equal(
+      rectHitsCircle(box, self.x, self.y + 16, 16),
+      false,
+      `${p.id} must not drop onto its own face (box.bottom=${box.bottom}, anchor.y=${self.y})`,
+    );
+    // Must not cover any other member's head or face.
+    for (const h of heads) {
+      if (h.id === p.id) continue;
+      assert.equal(rectHitsCircle(box, h.x, h.y, 16), false, `${p.id} covers ${h.id}'s head`);
+      assert.equal(rectHitsCircle(box, h.x, h.y + 16, 16), false, `${p.id} covers ${h.id}'s face`);
+    }
+  }
+});
+
+test('U-P5a: 7 members in 1024 dock stay tightened within room bounds instead of flying outside walls', () => {
+  // Reproduces office3d-states-1024 where back-wall Copilot/Claude flew far above the back wall
+  // and Gemini poked halfway past the right wall.
+  const dock1024 = { viewWidth: 560, viewHeight: 600 };
+  const obs: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 552, right: 548, bottom: 590 },
+  ];
+  const room: Rect = { left: 52, top: 245, right: 508, bottom: 485 };
+  const tags: TagInput[] = [
+    memberTag('qwen', 250, 290, TAG_PRIORITY.waiting),
+    memberTag('copilot', 145, 340, TAG_PRIORITY.normal),
+    memberTag('kimi', 240, 355, TAG_PRIORITY.normal),
+    memberTag('claude', 285, 330, TAG_PRIORITY.normal),
+    memberTag('codex', 355, 385, TAG_PRIORITY.normal),
+    memberTag('cursor', 415, 365, TAG_PRIORITY.normal),
+    memberTag('gemini', 465, 395, TAG_PRIORITY.normal),
+  ];
+  const out = layoutTags(tags, { ...dock1024, obstacles: obs, roomRect: room });
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no overlap among 7 tags in 1024 dock');
+  assert.ok(roomCoverage(out, room) <= 0.30, `7-member 1024 room coverage ${roomCoverage(out, room).toFixed(3)} <= 0.30`);
+  for (const p of out) {
+    assert.ok(p.size === 'full' || p.size === 'short', `7-member tag ${p.id} stays at least short, got ${p.size}`);
+    const box = placedBox(p);
+    assert.ok(box.left >= room.left - 24, `${p.id} left=${box.left} stays near room left=${room.left}`);
+    assert.ok(box.right <= room.right + 24, `${p.id} right=${box.right} stays near room right=${room.right}`);
+    assert.ok(box.top >= room.top - 32, `${p.id} top=${box.top} does not fly far above back wall room.top=${room.top}`);
+    assert.ok(box.bottom <= room.bottom + 20, `${p.id} bottom=${box.bottom} stays near room bottom=${room.bottom}`);
+  }
+});
+
+test('U-P5a: 1024-max layout matches fresh layout even after transitioning from a smaller floating window', () => {
+  // Reproduces office3d-20-light-1024-max (fresh) vs office3d-20-dark-1024-max (had previous from small float).
+  const smallFloat = { viewWidth: 560, viewHeight: 420 };
+  const smallObs: Rect[] = [
+    { left: 0, top: 0, right: 560, bottom: 92 },
+    { left: 12, top: 376, right: 548, bottom: 412 },
+  ];
+  const smallRoom: Rect = { left: 50, top: 155, right: 510, bottom: 365 };
+  const smallTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 105 + col * 86 + (row % 2) * 14;
+    const y = 190 + row * 42;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('m' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const beforeMax = layoutTags(smallTags, { ...smallFloat, obstacles: smallObs, roomRect: smallRoom });
+  const prevFromFloat = new Map<string, PreviousTag>(
+    beforeMax.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]),
+  );
+
+  // Maximized at 1024x768 (~960x660 canvas, room ~780x500 = 390,000 px², 30% = 117,000 px²):
+  // realistic ~146x38 tags have fullArea ~110,960 < 117,000, so fresh produces many full tags while
+  // the buggy hysteresis trapped all 17 normal tags at minimal after transitioning from the small float.
+  const max1024 = { viewWidth: 960, viewHeight: 660 };
+  const maxObs: Rect[] = [
+    { left: 0, top: 0, right: 960, bottom: 52 },
+    { left: 12, top: 614, right: 948, bottom: 650 },
+  ];
+  const maxRoom: Rect = { left: 90, top: 140, right: 870, bottom: 640 };
+  const maxTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 185 + col * 145 + (row % 2) * 24;
+    const y = 210 + row * 102;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return { ...memberTag('m' + String(i).padStart(2, '0'), x, y, priority), width: 146, height: 38 };
+  });
+
+  const fresh = layoutTags(maxTags, { ...max1024, obstacles: maxObs, roomRect: maxRoom });
+  const afterResize = layoutTags(maxTags, { ...max1024, obstacles: maxObs, roomRect: maxRoom, previous: prevFromFloat });
+
+  const countSizes = (ps: readonly TagPlacement[]) => ({
+    full: ps.filter(p => p.size === 'full').length,
+    short: ps.filter(p => p.size === 'short').length,
+    minimal: ps.filter(p => p.size === 'minimal').length,
+  });
+  assert.ok(countSizes(fresh).full >= 8, `precondition: fresh 1024-max has many full tags, got ${countSizes(fresh).full}`);
+  assert.deepEqual(
+    countSizes(afterResize),
+    countSizes(fresh),
+    `1024-max tier counts after resize (${JSON.stringify(countSizes(afterResize))}) must match fresh (${JSON.stringify(countSizes(fresh))})`,
+  );
 });
