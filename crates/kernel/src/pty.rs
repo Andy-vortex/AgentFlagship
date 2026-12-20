@@ -386,11 +386,15 @@ impl PtyManager {
         let reader = match pair.master.try_clone_reader() {
             Ok(reader) => reader,
             Err(error) => {
-                let contained = contained.clone();
-                let _ = std::thread::Builder::new().name("af-pty-release".into()).spawn(move || {
+                let fallback = contained.clone();
+                let spawned = std::thread::Builder::new().name("af-pty-release".into()).spawn(move || {
                     contained.kill_tree();
                     let _ = contained.release();
                 });
+                if spawned.is_err() {
+                    fallback.kill_tree();
+                    let _ = fallback.release();
+                }
                 return Err(PtyError::Spawn(format!("无法读取终端: {error}")));
             }
         };
@@ -833,7 +837,11 @@ fn finalize_confirmation(
         confirm.send_replace(Confirmation::Confirmed);
         false
     } else {
-        confirm.send_replace(Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: survivors.to_vec() });
+        let reason = match release.remaining {
+            Some(remaining) => format!("{EXIT_UNCONFIRMED}（垫片报告仍有 {remaining} 个进程未退出）"),
+            None => EXIT_UNCONFIRMED.into(),
+        };
+        confirm.send_replace(Confirmation::Abandoned { reason, pids: survivors.to_vec() });
         true
     }
 }
@@ -1397,7 +1405,12 @@ mod tests {
 
         let (tx, rx) = watch::channel(Confirmation::Confirming);
         assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(Some(2)), &tx));
-        assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: Vec::new() });
+        assert_eq!(
+            *rx.borrow(),
+            Confirmation::Abandoned {
+                reason: format!("{EXIT_UNCONFIRMED}（垫片报告仍有 2 个进程未退出）"), pids: Vec::new()
+            }
+        );
 
         let (tx, rx) = watch::channel(Confirmation::Confirming);
         assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(None), &tx));

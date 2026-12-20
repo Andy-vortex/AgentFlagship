@@ -7,10 +7,12 @@
 //! never in the kernel's environment (they live in memory and in `secret.key`), so no child can
 //! inherit them. Then the call's explicit patch is applied: `Some` sets, `None` removes.
 //!
-//! The containment variables (design `stage1-process-containment.md` 2.0.1) are kernel variables
-//! too: an inherited token or shim address is removed like the rest, so git, checks, planning and
-//! review children never carry one. An executor gets its attempt's token only through its own
-//! patch, which is applied after the filter.
+//! The containment variables (design `stage1-process-containment.md` 2.0.1, ruling M2) are kernel
+//! variables too: an inherited token or shim address is removed like the rest, so git, check
+//! commands, setup commands, and probe commands never receive a token. Only AI CLIs launched
+//! through a containment shim (executors, and on Linux process-layer AI CLIs via the pipe-mode
+//! shim) receive a fresh one-time token valid for that single launch; the shim control address
+//! and key never reach any CLI.
 
 use std::ffi::{OsStr, OsString};
 
@@ -36,8 +38,9 @@ pub const KERNEL_ONLY_KEYS: &[&str] = &[
     // Desktop app's kernel choice and kernel binary (packages/desktop/src/kernel-launch.ts).
     "AF_DESKTOP_KERNEL",
     "AF_KERNEL_BIN",
-    // Containment (design 2.0.1): the attempt token reaches an executor only through its patch;
-    // the shim's control address and one-time key never reach a CLI.
+    // Containment (design 2.0.1, ruling M2): git, checks, setup and probes never get a token;
+    // shim-launched AI CLIs receive a one-time token valid only for that launch, while the shim's
+    // control address and one-time key never reach any CLI.
     contain::common::TOKEN_ENV,
     contain::common::SHIM_ADDR_ENV,
     contain::common::SHIM_KEY_ENV,
@@ -178,7 +181,7 @@ mod tests {
             ("AGENT_OFFICE_SHIM_KEY", "00"),
         ]);
         for windows in [false, true] {
-            // Process layer (git, checks, planning, review): no patch, so no token at all.
+            // Non-shim process-layer children (git, checks, setup, probes): no patch, so no token.
             assert_eq!(sorted(worker_env(base.clone(), &vec![], windows)), vec![("PATH".to_string(), "/usr/bin".to_string())]);
             // Executor: the patch sets its own token, never the inherited one.
             let patch: EnvPatch = vec![("AGENT_OFFICE_CONTAIN_TOKEN".into(), Some(mine.into()))];

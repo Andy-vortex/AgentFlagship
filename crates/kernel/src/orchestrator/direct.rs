@@ -322,7 +322,7 @@ pub(super) async fn run_cli(
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
     let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
     let spec = direct_cli_spec(executable, args, cwd, env, limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
-    let running = process::spawn(spec).ok()?;
+    let running = process::spawn_async(spec).await.ok()?;
     let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
     let (mut out_open, mut err_open) = (true, true);

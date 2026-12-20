@@ -424,7 +424,7 @@ async fn run_claude_metered(
     let mut used_model = model.unwrap_or("default-model").to_string();
     let est_prompt = meter.map_or(0, |m| m.plan.prompt(&m.agent, prompt, Some(&used_model)));
     let mut est_completion = 0;
-    let running = process::spawn(spec).map_err(|_| start_failure.to_string())?;
+    let running = process::spawn_async(spec).await.map_err(|_| start_failure.to_string())?;
     let guard = StopOnDrop(running.clone());
     if via_stdin {
         running.write(prompt.as_bytes()).await;

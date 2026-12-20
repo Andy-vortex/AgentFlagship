@@ -337,6 +337,21 @@ impl Gate {
         self.lock().retain(|p| !p.key.matches(key));
     }
 
+    /// Removes `key` from the gate and returns `true` if it was still unused when removed.
+    ///
+    /// `true` guarantees no shim ever authenticated with `key` (and none ever can, since the key
+    /// is now gone). `false` means `key` was already accepted by [`Gate::check`] or was already
+    /// revoked earlier.
+    pub fn revoke_unused(&self, key: &ShimKey) -> bool {
+        let mut pending = self.lock();
+        if let Some(index) = pending.iter().position(|p| p.key.matches(key)) {
+            let entry = pending.remove(index);
+            !entry.used
+        } else {
+            false
+        }
+    }
+
     /// Checks one `hello { key, pid }` that arrived on a connection whose peer is `peer`.
     pub fn check(&self, key_hex: &str, hello_pid: Pid, peer: Peer) -> Verdict {
         let Some(key) = ShimKey::parse(key_hex) else {
@@ -814,6 +829,20 @@ mod tests {
         assert!(matches!(gate.check(&hex, 50, shim), Verdict::Refuse(r) if r.contains("already used")));
         gate.revoke(&key);
         assert!(matches!(gate.check(&hex, 50, shim), Verdict::Refuse(r) if r.contains("unknown")));
+    }
+
+    #[test]
+    fn revoke_unused_reports_whether_the_key_was_never_accepted() {
+        let gate = Gate::for_uid(1000);
+        let unused = gate.issue().unwrap();
+        assert!(gate.revoke_unused(&unused));
+        assert!(!gate.revoke_unused(&unused), "second revoke sees the key already gone");
+
+        let used = gate.issue().unwrap();
+        assert!(gate.bind_pid(&used, 77));
+        assert_eq!(gate.check(&used.to_hex(), 77, Peer { pid: 77, uid: 1000 }), Verdict::Accept { pid: 77 });
+        assert!(!gate.revoke_unused(&used), "already accepted key is not unused");
+        assert!(matches!(gate.check(&used.to_hex(), 77, Peer { pid: 77, uid: 1000 }), Verdict::Refuse(r) if r.contains("unknown")));
     }
 
     #[test]

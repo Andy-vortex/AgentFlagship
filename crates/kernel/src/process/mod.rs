@@ -389,23 +389,30 @@ impl KillOnDrop {
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if let Some(tree) = self.0.take() {
-            tree.kill_all();
+            abandon(tree);
         }
     }
 }
 
 /// Polite step, grace, forced step; returns the child's exit once it is gone. Windows has no
-/// polite step, so the forced step comes at once.
-async fn terminate(tree: &Tree, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
+/// polite step, so the forced step comes at once. Tree operations run on tokio's blocking pool so
+/// Linux shim control requests never block an async worker thread.
+async fn terminate(tree: &Arc<Tree>, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
     if paused {
-        tree.pause(false);
+        let resume_tree = tree.clone();
+        if tokio::task::spawn_blocking(move || resume_tree.pause(false)).await.is_err() {
+            tree.pause(false);
+        }
     }
-    if tree.polite()
-        && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await
-    {
+    let polite_tree = tree.clone();
+    let polite = tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
+    if polite && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await {
         return exit.unwrap_or_default();
     }
-    tree.kill_all();
+    let kill_tree = tree.clone();
+    if tokio::task::spawn_blocking(move || kill_tree.kill_all()).await.is_err() {
+        tree.kill_all();
+    }
     exited.await.unwrap_or_default()
 }
 
@@ -580,21 +587,20 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
         flags |= contain::windows::CREATE_SUSPENDED;
     }
     command.creation_flags(flags);
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
-        crate::containment::register_child(child.id());
-        child
+        let guard = crate::containment::KnownChildGuard::register(child.id());
+        (child, guard)
     };
-    let pid = child.id();
-    match Tree::adopt(&child, job) {
+    match Tree::adopt(&child, job, known_guard) {
         Ok(tree) => Ok((child, tree)),
-        Err(error) => {
+        Err((error, known_guard)) => {
             // The child never ran (still suspended) or its Job was ended; end it through the
-            // handle `std` holds and wait, so nothing is left behind.
+            // handle `std` holds and wait, so nothing is left behind, then drop `known_guard`.
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             Err(SpawnError::Start(error))
         }
     }
@@ -612,19 +618,19 @@ fn start_contained_direct(
 ) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
-        crate::containment::register_child(child.id());
-        child
+        let guard = crate::containment::KnownChildGuard::register(child.id());
+        (child, guard)
     };
     let pid = child.id();
-    match Tree::pin_group_leader(pid, containment) {
-        Ok(tree) => Ok((child, tree)),
+    match contain::posix::Pinned::group_leader(pid) {
+        Ok(pinned) => Ok((child, Tree::from_pinned(pinned, containment, known_guard))),
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             Err(SpawnError::Start(error))
         }
     }
@@ -709,12 +715,12 @@ fn start_pipe_shim_or_degrade(
     shim_cmd.envs(prepared.env.iter().map(|(k, v)| (k, v)));
     shim_cmd.process_group(0);
 
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         match shim_cmd.spawn() {
             Ok(child) => {
-                crate::containment::register_child(child.id());
-                child
+                let guard = crate::containment::KnownChildGuard::register(child.id());
+                (child, guard)
             }
             Err(error) => {
                 prepared.server.gate().revoke(&prepared.key);
@@ -731,7 +737,7 @@ fn start_pipe_shim_or_degrade(
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             prepared.server.gate().revoke(&prepared.key);
             crate::containment::attempt_ended(&prepared.token);
             return Err(SpawnError::Start(error));
@@ -746,12 +752,15 @@ fn start_pipe_shim_or_degrade(
     }
 
     match auth {
-        Ok(link) => Ok((child, Tree::with_pipe_shim(pinned, link, prepared.token))),
+        Ok(link) => Ok((child, Tree::with_pipe_shim(pinned, link, prepared.token, known_guard))),
         Err(reason) => {
             let _ = pinned.signal_group(contain::posix::Signal::Kill);
-            let _ = pinned.wait_exit();
-            let _ = pinned.reap();
-            crate::containment::unregister_child(pid);
+            if crate::containment::wait_exit_bounded(&pinned, crate::containment::REAP_WAIT_LIMIT) {
+                let _ = pinned.reap();
+            } else {
+                logging::warn("PROC", "收容垫片认证失败，发送 SIGKILL 后仍未在时限内退出，无法回收", json!({ "pid": pid }));
+            }
+            drop(known_guard);
             crate::containment::attempt_ended(&prepared.token);
             drop(child);
             fallback(PipeShimFallback::AuthFailed, Some(reason), launch)
@@ -782,48 +791,125 @@ fn async_pipes(
     ))
 }
 
-/// Ends a tree whose run could not be set up, and releases it once the child is gone.
+/// Ends a tree whose run could not be set up (or whose task was cancelled), and releases it once
+/// the child is gone. Runs on a dedicated reaper thread so `KillOnDrop::drop` never blocks a tokio
+/// worker on Linux shim control requests; falls back to the current thread only if spawning fails.
+/// `Tree`'s `KnownChildGuard` guarantees unregistration from `KNOWN` even on fallback.
 fn abandon(tree: Arc<Tree>) {
-    tree.kill_all();
-    let pid = tree.pid();
-    let _ = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
+    let fallback = tree.clone();
+    let spawned = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
+        tree.kill_all();
         tree.wait_exit();
         let _ = tree.release();
-        crate::containment::unregister_child(pid);
     });
+    if spawned.is_err() {
+        fallback.kill_all();
+        let _ = fallback.release();
+    }
 }
 
-/// Starts a child in the kernel's registry.
+fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
+    let child_env = child_env(&spec.env);
+    let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
+    #[cfg(target_os = "linux")]
+    if spec.contain_subtree {
+        let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
+        let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
+        return start_pipe_shim_or_degrade(spec, launch, &child_env, prepared);
+    }
+    let mut command = command_for(launch, &spec.args, &child_env)?;
+    configure_command(&mut command, spec, &child_env);
+    start_contained(command)
+}
+
+/// Starts a child in the kernel's registry (synchronous; prefer [`spawn_async`] from async tasks
+/// when `spec.contain_subtree` is set so Linux shim authentication runs off tokio workers).
 pub fn spawn(spec: Spec) -> Result<Running, SpawnError> {
     spawn_in(spec, Registry::global())
 }
 
 pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
-    let child_env = child_env(&spec.env);
-    let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
-    #[cfg(target_os = "linux")]
-    let (child, tree) = if spec.contain_subtree {
-        let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
-        let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
-        start_pipe_shim_or_degrade(&spec, launch, &child_env, prepared)?
-    } else {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
-    #[cfg(all(unix, not(target_os = "linux")))]
-    let (child, tree) = {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
-    #[cfg(windows)]
-    let (child, tree) = {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
+    let (child, tree) = start_child(&spec)?;
     spawn_from_started(child, tree, spec, registry)
+}
+
+/// Starts a child in the kernel's registry, running blocking spawn and Linux pipe-shim
+/// authentication on tokio's blocking pool so async worker threads are never stalled.
+pub async fn spawn_async(spec: Spec) -> Result<Running, SpawnError> {
+    spawn_in_async(spec, Registry::global()).await
+}
+
+struct CancelOnDrop {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl CancelOnDrop {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        Self { flag, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Ensures a child started inside `spawn_blocking` is abandoned (killed, reaped, and unregistered
+/// from `KNOWN`) if `spawn_in_async` is cancelled before `spawn_from_started` takes ownership.
+struct StartedChild(Option<(std::process::Child, Tree)>);
+
+impl StartedChild {
+    fn new(child: std::process::Child, tree: Tree) -> Self {
+        Self(Some((child, tree)))
+    }
+
+    fn take(&mut self) -> (std::process::Child, Tree) {
+        self.0.take().expect("StartedChild taken once")
+    }
+}
+
+impl Drop for StartedChild {
+    fn drop(&mut self) {
+        if let Some((child, tree)) = self.0.take() {
+            abandon(Arc::new(tree));
+            drop(child);
+        }
+    }
+}
+
+async fn spawn_in_async_with<F>(spec: Spec, registry: &Arc<Registry>, starter: F) -> Result<Running, SpawnError>
+where
+    F: FnOnce(&Spec) -> Result<(std::process::Child, Tree), SpawnError> + Send + 'static,
+{
+    let spec_for_start = spec.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut cancel_guard = CancelOnDrop::new(cancelled.clone());
+    let mut started = tokio::task::spawn_blocking(move || {
+        let (child, tree) = starter(&spec_for_start)?;
+        let started = StartedChild::new(child, tree);
+        if cancelled.load(Ordering::SeqCst) {
+            drop(started);
+            return Err(SpawnError::Start(std::io::Error::new(std::io::ErrorKind::Interrupted, "spawn cancelled")));
+        }
+        Ok(started)
+    })
+    .await
+    .map_err(|error| SpawnError::Start(std::io::Error::other(error.to_string())))??;
+    cancel_guard.disarm();
+    let (child, tree) = started.take();
+    spawn_from_started(child, tree, spec, registry)
+}
+
+pub async fn spawn_in_async(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
+    spawn_in_async_with(spec, registry, start_child).await
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -920,7 +1006,6 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         if tokio::task::spawn_blocking(move || release_tree.release()).await.is_err() {
             let _ = tree.release();
         }
-        crate::containment::unregister_child(pid);
         guard.disarm();
         control.stdin.lock().await.take();
         let (stdout, cut_out) = collect(stdout).await;
@@ -934,7 +1019,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
 
 /// Starts a child and waits for it.
 pub async fn run(spec: Spec) -> Result<Arc<Finished>, SpawnError> {
-    Ok(spawn(spec)?.wait().await)
+    Ok(spawn_async(spec).await?.wait().await)
 }
 
 #[cfg(test)]

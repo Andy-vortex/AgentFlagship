@@ -537,7 +537,7 @@ async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value
         })
         .await?;
     if let Some(detail) = detail.as_mut() {
-        crate::orchestrator::exit_confirm::overlay_session(detail);
+        crate::orchestrator::exit_confirm::overlay_session(state, detail);
     }
     let mut event = json!({ "type": "SESSION_RESUMED", "sessionId": session_id, "detail": detail });
     if let Some(order) = order {
