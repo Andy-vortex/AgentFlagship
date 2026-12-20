@@ -67,6 +67,36 @@ use tokio::sync::mpsc;
 const DEFAULT_PORT: u16 = 3001;
 const FATAL_CLOSE_DEADLINE: Duration = Duration::from_secs(5);
 
+// Test-only fault injection for `tests/fatal_exit.rs`. Must never be enabled in release builds or
+// packaged binaries; without `fault-injection`, none of the hook code is compiled in.
+#[cfg(all(not(debug_assertions), feature = "fault-injection"))]
+compile_error!("`fault-injection` feature must never be enabled in release builds");
+
+#[cfg(feature = "fault-injection")]
+fn fault_inject_mode() -> Option<String> {
+    std::env::var("AF_TEST_FAULT_INJECT").ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(feature = "fault-injection")]
+fn maybe_inject_after_ready(token: String) {
+    if let Some(mode) = fault_inject_mode()
+        && matches!(mode.as_str(), "panic" | "hang-on-close" | "double-panic")
+    {
+        tokio::spawn(async move {
+            panic!("injected fatal panic ({mode}) token={token} Bearer {token}");
+        });
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+async fn maybe_inject_on_close() {
+    match fault_inject_mode().as_deref() {
+        Some("double-panic") => panic!("injected second fatal panic during close"),
+        Some("hang-on-close") => std::future::pending::<()>().await,
+        _ => {}
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Signal,
@@ -79,6 +109,7 @@ static FATAL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
+    version: bool,
     ready_file: Option<PathBuf>,
     dev_ui: bool,
     mcp_stdio: bool,
@@ -91,7 +122,9 @@ fn parse_args(argv: &[String]) -> Args {
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
-        if let Some(value) = arg.strip_prefix("--ready-file=") {
+        if arg == "--version" {
+            args.version = true;
+        } else if let Some(value) = arg.strip_prefix("--ready-file=") {
             if args.ready_file.is_none() && !value.is_empty() {
                 args.ready_file = Some(PathBuf::from(value));
             }
@@ -287,6 +320,10 @@ fn main() {
     containment::init_process();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
+    if args.version {
+        println!("agentflagship-kernel {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     install_panic_hook();
 
     let home = fsutil::home_dir();
@@ -460,6 +497,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         fail_start(&format!("无法写入就绪文件: {error}"));
     }
     logging::info("KERNEL", "内核已启动", json!({ "port": port }));
+    #[cfg(feature = "fault-injection")]
+    maybe_inject_after_ready(state.access.token().to_string());
     if args.exit_when_stdin_closes {
         watch_stdin();
     }
@@ -469,6 +508,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         reason = stop.recv() => reason.unwrap_or(Stop::Signal),
     };
     logging::info("KERNEL", "内核正在退出", json!({ "reason": format!("{reason:?}") }));
+    #[cfg(feature = "fault-injection")]
+    maybe_inject_on_close().await;
 
     state.orchestrator.shut_down();
     state.code_index.cancel();
@@ -520,6 +561,7 @@ mod tests {
         assert_eq!(parse_args(&argv(&["--ready-file", "--dev-ui"])), Args { ready_file: None, dev_ui: true, ..Default::default() });
         assert!(parse_args(&argv(&["--exit-when-stdin-closes", "--unknown"])).exit_when_stdin_closes);
         assert!(parse_args(&argv(&["--mcp-stdio"])).mcp_stdio);
+        assert!(parse_args(&argv(&["--version"])).version);
     }
 
     #[test]
@@ -555,5 +597,11 @@ mod tests {
         drop(guard);
         assert!(!file.exists());
         assert!(!dir.exists());
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[test]
+    fn fault_injection_is_disabled_by_default() {
+        const { assert!(!cfg!(feature = "fault-injection")) };
     }
 }
