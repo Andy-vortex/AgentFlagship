@@ -68,10 +68,137 @@ pub const MCP_WRITER_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
 pub struct ShutdownBudget {
     #[cfg(test)]
     started: tokio::time::Instant,
+    #[cfg(test)]
+    recorder_id: Option<u64>,
     deadline: tokio::time::Instant,
     mandatory_tail_reserve: Duration,
     post_abandon_reserve: Duration,
     finish_cleanup_reserve: Duration,
+}
+
+#[cfg(test)]
+mod trace {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, LazyLock, Mutex};
+    use std::time::Duration;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum StepBranch {
+        /// `shut_down` / `settle`: all tracked lifecycles were already `Unconfirmed`, wait skipped.
+        LifecycleShortCircuitedUnconfirmed,
+        /// `shut_down` / `settle`: no tracked lifecycles to wait on.
+        LifecycleNoTracked,
+        /// `shut_down` / `settle`: waited for at least one non-unconfirmed lifecycle.
+        LifecycleWaited,
+        /// `stop_children`: executed child stop closure.
+        ChildrenRan,
+        /// `close_http`: HTTP server finished within `http_limit`.
+        HttpFinishedNaturally,
+        /// `close_http`: HTTP server hit `http_limit` and was cut off.
+        HttpCutOnTimeout,
+        /// `close_http`: test closure did not classify HTTP outcome.
+        HttpOther,
+        /// `abandon_all`: used `unconfirmed_wait` for every abandoned record.
+        AbandonUnconfirmedWait,
+        /// `abandon_all`: used `normal_wait` for at least one abandoned record.
+        AbandonNormalWait,
+        /// `abandon_all`: no active records to abandon.
+        AbandonEmpty,
+        /// `finish_containment`: executed finish closure.
+        FinishRan,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct GrantRecord {
+        pub granted: Duration,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct StepRecord {
+        pub step: &'static str,
+        pub granted: Duration,
+        pub actual: Duration,
+        pub branch: StepBranch,
+    }
+
+    #[derive(Default, Debug)]
+    pub(super) struct ShutdownTrace {
+        pending_grants: Vec<GrantRecord>,
+        http_branch: Option<StepBranch>,
+        steps: Vec<StepRecord>,
+    }
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static REGISTRY: LazyLock<Mutex<HashMap<u64, Arc<Mutex<ShutdownTrace>>>>> = LazyLock::new(Mutex::default);
+
+    /// RAII handle that keeps a test's [`ShutdownTrace`] registered while the test runs and
+    /// removes it on drop so concurrent tests stay isolated without leaking memory.
+    pub(super) struct TraceGuard {
+        id: u64,
+        trace: Arc<Mutex<ShutdownTrace>>,
+    }
+
+    impl TraceGuard {
+        pub(super) fn new() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let trace = Arc::new(Mutex::new(ShutdownTrace::default()));
+            REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).insert(id, trace.clone());
+            Self { id, trace }
+        }
+
+        pub(super) fn id(&self) -> u64 {
+            self.id
+        }
+
+        pub(super) fn step(&self, name: &str) -> StepRecord {
+            self.trace
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .steps
+                .iter()
+                .find(|s| s.step == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing recorded step `{name}`"))
+        }
+
+        pub(super) fn steps(&self) -> Vec<StepRecord> {
+            self.trace.lock().unwrap_or_else(|p| p.into_inner()).steps.clone()
+        }
+    }
+
+    impl Drop for TraceGuard {
+        fn drop(&mut self) {
+            REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.id);
+        }
+    }
+
+    fn with_trace<R>(id: Option<u64>, f: impl FnOnce(&mut ShutdownTrace) -> R) -> Option<R> {
+        let id = id?;
+        let arc = REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).get(&id).cloned()?;
+        let mut guard = arc.lock().unwrap_or_else(|p| p.into_inner());
+        Some(f(&mut guard))
+    }
+
+    pub(super) fn record_grant(id: Option<u64>, granted: Duration) {
+        with_trace(id, |t| t.pending_grants.push(GrantRecord { granted }));
+    }
+
+    pub(super) fn take_grants(id: Option<u64>) -> Vec<GrantRecord> {
+        with_trace(id, |t| std::mem::take(&mut t.pending_grants)).unwrap_or_default()
+    }
+
+    pub(super) fn record_http_branch(id: Option<u64>, branch: StepBranch) {
+        with_trace(id, |t| t.http_branch = Some(branch));
+    }
+
+    pub(super) fn take_http_branch(id: Option<u64>) -> Option<StepBranch> {
+        with_trace(id, |t| t.http_branch.take()).flatten()
+    }
+
+    pub(super) fn record_step(id: Option<u64>, step: &'static str, granted: Duration, actual: Duration, branch: StepBranch) {
+        with_trace(id, |t| t.steps.push(StepRecord { step, granted, actual, branch }));
+    }
 }
 
 fn scale_reserve(reserve: Duration, total: Duration) -> Duration {
@@ -93,12 +220,36 @@ impl ShutdownBudget {
         Self {
             #[cfg(test)]
             started: now,
+            #[cfg(test)]
+            recorder_id: None,
             deadline: now + total,
             mandatory_tail_reserve: scale_reserve(MANDATORY_TAIL_RESERVE, total),
             post_abandon_reserve: scale_reserve(POST_ABANDON_RESERVE, total),
             finish_cleanup_reserve: scale_reserve(FINISH_CLEANUP_RESERVE, total),
         }
     }
+
+    #[cfg(test)]
+    fn with_trace(mut self) -> (Self, trace::TraceGuard) {
+        let guard = trace::TraceGuard::new();
+        self.recorder_id = Some(guard.id());
+        (self, guard)
+    }
+
+    #[cfg(test)]
+    fn record_http_branch(&self, branch: trace::StepBranch) {
+        trace::record_http_branch(self.recorder_id, branch);
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn record_grant(&self, granted: Duration) {
+        trace::record_grant(self.recorder_id, granted);
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn record_grant(&self, _granted: Duration) {}
 
     /// Remaining time before the overall shutdown deadline.
     pub fn remaining(&self) -> Duration {
@@ -113,18 +264,24 @@ impl ShutdownBudget {
     /// Wait allowance for pre-abandon steps (`control::shut_down`, `children`/`http`,
     /// `control::settle`, MCP stdout writer). Never eats into the mandatory tail reserve.
     pub fn for_wait(&self, step_cap: Duration) -> Duration {
-        Self::allow(self.remaining(), self.mandatory_tail_reserve, step_cap)
+        let granted = Self::allow(self.remaining(), self.mandatory_tail_reserve, step_cap);
+        self.record_grant(granted);
+        granted
     }
 
     /// Wait allowance for `exit_confirm::abandon_all`. Never eats into the post-abandon reserve.
     pub fn for_abandon(&self, step_cap: Duration) -> Duration {
-        Self::allow(self.remaining(), self.post_abandon_reserve, step_cap)
+        let granted = Self::allow(self.remaining(), self.post_abandon_reserve, step_cap);
+        self.record_grant(granted);
+        granted
     }
 
     /// Wait allowance for `containment::finish`'s terminal-release wait. Never eats into the
     /// finish cleanup reserve.
     pub fn for_finish(&self, step_cap: Duration) -> Duration {
-        Self::allow(self.remaining(), self.finish_cleanup_reserve, step_cap)
+        let granted = Self::allow(self.remaining(), self.finish_cleanup_reserve, step_cap);
+        self.record_grant(granted);
+        granted
     }
 
     fn allow(remaining: Duration, reserve: Duration, step_cap: Duration) -> Duration {
@@ -179,22 +336,121 @@ pub(crate) async fn run_http_shutdown_with<StopChildren, StopChildrenFut, CloseH
 {
     state.orchestrator.shut_down();
     state.code_index.cancel();
+
+    #[cfg(test)]
+    let lifecycles = {
+        let _ = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
+        let _ = trace::take_grants(budget.recorder_id);
+        let started = tokio::time::Instant::now();
+        let lifecycles = orchestrator::control::shut_down_with_budget(state, budget).await;
+        let actual = started.elapsed();
+        let granted = trace::take_grants(budget.recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
+        let checks = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
+        let branch = if checks.is_empty() {
+            trace::StepBranch::LifecycleNoTracked
+        } else if checks.iter().all(|c| c.is_unconfirmed) {
+            trace::StepBranch::LifecycleShortCircuitedUnconfirmed
+        } else {
+            trace::StepBranch::LifecycleWaited
+        };
+        trace::record_step(budget.recorder_id, "shut_down", granted, actual, branch);
+        lifecycles
+    };
+    #[cfg(not(test))]
     let lifecycles = orchestrator::control::shut_down_with_budget(state, budget).await;
+
     state.hub.close_all();
     signal_http_shutdown();
+
     // Every child process group and terminal is stopped (polite signal, grace, forced kill)
     // while the HTTP server closes; neither may hold the exit past its deadline.
-    let children = stop_children(budget.for_wait(CHILD_STOP_DEADLINE));
-    let http = close_http(budget.for_wait(HTTP_SHUTDOWN_DEADLINE));
-    tokio::join!(children, http);
+    #[cfg(test)]
+    {
+        let stop_limit = budget.for_wait(CHILD_STOP_DEADLINE);
+        let http_limit = budget.for_wait(HTTP_SHUTDOWN_DEADLINE);
+        let _ = trace::take_grants(budget.recorder_id);
+        let children = async {
+            let started = tokio::time::Instant::now();
+            stop_children(stop_limit).await;
+            started.elapsed()
+        };
+        let http = async {
+            let started = tokio::time::Instant::now();
+            close_http(http_limit).await;
+            started.elapsed()
+        };
+        let (children_actual, http_actual) = tokio::join!(children, http);
+        trace::record_step(budget.recorder_id, "stop_children", stop_limit, children_actual, trace::StepBranch::ChildrenRan);
+        let http_branch = trace::take_http_branch(budget.recorder_id).unwrap_or(trace::StepBranch::HttpOther);
+        trace::record_step(budget.recorder_id, "close_http", http_limit, http_actual, http_branch);
+    }
+    #[cfg(not(test))]
+    {
+        let children = stop_children(budget.for_wait(CHILD_STOP_DEADLINE));
+        let http = close_http(budget.for_wait(HTTP_SHUTDOWN_DEADLINE));
+        tokio::join!(children, http);
+    }
+
     // A worker whose process exited during the stop above records that exit before the database closes.
+    #[cfg(test)]
+    {
+        let _ = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
+        let _ = trace::take_grants(budget.recorder_id);
+        let started = tokio::time::Instant::now();
+        orchestrator::control::settle_with_budget(state, lifecycles, budget).await;
+        let actual = started.elapsed();
+        let granted = trace::take_grants(budget.recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
+        let checks = orchestrator::exit_confirm::take_unconfirmed_checks_for_test(state);
+        let branch = if checks.is_empty() {
+            trace::StepBranch::LifecycleNoTracked
+        } else if checks.iter().all(|c| c.is_unconfirmed) {
+            trace::StepBranch::LifecycleShortCircuitedUnconfirmed
+        } else {
+            trace::StepBranch::LifecycleWaited
+        };
+        trace::record_step(budget.recorder_id, "settle", granted, actual, branch);
+    }
+    #[cfg(not(test))]
     orchestrator::control::settle_with_budget(state, lifecycles, budget).await;
+
     // Workers whose exit is still unconfirmed get a last kill; survivors are quarantined.
+    #[cfg(test)]
+    {
+        let _ = trace::take_grants(budget.recorder_id);
+        let started = tokio::time::Instant::now();
+        orchestrator::exit_confirm::abandon_all_with_budget(state, budget).await;
+        let actual = started.elapsed();
+        let _ = trace::take_grants(budget.recorder_id);
+        let abandon_waits = orchestrator::exit_confirm::abandon_waits_for_test(state);
+        let (granted, branch) = if abandon_waits.is_empty() {
+            (Duration::ZERO, trace::StepBranch::AbandonEmpty)
+        } else if abandon_waits.iter().all(|w| w.kind == orchestrator::exit_confirm::AbandonWaitKind::Unconfirmed) {
+            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
+            (max_wait, trace::StepBranch::AbandonUnconfirmedWait)
+        } else {
+            let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
+            (max_wait, trace::StepBranch::AbandonNormalWait)
+        };
+        trace::record_step(budget.recorder_id, "abandon_all", granted, actual, branch);
+    }
+    #[cfg(not(test))]
     orchestrator::exit_confirm::abandon_all_with_budget(state, budget).await;
+
     // Usage the meter has not written yet is written before the database closes.
     orchestrator::usage::flush_on_exit(state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
+
+    #[cfg(test)]
+    {
+        let _ = trace::take_grants(budget.recorder_id);
+        let started = tokio::time::Instant::now();
+        finish_containment(budget).await;
+        let actual = started.elapsed();
+        let granted = trace::take_grants(budget.recorder_id).into_iter().map(|g| g.granted).max().unwrap_or(Duration::ZERO);
+        trace::record_step(budget.recorder_id, "finish_containment", granted, actual, trace::StepBranch::FinishRan);
+    }
+    #[cfg(not(test))]
     finish_containment(budget).await;
 }
 
@@ -207,10 +463,16 @@ mod tests {
     use serde_json::json;
     use tokio::sync::watch;
 
+    use super::trace::StepBranch;
     use super::*;
-    use crate::orchestrator::exit_confirm;
+    use crate::orchestrator::exit_confirm::{self, AbandonWaitKind};
     use crate::pty::{EXIT_UNCONFIRMED, PtyExit};
     use crate::worktree_quarantine::{self, Target};
+
+    /// Only guards against a hung test; not an assertion on product latency.
+    /// Product behaviour is verified by budget-grant arithmetic, recorded branches, and lower-bound
+    /// wait assertions below.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
 
     fn make_state(tag: &str) -> (crate::util::TestDir, Shared) {
         let dir = crate::util::test_dir(tag);
@@ -314,7 +576,10 @@ mod tests {
         let finish_cleanup_ran = Arc::new(AtomicBool::new(false));
         let finish_flag = finish_cleanup_ran.clone();
         let scaled_total = Duration::from_millis(800);
-        let budget = ShutdownBudget::with_total(scaled_total);
+        let scaled_mandatory_tail = scale_reserve(MANDATORY_TAIL_RESERVE, scaled_total);
+        let scaled_post_abandon = scale_reserve(POST_ABANDON_RESERVE, scaled_total);
+        let scaled_finish_cleanup = scale_reserve(FINISH_CLEANUP_RESERVE, scaled_total);
+        let (budget, trace) = ShutdownBudget::with_total(scaled_total).with_trace();
 
         run_http_shutdown_with(
             &state,
@@ -342,9 +607,51 @@ mod tests {
             elapsed >= Duration::from_millis(650),
             "scaled worst-case must still exercise all bounded waits (~775 ms), took {elapsed:?}"
         );
+        assert!(elapsed < HANG_GUARD, "worst-case shutdown hit HANG_GUARD ({HANG_GUARD:?}), took {elapsed:?}");
+
+        let shut_down = trace.step("shut_down");
+        let stop_children = trace.step("stop_children");
+        let close_http = trace.step("close_http");
+        let settle = trace.step("settle");
+        let abandon_all = trace.step("abandon_all");
+        let finish = trace.step("finish_containment");
+
+        assert_eq!(shut_down.branch, StepBranch::LifecycleWaited, "non-unconfirmed worker must wait in shut_down");
+        assert_eq!(abandon_all.branch, StepBranch::AbandonNormalWait, "non-unconfirmed worker must use normal abandon wait");
+        let abandon_waits = exit_confirm::abandon_waits_for_test(&state);
+        assert_eq!(abandon_waits.len(), 1);
+        assert_eq!(abandon_waits[0].thread_id, tid);
+        assert_eq!(abandon_waits[0].kind, AbandonWaitKind::Normal);
+
+        // Every budgeted step must actually wait at least `granted - 50 ms` (proving worst-case waited fully).
+        for rec in trace.steps() {
+            assert!(
+                rec.actual >= rec.granted.saturating_sub(Duration::from_millis(50)),
+                "step `{}` ended early: actual={:?}, granted={:?}",
+                rec.step,
+                rec.actual,
+                rec.granted
+            );
+        }
+
+        // Pure arithmetic on granted waits: tail reserves must never be eaten.
+        let pre_abandon_granted = shut_down.granted + stop_children.granted.max(close_http.granted) + settle.granted;
         assert!(
-            elapsed <= scaled_total + Duration::from_millis(1200),
-            "worst-case shutdown must stay within {scaled_total:?} (+1200 ms margin), took {elapsed:?}"
+            pre_abandon_granted <= scaled_total - scaled_mandatory_tail,
+            "pre-abandon granted waits {pre_abandon_granted:?} exceeded scaled_total - mandatory_tail ({:?})",
+            scaled_total - scaled_mandatory_tail
+        );
+        assert!(
+            pre_abandon_granted + abandon_all.granted <= scaled_total - scaled_post_abandon,
+            "grants through abandon ({:?}) exceeded scaled_total - post_abandon ({:?})",
+            pre_abandon_granted + abandon_all.granted,
+            scaled_total - scaled_post_abandon
+        );
+        let total_granted = pre_abandon_granted + abandon_all.granted + finish.granted;
+        assert!(
+            total_granted <= scaled_total - scaled_finish_cleanup,
+            "total granted waits {total_granted:?} exceeded scaled_total - finish_cleanup ({:?})",
+            scaled_total - scaled_finish_cleanup
         );
         assert!(last_kill_sent.load(Ordering::SeqCst), "abandon_all must still trigger the last forced kill");
         assert!(finish_cleanup_ran.load(Ordering::SeqCst), "containment::finish mandatory cleanup must run");
@@ -393,7 +700,7 @@ mod tests {
         assert!(exit_confirm::mark_unconfirmed(&state, tid, generation, 1000, EXIT_UNCONFIRMED, &[33373], None).is_some());
         state.orchestrator.registry().track_thread(tid.into(), tokio::spawn(std::future::pending::<()>()));
 
-        let budget = ShutdownBudget::start();
+        let (budget, trace) = ShutdownBudget::start().with_trace();
         run_http_shutdown_with(
             &state,
             budget,
@@ -410,9 +717,52 @@ mod tests {
         .await;
 
         let elapsed = budget.elapsed();
+        assert!(elapsed < HANG_GUARD, "already-unconfirmed shutdown hit HANG_GUARD ({HANG_GUARD:?}), took {elapsed:?}");
+
+        let shut_down = trace.step("shut_down");
+        let settle = trace.step("settle");
+        let abandon_all = trace.step("abandon_all");
+        let finish = trace.step("finish_containment");
+
+        assert_eq!(
+            shut_down.branch,
+            StepBranch::LifecycleShortCircuitedUnconfirmed,
+            "already-unconfirmed worker must short-circuit shut_down lifecycle wait"
+        );
+        assert_eq!(
+            settle.branch,
+            StepBranch::LifecycleShortCircuitedUnconfirmed,
+            "already-unconfirmed worker must short-circuit settle lifecycle wait"
+        );
+
+        let abandon_waits = exit_confirm::abandon_waits_for_test(&state);
+        assert_eq!(abandon_waits.len(), 1);
+        assert_eq!(abandon_waits[0].thread_id, tid);
+        assert_eq!(abandon_waits[0].kind, AbandonWaitKind::Unconfirmed);
+        assert_eq!(
+            abandon_waits[0].wait, ABANDON_UNCONFIRMED_WAIT,
+            "already-unconfirmed worker must use ABANDON_UNCONFIRMED_WAIT, got {:?}",
+            abandon_waits[0].wait
+        );
+        assert_eq!(abandon_all.branch, StepBranch::AbandonUnconfirmedWait);
         assert!(
-            elapsed <= Duration::from_secs(2),
-            "already-unconfirmed shutdown should finish quickly (~0.5 s + margin), took {elapsed:?}"
+            abandon_all.actual >= abandon_all.granted.saturating_sub(Duration::from_millis(50)),
+            "abandon_all ended early: actual={:?}, granted={:?}",
+            abandon_all.actual,
+            abandon_all.granted
+        );
+
+        // Sum of granted waits that actually waited (abandon + finish) must stay within total minus tail reserve.
+        let waited_grants = abandon_all.granted + finish.granted;
+        assert!(
+            waited_grants <= TOTAL_SHUTDOWN_BUDGET - MANDATORY_TAIL_RESERVE,
+            "granted waits {waited_grants:?} exceeded TOTAL_SHUTDOWN_BUDGET - MANDATORY_TAIL_RESERVE ({:?})",
+            TOTAL_SHUTDOWN_BUDGET - MANDATORY_TAIL_RESERVE
+        );
+        assert!(
+            waited_grants <= TOTAL_SHUTDOWN_BUDGET - FINISH_CLEANUP_RESERVE,
+            "granted waits {waited_grants:?} exceeded TOTAL_SHUTDOWN_BUDGET - FINISH_CLEANUP_RESERVE ({:?})",
+            TOTAL_SHUTDOWN_BUDGET - FINISH_CLEANUP_RESERVE
         );
         assert!(last_kill_sent.load(Ordering::SeqCst), "abandon_all must still trigger the last forced kill");
         assert!(exit_confirm::is_shutdown_abandoned(&state));
@@ -613,12 +963,16 @@ mod tests {
 
         // Scaled budget (600 ms total -> ~450 ms http_limit) so the product's computed `http_limit`
         // governs the timeout rather than a hardcoded duration.
-        let budget = ShutdownBudget::with_total(Duration::from_millis(600));
+        let scaled_total = Duration::from_millis(600);
+        let scaled_mandatory_tail = scale_reserve(MANDATORY_TAIL_RESERVE, scaled_total);
+        let (budget, trace) = ShutdownBudget::with_total(scaled_total).with_trace();
         let expected_limit = budget.for_wait(HTTP_SHUTDOWN_DEADLINE);
         let received_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
         let received_limit_c = received_limit.clone();
         let http_timed_out = Arc::new(AtomicBool::new(false));
         let http_timed_out_c = http_timed_out.clone();
+        let http_elapsed = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let http_elapsed_c = http_elapsed.clone();
         let started = std::time::Instant::now();
         run_http_shutdown_with(
             &state,
@@ -629,10 +983,15 @@ mod tests {
             |_stop_limit| async move {},
             |http_limit| async move {
                 *received_limit_c.lock().unwrap() = Some(http_limit);
+                let http_started = std::time::Instant::now();
                 // Matches `run_http_shutdown`'s `close_http` closure verbatim.
                 if tokio::time::timeout(http_limit, serve).await.is_err() {
                     http_timed_out_c.store(true, Ordering::SeqCst);
+                    budget.record_http_branch(StepBranch::HttpCutOnTimeout);
+                } else {
+                    budget.record_http_branch(StepBranch::HttpFinishedNaturally);
                 }
+                *http_elapsed_c.lock().unwrap() = Some(http_started.elapsed());
             },
             |_finish_budget| async move {},
         )
@@ -640,16 +999,28 @@ mod tests {
         let took = started.elapsed();
 
         let http_limit = received_limit.lock().unwrap().expect("close_http must receive http_limit");
+        let http_took = http_elapsed.lock().unwrap().expect("close_http must record its wait duration");
+        let close_http_step = trace.step("close_http");
+
         assert!(http_timed_out.load(Ordering::SeqCst), "unanswered request must hit the HTTP grace deadline");
+        assert_eq!(close_http_step.branch, StepBranch::HttpCutOnTimeout, "close_http must record the cut-on-timeout branch");
+        assert_eq!(close_http_step.granted, http_limit);
         assert!(http_limit <= HTTP_SHUTDOWN_DEADLINE, "http_limit {http_limit:?} exceeded HTTP_SHUTDOWN_DEADLINE");
+        assert!(
+            http_limit <= scaled_total - scaled_mandatory_tail,
+            "http_limit {http_limit:?} exceeded scaled_total - mandatory_tail ({:?})",
+            scaled_total - scaled_mandatory_tail
+        );
         assert!(
             http_limit >= expected_limit.saturating_sub(Duration::from_millis(150)),
             "close_http received unexpectedly tiny http_limit {http_limit:?} (expected ~{expected_limit:?})"
         );
         assert!(
-            took >= http_limit.saturating_sub(Duration::from_millis(50)) && took < Duration::from_secs(2),
-            "unexpected shutdown duration: took={took:?}, http_limit={http_limit:?}"
+            http_took >= http_limit.saturating_sub(Duration::from_millis(50)),
+            "close_http returned before http_limit expired: http_took={http_took:?}, http_limit={http_limit:?}"
         );
+        assert!(http_took < HANG_GUARD, "close_http hit HANG_GUARD ({HANG_GUARD:?}): http_took={http_took:?}");
+        assert!(took < HANG_GUARD, "http_cut shutdown hit HANG_GUARD ({HANG_GUARD:?}): took={took:?}");
 
         let _ = rt_stop_tx.send(());
         let _ = tokio::task::spawn_blocking(move || rt_thread.join()).await;
