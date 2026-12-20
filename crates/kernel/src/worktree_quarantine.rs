@@ -623,6 +623,7 @@ impl Worktrees {
             };
             match occupancy(&path).await {
                 Occupancy::Missing => {
+                    self.finish_reclaimed_metadata(&entry, &path, kind, true).await;
                     if list.remove(&path).await.is_ok() {
                         logging::info("WORKTREE", &format!("隔离目录已不存在，移出清单：{shown}"), json!({}));
                         done.reclaimed.push(shown);
@@ -671,14 +672,29 @@ impl Worktrees {
         if std::fs::symlink_metadata(path).is_ok() {
             return false;
         }
+        self.finish_reclaimed_metadata(entry, path, kind, false).await;
+        true
+    }
+
+    /// Cleans up post-removal artifacts for a reclaimed folder: for a work tree, prunes any
+    /// stale registration (when the folder was already missing) and deletes the kernel's own
+    /// branch (`agentoffice/<folder_name>`); for a candidate, removes its empty temp directory.
+    async fn finish_reclaimed_metadata(&self, entry: &Entry, path: &Path, kind: Managed, prune_missing_worktree: bool) {
+        let workspace = PathBuf::from(entry.workspace_path());
+        let repository = workspace.is_dir();
         match kind {
             Managed::Worktree => {
                 // Only the branch the kernel names after this folder; a candidate's branch is kept.
                 let own = path.file_name().map(|n| format!("agentoffice/{}", n.to_string_lossy()));
-                if let (true, Some(branch)) = (repository, entry.branch_name())
-                    && own.as_deref() == Some(branch)
-                {
-                    worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
+                if repository {
+                    if prune_missing_worktree {
+                        worktree::git(&workspace, &["worktree", "prune"]).await;
+                    }
+                    if let Some(branch) = entry.branch_name()
+                        && own.as_deref() == Some(branch)
+                    {
+                        worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
+                    }
                 }
             }
             Managed::Candidate => {
@@ -688,7 +704,6 @@ impl Worktrees {
                 }
             }
         }
-        true
     }
 }
 

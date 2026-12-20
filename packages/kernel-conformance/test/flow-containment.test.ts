@@ -437,6 +437,15 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       const k2 = await startFlowKernel(t, { reuse: { root: k1.root, home: k1.home, workspace: k1.workspace } });
       // Reclaim runs asynchronously on start: wait up to 60 s for dirA to disappear.
       await until(() => !existsSync(dirA), 'dirA reclaimed on restart', 60_000);
+      // Reclaim deletes the folder before deleting its branch and removing the entry from the
+      // quarantine list (reversing that order could leave an untracked folder on crash). Wait for
+      // the list update to land before stopping k2, otherwise stopping right after the folder
+      // disappears can close the database before the entry leaves the list.
+      await until(
+        () => !readQuarantineList(k1.home).some(e => samePath(e.path, dirA)),
+        'dirA removed from quarantine list on restart',
+        60_000,
+      );
       assert.ok(existsSync(dirB), 'dirB must remain while outsiderB still occupies it');
       await k2.stop();
 
