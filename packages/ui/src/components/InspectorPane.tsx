@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   Crown,
   ExternalLink,
@@ -24,6 +25,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Square,
   Terminal as TerminalIcon,
@@ -42,6 +44,11 @@ import {
   formatDuration,
   getThreadStatusMeta,
 } from '../utils/format';
+import {
+  describeExitConfirmation,
+  describeReceiptQuarantine,
+} from '../utils/exitConfirmation';
+import { useSharedSecondClock } from '../utils/useSharedClock';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -341,6 +348,8 @@ const CodeWorktreeView: React.FC<{
   const [loadingFile, setLoadingFile] = useState(false);
   const [fileHint, setFileHint] = useState<string | null>(null);
   const [testOutputOpen, setTestOutputOpen] = useState(false);
+  const [copiedQuarantinePath, setCopiedQuarantinePath] = useState(false);
+  const receiptQuarantine = describeReceiptQuarantine(receipt?.quarantine);
 
   const changedTreeNodes = useMemo(
     () => buildChangedFilesTree(diffFiles, targetFiles),
@@ -501,6 +510,58 @@ const CodeWorktreeView: React.FC<{
             </div>
             {receipt.summary && (
               <p className="text-ao-caption text-ao-primary leading-snug">{receipt.summary}</p>
+            )}
+            {receiptQuarantine && (
+              <div
+                data-testid="inspector-receipt-quarantine"
+                role="alert"
+                className="pt-1.5 mt-1 border-t border-ao-hairline rounded-md bg-red-500/10 border border-red-500/35 px-2.5 py-2 space-y-1 text-ao-caption text-red-800 dark:text-red-200"
+              >
+                <div className="flex items-center gap-1 font-medium">
+                  <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{receiptQuarantine.title}</span>
+                </div>
+                <p className="text-ao-primary break-words">原因：{receiptQuarantine.reason}</p>
+                {receiptQuarantine.path ? (
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <span
+                      title={receiptQuarantine.path}
+                      className="font-mono-tabular text-ao-primary break-all min-w-0 flex-1 select-text"
+                    >
+                      隔离路径：{receiptQuarantine.path}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="复制隔离路径"
+                      onClick={() => {
+                        if (!receiptQuarantine.path) return;
+                        void navigator.clipboard?.writeText(receiptQuarantine.path).then(() => {
+                          setCopiedQuarantinePath(true);
+                          window.setTimeout(() => setCopiedQuarantinePath(false), 1600);
+                        });
+                      }}
+                      className="shrink-0 h-5 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-secondary hover:text-ao-primary inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      {copiedQuarantinePath ? (
+                        <Check className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-2.5 h-2.5" aria-hidden="true" />
+                      )}
+                      <span>{copiedQuarantinePath ? '已复制' : '复制路径'}</span>
+                    </button>
+                    <span className="sr-only" role="status">
+                      {copiedQuarantinePath ? '已复制隔离路径' : ''}
+                    </span>
+                  </div>
+                ) : (
+                  <p className="text-ao-secondary">{receiptQuarantine.missingPathNotice}</p>
+                )}
+                {receiptQuarantine.pidsLine && (
+                  <p className="text-ao-secondary font-mono-tabular break-words">
+                    {receiptQuarantine.pidsLine}
+                  </p>
+                )}
+              </div>
             )}
             {receipt.deliveryCheck && (
               <div
@@ -1051,6 +1112,10 @@ export const InspectorPane: React.FC = () => {
   const activeThreadBuffer = useOfficeStore((s) =>
     activeThread ? s.ptyBuffers[activeThread.id] || '' : '',
   );
+  const exitNowMs = useSharedSecondClock(
+    activeThread?.exitConfirmation?.state === 'unconfirmed',
+  );
+  const [copiedExitPath, setCopiedExitPath] = useState(false);
 
   const isSupervisorStreamSelected =
     (selectedThreadId === SUPERVISOR_STREAM_THREAD_ID && (hasSupervisorStream || threads.length === 0)) ||
@@ -1191,6 +1256,7 @@ export const InspectorPane: React.FC = () => {
   }
 
   const meta = getThreadStatusMeta(activeThread.status);
+  const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
     agent: activeAgentObj,
@@ -1393,6 +1459,78 @@ export const InspectorPane: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* 退出确认 / 工作区已隔离提示 */}
+        {exitView && (
+          <div
+            data-testid="inspector-exit-confirmation"
+            data-exit-state={exitView.state}
+            className={`mt-2 rounded-lg border px-2.5 py-2 space-y-1 text-ao-caption leading-snug ${
+              exitView.tone === 'warning'
+                ? 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                : 'bg-red-500/10 border-red-500/35 text-red-800 dark:text-red-200'
+            }`}
+          >
+            <div className="flex items-start gap-1.5 min-w-0">
+              {exitView.tone === 'warning' ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <span className="font-medium break-words min-w-0">
+                <span role={exitView.liveRole} aria-live={exitView.ariaLive}>
+                  {exitView.announcement}
+                </span>
+                {exitView.countdownText && (
+                  <span
+                    aria-hidden="true"
+                    className="ml-1.5 font-mono-tabular whitespace-nowrap opacity-90"
+                  >
+                    （{exitView.countdownText}）
+                  </span>
+                )}
+              </span>
+            </div>
+            {exitView.pidsLine && (
+              <p className="text-ao-secondary font-mono-tabular break-words">{exitView.pidsLine}</p>
+            )}
+            {exitView.outsidersLine && (
+              <p className="text-ao-secondary break-words">{exitView.outsidersLine}</p>
+            )}
+            {exitView.quarantinedPath && (
+              <div className="flex items-start justify-between gap-2 pt-1 border-t border-ao-hairline min-w-0">
+                <span
+                  title={exitView.quarantinedPath}
+                  className="font-mono-tabular text-ao-primary break-all min-w-0 flex-1 select-text"
+                >
+                  隔离路径：{exitView.quarantinedPath}
+                </span>
+                <button
+                  type="button"
+                  aria-label="复制隔离路径"
+                  onClick={() => {
+                    if (!exitView.quarantinedPath) return;
+                    void navigator.clipboard?.writeText(exitView.quarantinedPath).then(() => {
+                      setCopiedExitPath(true);
+                      window.setTimeout(() => setCopiedExitPath(false), 1600);
+                    });
+                  }}
+                  className="shrink-0 h-5 px-1.5 rounded bg-ao-surface border border-ao-hairline text-ao-secondary hover:text-ao-primary inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  {copiedExitPath ? (
+                    <Check className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-2.5 h-2.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedExitPath ? '已复制' : '复制路径'}</span>
+                </button>
+                <span className="sr-only" role="status">
+                  {copiedExitPath ? '已复制隔离路径' : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 行内纠偏插话输入框 */}
         <AnimatePresence>

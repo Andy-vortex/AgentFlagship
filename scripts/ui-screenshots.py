@@ -674,6 +674,154 @@ def scene_milestone(s):
     run_scene(s, 'milestone-banner', body, allow=[('POST', '/api/world/purchases')])
 
 
+def scene_exit_confirmation(s):
+    """2D flow with two vertically stacked threads both showing exit-confirmation overlays (unconfirmed, then
+    abandoned with the inspector open to show the quarantine path and copy button), in light and dark themes."""
+    def push(event):
+        assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', event), 'no open office WebSocket to hand the event to'
+
+    def make_thread(session_id, run_id, thread_id, agent_id, agent_name, title, now_ms, exit_confirmation, receipt=None):
+        thread = {
+            'id': thread_id,
+            'sessionId': session_id,
+            'runId': run_id,
+            'agentId': agent_id,
+            'agentName': agent_name,
+            'title': title,
+            'status': 'FAILED',
+            'progress': 80,
+            'executionSpec': '截图场景：退出确认叠加层',
+            'targetFiles': [],
+            'attachments': [],
+            'latestLine': '等待进程退出确认',
+            'logSnapshot': '',
+            'attempt': 1,
+            'maxAttempts': 3,
+            'createdAt': now_ms - 40_000,
+            'updatedAt': now_ms,
+            'exitConfirmation': exit_confirmation,
+        }
+        if receipt is not None:
+            thread['receipt'] = receipt
+        return thread
+
+    def assert_stacked_no_overlap(top_id, bottom_id):
+        top_box = tid(s, 'agent-task-node-' + top_id).bounding_box()
+        bottom_box = tid(s, 'agent-task-node-' + bottom_id).bounding_box()
+        assert top_box and bottom_box, ('missing bounding box for stacked cards', top_box, bottom_box)
+        assert top_box['y'] + top_box['height'] <= bottom_box['y'] + 0.5, (
+            'stacked exit-confirmation cards overlap', top_box, bottom_box)
+
+    def body(scene):
+        sessions = s.page.kernel_get(s.kernel.url + 'api/sessions').json().get('sessions', [])
+        assert sessions, 'no active session for exit-confirmation scene'
+        session_id = sessions[0]['id']
+        run_id = 'run-exit-confirmation-shot'
+        top_id = 'thread-exit-top'
+        bottom_id = 'thread-exit-bottom'
+        quarantine_top = 'D:\\Agent-Office\\quarantine\\wt-exit-top'
+        quarantine_bottom = 'D:\\Agent-Office\\quarantine\\wt-exit-bottom'
+
+        s.size(1440, 900)
+        open_view(s, '2d')
+
+        # 1) Unconfirmed state: two vertically adjacent threads (linked by THREAD_HANDOFF) both show the strip,
+        # with `since` computed from current time so the countdown stays a stable two-digit number.
+        now_ms = int(time.time() * 1000)
+        push({
+            'type': 'THREAD_UPDATED',
+            'thread': make_thread(
+                session_id, run_id, top_id, 'codex', 'Codex CLI', '实现预约接口', now_ms,
+                {'state': 'unconfirmed', 'reason': '退出未确认', 'pids': [4120, 4125], 'outsiders': [9001],
+                 'since': now_ms - 18_000, 'retryMs': 2_000, 'timeoutMs': 60_000},
+            ),
+        })
+        push({
+            'type': 'THREAD_UPDATED',
+            'thread': make_thread(
+                session_id, run_id, bottom_id, 'gemini', 'Gemini CLI', '编写帮助文档', now_ms,
+                {'state': 'unconfirmed', 'reason': '退出未确认', 'pids': [4210],
+                 'since': now_ms - 25_000, 'retryMs': 2_000, 'timeoutMs': 60_000},
+            ),
+        })
+        push({
+            'type': 'THREAD_HANDOFF',
+            'sessionId': session_id,
+            'runId': run_id,
+            'fromThreadId': top_id,
+            'toThreadId': bottom_id,
+            'timestamp': now_ms,
+        })
+
+        top_strip = tid(s, 'node-exit-confirmation-' + top_id)
+        bottom_strip = tid(s, 'node-exit-confirmation-' + bottom_id)
+        expect(top_strip).to_be_visible()
+        expect(bottom_strip).to_be_visible()
+        expect(top_strip).to_have_attribute('data-exit-state', 'unconfirmed')
+        expect(bottom_strip).to_have_attribute('data-exit-state', 'unconfirmed')
+        expect(top_strip).to_contain_text('退出未确认')
+        expect(bottom_strip).to_contain_text('退出未确认')
+        s.page.wait_for_timeout(500)
+        assert_stacked_no_overlap(top_id, bottom_id)
+        each_theme(s, lambda theme: s.shot(scene, f'exit-confirmation-unconfirmed-{theme}-1440'))
+
+        # 2) Abandoned state: both stacked cards switch to isolated, and clicking the top strip opens the inspector
+        # where the full quarantine path and copy button are visible.
+        now_ms = int(time.time() * 1000)
+        push({
+            'type': 'THREAD_UPDATED',
+            'thread': make_thread(
+                session_id, run_id, top_id, 'codex', 'Codex CLI', '实现预约接口', now_ms,
+                {'state': 'abandoned', 'reason': '退出未确认到期', 'pids': [4120], 'outsiders': [9001],
+                 'since': now_ms - 62_000, 'retryMs': 2_000, 'timeoutMs': 60_000,
+                 'quarantinedPath': quarantine_top},
+                receipt={
+                    'status': 'FAILED',
+                    'durationMs': 62_000,
+                    'filesChanged': 1,
+                    'additions': 12,
+                    'deletions': 2,
+                    'summary': '退出未确认到期，工作区已隔离',
+                    'files': [],
+                    'verifiedAt': now_ms,
+                    'quarantine': {'path': quarantine_top, 'reason': '停止超时，仍有子进程存活', 'pids': [4120]},
+                },
+            ),
+        })
+        push({
+            'type': 'THREAD_UPDATED',
+            'thread': make_thread(
+                session_id, run_id, bottom_id, 'gemini', 'Gemini CLI', '编写帮助文档', now_ms,
+                {'state': 'abandoned', 'reason': '退出未确认到期', 'pids': [4210],
+                 'since': now_ms - 65_000, 'retryMs': 2_000, 'timeoutMs': 60_000,
+                 'quarantinedPath': quarantine_bottom},
+            ),
+        })
+
+        expect(top_strip).to_have_attribute('data-exit-state', 'abandoned')
+        expect(bottom_strip).to_have_attribute('data-exit-state', 'abandoned')
+        expect(top_strip).to_contain_text('工作区已隔离')
+        expect(bottom_strip).to_contain_text('工作区已隔离')
+        s.page.wait_for_timeout(500)
+        assert_stacked_no_overlap(top_id, bottom_id)
+
+        top_strip.click()
+        expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'true')
+        inspector_banner = tid(s, 'inspector-exit-confirmation')
+        expect(inspector_banner).to_be_visible()
+        expect(inspector_banner).to_have_attribute('data-exit-state', 'abandoned')
+        expect(inspector_banner).to_contain_text(quarantine_top)
+        expect(inspector_banner.get_by_role('button', name='复制隔离路径')).to_be_visible()
+        s.page.wait_for_timeout(400)
+        each_theme(s, lambda theme: s.shot(scene, f'exit-confirmation-abandoned-{theme}-1440'))
+
+        s.page.keyboard.press('Control+J')
+        expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'false')
+        close_stage(s)
+        s.size(1440, 900)
+    run_scene(s, 'exit-confirmation', body)
+
+
 # ── scenes on their own pages: states, empty room, no WebGL ─────────────────────────────────────────────────────────
 
 def scene_states(s):
@@ -741,7 +889,8 @@ with sync_playwright() as api:
         main = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'world-20')
         pages.append(main)
         for scene in (scene_matrix, scene_wallet, scene_ledger, scene_profile, scene_rename, scene_palette, scene_settings,
-                      scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone):
+                      scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone,
+                      scene_exit_confirmation):
             scene(main)
         main.close()
 

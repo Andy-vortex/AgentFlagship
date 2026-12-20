@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import dagre from '@dagrejs/dagre';
 import {
   Background,
   BackgroundVariant,
@@ -29,16 +28,12 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { flowSummary } from '../utils/flowEvents';
+import { computeFlow2DLayout } from '../utils/flowLayout';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
 import { flowPlanStatusLabel, UI_TERMS } from './uiNames';
 import { useMemberNames } from '../world/hooks';
-
-const SUPERVISOR_NODE_WIDTH = 196;
-const SUPERVISOR_NODE_HEIGHT = 76;
-const TASK_NODE_WIDTH = 206;
-const TASK_NODE_HEIGHT = 96;
 
 interface SupervisorNodeData {
   agentId: string;
@@ -319,59 +314,27 @@ const edgeTypes = {
   dispatchEdge: DispatchEdgeComponent,
 };
 
-/** 使用 @dagrejs/dagre 自动计算居中的分层有向无环图布局坐标 */
+/** 使用共享布局纯函数计算居中的分层有向无环图布局坐标 */
 function computeDagreLayout(
   supervisorNode: SupervisorFlowNode,
   taskNodes: AgentTaskFlowNode[],
   edges: DispatchFlowEdge[],
 ): Array<SupervisorFlowNode | AgentTaskFlowNode> {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({
-    rankdir: 'TB',
-    nodesep: 48,
-    ranksep: 96,
-    marginx: 28,
-    marginy: 28,
-  });
+  const positions = computeFlow2DLayout(
+    supervisorNode.id,
+    taskNodes.map((node) => node.data.thread),
+    edges.map((edge) => ({ source: edge.source, target: edge.target })),
+  );
 
-  g.setNode(supervisorNode.id, {
-    width: SUPERVISOR_NODE_WIDTH,
-    height: SUPERVISOR_NODE_HEIGHT,
-  });
-
-  for (const node of taskNodes) {
-    g.setNode(node.id, {
-      width: TASK_NODE_WIDTH,
-      height: TASK_NODE_HEIGHT,
-    });
-  }
-
-  for (const edge of edges) {
-    g.setEdge(edge.source, edge.target);
-  }
-
-  dagre.layout(g);
-
-  const supLayout = g.node(supervisorNode.id);
   const positionedSupervisor: SupervisorFlowNode = {
     ...supervisorNode,
-    position: {
-      x: supLayout ? supLayout.x - SUPERVISOR_NODE_WIDTH / 2 : 0,
-      y: supLayout ? supLayout.y - SUPERVISOR_NODE_HEIGHT / 2 : 0,
-    },
+    position: positions.get(supervisorNode.id) ?? { x: 0, y: 0 },
   };
 
-  const positionedTasks: AgentTaskFlowNode[] = taskNodes.map((node) => {
-    const pos = g.node(node.id);
-    return {
-      ...node,
-      position: {
-        x: pos ? pos.x - TASK_NODE_WIDTH / 2 : 0,
-        y: pos ? pos.y - TASK_NODE_HEIGHT / 2 : 160,
-      },
-    };
-  });
+  const positionedTasks: AgentTaskFlowNode[] = taskNodes.map((node) => ({
+    ...node,
+    position: positions.get(node.id) ?? { x: 0, y: 160 },
+  }));
 
   return [positionedSupervisor, ...positionedTasks];
 }
@@ -532,7 +495,7 @@ const Flow2DInner: React.FC = () => {
   const layoutSignature = useMemo(
     () =>
       `${activeSession?.id ?? ''}:${supervisor?.id ?? ''}:${selectedRunId}:${visibleThreads
-        .map((t) => `${t.id}:${t.status}:${t.attempt}`)
+        .map((t) => `${t.id}:${t.status}:${t.attempt}:${t.exitConfirmation?.state ?? ''}`)
         .join('|')}:${summary.handoffs.length}`,
     [activeSession?.id, selectedRunId, supervisor?.id, visibleThreads, summary.handoffs.length],
   );

@@ -2,10 +2,17 @@ import { replanFromRun } from './DeliveryBoard';
 import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { FileDiff, Loader2, RotateCcw, Terminal } from 'lucide-react';
+import { AlertTriangle, FileDiff, Loader2, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
 import type { ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
+import { describeExitConfirmation } from '../utils/exitConfirmation';
+import {
+  EXIT_CONFIRM_STRIP_HEIGHT,
+  TASK_NODE_WIDTH,
+  getTaskNodeHeight,
+} from '../utils/flowLayout';
+import { useSharedSecondClock } from '../utils/useSharedClock';
 import {
   formatShortModelName,
   formatTokenCount,
@@ -35,7 +42,11 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const { thread, agentKind, selected } = data;
   const worldDisplayName = useMemberDisplayName(thread.agentId);
   const memberDisplayName = data.displayName || worldDisplayName || thread.agentName;
-  const statusShortLabel = flowThreadStatusLabel(thread.status);
+  const isExitUnconfirmed = thread.exitConfirmation?.state === 'unconfirmed';
+  const nowMs = useSharedSecondClock(isExitUnconfirmed);
+  const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
+  const nodeHeight = getTaskNodeHeight(thread);
+  const statusShortLabel = exitView ? exitView.shortLabel : flowThreadStatusLabel(thread.status);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -68,8 +79,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
-  const progressBarColor =
-    thread.status === 'FAILED'
+  const progressBarColor = exitView
+    ? exitView.color
+    : thread.status === 'FAILED'
       ? '#EF4444'
       : thread.status === 'REWORKING'
         ? '#F97316'
@@ -77,14 +89,21 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           ? '#10B981'
           : cliTheme.brandColor;
 
-  const statusDotColor =
-    thread.status === 'FAILED'
+  const statusDotColor = exitView
+    ? exitView.color
+    : thread.status === 'FAILED'
       ? '#EF4444'
       : thread.status === 'REWORKING'
         ? '#F97316'
         : thread.status === 'DONE'
           ? '#10B981'
           : cliTheme.brandColor;
+
+  const exitTitleLines = exitView
+    ? exitView.countdownText
+      ? `${exitView.announcement}（${exitView.countdownText}）`
+      : exitView.announcement
+    : '';
 
   const hoverTitle = `${memberDisplayName} · ${statusShortLabel} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
     thread.promptTokens !== undefined
@@ -92,33 +111,65 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           thread.completionTokens,
         )})`
       : ''
-  }`;
+  }${exitTitleLines ? `\n${exitTitleLines}` : ''}`;
+
+  const statusBadgeClass = exitView
+    ? exitView.tone === 'warning'
+      ? 'text-amber-700 dark:text-amber-300 font-medium'
+      : 'text-red-700 dark:text-red-300 font-medium'
+    : 'text-ao-secondary';
+
+  const statusBadgeIcon = exitView ? (
+    exitView.tone === 'warning' ? (
+      <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+    ) : (
+      <ShieldAlert className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+    )
+  ) : (
+    <span
+      className="w-2 h-2 rounded-full shrink-0"
+      style={{ backgroundColor: statusDotColor }}
+      aria-hidden="true"
+    />
+  );
 
   return (
     <div
       data-testid={`agent-task-node-${thread.id}`}
       data-impacted={impacted || undefined}
       title={impacted ? '受影响 · '+hoverTitle : hoverTitle}
-      className="group relative w-[206px] min-h-[96px] rounded-xl bg-ao-surface border transition-all duration-ao-fast hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2 flex flex-col justify-between gap-2"
-      style={
-        impacted ? { borderColor: '#f59e0b', boxShadow: 'var(--ao-card-shadow)' } : selected
-          ? { borderColor: cliTheme.brandColor, boxShadow: 'var(--ao-card-shadow)' }
-          : isRunningActive
+      className="group relative rounded-xl bg-ao-surface border transition-all duration-ao-fast hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2 flex flex-col justify-between gap-2"
+      style={{
+        width: TASK_NODE_WIDTH,
+        minHeight: nodeHeight,
+        ...(impacted
+          ? { borderColor: '#f59e0b', boxShadow: 'var(--ao-card-shadow)' }
+          : exitView
             ? {
                 borderColor:
-                  thread.status === 'REWORKING'
-                    ? 'rgba(249, 115, 22, 0.55)'
-                    : `${cliTheme.brandColor}66`,
+                  exitView.tone === 'warning'
+                    ? 'rgba(245, 158, 11, 0.65)'
+                    : 'rgba(239, 68, 68, 0.65)',
                 boxShadow: 'var(--ao-card-shadow)',
               }
-            : {
-                borderColor:
-                  thread.status === 'FAILED'
-                    ? 'rgba(239, 68, 68, 0.45)'
-                    : 'var(--ao-border-hairline)',
-                boxShadow: 'var(--ao-card-shadow)',
-              }
-      }
+            : selected
+              ? { borderColor: cliTheme.brandColor, boxShadow: 'var(--ao-card-shadow)' }
+              : isRunningActive
+                ? {
+                    borderColor:
+                      thread.status === 'REWORKING'
+                        ? 'rgba(249, 115, 22, 0.55)'
+                        : `${cliTheme.brandColor}66`,
+                    boxShadow: 'var(--ao-card-shadow)',
+                  }
+                : {
+                    borderColor:
+                      thread.status === 'FAILED'
+                        ? 'rgba(239, 68, 68, 0.45)'
+                        : 'var(--ao-border-hairline)',
+                    boxShadow: 'var(--ao-card-shadow)',
+                  }),
+      }}
     >
       {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1 text-ao-caption">受影响 · {thread.title.slice(0,10)}</span>}
       <Handle type="target" position={Position.Top} />
@@ -218,13 +269,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             </span>
             <span
               data-testid={`node-status-${thread.id}`}
-              className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
+              className={`inline-flex items-center gap-1 shrink-0 text-ao-caption ${statusBadgeClass}`}
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: statusDotColor }}
-                aria-hidden="true"
-              />
+              {statusBadgeIcon}
               <span>{statusShortLabel}</span>
             </span>
           </div>
@@ -262,6 +309,52 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           {progress}%
         </span>
       </div>
+
+      {/* 退出确认 / 工作区已隔离紧凑条（固定高度，点击打开监视栏详情） */}
+      {exitView && (
+        <>
+          <button
+            type="button"
+            data-testid={`node-exit-confirmation-${thread.id}`}
+            data-exit-state={exitView.state}
+            aria-label={`${exitView.shortLabel}，查看监视栏详情`}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectThread(thread.id, true, true);
+            }}
+            style={{ height: EXIT_CONFIRM_STRIP_HEIGHT }}
+            className={`nodrag nopan w-full rounded-lg border px-2 text-ao-caption leading-tight flex items-center justify-between gap-1.5 overflow-hidden cursor-pointer transition-colors ${
+              exitView.tone === 'warning'
+                ? 'bg-amber-500/10 hover:bg-amber-500/15 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                : 'bg-red-500/10 hover:bg-red-500/15 border-red-500/35 text-red-800 dark:text-red-200'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1 min-w-0">
+              {exitView.tone === 'warning' ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
+              )}
+              <span className="font-medium truncate">{exitView.shortLabel}</span>
+            </span>
+            {exitView.countdownText && (
+              <span
+                aria-hidden="true"
+                className="shrink-0 font-mono-tabular whitespace-nowrap opacity-90"
+              >
+                {exitView.countdownText}
+              </span>
+            )}
+          </button>
+          <span
+            className="sr-only"
+            role={exitView.liveRole}
+            aria-live={exitView.ariaLive}
+          >
+            {exitView.announcement}
+          </span>
+        </>
+      )}
 
       <Handle type="source" position={Position.Bottom} />
     </div>

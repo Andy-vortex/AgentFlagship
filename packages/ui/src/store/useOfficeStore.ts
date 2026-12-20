@@ -1,6 +1,7 @@
 import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
+import { applyThreadUpdated } from '../utils/exitConfirmation';
 import { create } from 'zustand';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
@@ -791,9 +792,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         const prevThread = state.threads.find((t) => t.id === incoming.id);
         if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
         const exists = Boolean(prevThread);
-        const threads = exists
-          ? state.threads.map((t) => (t.id === incoming.id ? incoming : t))
-          : [...state.threads, incoming];
+        const threads = applyThreadUpdated(state.threads, incoming);
 
         const prevBuf = livePtyBuffers.get(incoming.id) ?? state.ptyBuffers[incoming.id] ?? '';
         let nextBuffers = state.ptyBuffers;
