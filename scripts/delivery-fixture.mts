@@ -2,6 +2,7 @@
 import { resolve, join } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { startKernelServer } from '../packages/kernel/src/server.ts';
 import { CliScanner } from '../packages/kernel/src/scanner/cli-scanner.ts';
 import { homedir } from 'node:os';
@@ -14,12 +15,12 @@ if (process.env.AF_FIXTURE_KERNEL !== 'ts') {
   process.exit(0);
 }
 const workspace = join(homedir(),'last-seat');
-mkdirSync(workspace);
+mkdirSync(workspace, { recursive: true });
 // 有线程的场景，线程都挂在“已装好”的成员身上：3D 办公室只让已装好的成员入座、显示名牌；
 // 挂在未安装成员上的线程只会显示为不在场，桌面核对就找不到名牌。只改目录里的安装标记，不启动任何 CLI。
 // EMPTY / INSIGHTS 没有线程，保持“没有成员”；QUALITY / QUALITY_PASS / RELAY 自带成员（见下方 getAgents）。
 const installed=['claude','codex','gemini'];
-if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY'].includes(scenario)){
+if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY','HISTORY','RC','WORKBENCH_RESTART','PLUGINS'].includes(scenario)){
   const cached=CliScanner.prototype.getCachedCliStore;
   CliScanner.prototype.getCachedCliStore=function(){return cached.call(this).map(tool=>
     installed.includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
@@ -48,12 +49,13 @@ if(scenario==='CROWD'){
     return this.getCachedCliStore();
   };
 }
-const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),dbPath:':memory:',
+const dbPath = (scenario === 'WORKBENCH' || scenario === 'WORKBENCH_RESTART') ? join(homedir(), 'lab.db') : ':memory:';
+const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),dbPath,
   workspacePath:workspace,uiDistDir:resolve('packages/ui/dist')});
 process.on('SIGTERM',async()=>{await kernel.close();process.exit(0);});
 const { repo } = kernel;
 const session = repo.listSessions()[0];
-if(scenario==='INSIGHTS' || scenario==='ADVICE'){
+if(scenario==='INSIGHTS' || scenario==='ADVICE' || scenario==='TEAM'){
   const input='a'.repeat(40), after='b'.repeat(40);
   for(let i=0;i<6;i++){
     const team=i%2===1, start=100000*i+1;
@@ -73,7 +75,10 @@ if(scenario==='INSIGHTS' || scenario==='ADVICE'){
       review:{sha:after,checks:['test'],passed:i!==2,reasons:['private-note']}});
   }
 }
-if(scenario==='ADVICE'){
+if(scenario==='ADVICE' || scenario==='TEAM'){
+  if(scenario==='TEAM'){
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test','typecheck','build']},cliReviewByWorkspace:{[workspace]:true}});
+  }
   repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
@@ -158,7 +163,14 @@ if(scenario==='ADVICE'){
   thread('cursor','Cursor CLI','同步按钮状态','REWORKING',20,'按验收意见修改',2);
   thread('copilot','GitHub Copilot CLI','整理登录页','DONE',100,'已回传');
   thread('opencode','OpenCode','补充接口测试','DONE',100,'已回传');
+} else if (scenario === 'HISTORY') {
+  repo.persistPlanMessage({sessionId:session.id, supervisorId:session.supervisorAgentId, supervisorName:'主控',
+    plan:{planId:'pending-old', status:'PENDING', revisionCount:0, planMarkdown:'待确认的早期任务', proposedTasks:[]}});
+  for(let i=1;i<=5000;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:'HISTORY-'+i,attachments:[]});
+} else if (scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') {
+  // Empty session (or reopened lab.db) with optional stdin control channel below.
 } else if (scenario !== 'EMPTY' && scenario !== 'INSIGHTS') {
+  const effectiveScenario = scenario === 'WORKBENCH' ? 'AWAITING_MERGE' : scenario;
   const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');
   git('config','core.autocrlf','false');
@@ -170,8 +182,8 @@ if(scenario==='ADVICE'){
   const baseline = git('rev-parse','HEAD');
   const goal='避免最后一个名额被重复预约';
   const planId='plan_demo',runId='run_'+planId;
-  const passed=['MERGED','AWAITING_MERGE'].includes(scenario);
-  if(scenario!=='CHECK_PERMISSION') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test']}});
+  const passed=['MERGED','AWAITING_MERGE'].includes(effectiveScenario);
+  if(effectiveScenario!=='CHECK_PERMISSION') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test']}});
   const user=repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:goal,attachments:[]});
   const task={id:'api',title:'检查重复预约',executionSpec:'处理并发写入',agentId:'codex',targetFiles:['api.txt'],
     writeScope:['api.txt'],role:'implement' as const,acceptanceCriteria:['仅一个请求可成功'],dependsOn:[]};
@@ -184,19 +196,19 @@ if(scenario==='ADVICE'){
   writeFileSync(join(workspace,'api.txt'),'ok');git('add','.');git('commit','-qm','candidate');
   const sha=git('rev-parse','HEAD');
   git('switch','-q','main');
-  if(scenario==='MERGED')git('merge','--ff-only',sha);
-  if(scenario==='AWAITING_MERGE')writeFileSync(join(workspace,'notes.txt'),'draft');
+  if(effectiveScenario==='MERGED')git('merge','--ff-only',sha);
+  if(effectiveScenario==='AWAITING_MERGE')writeFileSync(join(workspace,'notes.txt'),'draft');
   const th=repo.createThread({sessionId:session.id,agentId:'codex',agentName:'Codex CLI',title:task.title,latestLine:'已回传',
     status:'DONE',progress:100,targetFiles:task.targetFiles,executionSpec:task.executionSpec,attachments:[],
     logSnapshot:'DO_NOT_EXPORT',attempt:1,maxAttempts:3,receipt:{status:'PASSED',durationMs:1,filesChanged:1,
       additions:1,deletions:0,summary:'已回传',files:[],verifiedAt:100}});
-  const extra = scenario==='INCOMPLETE_DIFF' ? ([['前端','codex','Codex CLI'],['文档','gemini','Gemini CLI']] as const).map(([name,agentId,agentName])=>repo.createThread({
+  const extra = effectiveScenario==='INCOMPLETE_DIFF' ? ([['前端','codex','Codex CLI'],['文档','gemini','Gemini CLI']] as const).map(([name,agentId,agentName])=>repo.createThread({
     sessionId:session.id,agentId,agentName,title:name+'交付',latestLine:'已回传',status:'DONE',
     progress:100,targetFiles:[],executionSpec:'模拟展示',attachments:[],logSnapshot:'',attempt:1,maxAttempts:3,
   })) : [];
-  repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(scenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
-    ...(scenario==='INCOMPLETE_DIFF' ? {
-      impact:[{sha:baseline,criterion:'api:1',label:'并发预约仅一次成功',direct:['api'],downstream:['ui'],threads:[th.id,extra[0].id]}],
+  repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(effectiveScenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
+    ...(effectiveScenario==='INCOMPLETE_DIFF' ? {
+      impact:[{sha:baseline,criterion:'api:1',label:'并发预约仅一次成功',direct:['api'],downstream:['ui'],threads:[th.id,extra[1].id]}],
       coverage:{sha,files:[{name:'src/booking.ts',bytes:70000,binary:false,removed:false}],
         bytes:70100, inventoryComplete:true,readable:false,expected:3,blocks:[],constraints:['api → ui']},
     } : {}),
@@ -207,7 +219,47 @@ if(scenario==='ADVICE'){
     threadIds:[th.id,...extra.map(t=>t.id)],taskThreads:{api:th.id},candidateBranch:branch,candidateSha:sha,settled:true,
     attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'codex',input:baseline,before:baseline,after:sha,
       dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
-    ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
+    ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:effectiveScenario})});
+  if(scenario==='WORKBENCH'){
+    const second = join(homedir(),'并行验证·长项目目录','last-seat');
+    mkdirSync(second,{recursive:true});
+    const other = repo.createSession({title:'说明评审'},second,'supervisor');
+    repo.addMessage({sessionId:other.id,type:'PLAN_APPROVAL_CARD',senderId:'supervisor',attachments:[],content:'验证二号方案',
+      planPayload:{status:'PENDING',planId:'plan_beta',planMarkdown:'仅二号确认',proposedTasks:[],revisionCount:0,feedbackHistory:[]}});
+    await new Promise(resolve=>setTimeout(resolve,5));
+    repo.updateSession(session.id,{title:'接口验收'});
+  }
+}
+if(scenario==='HISTORY' || scenario==='RC'){
+  const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
+  rl.on('line',(line)=>{
+    const trimmed=line.trim();
+    const single=/^INSERT_MESSAGE\s+(.+)$/.exec(trimmed);
+    if(single){
+      repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:single[1],attachments:[]});
+      console.log('STORED '+single[1]);
+      return;
+    }
+    const batch=/^INSERT_MESSAGES\s+(\d+)\s+(\S+)$/.exec(trimmed);
+    if(batch){
+      const count=Number(batch[1]), prefix=batch[2];
+      for(let i=1;i<=count;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:prefix+i,attachments:[]});
+      console.log('STORED_BATCH '+count);
+    }
+  });
+}
+if(scenario==='PLUGINS'){
+  const {Client}=await import('../packages/kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
+  const {InMemoryTransport}=await import('../packages/kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js');
+  const [clientT,serverT]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'plugin-selftest',version:'1.0.0'});
+  await kernel.mcpServer.mcp.connect(serverT);await client.connect(clientT);
+  const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
+  rl.on('line',async(line)=>{
+    if(!line.trim()) return;
+    const response=await client.callTool({name:'search_conversation_history',arguments:{session_id:session.id,query:'private-search-needle'}});
+    console.log(response.isError?'PLUGIN_DENIED':'PLUGIN_OK');
+  });
 }
 writeFileSync(join(homedir(), 'fixture-session'), kernel.sessionToken, { mode: 0o600, flag: 'wx' });
 console.log('AF_READY');

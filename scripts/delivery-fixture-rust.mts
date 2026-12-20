@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -114,6 +115,59 @@ function writeOneStub(binDir: string, name: string, scriptPath: string): void {
   }
 }
 
+// First 20 built-in CLI binary names in exact `BUILTIN_CLIS` order (crates/kernel/src/cli.rs).
+const CROWD_CLI_BINARIES = [
+  'claude',
+  'codex',
+  'opencode',
+  'aider',
+  'agy',
+  'grok',
+  'cursor-agent',
+  'codebuddy',
+  'gemini',
+  'qwen',
+  'kimi',
+  'copilot',
+  'goose',
+  'amp',
+  'droid',
+  'kiro-cli',
+  'cline',
+  'kilo',
+  'vibe',
+  'auggie',
+] as const;
+
+function removeOneStub(binDir: string, name: string): void {
+  if (process.platform === 'win32') {
+    rmSync(path.join(binDir, `${name}.cmd`), { force: true });
+    rmSync(path.join(binDir, 'node_modules', 'af-stubs', `${name}.mjs`), { force: true });
+  } else {
+    rmSync(path.join(binDir, name), { force: true });
+  }
+}
+
+export function syncCrowdStubs(binDir: string, count: number): number {
+  const clamped = Math.max(0, Math.min(CROWD_CLI_BINARIES.length, Math.trunc(count)));
+  mkdirSync(binDir, { recursive: true });
+  for (let i = 0; i < CROWD_CLI_BINARIES.length; i++) {
+    const name = CROWD_CLI_BINARIES[i];
+    if (i < clamped) writeOneStub(binDir, name, STUB_SCRIPT);
+    else removeOneStub(binDir, name);
+  }
+  return clamped;
+}
+
+function readCrowdSize(homeDir: string): number {
+  try {
+    const n = Number(readFileSync(path.join(homeDir, 'crowd-size'), 'utf8').trim());
+    return Number.isInteger(n) && n >= 0 ? n : 20;
+  } catch {
+    return 20;
+  }
+}
+
 export function prepareIsolatedBin(
   binDir: string,
   installedClis: readonly string[],
@@ -124,15 +178,21 @@ export function prepareIsolatedBin(
     writeOneStub(binDir, name, scriptedClis.includes(name) ? SCRIPTED_STUB : STUB_SCRIPT);
   }
   const git = findOnPath('git');
+  const npm = findOnPath('npm');
   const dirs = [binDir];
   if (process.platform === 'win32') {
     dirs.push(path.dirname(process.execPath));
-    if (git) dirs.push(path.dirname(git));
+    if (npm && !dirs.includes(path.dirname(npm))) dirs.push(path.dirname(npm));
+    if (git && !dirs.includes(path.dirname(git))) dirs.push(path.dirname(git));
     const sysRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
     dirs.push(path.join(sysRoot, 'System32'));
   } else {
     const nodeLink = path.join(binDir, 'node');
     if (!existsSync(nodeLink)) symlinkSync(process.execPath, nodeLink);
+    if (npm) {
+      const npmLink = path.join(binDir, 'npm');
+      if (!existsSync(npmLink)) symlinkSync(npm, npmLink);
+    }
     if (git) {
       const gitLink = path.join(binDir, 'git');
       if (!existsSync(gitLink)) symlinkSync(git, gitLink);
@@ -203,7 +263,12 @@ export interface RunningRustKernel {
   dbPath: string;
   readyDir: string;
   output: () => string;
-  api: <T = unknown>(method: string, apiPath: string, body?: unknown) => Promise<{ status: number; body: T }>;
+  api: <T = unknown>(
+    method: string,
+    apiPath: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ) => Promise<{ status: number; body: T }>;
   stop: () => Promise<number | null>;
 }
 
@@ -308,8 +373,13 @@ export async function startRustFixtureKernel(opts: {
   }
 
   const baseUrl = `http://127.0.0.1:${ready.port}`;
-  const api = async <T = unknown>(method: string, apiPath: string, body?: unknown) => {
-    const headers: Record<string, string> = { Authorization: `Bearer ${ready!.token}` };
+  const api = async <T = unknown>(
+    method: string,
+    apiPath: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ) => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${ready!.token}`, ...extraHeaders };
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -361,8 +431,13 @@ async function pollUntil<T>(fn: () => Promise<T | undefined>, timeoutMs: number,
 interface BootstrapSession {
   activeSession: {
     session: { id: string; workspacePath: string; supervisorAgentId: string };
-    messages: Array<{ id: string; type: string; planPayload?: { planId: string; status: string; proposedTasks?: unknown[] } }>;
-    threads: Array<{ id: string; agentId: string; status: string }>;
+    messages: Array<{
+      id: string;
+      type: string;
+      timestamp?: number;
+      planPayload?: { planId: string; runId?: string; status: string; proposedTasks?: unknown[] };
+    }>;
+    threads: Array<{ id: string; agentId: string; status: string; attempt?: number; createdAt?: number }>;
   };
 }
 
@@ -372,13 +447,109 @@ function openFixtureDb(dbPath: string): DatabaseSync {
   return db;
 }
 
+async function seedHistoricalRuns(
+  kernel: RunningRustKernel,
+  sessionId: string,
+  workspaceKey: string,
+): Promise<void> {
+  // SQLite write (table `app_settings`, DDL: crates/kernel/sql/001_core.sql:112-116):
+  // 6 historical managed runs (`private-0`..`private-5`) with exact durations (40000ms team median,
+  // 3 single / 3 team, 1 retried, 2 merged, 5/6 first-pass for codex) required by INSIGHTS / ADVICE / TEAM.
+  const input = 'a'.repeat(40);
+  const after = 'b'.repeat(40);
+  const db = openFixtureDb(kernel.dbPath);
+  try {
+    const baseTs = Date.now() - 10_000;
+    const stmt = db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)');
+    for (let i = 0; i < 6; i++) {
+      const team = i % 2 === 1;
+      const start = 100000 * i + 1;
+      const tasks = (['implement', 'docs'] as const).map((role, j) => ({
+        role,
+        id: role,
+        agentId: team && j ? 'gemini' : 'codex',
+        title: 'DO_NOT_EXPORT',
+        executionSpec: 'private-spec',
+        targetFiles: [],
+      }));
+      const attempts = tasks.map(({ id, agentId }, j) => ({
+        id,
+        taskId: id,
+        threadId: id,
+        agentId,
+        input,
+        after,
+        path: workspaceKey,
+        branch: 'private-branch',
+        dependencies: {},
+        startedAt: start + (team ? 0 : j * 30000),
+        exitedAt: start + (team ? 40000 : 30000 + j * 30000),
+        exitCode: 0,
+        receipt: 'PASSED',
+      }));
+      if (i === 2) {
+        attempts.unshift({
+          ...attempts[0],
+          id: 'old',
+          startedAt: start - 10000,
+          exitedAt: start - 1,
+          receipt: 'NEEDS_REWORK',
+        });
+      }
+      const run = {
+        schemaVersion: 1,
+        runId: `private-${i}`,
+        sessionId,
+        workspace: workspaceKey,
+        workspaceKey,
+        threadIds: ['implement', 'docs'],
+        goal: 'private-goal',
+        tasks,
+        attempts,
+        taskThreads: { implement: 'implement', docs: 'docs' },
+        settled: true,
+        phase: i === 2 ? 'NEEDS_REWORK' : i === 5 ? 'REVIEWED' : 'PUBLISHED',
+        originalSha: input,
+        candidateSha: after,
+        publishIntent: after,
+        policy: { approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] } },
+        review: { sha: after, checks: ['test'], passed: i !== 2, reasons: ['private-note'] },
+      };
+      stmt.run(`orchestration_run:private-${i}`, JSON.stringify(run), baseTs + i * 1000);
+    }
+  } finally {
+    db.close();
+  }
+
+  // HTTP readback verification via GET /api/sessions/:id/project-insights.
+  const insightsRes = await kernel.api<{
+    single: { runs: number; retried: number };
+    team: { runs: number; merged: number; medianMs: number };
+    matched: unknown[];
+  }>('GET', `/api/sessions/${sessionId}/project-insights`);
+  if (insightsRes.status !== 200) {
+    throw new Error(`Historical runs readback failed (${insightsRes.status})`);
+  }
+  const r = insightsRes.body;
+  if (
+    r?.single?.runs !== 3 ||
+    r?.team?.runs !== 3 ||
+    r?.single?.retried !== 1 ||
+    r?.team?.merged !== 2 ||
+    r?.matched?.length !== 1 ||
+    r?.team?.medianMs !== 40000
+  ) {
+    throw new Error(`Historical runs project-insights readback mismatch: ${JSON.stringify(r)}`);
+  }
+}
+
 async function seedScenario(
   kernel: RunningRustKernel,
   homeDir: string,
   workspace: string,
   scenario: string,
 ): Promise<void> {
-  if (scenario === 'EMPTY') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') return;
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -395,8 +566,102 @@ async function seedScenario(
     }),
   };
 
-  if (scenario === 'ADVICE') {
-    // Seeded 100% via HTTP + scripted supervisor CLI stub (zero SQL).
+  if (scenario === 'HISTORY') {
+    // SQLite write (table `messages`, DDL: crates/kernel/sql/001_core.sql:15-28):
+    // 1 PENDING plan card + 5000 USER_TEXT messages (`HISTORY-1`..`HISTORY-5000`).
+    // Unreachable via HTTP because POST /api/sessions/:id/messages triggers orchestration on every message
+    // and 5000 sequential HTTP calls would exceed browser test budgets.
+    const db = openFixtureDb(kernel.dbPath);
+    try {
+      const baseTs = Date.now() - 100_000;
+      db.exec('BEGIN');
+      const insertMsg = db.prepare(
+        `INSERT INTO messages (
+          id, session_id, sender_id, sender_name, type, content,
+          attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insertMsg.run(
+        'msg_fixture_pending_old',
+        sessionId,
+        session.supervisorAgentId,
+        '主控',
+        'PLAN_APPROVAL_CARD',
+        '待确认的早期任务',
+        '[]',
+        null,
+        JSON.stringify({
+          planId: 'pending-old',
+          status: 'PENDING',
+          revisionCount: 0,
+          planMarkdown: '待确认的早期任务',
+          proposedTasks: [],
+        }),
+        null,
+        baseTs,
+      );
+      for (let i = 1; i <= 5000; i++) {
+        insertMsg.run(
+          `msg_fixture_hist_${i}`,
+          sessionId,
+          'user',
+          '我',
+          'USER_TEXT',
+          `HISTORY-${i}`,
+          '[]',
+          null,
+          null,
+          null,
+          baseTs + i,
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      db.close();
+    }
+
+    // HTTP readback verification via GET /api/bootstrap?timeline=1.
+    const check = await kernel.api<{
+      activeSession: {
+        messages: Array<{ content: string; type: string; planPayload?: { planId: string } }>;
+        history?: { total: number; ids: string[] };
+      };
+    }>('GET', '/api/bootstrap?timeline=1');
+    if (check.status !== 200) throw new Error(`HISTORY readback failed (${check.status})`);
+    const active = check.body?.activeSession;
+    const hasPending = active?.messages?.some((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.planId === 'pending-old');
+    const last = active?.messages?.at(-1);
+    if (active?.history?.total !== 5001 || active?.messages?.length !== 101 || !hasPending || last?.content !== 'HISTORY-5000') {
+      throw new Error(
+        `HISTORY readback mismatch: total=${active?.history?.total}, len=${active?.messages?.length}, last=${last?.content}`,
+      );
+    }
+    return;
+  }
+  if (scenario === 'INSIGHTS') {
+    await seedHistoricalRuns(kernel, sessionId, workspaceKey);
+    return;
+  }
+
+  if (scenario === 'ADVICE' || scenario === 'TEAM') {
+    await seedHistoricalRuns(kernel, sessionId, workspaceKey);
+    if (scenario === 'TEAM') {
+      const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
+        approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test', 'typecheck', 'build'] },
+        cliReviewByWorkspace: { [workspaceKey]: true },
+      });
+      if (putPolicy.status !== 200) {
+        throw new Error(`TEAM PUT /api/routing-policy failed (${putPolicy.status}): ${JSON.stringify(putPolicy.body)}`);
+      }
+    }
+    // Pending plan card seeded 100% via HTTP + scripted supervisor CLI stub.
     writeScript(homeDir, {
       plan: {
         markdown: '接口和帮助文档分别交付',
@@ -428,16 +693,243 @@ async function seedScenario(
       },
     });
     const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
-      content: '/plan 接口和帮助文档分别交付',
+      content: '/plan 请分别拆分两个并行任务交付：一边实现预约接口 api.txt，另一边编写帮助文档 docs.txt',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`ADVICE message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
     await pollUntil(async () => {
       const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
       const card = res.body?.session?.messages?.find(
-        (m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING' && (m.planPayload?.proposedTasks?.length ?? 0) > 0,
+        (m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING' && (m.planPayload?.proposedTasks?.length ?? 0) === 2,
       );
       return card ? true : undefined;
-    }, 15_000, 'ADVICE pending plan card');
+    }, 15_000, 'ADVICE 2-task pending plan card');
+    return;
+  }
+
+  if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
+    // Seeded 100% via HTTP + scripted CLI stubs (zero SQL): real plan, real workers, real npm test check
+    // after approving the workspace-commands consent gate via a throwaway bootstrap session, real batch review.
+    const git = initGitRepo(workspace, gitEnv);
+    writeFileSync(
+      path.join(workspace, 'package.json'),
+      JSON.stringify({
+        name: 'sample',
+        scripts: {
+          test: 'node -e "const fs=require(\'fs\');process.exit(fs.existsSync(\'api.txt\')&&fs.existsSync(\'docs.txt\')?0:1)"',
+        },
+      }),
+    );
+    git('add', '.');
+    git('commit', '-qm', 'add package.json');
+
+    const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
+      approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] },
+      cliReviewByWorkspace: { [workspaceKey]: true },
+    });
+    if (putPolicy.status !== 200) {
+      throw new Error(`${scenario} PUT /api/routing-policy failed (${putPolicy.status}): ${JSON.stringify(putPolicy.body)}`);
+    }
+
+    // Step 1: Run a tiny throwaway session to register and approve the package.json `test` command via the real consent API.
+    const tempSess = await kernel.api<{ session: BootstrapSession['activeSession'] }>('POST', '/api/sessions', {
+      title: 'consent-bootstrap',
+      workspacePath: workspaceKey,
+    });
+    if (tempSess.status !== 200 && tempSess.status !== 201) {
+      throw new Error(`${scenario} create consent session failed (${tempSess.status})`);
+    }
+    const consentSessionId = tempSess.body?.session?.session?.id;
+    if (!consentSessionId) {
+      throw new Error(`${scenario} create consent session missing id: ${JSON.stringify(tempSess.body)}`);
+    }
+    writeScript(homeDir, {
+      plan: {
+        markdown: '授权检查命令',
+        tasks: [
+          {
+            id: 'probe',
+            agentId: 'codex',
+            title: '触发命令授权',
+            executionSpec: '写入 probe.txt',
+            role: 'implement',
+            writeScope: ['probe.txt'],
+            targetFiles: ['probe.txt'],
+            dependsOn: [],
+            acceptanceCriteria: ['写入 probe.txt'],
+          },
+        ],
+        delayMs: 1,
+      },
+      workers: [{ write: { 'probe.txt': 'ok\n' }, lines: ['已写入 probe.txt'], exit: 0, lineDelayMs: 1 }],
+    });
+    await kernel.api('POST', `/api/sessions/${consentSessionId}/messages`, {
+      content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
+    });
+    const consentCard = await pollUntil(async () => {
+      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${consentSessionId}`);
+      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+    }, 15_000, `${scenario} consent plan card`);
+    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
+      planId: consentCard.planPayload!.planId,
+      messageId: consentCard.id,
+    });
+    const pendingCmd = await pollUntil(async () => {
+      const res = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>(
+        'GET',
+        `/api/workspace-commands?workspacePath=${encodeURIComponent(workspaceKey)}`,
+      );
+      return res.body?.requests?.find((r) => r.status === 'pending');
+    }, 30_000, `${scenario} pending workspace command`);
+    const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
+      decision: 'approve',
+      contentHash: pendingCmd.contentHash,
+    });
+    if (decided.status !== 200) {
+      throw new Error(`${scenario} approve workspace command failed (${decided.status}): ${JSON.stringify(decided.body)}`);
+    }
+    await kernel.api('DELETE', `/api/sessions/${consentSessionId}`);
+
+    // Step 2: Run the actual QUALITY / QUALITY_PASS plan on the main session.
+    const tasks = [
+      {
+        id: 'api',
+        agentId: 'codex',
+        title: '预约接口',
+        role: 'implement',
+        writeScope: ['api.txt'],
+        targetFiles: ['api.txt'],
+        dependsOn: [],
+        executionSpec: '按要求交付',
+        acceptanceCriteria: ['并发时只有一人成功', '重复请求不再次扣减名额'],
+      },
+      {
+        id: 'docs',
+        agentId: 'codex',
+        title: '交付说明',
+        role: 'implement',
+        writeScope: ['docs.txt'],
+        targetFiles: ['docs.txt'],
+        dependsOn: ['api'],
+        executionSpec: '按要求交付',
+        acceptanceCriteria: ['文档包含失败示例'],
+      },
+    ];
+    writeScript(homeDir, {
+      plan: { markdown: '核对预约交付', tasks, delayMs: 1 },
+      workers: [
+        { match: '[执行单] docs', write: { 'docs.txt': 'SAMPLE_ONLY' }, lines: ['已写入指定文件。'], exit: 0, lineDelayMs: 1 },
+        { match: '[执行单] api', write: { 'api.txt': 'SAMPLE_ONLY' }, lines: ['已写入指定文件。'], exit: 0, lineDelayMs: 1 },
+      ],
+      review: {
+        verdict: 'PASS',
+        message: '合成验收样例',
+        ...(scenario === 'QUALITY' ? { omitEvidenceByCriterion: { 'api:2': ['check:test'] } } : {}),
+      },
+    });
+    const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
+      content: '/plan 请按方案拆分两个依赖子任务核对预约交付：先实现预约接口 api.txt，再编写交付说明 docs.txt',
+    });
+    if (sent.status < 200 || sent.status >= 300) throw new Error(`${scenario} plan message failed (${sent.status})`);
+    const card = await pollUntil(async () => {
+      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+    }, 15_000, `${scenario} plan card`);
+    const planId = card.planPayload!.planId;
+    const runId = `run_${planId}`;
+    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
+
+    const expectedReason = scenario === 'QUALITY_PASS' ? 'MERGED' : 'QUALITY_INCOMPLETE';
+    await pollUntil(async () => {
+      const res = await kernel.api<{ deliveries: Array<{ runId: string; reason: string; quality?: { state?: string } }> }>(
+        'GET',
+        `/api/sessions/${sessionId}/recoveries`,
+        undefined,
+        { 'x-delivery-view': '1' },
+      );
+      const d = res.body?.deliveries?.find((item) => item.runId === runId);
+      if (!d) return undefined;
+      if (scenario === 'QUALITY_PASS' && d.reason === 'MERGED') return d;
+      if (scenario === 'QUALITY' && d.quality?.state === 'incomplete') return d;
+      return undefined;
+    }, 60_000, `${scenario} delivery (${expectedReason})`);
+    return;
+  }
+
+  if (scenario === 'RELAY') {
+    // Seeded 100% via HTTP + scripted CLI stubs (zero SQL): codex completes `api` then exits 17 on `docs`,
+    // leaving an INTERRUPTED run ready for browser reassignment to gemini and continuation.
+    initGitRepo(workspace, gitEnv);
+    writeScript(homeDir, {
+      plan: {
+        markdown: '最后一个名额 · 预约接口与说明',
+        tasks: [
+          {
+            id: 'api',
+            agentId: 'codex',
+            title: '实现预约接口',
+            executionSpec: '按要求交付文件',
+            role: 'implement',
+            writeScope: ['api.txt'],
+            targetFiles: ['api.txt'],
+            dependsOn: [],
+            acceptanceCriteria: ['交付 api.txt'],
+          },
+          {
+            id: 'docs',
+            agentId: 'codex',
+            title: '编写说明',
+            executionSpec: '按要求交付文件',
+            role: 'implement',
+            writeScope: ['docs.txt'],
+            targetFiles: ['docs.txt'],
+            dependsOn: ['api'],
+            acceptanceCriteria: ['交付 docs.txt'],
+          },
+        ],
+        delayMs: 1,
+      },
+      workers: [
+        {
+          match: '[断点交接]',
+          write: { 'docs.txt': 'checked\n' },
+          lines: ['已核对交付文件并完成实际写入。'],
+          exit: 0,
+          lineDelayMs: 1,
+        },
+        {
+          match: '[执行单] docs',
+          write: { 'docs.txt': 'DRAFT\n' },
+          lines: ['已核对交付文件并完成实际写入。'],
+          exit: 17,
+          lineDelayMs: 1,
+        },
+        {
+          match: '[执行单] api',
+          write: { 'api.txt': 'checked\n' },
+          lines: ['已核对交付文件并完成实际写入。'],
+          exit: 0,
+          lineDelayMs: 1,
+        },
+      ],
+    });
+    const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
+      content: '/plan 请按方案拆分两个依赖子任务处理最后一个名额：先实现预约接口 api.txt，再编写说明 docs.txt',
+    });
+    if (sent.status < 200 || sent.status >= 300) throw new Error(`RELAY plan message failed (${sent.status})`);
+    const card = await pollUntil(async () => {
+      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+    }, 15_000, 'RELAY plan card');
+    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, {
+      planId: card.planPayload!.planId,
+      messageId: card.id,
+    });
+    if (approved.status !== 200) throw new Error(`RELAY approve failed (${approved.status})`);
+    await pollUntil(async () => {
+      const res = await kernel.api<Array<{ runId: string }>>('GET', `/api/sessions/${sessionId}/recoveries`);
+      return Array.isArray(res.body) && res.body.length > 0 ? res.body[0] : undefined;
+    }, 45_000, 'RELAY interrupted recovery preview');
     return;
   }
 
@@ -460,15 +952,78 @@ async function seedScenario(
     return;
   }
 
+  if (scenario === 'STATES') {
+    // SQLite write (table `thread_nodes`, DDL: crates/kernel/sql/001_core.sql:33-54):
+    // 7 threads across all 3D office member states (RUNNING/PENDING/FAILED/REVIEWING/REWORKING/DONE + absent opencode).
+    const rows = [
+      { id: 'thr_state_codex', agentId: 'codex', agentName: 'Codex CLI', title: '实现预约接口', status: 'RUNNING', progress: 40, latestLine: '正在写并发锁', attempt: 1 },
+      { id: 'thr_state_gemini', agentId: 'gemini', agentName: 'Gemini CLI', title: '编写帮助文档', status: 'PENDING', progress: 0, latestLine: '排队中', attempt: 1 },
+      { id: 'thr_state_qwen', agentId: 'qwen', agentName: 'Qwen Code', title: '复核预约接口', status: 'FAILED', progress: 30, latestLine: '未成功退出', attempt: 1 },
+      { id: 'thr_state_kimi', agentId: 'kimi', agentName: 'Kimi Code CLI', title: '检查重复预约', status: 'REVIEWING', progress: 88, latestLine: '正在抓取 Diff 并进行质量验收...', attempt: 1 },
+      { id: 'thr_state_cursor', agentId: 'cursor', agentName: 'Cursor CLI', title: '同步按钮状态', status: 'REWORKING', progress: 20, latestLine: '按验收意见修改', attempt: 2 },
+      { id: 'thr_state_copilot', agentId: 'copilot', agentName: 'GitHub Copilot CLI', title: '整理登录页', status: 'DONE', progress: 100, latestLine: '已回传', attempt: 1 },
+      { id: 'thr_state_opencode', agentId: 'opencode', agentName: 'OpenCode', title: '补充接口测试', status: 'DONE', progress: 100, latestLine: '已回传', attempt: 1 },
+    ] as const;
+    const db = openFixtureDb(kernel.dbPath);
+    try {
+      const baseTs = Date.now() - 10_000;
+      const stmt = db.prepare(
+        `INSERT INTO thread_nodes (
+          id, session_id, agent_id, agent_name, title, status, progress,
+          execution_spec, target_files_json, attachments_json, latest_line,
+          log_snapshot, receipt_json, attempt, max_attempts, rework_reason,
+          worktree_path, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        stmt.run(
+          r.id,
+          sessionId,
+          r.agentId,
+          r.agentName,
+          r.title,
+          r.status,
+          r.progress,
+          '截图场景',
+          '[]',
+          '[]',
+          r.latestLine,
+          'fixture-only',
+          null,
+          r.attempt,
+          3,
+          null,
+          null,
+          baseTs + i * 100,
+          baseTs + i * 100,
+        );
+      }
+    } finally {
+      db.close();
+    }
+    // HTTP readback verification via GET /api/sessions/:id.
+    const rb = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+    if (rb.status !== 200) throw new Error(`STATES readback failed (${rb.status})`);
+    const thrs = rb.body?.session?.threads ?? [];
+    for (const r of rows) {
+      const found = thrs.find((t) => t.id === r.id && t.agentId === r.agentId && t.status === r.status);
+      if (!found) throw new Error(`STATES readback missing thread ${r.id} (${r.status})`);
+    }
+    return;
+  }
+
   if (scenario === 'REVIEWING' || scenario === 'REWORKING') {
     // SQLite write #1 (table `thread_nodes`, DDL: crates/kernel/sql/001_core.sql:33-54):
     // Unreachable stably via HTTP + CLI stub because in `crates/kernel/src/orchestrator/worker.rs`:
     // - REVIEWING (line 612) only lasts for local git diff + syntax verification with no external CLI hook;
     // - REWORKING (line 672) is immediately overwritten back to RUNNING on line 513 once attempt 2 enters its worktree.
+    const isReviewing = scenario === 'REVIEWING';
+    const expectedId = isReviewing ? 'thr_fixture_reviewing' : 'thr_fixture_reworking';
+    const expectedAttempt = isReviewing ? 1 : 2;
     const db = openFixtureDb(kernel.dbPath);
     try {
       const now = Date.now();
-      const isReviewing = scenario === 'REVIEWING';
       db.prepare(
         `INSERT INTO thread_nodes (
           id, session_id, agent_id, agent_name, title, status, progress,
@@ -477,7 +1032,7 @@ async function seedScenario(
           worktree_path, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
-        isReviewing ? 'thr_fixture_reviewing' : 'thr_fixture_reworking',
+        expectedId,
         sessionId,
         'codex',
         'Codex CLI',
@@ -490,7 +1045,7 @@ async function seedScenario(
         isReviewing ? '正在抓取 Diff 并进行质量验收...' : '按验收意见修改',
         'fixture-only',
         null,
-        isReviewing ? 1 : 2,
+        expectedAttempt,
         3,
         null,
         null,
@@ -500,14 +1055,21 @@ async function seedScenario(
     } finally {
       db.close();
     }
+    const readback = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+    if (readback.status !== 200) throw new Error(`${scenario} readback failed (${readback.status})`);
+    const thr = readback.body?.session?.threads?.find((t) => t.id === expectedId);
+    if (!thr || thr.agentId !== 'codex' || thr.status !== scenario || thr.attempt !== expectedAttempt) {
+      throw new Error(`${scenario} readback mismatch: ${JSON.stringify(thr)}`);
+    }
     return;
   }
 
-  // Delivery receipt scenarios: AWAITING_MERGE, MERGED, CHECK_PERMISSION, MISSING_DEPENDENCY, INCOMPLETE_DIFF.
-  const deliveryScenarios = ['AWAITING_MERGE', 'MERGED', 'CHECK_PERMISSION', 'MISSING_DEPENDENCY', 'INCOMPLETE_DIFF'];
+  // Delivery receipt scenarios: AWAITING_MERGE, MERGED, CHECK_PERMISSION, MISSING_DEPENDENCY, INCOMPLETE_DIFF, WORKBENCH.
+  const deliveryScenarios = ['AWAITING_MERGE', 'MERGED', 'CHECK_PERMISSION', 'MISSING_DEPENDENCY', 'INCOMPLETE_DIFF', 'WORKBENCH'];
   if (!deliveryScenarios.includes(scenario)) {
-    throw new Error(`Unsupported Rust fixture scenario in F1a: ${scenario}`);
+    throw new Error(`Unsupported Rust fixture scenario: ${scenario}`);
   }
+  const effectiveScenario = scenario === 'WORKBENCH' ? 'AWAITING_MERGE' : scenario;
 
   const git = initGitRepo(workspace, gitEnv);
   const baseline = git('rev-parse', 'HEAD');
@@ -518,11 +1080,12 @@ async function seedScenario(
   git('commit', '-qm', 'candidate');
   const sha = git('rev-parse', 'HEAD');
   git('switch', '-q', 'main');
-  if (scenario === 'MERGED') git('merge', '--ff-only', sha);
-  if (scenario === 'AWAITING_MERGE') writeFileSync(path.join(workspace, 'notes.txt'), 'draft');
+  if (effectiveScenario === 'MERGED') git('merge', '--ff-only', sha);
+  if (effectiveScenario === 'AWAITING_MERGE') writeFileSync(path.join(workspace, 'notes.txt'), 'draft');
 
-  // Set approved checks via HTTP PUT /api/routing-policy when required.
-  if (scenario !== 'CHECK_PERMISSION') {
+  // Set approved checks via HTTP PUT /api/routing-policy when required, then read the canonical policy object
+  // from GET /api/routing-policy so `managedRun.policy` matches `recovery.rs:assert_policy` exactly.
+  if (effectiveScenario !== 'CHECK_PERMISSION') {
     const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
       approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] },
     });
@@ -530,11 +1093,16 @@ async function seedScenario(
       throw new Error(`PUT /api/routing-policy failed (${putPolicy.status}): ${JSON.stringify(putPolicy.body)}`);
     }
   }
+  const gotPolicy = await kernel.api<{ policy?: Record<string, unknown> }>('GET', '/api/routing-policy');
+  if (gotPolicy.status !== 200) {
+    throw new Error(`GET /api/routing-policy failed (${gotPolicy.status}): ${JSON.stringify(gotPolicy.body)}`);
+  }
+  const policy = gotPolicy.body?.policy ?? gotPolicy.body;
 
   const goal = '避免最后一个名额被重复预约';
   const planId = 'plan_demo';
   const runId = `run_${planId}`;
-  const passed = scenario === 'MERGED' || scenario === 'AWAITING_MERGE';
+  const passed = effectiveScenario === 'MERGED' || effectiveScenario === 'AWAITING_MERGE';
   const task = {
     id: 'api',
     title: '检查重复预约',
@@ -546,10 +1114,6 @@ async function seedScenario(
     acceptanceCriteria: ['仅一个请求可成功'],
     dependsOn: [],
   };
-  const policy =
-    scenario === 'CHECK_PERMISSION'
-      ? { approvedVerificationChecksByWorkspace: {} }
-      : { approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] } };
 
   // SQLite writes #1/#2/#3 for delivery-card scenarios:
   // - Table `thread_nodes` (crates/kernel/sql/001_core.sql:33-54)
@@ -561,18 +1125,20 @@ async function seedScenario(
   // (b) `MISSING_DEPENDENCY` and `INCOMPLETE_DIFF` require synthetic `blockReason`, `coverage.readable=false`,
   //     and `impact` payloads that cannot be driven through a minimal workspace stub.
   const db = openFixtureDb(kernel.dbPath);
+  const userMsgId = 'msg_fixture_user';
+  const planMsgId = 'msg_fixture_plan';
+  const mainThreadId = 'thr_fixture_api';
+  const extraThreads =
+    effectiveScenario === 'INCOMPLETE_DIFF'
+      ? [
+          { id: 'thr_fixture_fe', agentId: 'codex', agentName: 'Codex CLI', title: '前端交付' },
+          { id: 'thr_fixture_doc', agentId: 'gemini', agentName: 'Gemini CLI', title: '文档交付' },
+        ]
+      : [];
   try {
-    const now = Date.now();
-    const userMsgId = 'msg_fixture_user';
-    const planMsgId = 'msg_fixture_plan';
-    const mainThreadId = 'thr_fixture_api';
-    const extraThreads =
-      scenario === 'INCOMPLETE_DIFF'
-        ? [
-            { id: 'thr_fixture_fe', agentId: 'codex', agentName: 'Codex CLI', title: '前端交付' },
-            { id: 'thr_fixture_doc', agentId: 'gemini', agentName: 'Gemini CLI', title: '文档交付' },
-          ]
-        : [];
+    // Space timestamps explicitly (1000ms apart) so chat ordering matches TS fixture deterministically:
+    // user message -> plan approval card -> thread dispatch summary ("把活分给了 1 位成员").
+    const baseTs = Date.now() - 5000;
 
     const insertMsg = db.prepare(
       `INSERT INTO messages (
@@ -580,7 +1146,7 @@ async function seedScenario(
         attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    insertMsg.run(userMsgId, sessionId, 'user', '我', 'USER_TEXT', goal, '[]', null, null, null, now);
+    insertMsg.run(userMsgId, sessionId, 'user', '我', 'USER_TEXT', goal, '[]', null, null, null, baseTs);
     insertMsg.run(
       planMsgId,
       sessionId,
@@ -604,7 +1170,7 @@ async function seedScenario(
         planningInfo: { source: 'cli', stage: 1, stageCount: 2, elapsedMs: 1, repair: false, attempts: [] },
       }),
       null,
-      now + 1,
+      baseTs + 1000,
     );
 
     const insertThread = db.prepare(
@@ -642,10 +1208,11 @@ async function seedScenario(
       3,
       null,
       null,
-      now,
-      now,
+      baseTs + 2000,
+      baseTs + 2000,
     );
-    for (const extra of extraThreads) {
+    for (let i = 0; i < extraThreads.length; i++) {
+      const extra = extraThreads[i];
       insertThread.run(
         extra.id,
         sessionId,
@@ -664,13 +1231,16 @@ async function seedScenario(
         3,
         null,
         null,
-        now + 1,
-        now + 1,
+        baseTs + 2100 + i * 100,
+        baseTs + 2100 + i * 100,
       );
     }
 
     const managedRun: Record<string, unknown> = {
       schemaVersion: 1,
+      revision: 1,
+      revisionCount: 0,
+      supervisorId: session.supervisorAgentId,
       runId,
       planId,
       sessionId,
@@ -681,11 +1251,12 @@ async function seedScenario(
       goal,
       originMessageId: userMsgId,
       originalSha: baseline,
+      allowAutoPublish: true,
       policy,
       tasks: [task],
       graphVersion: 1,
       remainingStages: [[{ ...task, id: 'ui', title: '同步按钮状态' }]],
-      phase: passed ? (scenario === 'MERGED' ? 'PUBLISHED' : 'REVIEWED') : 'BLOCKED',
+      phase: passed ? (effectiveScenario === 'MERGED' ? 'PUBLISHED' : 'REVIEWED') : 'BLOCKED',
       calls: [
         {
           id: 'first',
@@ -736,7 +1307,7 @@ async function seedScenario(
           receipt: 'PASSED',
         },
       ],
-      ...(scenario === 'INCOMPLETE_DIFF'
+      ...(effectiveScenario === 'INCOMPLETE_DIFF'
         ? {
             impact: [
               {
@@ -745,7 +1316,7 @@ async function seedScenario(
                 label: '并发预约仅一次成功',
                 direct: ['api'],
                 downstream: ['ui'],
-                threads: [mainThreadId, extraThreads[0].id],
+                threads: [mainThreadId, extraThreads[1].id],
               },
             ],
             coverage: {
@@ -762,16 +1333,111 @@ async function seedScenario(
         : {}),
       ...(passed
         ? { publishIntent: sha, review: { sha, checks: ['test'], passed: true, reasons: ['已核对'] } }
-        : { blockReason: scenario }),
+        : { blockReason: effectiveScenario }),
     };
 
     db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(
       `orchestration_run:${runId}`,
       JSON.stringify(managedRun),
-      now + 2,
+      baseTs + 3000,
     );
   } finally {
     db.close();
+  }
+
+  // HTTP readback verification for SQL-seeded delivery scenario records.
+  const sessRes = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+  if (sessRes.status !== 200) throw new Error(`${scenario} session readback failed (${sessRes.status})`);
+  const msgs = sessRes.body?.session?.messages ?? [];
+  const thrs = sessRes.body?.session?.threads ?? [];
+  const rbUser = msgs.find((m) => m.id === userMsgId && m.type === 'USER_TEXT');
+  const rbPlan = msgs.find(
+    (m) =>
+      m.id === planMsgId &&
+      m.type === 'PLAN_APPROVAL_CARD' &&
+      m.planPayload?.planId === planId &&
+      m.planPayload?.runId === runId &&
+      m.planPayload?.status === 'APPROVED',
+  );
+  const rbMainThr = thrs.find((t) => t.id === mainThreadId && t.status === 'DONE');
+  if (!rbUser || !rbPlan || !rbMainThr || thrs.length !== 1 + extraThreads.length) {
+    throw new Error(`${scenario} session readback mismatch: msgs=${msgs.length}, thrs=${thrs.length}`);
+  }
+  if ((rbPlan.timestamp ?? 0) >= (rbMainThr.createdAt ?? 0)) {
+    throw new Error(`${scenario} timestamp ordering mismatch: plan=${rbPlan.timestamp} >= thread=${rbMainThr.createdAt}`);
+  }
+  const delivRes = await kernel.api<{ deliveries: Array<{ runId: string; reason?: string; canCheck?: boolean; revision?: number }> }>(
+    'GET',
+    `/api/sessions/${sessionId}/recoveries`,
+    undefined,
+    { 'x-delivery-view': '1' },
+  );
+  if (delivRes.status !== 200) throw new Error(`${scenario} deliveries readback failed (${delivRes.status})`);
+  const rbDeliv = delivRes.body?.deliveries?.find((d) => d.runId === runId);
+  if (!rbDeliv || rbDeliv.reason !== effectiveScenario || rbDeliv.revision !== 1 || (effectiveScenario === 'AWAITING_MERGE' && rbDeliv.canCheck !== true)) {
+    throw new Error(`${scenario} delivery readback mismatch for ${runId}: ${JSON.stringify(rbDeliv)}`);
+  }
+
+  if (scenario === 'WORKBENCH') {
+    const secondDir = path.join(homeDir, '并行验证·长项目目录', 'last-seat');
+    mkdirSync(secondDir, { recursive: true });
+    const created = await kernel.api<{ session: BootstrapSession['activeSession'] }>('POST', '/api/sessions', {
+      title: '说明评审',
+      workspacePath: secondDir,
+    });
+    if (created.status !== 200 && created.status !== 201) {
+      throw new Error(`WORKBENCH create second session failed (${created.status})`);
+    }
+    const otherId = created.body?.session?.session?.id;
+    if (!otherId) throw new Error(`WORKBENCH second session missing id: ${JSON.stringify(created.body)}`);
+
+    // SQLite write (table `messages`, DDL: crates/kernel/sql/001_core.sql:15-28):
+    // Pending plan card with fixed `planId: 'plan_beta'` and empty proposedTasks on the second session.
+    const db2 = openFixtureDb(kernel.dbPath);
+    try {
+      db2
+        .prepare(
+          `INSERT INTO messages (
+            id, session_id, sender_id, sender_name, type, content,
+            attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'msg_fixture_plan_beta',
+          otherId,
+          'supervisor',
+          '主控',
+          'PLAN_APPROVAL_CARD',
+          '验证二号方案',
+          '[]',
+          null,
+          JSON.stringify({
+            status: 'PENDING',
+            planId: 'plan_beta',
+            planMarkdown: '仅二号确认',
+            proposedTasks: [],
+            revisionCount: 0,
+            feedbackHistory: [],
+          }),
+          null,
+          Date.now(),
+        );
+    } finally {
+      db2.close();
+    }
+
+    // HTTP readback verification of the second session's pending plan card.
+    const rbOther = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${otherId}`);
+    const hasBeta = rbOther.body?.session?.messages?.some(
+      (m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.planId === 'plan_beta' && m.planPayload?.status === 'PENDING',
+    );
+    if (rbOther.status !== 200 || !hasBeta) {
+      throw new Error(`WORKBENCH second session readback failed (${rbOther.status})`);
+    }
+
+    await new Promise((r) => setTimeout(r, 15));
+    const renamed = await kernel.api('PATCH', `/api/sessions/${sessionId}`, { title: '接口验收' });
+    if (renamed.status !== 200) throw new Error(`WORKBENCH rename primary session failed (${renamed.status})`);
   }
 }
 
@@ -783,21 +1449,69 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const workspace = path.join(home, 'last-seat');
   mkdirSync(workspace, { recursive: true });
 
-  const installedClis = ['EMPTY', 'INSIGHTS', 'QUALITY', 'QUALITY_PASS', 'RELAY'].includes(scenario)
-    ? []
-    : ['claude', 'codex', 'gemini'];
+  // For WORKBENCH turn 0, seed a minimal pre-existing schema-v0 SQLite file before the Rust kernel
+  // opens it so the kernel exercises its real P17 pre-upgrade backup (`history.db.schema-v0.bak`).
+  if (scenario === 'WORKBENCH') {
+    const dataDir = path.join(home, '.agenthub');
+    mkdirSync(dataDir, { recursive: true });
+    const preDbPath = path.join(dataDir, 'history.db');
+    if (!existsSync(preDbPath)) {
+      const preDb = new DatabaseSync(preDbPath);
+      try {
+        preDb.exec('PRAGMA user_version = 0; CREATE TABLE _af_pre_upgrade (id INTEGER); DROP TABLE _af_pre_upgrade;');
+      } finally {
+        preDb.close();
+      }
+    }
+  }
+
+  const installedClis =
+    scenario === 'CROWD'
+      ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
+      : scenario === 'STATES'
+        ? ['claude', 'codex', 'gemini', 'qwen', 'kimi', 'cursor-agent', 'copilot']
+        : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART', 'PLUGINS'].includes(scenario)
+          ? []
+          : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
+            ? ['claude', 'codex']
+            : ['claude', 'codex', 'gemini'];
+  const scriptedClis = scenario === 'CROWD' || scenario === 'STATES' ? [] : installedClis;
 
   const kernel = await startRustFixtureKernel({
     homeDir: home,
     workspace,
     port,
     installedClis,
+    scriptedClis,
   });
 
   let stopping = false;
+  let mcpChild: ChildProcess | undefined;
+  const stopMcp = async () => {
+    if (!mcpChild || mcpChild.exitCode !== null || mcpChild.signalCode !== null) return;
+    const child = mcpChild;
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }, 5000);
+    await exited;
+    clearTimeout(timer);
+  };
   const shutdown = async (exitCode: number) => {
     if (stopping) return;
     stopping = true;
+    await stopMcp();
     await kernel.stop();
     process.exit(exitCode);
   };
@@ -811,6 +1525,169 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   try {
     await seedScenario(kernel, home, workspace, scenario);
     writeFileSync(path.join(home, 'fixture-session'), kernel.token, { mode: 0o600, flag: 'wx' });
+    if (scenario === 'CROWD' || scenario === 'HISTORY' || scenario === 'RC') {
+      let cachedSessionId = '';
+      let seq = 0;
+      const getSessionId = async () => {
+        if (cachedSessionId) return cachedSessionId;
+        const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
+        cachedSessionId = boot.body.activeSession.session.id;
+        return cachedSessionId;
+      };
+      const insertSilentMessages = async (items: string[]) => {
+        const sid = await getSessionId();
+        const db = openFixtureDb(kernel.dbPath);
+        const ids: string[] = [];
+        try {
+          const baseTs = Date.now();
+          db.exec('BEGIN');
+          const stmt = db.prepare(
+            `INSERT INTO messages (
+              id, session_id, sender_id, sender_name, type, content,
+              attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (let i = 0; i < items.length; i++) {
+            const id = `msg_fixture_ctrl_${++seq}_${baseTs}`;
+            ids.push(id);
+            stmt.run(id, sid, 'user', '我', 'USER_TEXT', items[i], '[]', null, null, null, baseTs + i);
+          }
+          db.exec('COMMIT');
+        } finally {
+          db.close();
+        }
+        // HTTP readback verification for silent SQL inserts.
+        const rb = await kernel.api<{ activeSession: { messages: Array<{ id: string; content: string }> } }>(
+          'GET',
+          '/api/bootstrap?timeline=1',
+        );
+        const lastId = ids.at(-1);
+        const lastContent = items.at(-1);
+        if (rb.status !== 200 || !rb.body?.activeSession?.messages?.some((m) => m.id === lastId && m.content === lastContent)) {
+          throw new Error(`Control insert readback failed for ${lastContent}`);
+        }
+      };
+
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      let chain = Promise.resolve();
+      rl.on('line', (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        chain = chain
+          .then(async () => {
+            const crowdMatch = /^CROWD\s+(\d+)$/.exec(trimmed);
+            if (crowdMatch) {
+              const n = syncCrowdStubs(path.join(home, 'bin'), Number(crowdMatch[1]));
+              console.log(`CROWD_SYNCED ${n}`);
+              return;
+            }
+            const singleMatch = /^INSERT_MESSAGE\s+(.+)$/.exec(trimmed);
+            if (singleMatch) {
+              await insertSilentMessages([singleMatch[1]]);
+              console.log(`STORED ${singleMatch[1]}`);
+              return;
+            }
+            const batchMatch = /^INSERT_MESSAGES\s+(\d+)\s+(\S+)$/.exec(trimmed);
+            if (batchMatch) {
+              const count = Number(batchMatch[1]);
+              const prefix = batchMatch[2];
+              const items = Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
+              await insertSilentMessages(items);
+              console.log(`STORED_BATCH ${count}`);
+            }
+          })
+          .catch((err) => {
+            console.error(err);
+            void shutdown(1);
+          });
+      });
+    }
+    if (scenario === 'PLUGINS') {
+      // Spawn a real isolated `--mcp-stdio` child process sharing the same temporary HOME/DB.
+      const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
+      if (boot.status !== 200) throw new Error(`PLUGINS GET /api/bootstrap failed (${boot.status})`);
+      const sid = boot.body.activeSession.session.id;
+      const bin = resolveRustKernelBin();
+      const mcpEnv = buildIsolatedEnv({
+        homeDir: home,
+        workspace,
+        uiDist: path.resolve(REPO_ROOT, 'packages', 'ui', 'dist'),
+        port: 0,
+        pathDirs: prepareIsolatedBin(path.join(home, 'bin'), []),
+      });
+      mcpChild = spawn(bin, ['--mcp-stdio'], {
+        cwd: workspace,
+        env: mcpEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let mcpStderr = '';
+      mcpChild.stderr?.on('data', (chunk: Buffer) => {
+        mcpStderr = (mcpStderr + chunk.toString('utf8')).slice(-8000);
+      });
+      const pendingRpc = new Map<number, (msg: { result?: { isError?: boolean }; error?: unknown }) => void>();
+      let rpcBuf = '';
+      mcpChild.stdout?.on('data', (chunk: Buffer) => {
+        rpcBuf += chunk.toString('utf8');
+        let nl: number;
+        while ((nl = rpcBuf.indexOf('\n')) >= 0) {
+          const line = rpcBuf.slice(0, nl).trim();
+          rpcBuf = rpcBuf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line) as { id?: number; result?: { isError?: boolean }; error?: unknown };
+            if (typeof msg.id === 'number') {
+              const fn = pendingRpc.get(msg.id);
+              if (fn) {
+                pendingRpc.delete(msg.id);
+                fn(msg);
+              }
+            }
+          } catch {
+            // ignore non-JSON lines
+          }
+        }
+      });
+      let nextRpcId = 1;
+      const rpc = (method: string, params: unknown) =>
+        new Promise<{ result?: { isError?: boolean }; error?: unknown }>((resolve, reject) => {
+          const id = nextRpcId++;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error(`MCP ${method} timed out\n${mcpStderr}`));
+          }, 30_000);
+          pendingRpc.set(id, (msg) => {
+            clearTimeout(timer);
+            resolve(msg);
+          });
+          mcpChild!.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        });
+      await rpc('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'plugin-selftest', version: '1.0.0' },
+      });
+      mcpChild.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      let chain = Promise.resolve();
+      rl.on('line', (line) => {
+        if (!line.trim()) return;
+        chain = chain
+          .then(async () => {
+            const resp = await rpc('tools/call', {
+              name: 'search_conversation_history',
+              arguments: { session_id: sid, query: 'private-search-needle' },
+            });
+            const denied = Boolean(resp.error || resp.result?.isError);
+            console.log(denied ? 'PLUGIN_DENIED' : 'PLUGIN_OK');
+          })
+          .catch((err) => {
+            console.error(err);
+            void shutdown(1);
+          });
+      });
+    }
     console.log('AF_READY');
   } catch (err) {
     await kernel.stop();

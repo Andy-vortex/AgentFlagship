@@ -1,5 +1,5 @@
 """Production UI, actual isolated kernel and MCP SDK. No model or external plugin process."""
-import shutil, socket, subprocess, sys, tempfile
+import os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
@@ -11,22 +11,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
     with socket.socket() as s:
         s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
     env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-    source=(root/'scripts/delivery-fixture.mts').read_text().replace("from '../packages/", "from '"+str(root)+"/packages/")
-    fixture=Path(tmp)/'plugins.mts'
-    sdk=str(root/'packages/kernel/node_modules/@modelcontextprotocol/sdk/dist/esm')
-    fixture.write_text(source.replace("console.log('AF_READY');", """
-const {Client}=await import('SDK/client/index.js');
-const {InMemoryTransport}=await import('SDK/inMemory.js');
-const [clientT,serverT]=InMemoryTransport.createLinkedPair();
-const client=new Client({name:'plugin-selftest',version:'1.0.0'});
-await kernel.mcpServer.mcp.connect(serverT);await client.connect(clientT);
-process.stdin.on('data',async()=>{
-  const response=await client.callTool({name:'search_conversation_history',arguments:{session_id:session.id,query:'private-search-needle'}});
-  console.log(response.isError?'PLUGIN_DENIED':'PLUGIN_OK');
-});
-console.log('AF_READY');""".replace('SDK',sdk)))
+    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+        if os.environ.get(key): env[key]=os.environ[key]
     proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
-        str(fixture),str(port),'EMPTY'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        'scripts/delivery-fixture.mts',str(port),'PLUGINS'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout)
         def invoke(expected):

@@ -1,5 +1,6 @@
 """Build first. Real local kernel/SQLite/Chrome, synthetic approval and merge evidence, no external models."""
 from pathlib import Path
+import os
 import shutil
 import socket
 import subprocess
@@ -11,29 +12,19 @@ from browser_session import connect
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(exist_ok=True, parents=True)
-seed = """
-const second = join(homedir(),'并行验证·长项目目录','last-seat');
-mkdirSync(second,{recursive:true});
-const other = repo.createSession({title:'说明评审'},second,'supervisor');
-repo.addMessage({sessionId:other.id,type:'PLAN_APPROVAL_CARD',senderId:'supervisor',attachments:[],content:'验证二号方案',
-  planPayload:{status:'PENDING',planId:'plan_beta',planMarkdown:'仅二号确认',proposedTasks:[],revisionCount:0,feedbackHistory:[]}});
-await new Promise(resolve=>setTimeout(resolve,5));
-repo.updateSession(session.id,{title:'接口验收'});
-"""
 with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_playwright() as api:
     env = dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-    source = (root/'scripts/delivery-fixture.mts').read_text().replace("from '../packages/", "from '"+str(root)+"/packages/")
-    source = source.replace("dbPath:':memory:'", "dbPath:join(homedir(),'lab.db')").replace('mkdirSync(workspace);','mkdirSync(workspace,{recursive:true});')
+    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+        if os.environ.get(key): env[key] = os.environ[key]
+    is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
     browser = api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     errors = []
     for turn in range(2):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
             port = sock.getsockname()[1]
-        fixture = Path(tmp)/'workbench.mts'
-        fixture.write_text(source.replace("writeFileSync(join(homedir(), 'fixture-session')",(seed if not turn else '')+"writeFileSync(join(homedir(), 'fixture-session')"))
         proc = subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
-            str(fixture),str(port),'EMPTY' if turn else 'AWAITING_MERGE'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+            'scripts/delivery-fixture.mts',str(port),'WORKBENCH_RESTART' if turn else 'WORKBENCH'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout)
             url = f'http://127.0.0.1:{port}/'
@@ -50,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             expect(text).to_be_enabled()
             if not turn:
                 expect(tabs).to_have_count(1)
-                assert tabs.first.get_attribute('title').endswith('/last-seat') and '长项目' not in tabs.first.get_attribute('title')
+                assert tabs.first.get_attribute('title').replace('\\','/').endswith('/last-seat') and '长项目' not in tabs.first.get_attribute('title')
                 text.fill('A 的草稿')
                 page.locator('input[type=file][multiple]').first.set_input_files({'name':'alpha.txt','mimeType':'text/plain','buffer':b'alpha'})
                 expect(page.get_by_text('alpha.txt',exact=True).first).to_be_visible()
@@ -82,7 +73,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
                 expect(tabs.nth(1)).to_have_attribute('aria-pressed','true')
                 print('PASS: same-name paths, scoped drafts and upload, approval focus, pending merge, close and reopen')
             else:
-                assert (Path(tmp)/'lab.db.pre-1.7.0.bak').stat().st_size > 0
+                if is_ts:
+                    assert (Path(tmp)/'lab.db.pre-1.7.0.bak').stat().st_size > 0
+                else:
+                    # docs/kernel-contract/parity.md P17: Rust kernel takes a checked copy before every schema upgrade (`schema-v<N>.bak`).
+                    assert (Path(tmp)/'.agenthub'/'history.db.schema-v0.bak').stat().st_size > 0
                 expect(tabs).to_have_count(2)
                 expect(tabs.nth(1)).to_have_attribute('aria-pressed','true')
                 expect(text).to_have_value('A 的草稿')

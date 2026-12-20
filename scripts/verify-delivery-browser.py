@@ -18,7 +18,7 @@ def verify_bench(page,width):
     def download(name):
         with page.expect_download() as dl:
             desk.get_by_role('button',name=name).click()
-        return json.loads(dl.value.path().read_text())
+        return json.loads(dl.value.path().read_text(encoding='utf-8'))
     def upload(data):
         desk.locator('input[type=file]').set_input_files({'name':'private.json','mimeType':'application/json',
             'buffer':json.dumps(data).encode() if not isinstance(data,bytes) else data})
@@ -102,7 +102,7 @@ def verify_insights(page, url, width, empty):
         expect(rows).to_have_count(2)
         with page.expect_download() as dl:
             export.click()
-        text=dl.value.path().read_text()
+        text=dl.value.path().read_text(encoding='utf-8')
         assert all(x not in text for x in ['private','DO_NOT_EXPORT','agentId','workspace','taskId','sessionId'])
         report=json.loads(text)
         sid=page.kernel_get(url+'api/bootstrap').json()['activeSession']['session']['id']
@@ -160,7 +160,7 @@ def verify_dispatch(page,url,width):
     expect(page.get_by_text('待确认：api → 不采纳，默认调度')).to_be_visible()
     choice.select_option('gemini')
     expect(page.get_by_text('待确认：api → 锁定 gemini')).to_be_visible()
-    expect(page.get_by_text('待锁定 gemini',exact=True)).to_be_visible()
+    expect(page.get_by_text('待锁定 Gemini CLI',exact=True)).to_be_visible()
     page.get_by_role('button',name='清空选择').click()
     expect(choice).to_have_value('')
     choice.select_option('accept')
@@ -201,7 +201,7 @@ def verify_quality(page, case, width):
         panel.get_by_role('button',name='显示全部').click()
     with page.expect_download() as dl:
         card.get_by_text('导出接班单').click()
-    text=dl.value.path().read_text()
+    text=dl.value.path().read_text(encoding='utf-8')
     assert all(k not in text for k in ['重复请求','预约接口','交付说明','文档包含','api.txt','SAMPLE_ONLY','合成验收样例','/tmp/'])
     report=json.loads(text)['quality']
     assert len(report['rows'])==3 and report['tasks'][0]['downstream']==[2]
@@ -209,12 +209,14 @@ def verify_quality(page, case, width):
     print('PASS',case,width,'matrix, gaps, graph, file paths, redacted export',flush=True)
 
 def verify_relay(page, url, width):
+    is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
+    worker1, worker2 = ('worker1', 'worker2') if is_ts else ('codex', 'gemini')
     card=page.locator('article:visible').filter(has=page.get_by_role('heading',name='断点接力'))
     expect(card).to_have_count(1)
     expect(card).to_contain_text('已核对 1 项 · 待执行 1 项')
-    expect(card).to_contain_text('worker1 退出码 17')
+    expect(card).to_contain_text(f'{worker1} 退出码 17')
     expect(card).to_contain_text('剩余 2 次')
-    card.get_by_label('选择改派成员').select_option('worker2')
+    card.get_by_label('选择改派成员').select_option(worker2)
     expect(card.get_by_role('button',name='继续剩余任务')).to_be_disabled()
     card.scroll_into_view_if_needed()
     card.screenshot(path=str(out/f'relay-{width}.png'))
@@ -223,7 +225,7 @@ def verify_relay(page, url, width):
     with page.expect_response('**/recoveries/*') as response:
         card.get_by_role('button',name='确认改派').click()
     assert response.value.ok
-    expect(card).to_contain_text('接手人 worker2')
+    expect(card).to_contain_text(f'接手人 {worker2}')
     assert len(page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads'])==2
     card.get_by_role('button',name='继续剩余任务').click()
     expect(card).to_contain_text('合入需要单独确认')
@@ -234,7 +236,7 @@ def verify_relay(page, url, width):
     expect(card).to_have_count(0)
     for _ in range(80):
         rows=page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
-        if len(rows)==3 and any(t['agentId']=='worker2' and t['status']=='DONE' for t in rows):break
+        if len(rows)==3 and any(t['agentId']==worker2 and t['status']=='DONE' for t in rows):break
         page.wait_for_timeout(100)
     assert len(rows)==3 and sum(t['status']=='DONE' for t in rows)==2
     assert sum(t['title']=='实现预约接口' for t in rows)==1
@@ -246,7 +248,9 @@ def verify(browser, case):
             sock.bind(('127.0.0.1',0))
             port=sock.getsockname()[1]
         env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-        if case in ('QUALITY','QUALITY_PASS'):
+        for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+            if os.environ.get(key): env[key]=os.environ[key]
+        if case in ('QUALITY','QUALITY_PASS') and os.name!='nt':
             bindir=Path(temp)/'bin'
             bindir.mkdir()
             for tool in ['node','npm']:
@@ -318,7 +322,7 @@ def verify(browser, case):
                         assert btn.evaluate('(el)=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=window.innerWidth')
                     with page.expect_download() as dl:
                         card.get_by_text('导出接班单').click()
-                    text=dl.value.path().read_text()
+                    text=dl.value.path().read_text(encoding='utf-8')
                     assert all(s not in text for s in ['DO_NOT_EXPORT','demo-cli-v1','demo-api-v1','最后一个名额','src/booking.ts','并发预约仅一次成功',temp])
                     assert json.loads(text)['reason']==case
                     summary.click()
@@ -359,7 +363,7 @@ def verify(browser, case):
                         page.screenshot(path=str(out/f'receipt-{width}.png'))
                         card.get_by_text('只核对目标').click()
                         expect(card.get_by_role('alert')).to_contain_text('草稿')
-                        assert (Path(temp)/'last-seat/notes.txt').read_text()=='draft'
+                        assert (Path(temp)/'last-seat/notes.txt').read_text(encoding='utf-8')=='draft'
                         page.get_by_text('这一轮待你处理 · 1 ↗',exact=True).first.click()
                         page.get_by_text('等你处理 · 1',exact=True).first.wait_for()
                         page.get_by_label('关闭历史抽屉').wait_for()

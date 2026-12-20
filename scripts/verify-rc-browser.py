@@ -9,16 +9,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp, sync_
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
- source=(root/'scripts/delivery-fixture.mts').read_text().replace("from '../packages/","from '"+str(root)+"/packages/")
- source+="""
-process.stdin.on('data', chunk=>{
- const content=chunk.toString().trim();
- repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content,attachments:[]});
- console.log('STORED '+content);
-});
-"""
- fixture=Path(temp)/'check.mts';fixture.write_text(source)
- proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',str(fixture),str(port),'EMPTY'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+ for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
+  if os.environ.get(key): env[key]=os.environ[key]
+ proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs','scripts/delivery-fixture.mts',str(port),'RC'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
  try:
   assert any(line.startswith('AF_READY') for line in proc.stdout)
   url=f'http://127.0.0.1:{port}/'
@@ -31,7 +24,7 @@ process.stdin.on('data', chunk=>{
    page.add_init_script('''window.links=[];window.WebSocket=class extends WebSocket{constructor(...a){super(...a);window.links.push(this)}};
    new MutationObserver(()=>{if(!window.readyAt && document.querySelector('[data-kernel-status=connected]'))window.readyAt=performance.now()}).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-kernel-status']})''')
    page.goto(url,wait_until='domcontentloaded')
-   connect(page, temp);page.wait_for_function('window.readyAt>0')
+   connect(page, temp);page.wait_for_function('() => window.readyAt>0')
    js=page.evaluate('''performance.getEntriesByType('resource').filter(r=>r.name.endsWith('.js')).map(r=>[r.name.split('/').pop(),r.decodedBodySize])''')
    ms=page.evaluate('window.readyAt'); print(i,ms,js,flush=True)
    if i:samples.append(ms)
@@ -40,9 +33,9 @@ process.stdin.on('data', chunk=>{
   page.get_by_test_id('composer-textarea').fill('草稿不能被重连清空')
   for n in range(1,4):
    text='RC-OFFLINE-'+str(n)
-   page.evaluate('window.links.at(-1).close()');page.wait_for_function('window.links.at(-1).readyState===3')
-   print(text,file=proc.stdin,flush=True);assert any('STORED '+text in line for line in proc.stdout)
-   page.wait_for_function('window.links.at(-1).readyState===1'); page.wait_for_timeout(500)
+   page.evaluate('window.links.at(-1).close()');page.wait_for_function('() => window.links.at(-1).readyState===3')
+   print('INSERT_MESSAGE '+text,file=proc.stdin,flush=True);assert any('STORED '+text in line for line in proc.stdout)
+   page.wait_for_function('() => window.links.at(-1).readyState===1'); page.wait_for_timeout(500)
    seen=page.get_by_text(text,exact=True).count()
    detail=page.kernel_get(url+'api/bootstrap').json()['activeSession']
    stored=sum(m['content']==text for m in detail['messages']);assert stored==1
@@ -62,8 +55,8 @@ process.stdin.on('data', chunk=>{
   page.get_by_test_id('office-directory-view').first.wait_for()
   page.get_by_test_id('view-tab-split').click()
   page.get_by_test_id('split-stage-container').wait_for()
-  page.wait_for_function("performance.getEntriesByType('resource').some(e=>e.name.includes('Office3DView-'))")
-  page.wait_for_function("performance.getEntriesByType('resource').some(e=>e.name.includes('Flow2DView-'))")
+  page.wait_for_function("() => performance.getEntriesByType('resource').some(e=>e.name.includes('Office3DView-'))")
+  page.wait_for_function("() => performance.getEntriesByType('resource').some(e=>e.name.includes('Flow2DView-'))")
   page.keyboard.press('Escape')
   page.get_by_test_id('split-stage-container').wait_for(state='detached')
   page.locator('[data-testid=rail-settings-button]:visible').first.click()

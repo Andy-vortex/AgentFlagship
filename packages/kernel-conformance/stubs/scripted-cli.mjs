@@ -84,10 +84,17 @@ function reviewAnswer(input, script) {
   const verdict = script.review?.verdict ?? 'PASS';
   const evidence = ['diff', ...(Array.isArray(input.requiredEvidenceIds) ? input.requiredEvidenceIds : [])];
   const criteria = Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : [];
-  const reasons = criteria.map((c) => ({
-    message: verdict === 'PASS' ? '差异与检查结果满足该验收项' : '该验收项未满足',
-    evidenceIds: [...new Set(evidence)], taskIds: c.taskIds, criterionIds: [c.id],
-  }));
+  const omitByCriterion = script.review?.omitEvidenceByCriterion ?? {};
+  const reasons = criteria.map((c) => {
+    const omit = Array.isArray(omitByCriterion[c.id]) ? omitByCriterion[c.id] : [];
+    const filtered = evidence.filter((id) => !omit.includes(id));
+    return {
+      message: script.review?.message ?? (verdict === 'PASS' ? '差异与检查结果满足该验收项' : '该验收项未满足'),
+      evidenceIds: [...new Set(filtered)],
+      taskIds: c.taskIds,
+      criterionIds: [c.id],
+    };
+  });
   return JSON.stringify({ verdict, candidateSha: input.candidateSha, reasons: reasons.slice(0, verdict === 'PASS' ? reasons.length : 1) });
 }
 
