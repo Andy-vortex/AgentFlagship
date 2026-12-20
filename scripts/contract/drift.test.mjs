@@ -37,11 +37,12 @@ test('openapi.yaml has no member whose type gives no information, except the lis
 
 test('world-operations.json is refused when it disagrees with world.ts or with itself', () => {
   const doc = JSON.parse(readFileSync(path.join(contractDir, 'world-operations.json'), 'utf8'));
-  assert.equal(checkWorldOperations(doc).length, doc.operations.length);
+  const context = { sharedExports: generated.sharedExports, serverEvents: generated.serverEvents };
+  assert.equal(checkWorldOperations(doc, context).length, doc.operations.length);
   const broken = change => {
     const copy = structuredClone(doc);
     change(copy.operations);
-    return () => checkWorldOperations(copy);
+    return () => checkWorldOperations(copy, context);
   };
   assert.throws(broken(ops => { ops.pop(); }), /WORLD_ROUTES/);
   assert.throws(broken(ops => { ops.push({ ...ops[0], path: '/api/world/extra' }); }), /WORLD_ROUTES/);
@@ -52,5 +53,7 @@ test('world-operations.json is refused when it disagrees with world.ts or with i
   assert.throws(broken(ops => { ops[0].responses = { '404': 'WorldSnapshot' }; }), /2xx/);
   assert.throws(broken(ops => { ops[0].errors = { '401': ['WORLD_LEDGER_CORRUPT'] }; }), /error status 401/);
   assert.throws(broken(ops => { ops[0].responses = { '200': 'import("x")' }; }), /type/);
+  assert.throws(broken(ops => { ops[0].responses = { '200': 'NoSuchSharedType' }; }), /unknown @agent-office\/shared export NoSuchSharedType/);
+  assert.throws(broken(ops => { ops[1].events = ['NO_SUCH_SERVER_EVENT']; }), /unknown event NO_SUCH_SERVER_EVENT/);
   assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
 });

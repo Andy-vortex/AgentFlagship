@@ -20,11 +20,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '../..');
 export const contractDir = path.join(repoRoot, 'docs', 'kernel-contract');
 const protocolFile = path.join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts');
+const sharedIndexFile = path.join(repoRoot, 'packages', 'shared', 'src', 'index.ts');
 
 export interface Generated {
   files: Record<string, string>;
   serverEvents: string[];
   clientMessages: string[];
+  sharedExports: string[];
   opaque: string[];
 }
 
@@ -33,7 +35,7 @@ function createProgram(): ts.Program {
   const read = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
   if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, '\n'));
   const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(tsconfigPath));
-  return ts.createProgram([protocolFile], { ...parsed.options, noEmit: true });
+  return ts.createProgram([protocolFile, sharedIndexFile], { ...parsed.options, noEmit: true });
 }
 
 function sortKeys<T>(record: Record<string, T>): Record<string, T> {
@@ -82,6 +84,17 @@ export function generate(): Generated {
   const p = createProgram();
   const checker = p.getTypeChecker();
   const ws = wsSchemas(p, checker);
+  const sharedSource = p.getSourceFile(sharedIndexFile);
+  if (!sharedSource) throw new Error('missing shared index.ts: ' + sharedIndexFile);
+  const sharedSym = checker.getSymbolAtLocation(sharedSource);
+  if (!sharedSym) throw new Error('missing module symbol for shared index.ts');
+  const sharedExports = checker.getExportsOfModule(sharedSym)
+    .filter(sym => {
+      const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+      return Boolean(target.flags & ts.SymbolFlags.Type);
+    })
+    .map(sym => sym.getName())
+    .sort();
   const files: Record<string, string> = {
     'ws/server-events.schema.json': JSON.stringify(ws.server, null, 2) + '\n',
     'ws/client-messages.schema.json': JSON.stringify(ws.client, null, 2) + '\n',
@@ -90,6 +103,7 @@ export function generate(): Generated {
     files,
     serverEvents: ws.serverTypes,
     clientMessages: ws.clientTypes,
+    sharedExports,
     opaque: [...ws.opaque].sort(),
   };
 }

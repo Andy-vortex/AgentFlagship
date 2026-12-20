@@ -39,10 +39,17 @@ function typeNames(op: DeclaredOperation): string[] {
   ];
 }
 
-/** Checks the content of world-operations.json against itself and against WORLD_ROUTES / WORLD_ERROR_CODES; throws on the first problem. */
-export function checkWorldOperations(doc: unknown): DeclaredOperation[] {
+export interface WorldCheckContext {
+  sharedExports?: Iterable<string>;
+  serverEvents?: Iterable<string>;
+}
+
+/** Checks the content of world-operations.json against itself, WORLD_ROUTES / WORLD_ERROR_CODES, and (when given) shared type exports and server events; throws on the first problem. */
+export function checkWorldOperations(doc: unknown, context: WorldCheckContext = {}): DeclaredOperation[] {
   const list = (doc as { operations?: DeclaredOperation[] } | null)?.operations;
   if (!Array.isArray(list) || !list.length) throw new Error('world-operations.json: no operations');
+  const sharedExportSet = context.sharedExports ? new Set(context.sharedExports) : undefined;
+  const serverEventSet = context.serverEvents ? new Set(context.serverEvents) : undefined;
   const keys = new Set<string>();
   for (const op of list) {
     const key = op.method + ' ' + op.path;
@@ -60,7 +67,17 @@ export function checkWorldOperations(doc: unknown): DeclaredOperation[] {
       if (!/^[45]\d\d$/.test(status) || ['401', '403', '500'].includes(status)) throw new Error('world-operations.json: ' + key + ' error status ' + status);
       if (!Array.isArray(codes) || !codes.length) throw new Error('world-operations.json: ' + key + ' ' + status + ' needs codes');
     }
-    for (const name of typeNames(op)) if (!TYPE_NAME.test(name)) throw new Error('world-operations.json: ' + key + ' type ' + name);
+    for (const name of typeNames(op)) {
+      if (!TYPE_NAME.test(name)) throw new Error('world-operations.json: ' + key + ' type ' + name);
+      if (sharedExportSet && !sharedExportSet.has(name)) {
+        throw new Error('world-operations.json: ' + key + ' names unknown @agent-office/shared export ' + name);
+      }
+    }
+    for (const event of op.events ?? []) {
+      if (serverEventSet && !serverEventSet.has(event)) {
+        throw new Error('world-operations.json: ' + key + ' names unknown event ' + event);
+      }
+    }
   }
   const routes = Object.values(WORLD_ROUTES).map(r => r.method + ' ' + r.path).sort();
   if (JSON.stringify([...keys].sort()) !== JSON.stringify(routes)) {
