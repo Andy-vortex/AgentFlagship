@@ -208,7 +208,7 @@ section 7.
 | D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | same | flow-review-integrity, `preflight.rs` tests |
 | D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
 | D32 | batch review: check output interleaved | run-review.ts | differs: stdout then stderr | none |
-| D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts, repair.ts | same (line-by-line; the `repair.rs` test inputs give the same reasons from repair.ts) | `repair.rs` tests |
+| D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts, repair.ts | same: checkout folder matched as given and by realpath, with either separator and drive-letter case on Windows (`repair.rs` `checkout_prefix`) | `repair.rs` tests |
 | D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | differs: commits `EXECUTION_FEEDBACK` and the terminal run phase in one transaction before closing the candidate work tree (the TypeScript kernel has the same window between terminal phase and feedback; the new black-box case in `flow-delivery` is required of the Rust kernel only) | flow-run, flow-delivery |
 | D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts, ops-receipts.ts | same (after a merged or unchanged run and after a recovered run; plan card message also carries `skillUsed` as `persistPlanMessage` does) | parity (staged plans), `stages.rs` tests |
 | D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery, `recovery_matrix_tests.rs` |
