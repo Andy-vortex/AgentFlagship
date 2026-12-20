@@ -57,6 +57,9 @@ pub mod worker;
 pub mod worker_prompt;
 pub mod worker_tap;
 
+#[cfg(test)]
+mod recovery_matrix_tests;
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
