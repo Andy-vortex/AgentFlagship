@@ -86,6 +86,11 @@ export function zoneDisabledTip(zone: ZoneId): string {
   return `还没有${ZONE_ARIA_TARGETS[zone]}`;
 }
 
+/** Stable DOM id for the sr-only element describing why a camera zone button is locked. */
+export function zoneDisabledTipId(zone: ZoneId): string {
+  return `office3d-zone-tip-${zone}`;
+}
+
 /**
  * Which zone button is currently active: returns the zone only when the camera is focused on an
  * unlocked preset zone; returns null on 'home', 'person', 'free' (user moved the camera) or null/undefined.
@@ -107,6 +112,8 @@ export function activeCameraZone(
 export interface ToolbarMetrics {
   /** Left action group width (px) at full button count (count + reset + arrange + shop + wardrobe). */
   actionsWidth: number;
+  /** Compact action group width (px) when secondary action labels collapse to icons (count + 4 × 28px icon buttons). */
+  compactActionsWidth: number;
   /** Right camera zone group width (px) including 「商店区」. */
   zonesWidth: number;
   /** Width of the pinned 「?」 icon button (px). */
@@ -120,12 +127,21 @@ export interface ToolbarMetrics {
 }
 
 /**
+ * View width (px, including 24px horizontal toolbar insets) below which the 3D toolbar collapses
+ * secondary action buttons (reset / arrange / shop / wardrobe) to icon-only pills so the group never
+ * overflows into the 「?」 button or clips when the inspector drawer narrows the stage (down to 220px).
+ * 428 (actions) + 8 (gap) + 28 (help) + 24 (insets) = 488 -> rounded to 490px.
+ */
+export const TOOLBAR_COMPACT_ACTIONS_WIDTH = 490;
+
+/**
  * Measured layout budget of the 3D toolbar after tightening group button horizontal padding to 9px:
  * actions (~428px) + gap (8px) + zones (~272px) + gap (8px) + help (28px) = 744px, so 1440px dock
  * (~780px inner width) stays on a single row while 1024/1280 dock wrap the zone group as a whole.
  */
 export const TOOLBAR_DEFAULT_METRICS: Readonly<ToolbarMetrics> = Object.freeze({
   actionsWidth: 428,
+  compactActionsWidth: 204,
   zonesWidth: 272,
   helpWidth: 28,
   gap: 8,
@@ -140,6 +156,10 @@ export interface ToolbarLayoutResult {
   helpRow: 1;
   /** Row of the camera zone group (1 when it fits beside actions + 「?」, else 2). */
   zonesRow: 1 | 2;
+  /** True when the action group collapses button text to icons so it stays inside the main column. */
+  compactActions: boolean;
+  /** True when even compact groups exceed the main column width and wrap internally via flex-wrap. */
+  groupWraps: boolean;
   /** Actual toolbar height (px). */
   toolbarHeight: number;
   /** Top edge (--o3d-top, px) for side panels (.o3d-panel, .o3d-card). */
@@ -153,21 +173,27 @@ export function toolbarTopOffset(offsetTop: number, offsetHeight: number, gap = 
 
 /**
  * Computes the two-column toolbar layout: `.o3d-toolbar__main` holds the action and zone groups
- * (wrapping the zone group as a unit when narrow), while the 「?」 button stays pinned at the right
- * end of row 1 and never drops onto row 2 by itself.
+ * (wrapping the zone group as a unit when narrow, collapsing action labels to icons below 490px,
+ * and wrapping inside groups at extreme narrow widths down to 220px), while the 「?」 button stays
+ * pinned at the right end of row 1 in normal flex flow.
  */
 export function toolbarLayout(
   availableWidth: number,
   metrics: Readonly<ToolbarMetrics> = TOOLBAR_DEFAULT_METRICS,
 ): ToolbarLayoutResult {
   const mainAvailable = Math.max(0, availableWidth - metrics.helpWidth - metrics.gap);
-  const fitsOneRow = metrics.actionsWidth + metrics.gap + metrics.zonesWidth <= mainAvailable;
+  const compactActions = metrics.actionsWidth > mainAvailable;
+  const effectiveActionsWidth = compactActions ? metrics.compactActionsWidth : metrics.actionsWidth;
+  const fitsOneRow = effectiveActionsWidth + metrics.gap + metrics.zonesWidth <= mainAvailable;
   const rows: 1 | 2 = fitsOneRow ? 1 : 2;
+  const groupWraps = Math.max(effectiveActionsWidth, metrics.zonesWidth) > mainAvailable;
   const toolbarHeight = rows === 1 ? metrics.rowHeight : metrics.rowHeight * 2 + metrics.gap;
   return {
     rows,
     helpRow: 1,
     zonesRow: rows,
+    compactActions,
+    groupWraps,
     toolbarHeight,
     panelTop: toolbarTopOffset(metrics.topOffset, toolbarHeight, metrics.gap),
   };

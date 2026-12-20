@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anyOverlap, estimateRoomRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement } from '../../src/office3d/logic/tags.ts';
+import { anyOverlap, estimateRoomRect, headFaceRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
 
 const view = { viewWidth: 800, viewHeight: 600 };
@@ -849,4 +849,104 @@ test('U-P5a: 1024-max layout matches fresh layout even after transitioning from 
     countSizes(fresh),
     `1024-max tier counts after resize (${JSON.stringify(countSizes(afterResize))}) must match fresh (${JSON.stringify(countSizes(fresh))})`,
   );
+});
+
+// ---- U-P6: 7-member 1440 no head/face overlap, extreme narrow inspector stage tags stay in room ----
+
+test('U-P6 #2: 7 members at 1440 dock never cover any member head/face rectangle (including front-left Claude Code)', () => {
+  // Reproduces office3d-states-{light,dark}-1440 where back-row Kimi & Codex sit tightly above
+  // front-left Claude Code with realistic ~180x40 full tags: previously a tag pushed below y + 28
+  // slipped past the 16px head/face circles (which stopped at y + 28) and landed right on the face.
+  const dock1440 = { viewWidth: 800, viewHeight: 760 };
+  const obs: Rect[] = [
+    { left: 0, top: 0, right: 800, bottom: 58 },
+    { left: 12, top: 712, right: 788, bottom: 750 },
+  ];
+  const room: Rect = { left: 80, top: 210, right: 720, bottom: 680 };
+  const wideTag = (id: string, x: number, y: number, priority: TagPriority = TAG_PRIORITY.normal): TagInput => ({
+    ...memberTag(id, x, y, priority),
+    width: 180,
+    height: 40,
+  });
+  const tags: TagInput[] = [
+    wideTag('qwen', 330, 290, TAG_PRIORITY.waiting),
+    wideTag('copilot', 185, 365),
+    wideTag('kimi', 310, 355),
+    wideTag('codex', 430, 355),
+    wideTag('claude', 330, 390),
+    wideTag('cursor', 515, 415),
+    wideTag('gemini', 600, 445),
+  ];
+  const out = layoutTags(tags, { ...dock1440, obstacles: obs, roomRect: room });
+  assert.equal(anyPlacedOverlap(out, 2), false, 'no tag-tag overlap');
+  for (const p of out) {
+    assert.equal(p.visible, true, `${p.id} stays visible`);
+    assert.ok(p.size === 'full' || p.size === 'short', `${p.id} stays at least short, got ${p.size}`);
+    const box = placedBox(p);
+    // Tag rectangle must not intersect ANY member's head/face rectangle [x-16, y, x+16, y+48].
+    for (const h of tags) {
+      const headRect = headFaceRect(Math.round(h.x), Math.round(h.y), 16);
+      assert.equal(
+        hits(box, headRect),
+        false,
+        `${p.id} (${p.size}, ${box.left}..${box.right}, ${box.top}..${box.bottom}) covers ${h.id}'s head/face (${headRect.left}..${headRect.right}, ${headRect.top}..${headRect.bottom})`,
+      );
+    }
+  }
+});
+
+test('U-P6 #1: extreme narrow stage (inspector open at 346px and min 220px) keeps 20 tags/badges inside canvas and room', () => {
+  // Reproduces main-light-1440-dock-inspector where the 3D stage is squeezed to ~346px wide.
+  const narrow346 = { viewWidth: 346, viewHeight: 760 };
+  const obs346: Rect[] = [
+    { left: 0, top: 0, right: 346, bottom: 104 },
+    { left: 12, top: 712, right: 334, bottom: 750 },
+  ];
+  const room346: Rect = { left: 32, top: 340, right: 314, bottom: 560 };
+  const tags346: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 66 + col * 52 + (row % 2) * 8;
+    const y = 376 + row * 42;
+    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('n' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const out346 = layoutTags(tags346, { ...narrow346, obstacles: obs346, roomRect: room346 });
+  assert.equal(anyPlacedOverlap(out346, 2), false, 'no overlap at 346px inspector width');
+  for (const p of out346) {
+    assert.equal(p.visible, true, `${p.id} visible at 346px`);
+    const box = placedBox(p);
+    assert.ok(box.left >= 8 && box.right <= narrow346.viewWidth - 8, `${p.id} inside 346px canvas X`);
+    assert.ok(box.top >= 8 && box.bottom <= narrow346.viewHeight - 8, `${p.id} inside 346px canvas Y`);
+    for (const o of obs346) assert.ok(!hits(box, o), `${p.id} off obstacles at 346px`);
+    assert.ok(box.left >= room346.left && box.right <= room346.right, `${p.id} (${box.left}..${box.right}) stays inside room X (${room346.left}..${room346.right})`);
+    assert.ok(box.top >= room346.top && box.bottom <= room346.bottom, `${p.id} (${box.top}..${box.bottom}) stays inside room Y (${room346.top}..${room346.bottom})`);
+  }
+
+  // Extreme minimum visible stage (220px wide): badges still stay inside canvas and room bounds.
+  const narrow220 = { viewWidth: 220, viewHeight: 760 };
+  const obs220: Rect[] = [
+    { left: 0, top: 0, right: 220, bottom: 140 },
+    { left: 12, top: 712, right: 208, bottom: 750 },
+  ];
+  const room220: Rect = { left: 16, top: 340, right: 204, bottom: 560 };
+  const tags220: TagInput[] = Array.from({ length: 12 }, (_, i) => {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = 42 + col * 42;
+    const y = 376 + row * 50;
+    const priority = i === 0 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
+    return memberTag('m' + String(i).padStart(2, '0'), x, y, priority);
+  });
+  const out220 = layoutTags(tags220, { ...narrow220, obstacles: obs220, roomRect: room220 });
+  assert.equal(anyPlacedOverlap(out220, 2), false, 'no overlap at 220px min stage width');
+  for (const p of out220) {
+    assert.equal(p.visible, true, `${p.id} visible at 220px`);
+    const box = placedBox(p);
+    assert.ok(box.left >= 8 && box.right <= narrow220.viewWidth - 8, `${p.id} inside 220px canvas X`);
+    assert.ok(box.top >= 8 && box.bottom <= narrow220.viewHeight - 8, `${p.id} inside 220px canvas Y`);
+    for (const o of obs220) assert.ok(!hits(box, o), `${p.id} off obstacles at 220px`);
+    assert.ok(box.left >= room220.left && box.right <= room220.right, `${p.id} stays inside 220px room X`);
+    assert.ok(box.top >= room220.top && box.bottom <= room220.bottom, `${p.id} stays inside 220px room Y`);
+  }
 });

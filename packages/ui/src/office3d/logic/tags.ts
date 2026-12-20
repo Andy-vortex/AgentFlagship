@@ -131,6 +131,20 @@ export function rectHitsCircle(r: Rect, cx: number, cy: number, radius: number):
   return dx * dx + dy * dy < radius * radius;
 }
 
+/**
+ * Keepout rectangle for a member's head and face below their lifted tag anchor `(x, y)`.
+ * Because TagLayer lifts `y` above the head top by HEAD_GAP (14px), the visible head/face extends
+ * down to ~`y + headRadius * 3` (48px at the default 16px headRadius).
+ */
+export function headFaceRect(x: number, y: number, headRadius: number): Rect {
+  return {
+    left: x - headRadius,
+    top: y,
+    right: x + headRadius,
+    bottom: y + headRadius * 3,
+  };
+}
+
 function overlaps(a: Rect, b: Rect, gap: number): boolean {
   return a.left < b.right + gap && b.left < a.right + gap && a.top < b.bottom + gap && b.top < a.bottom + gap;
 }
@@ -308,12 +322,20 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
     (a, b) => b.priority - a.priority || liftRank(a.id) - liftRank(b.id) || b.y - a.y || a.id.localeCompare(b.id),
   );
   const heads = norm.filter(t => t.visible);
+  const narrowRoom = roomRect
+    ? opts.viewWidth <= 420
+      || (roomRect.right - roomRect.left) < 320
+      || (roomRect.bottom - roomRect.top) < 240
+    : false;
+  const padX = narrowRoom ? 0 : ROOM_PAD_X;
+  const padTop = narrowRoom ? 0 : ROOM_PAD_TOP;
+  const padBottom = narrowRoom ? 0 : ROOM_PAD_BOTTOM;
   const roomBounds: Rect | null = roomRect
     ? {
-        left: Math.max(margin, roomRect.left - ROOM_PAD_X),
-        top: Math.max(margin, roomRect.top - ROOM_PAD_TOP),
-        right: Math.min(opts.viewWidth - margin, roomRect.right + ROOM_PAD_X),
-        bottom: Math.min(opts.viewHeight - margin, roomRect.bottom + ROOM_PAD_BOTTOM),
+        left: Math.max(margin, roomRect.left - padX),
+        top: Math.max(margin, roomRect.top - padTop),
+        right: Math.min(opts.viewWidth - margin, roomRect.right + padX),
+        bottom: Math.min(opts.viewHeight - margin, roomRect.bottom + padBottom),
       }
     : null;
 
@@ -364,18 +386,16 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
           return Math.hypot(cx - t.x, cy - t.y) <= maxD;
         };
         const clearOfOwnFace = (tagRect: Rect) =>
-          headRadius <= 0 || size === 'minimal' || !rectHitsCircle(tagRect, t.x, t.y + headRadius, headRadius);
+          headRadius <= 0 || size === 'minimal' || !overlaps(tagRect, headFaceRect(t.x, t.y, headRadius), 0);
         const clearOfHeads = (tagRect: Rect) => {
           if (headRadius <= 0) return true;
-          // Non-minimal tags never drop below their own head anchor onto their own face.
-          if (size !== 'minimal' && rectHitsCircle(tagRect, t.x, t.y + headRadius, headRadius)) return false;
-          // Non-minimal tags also keep clear of other members' faces below their head anchor.
-          const faceDrop = size === 'minimal' ? 0 : Math.round(headRadius * 0.75);
+          // Non-minimal tags never drop below their own head anchor onto their own head/face.
+          if (size !== 'minimal' && overlaps(tagRect, headFaceRect(t.x, t.y, headRadius), 0)) return false;
           for (let i = 0; i < heads.length; i++) {
             const h = heads[i];
             if (h.id === t.id) continue;
             if (rectHitsCircle(tagRect, h.x, h.y, headRadius)) return false;
-            if (faceDrop > 0 && rectHitsCircle(tagRect, h.x, h.y + faceDrop, headRadius)) return false;
+            if (size !== 'minimal' && overlaps(tagRect, headFaceRect(h.x, h.y, headRadius), 0)) return false;
           }
           return true;
         };
@@ -412,6 +432,8 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
             if (Math.abs(fitLeft) <= maxShift) shifts.add(fitLeft);
             const fitTop = Math.floor(baseTop - roomBounds.top);
             if (fitTop > 0 && fitTop <= maxSteps * step) lifts.add(fitTop);
+            const fitBottom = Math.ceil(baseTop + height - roomBounds.bottom);
+            if (fitBottom > 0 && fitBottom <= maxSteps * step) lifts.add(fitBottom);
           }
           for (let i = 0; i < placed.length; i++) {
             const p = placed[i].rect;
@@ -448,7 +470,7 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
               if (Math.abs(left) <= maxShift) shifts.add(left);
               const up = Math.ceil(baseTop + height - (h.y - headRadius));
               if (up > 0 && up <= maxSteps * step) lifts.add(up);
-              const down = Math.floor(baseTop - (h.y + headRadius * 2));
+              const down = Math.floor(baseTop - (h.y + headRadius * 3));
               if (down < 0 && -down <= maxSteps * step) lifts.add(down);
             }
           }
@@ -487,13 +509,17 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
           return allCandidates().find(ok) ?? null;
         };
 
-        const scan = (ok: (m: Move) => boolean, bounded: boolean): Move | null => {
-          const minTop = bounded ? Math.max(margin + t.reserve, Math.floor(t.y - limit - height)) : margin + t.reserve;
-          const maxTop = bounded ? Math.min(opts.viewHeight - margin - height, Math.ceil(t.y + limit)) : opts.viewHeight - margin - height;
-          const minLeft = bounded ? Math.max(margin, Math.floor(t.x - limit - width)) : margin;
-          const maxL = bounded ? Math.min(opts.viewWidth - margin - width, Math.ceil(t.x + limit)) : opts.viewWidth - margin - width;
-          const stepY = bounded ? 8 : 10;
-          const stepX = bounded ? 10 : 12;
+        const scan = (ok: (m: Move) => boolean, bounded: boolean, insideRoom = false): Move | null => {
+          const rTop = insideRoom && roomBounds ? roomBounds.top : margin;
+          const rBottom = insideRoom && roomBounds ? roomBounds.bottom : opts.viewHeight - margin;
+          const rLeft = insideRoom && roomBounds ? roomBounds.left : margin;
+          const rRight = insideRoom && roomBounds ? roomBounds.right : opts.viewWidth - margin;
+          const minTop = bounded ? Math.max(rTop + t.reserve, Math.floor(t.y - limit - height)) : rTop + t.reserve;
+          const maxTop = bounded ? Math.min(rBottom - height, Math.ceil(t.y + limit)) : rBottom - height;
+          const minLeft = bounded ? Math.max(rLeft, Math.floor(t.x - limit - width)) : rLeft;
+          const maxL = bounded ? Math.min(rRight - width, Math.ceil(t.x + limit)) : rRight - width;
+          const stepY = bounded || insideRoom ? 8 : 10;
+          const stepX = bounded || insideRoom ? 10 : 12;
           let best: (Move & { cost: number }) | null = null;
           for (let top = minTop; top <= maxTop; top += stepY) {
             for (let left = minLeft; left <= maxL; left += stepX) {
@@ -537,13 +563,15 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
             ?? s.pick(mv => s.free(mv, true, false, true, maxDist[sz] * distScale, true))
             ?? s.pick(mv => s.free(mv, true, false, true, expandedDist, true))
             ?? s.pick(mv => s.free(mv, false, false, true, expandedDist, true))
-            ?? s.pick(mv => s.free(mv, false, false, false, expandedDist, true))
-            ?? s.pick(mv => s.free(mv, false, false, false))
-            ?? s.scan(mv => s.free(mv, false, false, false), false);
+            ?? (narrowRoom ? s.scan(mv => s.free(mv, false, false, true, expandedDist, true), false, true) : null)
+            ?? (narrowRoom ? null : s.pick(mv => s.free(mv, false, false, false, expandedDist, true)))
+            ?? (narrowRoom ? null : s.pick(mv => s.free(mv, false, false, false)))
+            ?? (narrowRoom ? null : s.scan(mv => s.free(mv, false, false, false), false));
         } else if (!m && isLast && headRadius > 0) {
           // Normal minimal badge that cannot clear surrounding heads within anchor distance keeps its natural place.
           m = s.pick(mv => s.free(mv, true, false, true))
-            ?? s.pick(mv => s.free(mv, true, false, false));
+            ?? (narrowRoom ? s.scan(mv => s.free(mv, false, false, true), false, true) : null)
+            ?? (narrowRoom ? null : s.pick(mv => s.free(mv, true, false, false)));
         }
         if (m) chosen = { s, m, layer: baseLayer };
       }
@@ -555,9 +583,10 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
         : chain[chain.length - 1];
       const smallest = shape(fallbackSize);
       if (!chosen) {
-        const allowOverflowScan = allowWideScan || (urgent && fallbackSize === 'minimal');
+        const allowOverflowScan = allowWideScan || narrowRoom || (urgent && fallbackSize === 'minimal');
         const m = smallest.pick(mv => smallest.free(mv, false, true, true))
           ?? smallest.pick(mv => smallest.free(mv, false, false, true))
+          ?? (narrowRoom ? smallest.scan(mv => smallest.free(mv, false, false, true), false, true) : null)
           ?? smallest.pick(mv => smallest.free(mv, false, true, false))
           ?? smallest.pick(mv => smallest.free(mv, false, false, false))
           ?? (allowOverflowScan ? smallest.scan(mv => smallest.free(mv, false, false, false), false) : null);

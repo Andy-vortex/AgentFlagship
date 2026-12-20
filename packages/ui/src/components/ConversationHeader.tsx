@@ -181,15 +181,17 @@ export const ConversationHeader: React.FC = () => {
     >
       <div className={`min-w-0 flex-1 flex items-center ${layout.tight ? 'gap-2' : 'gap-3'}`}>
         {layout.avatars && present.length > 0 && (
-          <span className="flex items-center -space-x-1.5 shrink-0" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
-            {present.slice(0, avatarSlice.shown).map((m) => (
-              <MemberAvatar key={m.agent.id} agent={m.agent} size="sm" className="ring-2 ring-[color:var(--ao-bg-canvas)] rounded-full" />
-            ))}
+          <span className="flex items-center shrink-0" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
+            <span className="flex items-center -space-x-1.5">
+              {present.slice(0, avatarSlice.shown).map((m) => (
+                <MemberAvatar key={m.agent.id} agent={m.agent} size="sm" className="ring-2 ring-[color:var(--ao-bg-canvas)] rounded-full" />
+              ))}
+            </span>
             {avatarSlice.overflow > 0 && (
               <span
                 data-testid="conversation-avatar-overflow"
                 title={`另外还有 ${avatarSlice.overflow} 位成员`}
-                className="h-5 min-w-5 px-1 rounded-full bg-ao-elevated text-ao-secondary text-ao-caption font-medium font-mono-tabular inline-flex items-center justify-center ring-2 ring-[color:var(--ao-bg-canvas)]"
+                className="ml-1.5 h-5 min-w-5 px-1.5 rounded-full bg-ao-elevated text-ao-secondary text-ao-caption font-medium font-mono-tabular inline-flex items-center justify-center ring-2 ring-[color:var(--ao-bg-canvas)]"
               >
                 +{avatarSlice.overflow}
               </span>

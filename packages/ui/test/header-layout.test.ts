@@ -70,3 +70,18 @@ test('header: rename input keeps its focus ring inside the box and does not encr
   assert.ok(headerEditor, 'header title editor');
   assert.doesNotMatch(headerEditor[0], /-ml-1\b/);
 });
+
+test('U-P6 #3: +N overflow pill sits outside the negative-margin avatar stack with positive spacing and standard caption size', () => {
+  const src = readFileSync(new URL('../src/components/ConversationHeader.tsx', import.meta.url), 'utf8');
+  const avatarGroup = src.match(/\{layout\.avatars && present\.length > 0 && \([\s\S]*?conversation-avatar-overflow[\s\S]*?\)\}/)?.[0];
+  assert.ok(avatarGroup, 'avatar group with overflow pill exists');
+  // The -space-x-* stack must wrap only the avatars, closing BEFORE the overflow pill renders.
+  const stackCloseIdx = avatarGroup.indexOf('</span>');
+  const overflowIdx = avatarGroup.indexOf('conversation-avatar-overflow');
+  assert.ok(stackCloseIdx > 0 && stackCloseIdx < overflowIdx, 'negative-margin avatar stack closes before +N pill');
+  const pillTag = avatarGroup.match(/<span[^>]*data-testid="conversation-avatar-overflow"[^>]*>/)?.[0];
+  assert.ok(pillTag, '+N overflow pill element exists');
+  assert.match(pillTag, /\bml-(?:1|1\.5|2)\b/, '+N pill has positive left margin separating it from the 3rd avatar');
+  assert.match(pillTag, /\btext-ao-caption\b/, '+N pill uses standard caption type scale token');
+  assert.doesNotMatch(pillTag, /\btext-\[/, '+N pill does not use arbitrary font size');
+});

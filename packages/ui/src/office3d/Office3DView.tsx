@@ -8,7 +8,15 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
-import { activeCameraZone, toolbarTopOffset, zoneButtonAriaLabel, zoneButtonLabel, zoneDisabledTip } from './scene/sceneContext.ts';
+import {
+  TOOLBAR_COMPACT_ACTIONS_WIDTH,
+  activeCameraZone,
+  toolbarTopOffset,
+  zoneButtonAriaLabel,
+  zoneButtonLabel,
+  zoneDisabledTip,
+  zoneDisabledTipId,
+} from './scene/sceneContext.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
@@ -346,6 +354,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const shownCount = shown.length;
   const empty = members.every(m => m.activity === 'absent');
+  const compactActions = viewWidth > 0 && viewWidth < TOOLBAR_COMPACT_ACTIONS_WIDTH;
 
   return (
     <div
@@ -408,37 +417,39 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </SceneErrorBoundary>
       )}
 
-      <div className="o3d-toolbar" ref={toolbarRef}>
+      <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined}>
         <div className="o3d-toolbar__main">
           <div className="o3d-toolbar__group">
             <span className="o3d-toolbar__count">{shownCount} 位成员</span>
             {!broken && (
-              <button type="button" className="o3d-btn" data-testid="office3d-reset-view" aria-keyshortcuts="0"
+              <button type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-reset-view" aria-label="回到默认视角" aria-keyshortcuts="0" title="回到默认视角（0）"
                 onClick={() => runShortcut({ kind: 'home' }, null)}>
-                <LocateFixed size={13} aria-hidden="true" />回到默认视角
+                <LocateFixed size={13} aria-hidden="true" /><span className="o3d-toolbar__label">回到默认视角</span>
               </button>
             )}
             {!broken && (
               <button
                 type="button"
-                className="o3d-btn"
+                className="o3d-btn o3d-toolbar__action"
                 data-testid="office3d-arrange-btn"
+                aria-label="布置办公室"
+                title="布置办公室"
                 aria-pressed={arranging}
                 onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(v => !v); }}
               >
-                <LayoutGrid size={13} aria-hidden="true" />布置办公室
+                <LayoutGrid size={13} aria-hidden="true" /><span className="o3d-toolbar__label">布置办公室</span>
               </button>
             )}
             {worldReady && (
-              <button ref={shopBtnRef} type="button" className="o3d-btn" data-testid="office3d-shop-btn" aria-pressed={shopOpen} aria-haspopup="dialog"
+              <button ref={shopBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-shop-btn" aria-label="商店" title="商店" aria-pressed={shopOpen} aria-haspopup="dialog"
                 onClick={() => (shopOpen ? closeShop() : openShop({ memberId: openId }))}>
-                <ShoppingBag size={13} aria-hidden="true" />商店
+                <ShoppingBag size={13} aria-hidden="true" /><span className="o3d-toolbar__label">商店</span>
               </button>
             )}
             {worldReady && !broken && (
-              <button ref={wardrobeBtnRef} type="button" className="o3d-btn" data-testid="office3d-wardrobe-btn" aria-pressed={!!wardrobeMember} aria-haspopup="dialog"
+              <button ref={wardrobeBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-wardrobe-btn" aria-label="换装" title="换装" aria-pressed={!!wardrobeMember} aria-haspopup="dialog"
                 disabled={shown.length === 0} onClick={() => openWardrobe(wardrobeMember ? null : openId ?? shown[0]?.id ?? null)}>
-                <Shirt size={13} aria-hidden="true" />换装
+                <Shirt size={13} aria-hidden="true" /><span className="o3d-toolbar__label">换装</span>
               </button>
             )}
           </div>
@@ -455,18 +466,22 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                     type="button"
                     className={locked ? 'o3d-btn o3d-btn--tip' : 'o3d-btn'}
                     data-testid={`office3d-zone-${zone}`}
-                    aria-label={disabledTip ? `${ariaLabel}（${disabledTip}）` : ariaLabel}
+                    aria-label={ariaLabel}
+                    aria-describedby={locked ? zoneDisabledTipId(zone) : undefined}
                     aria-keyshortcuts={String(i + 1)}
                     aria-pressed={activeZone === zone}
                     aria-disabled={locked ? 'true' : undefined}
                     data-disabled-tip={disabledTip}
-                    title={disabledTip ?? `${ariaLabel}（${i + 1}）`}
+                    title={locked ? undefined : `${ariaLabel}（${i + 1}）`}
                     onClick={() => goToZone(zone)}
                   >
                     {label}
                   </button>
                 );
               })}
+              {ZONE_IDS.filter(zone => lockedZones.has(zone)).map(zone => (
+                <span key={zone} id={zoneDisabledTipId(zone)} className="o3d-sr">{zoneDisabledTip(zone)}</span>
+              ))}
             </div>
           )}
           <p className="o3d-toolbar__note" role="status" data-testid="office3d-camera-note" style={{ margin: 0 }}>{cameraNote}</p>

@@ -11,12 +11,14 @@ import { C, screenLook } from '../../src/office3d/scene/instancing.ts';
 import { roomPalette, shellMeshTint, themedScreenLook } from '../../src/office3d/scene/palette.ts';
 import {
   activeCameraZone,
+  TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
   toolbarLayout,
   toolbarTopOffset,
   zoneButtonAriaLabel,
   zoneButtonLabel,
   zoneDisabledTip,
+  zoneDisabledTipId,
 } from '../../src/office3d/scene/sceneContext.ts';
 
 const indexCss = readFileSync(new URL('../../src/index.css', import.meta.url), 'utf8');
@@ -292,4 +294,61 @@ test('toolbar pins ? button to top-right without orphan wrapping across 1024/128
     assert.equal(layout.helpRow, 1, `width ${w}: ? never drops to row 2`);
     assert.ok(layout.rows === 1 || layout.zonesRow === 2, `width ${w}: row 2 only exists when zone group wraps`);
   }
+});
+
+test('U-P6 #1: narrow 3D stage toolbar never stacks count vertically, never overflows into ?, and collapses actions to icons', () => {
+  // CSS guarantees: count never wraps, group wraps inside max-width: 100%, and ? stays in normal flex flow (not absolute).
+  const countBlock = o3dCss.match(/\.o3d-toolbar__count\s*\{([^}]+)\}/)?.[1];
+  assert.ok(countBlock, '.o3d-toolbar__count rule exists');
+  assert.match(countBlock, /white-space:\s*nowrap/, 'N 位成员 must never wrap vertically');
+
+  const groupBlock = o3dCss.match(/\.o3d-toolbar__group\s*\{([^}]+)\}/)?.[1];
+  assert.ok(groupBlock, '.o3d-toolbar__group rule exists');
+  assert.match(groupBlock, /flex-wrap:\s*wrap/, 'toolbar group wraps when container is narrower than a single pill');
+  assert.match(groupBlock, /max-width:\s*100%/, 'toolbar group never overflows .o3d-toolbar__main into ? button');
+
+  const helpBlock = o3dCss.match(/\.o3d-toolbar__help\s*\{([^}]+)\}/)?.[1];
+  assert.ok(helpBlock, '.o3d-toolbar__help rule exists');
+  assert.doesNotMatch(helpBlock, /position:\s*absolute/, '? button stays in normal flex flow, not absolute');
+
+  // Compact icon mode CSS & TSX wiring when stage is narrowed (e.g. inspector drawer open at 346px or min 220px).
+  assert.match(o3dCss, /\.o3d-toolbar\[data-compact-actions\]\s+\.o3d-toolbar__label\s*\{[^}]*display:\s*none/);
+  assert.match(viewTsx, /data-compact-actions=/, 'Office3DView toggles data-compact-actions on narrow stage widths');
+  assert.match(viewTsx, /TOOLBAR_COMPACT_ACTIONS_WIDTH/, 'Office3DView uses TOOLBAR_COMPACT_ACTIONS_WIDTH threshold');
+
+  // Pure layout model across narrowest possible inspector-yield widths (220px stage -> 196px inner) up to wide docks.
+  assert.ok(TOOLBAR_COMPACT_ACTIONS_WIDTH > 460 && TOOLBAR_COMPACT_ACTIONS_WIDTH <= 520);
+  // 1440 dock with inspector open: ~346px stage -> 322px inner width -> compact actions fit cleanly beside ? on row 1.
+  const inspector1440 = toolbarLayout(322, TOOLBAR_DEFAULT_METRICS);
+  assert.equal(inspector1440.compactActions, true, '322px inner width collapses secondary actions to icons');
+  assert.equal(inspector1440.helpRow, 1, '322px inner width keeps ? in row 1 without overlap');
+  assert.equal(inspector1440.groupWraps, false, '322px inner width fits compact actions and zones without clipping');
+
+  // Extreme minimum visible stage (INSPECTOR_STAGE_MIN_VISIBLE_WIDTH = 220px -> 196px inner width).
+  const minStage = toolbarLayout(196, TOOLBAR_DEFAULT_METRICS);
+  assert.equal(minStage.compactActions, true, '196px inner width collapses secondary actions to icons');
+  assert.equal(minStage.groupWraps, true, '196px inner width allows groups to wrap inside main without overflowing');
+  assert.equal(minStage.helpRow, 1, '196px inner width keeps ? in flow at row 1');
+
+  // Normal dock widths (1024 dock = 500px inner) keep full text labels.
+  const dock1024 = toolbarLayout(500, TOOLBAR_DEFAULT_METRICS);
+  assert.equal(dock1024.compactActions, false, '500px inner width keeps full action labels');
+});
+
+test('U-P6 #4: locked 3D zone buttons use only custom tooltip (no native title), expose aria-describedby, and stay keyboard focusable', () => {
+  for (const zone of ZONE_IDS) {
+    assert.equal(zoneDisabledTipId(zone), `office3d-zone-tip-${zone}`);
+  }
+  const zoneBtnBlock = viewTsx.match(/data-testid=\{`office3d-zone-\$\{zone\}`\}[\s\S]*?>\s*\{label\}\s*<\/button>/)?.[0];
+  assert.ok(zoneBtnBlock, 'zone button JSX block exists');
+  // Must NOT set native title to disabledTip when locked (eliminates duplicate native + custom tooltip).
+  assert.match(zoneBtnBlock, /title=\{locked\s*\?\s*undefined\s*:/, 'locked zone button omits native title');
+  assert.doesNotMatch(zoneBtnBlock, /title=\{disabledTip\b/, 'no native title={disabledTip} duplicating custom tooltip');
+  // Keeps custom tooltip data attribute & aria-disabled (not native disabled, so Tab focuses it).
+  assert.match(zoneBtnBlock, /data-disabled-tip=\{disabledTip\}/);
+  assert.match(zoneBtnBlock, /aria-disabled=\{locked\s*\?\s*'true'\s*:\s*undefined\}/);
+  assert.doesNotMatch(zoneBtnBlock, /\bdisabled=\{locked\}/, 'must not use native disabled which blocks keyboard focus');
+  // Screen reader description linked via aria-describedby to an sr-only element.
+  assert.match(zoneBtnBlock, /aria-describedby=\{locked\s*\?\s*zoneDisabledTipId\(zone\)\s*:\s*undefined\}/);
+  assert.match(viewTsx, /id=\{zoneDisabledTipId\(zone\)\}[\s\S]{0,80}className="o3d-sr"/);
 });
