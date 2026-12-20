@@ -1090,10 +1090,11 @@ async fn stop_enters_stop_unconfirmed_until_the_forced_kill_lands() {
     let saw_stop_unconfirmed = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let state = confirm_rx.borrow().clone();
-            if let Confirmation::Unconfirmed { reason, pids, .. } = state {
-                if reason == STOP_UNCONFIRMED && pids.contains(&leader_pid) {
-                    return true;
-                }
+            if let Confirmation::Unconfirmed { reason, pids, .. } = state
+                && reason == STOP_UNCONFIRMED
+                && pids.contains(&leader_pid)
+            {
+                return true;
             }
             if confirm_rx.changed().await.is_err() {
                 return false;
