@@ -1,16 +1,16 @@
 {
-  "workspace": "D:\\af-fixture\\af-conformance-oPFw5W\\project",
+  "workspace": "D:\\af-fixture\\af-conformance-Nmh7Z1\\project",
   "basic": {
-    "id": "sess_fa3bf8e3",
+    "id": "sess_59c60732",
     "masked": "sk-c****6789"
   },
   "more": {
-    "sessionId": "sess_d7901d8f",
-    "otherSessionId": "sess_122e2b3b",
-    "messageId": "msg_56b5c604-d",
+    "sessionId": "sess_72e800d1",
+    "otherSessionId": "sess_b94c6163",
+    "messageId": "msg_ee3da406-2",
     "attachment": {
-      "id": "att_0463acc5",
-      "filename": "att_0463acc5_cross-kernel.txt",
+      "id": "att_ddeef1e3",
+      "filename": "att_ddeef1e3_cross-kernel.txt",
       "originalName": "cross-kernel.txt"
     },
     "draftRevision": 1,
@@ -18,7 +18,7 @@
     "importedSkillId": "skill_eef2024db9",
     "pluginId": "skill:global:skill_8a6c9b4292",
     "agentName": "cross-kernel-agent",
-    "contextPackId": "pack_20f6ba97-82c",
+    "contextPackId": "pack_a6e9c3fd-16f",
     "repo": {
       "fileCount": 2,
       "symbolCount": 3,
@@ -43,7 +43,7 @@
       }
     ],
     "tabs": [
-      "D:\\af-fixture\\af-conformance-oPFw5W\\project"
+      "D:\\af-fixture\\af-conformance-Nmh7Z1\\project"
     ]
   },
   "counts": {
@@ -77,7 +77,5 @@
     "plugins",
     "workbench"
   ],
-  "skillMtimes": {
-    "cross-kernel-skill.md": 1797791996197
-  }
+  "skillMtimeSeconds": 1797791996
 }

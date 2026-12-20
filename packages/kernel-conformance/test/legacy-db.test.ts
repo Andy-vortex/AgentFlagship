@@ -243,26 +243,25 @@ function checkWorldUpgraded(home: string): void {
 describe('legacy TS v6 database: drafts, uploads, skills, settings, code index', () => {
   it('everything the legacy TS kernel stored is listed and readable by the Rust kernel', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'more');
-    const meta = readMeta<{ workspace: string; basic: { id: string; masked: string }; more: MoreData; settingKinds: string[] }>('more');
-    // Git does not preserve file mtimes across clones, while plugin skill grants hash the skill
-    // file's exact mtimeMs (including sub-ms nanoseconds) and raw text. Pin the temp copy to a
-    // whole second and re-hash the existing TS grant entry on the temp DB copy so the test is
-    // deterministic across fresh clones and POSIX/Windows filesystems.
+    const meta = readMeta<{ workspace: string; basic: { id: string; masked: string }; more: MoreData; settingKinds: string[]; skillMtimeSeconds: number }>('more');
+    // Git does not preserve file mtimes across clones, while the TS kernel computed its plugin
+    // grant hash from the skill file's exact whole-second mtime (`skillMtimeSeconds`). Restore
+    // only the file's mtime on the temp copy — never mutate the TS-written grant hash in SQLite.
     const skillFile = path.join(folders.home, '.agenthub', 'skills', 'cross-kernel-skill.md');
-    utimesSync(skillFile, 1_797_791_996, 1_797_791_996);
+    utimesSync(skillFile, meta.skillMtimeSeconds, meta.skillMtimeSeconds);
     {
-      const db = new DatabaseSync(dbPath(folders.home));
+      const db = new DatabaseSync(dbPath(folders.home), { readOnly: true });
       try {
-        const row = db.prepare("SELECT key, value_json FROM app_settings WHERE key LIKE 'plugins:v1:%'").get() as { key: string; value_json: string } | undefined;
+        const row = db.prepare("SELECT value_json FROM app_settings WHERE key LIKE 'plugins:v1:%'").get() as { value_json: string } | undefined;
         assert.ok(row, 'the TS kernel persisted a plugins:v1 grant row');
         const state = JSON.parse(row.value_json) as { grants: Record<string, string> };
-        assert.match(state.grants[meta.more.pluginId] ?? '', /^[0-9a-f]{64}$/, 'the TS kernel persisted the skill grant hash');
-        const mtimeMs = statSync(skillFile).mtimeMs;
+        const storedHash = state.grants[meta.more.pluginId];
+        assert.match(storedHash ?? '', /^[0-9a-f]{64}$/, 'the TS kernel persisted the skill grant hash');
         const rawSkill = readFileSync(skillFile, 'utf8');
-        state.grants[meta.more.pluginId] = createHash('sha256')
-          .update(JSON.stringify([meta.workspace, meta.more.pluginId, mtimeMs, rawSkill, true, 'worker']))
+        const expectedHash = createHash('sha256')
+          .update(JSON.stringify([meta.workspace, meta.more.pluginId, meta.skillMtimeSeconds * 1000, rawSkill, true, 'worker']))
           .digest('hex');
-        db.prepare('UPDATE app_settings SET value_json = ? WHERE key = ?').run(JSON.stringify(state), row.key);
+        assert.equal(storedHash, expectedHash, 'the TS-written grant hash matches the formula with meta.skillMtimeSeconds');
       } finally { db.close(); }
     }
     const counts = rowCounts(folders.home);
