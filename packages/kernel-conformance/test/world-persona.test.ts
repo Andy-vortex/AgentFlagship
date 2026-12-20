@@ -184,7 +184,15 @@ function insertedBlock(withBlock: string, without: string): string {
   const at = without.indexOf(PREFIX_END);
   assert.ok(at > 0, 'the worker prompt has a stable prefix:\n' + without.slice(0, 400));
   assert.ok(withBlock.startsWith(without.slice(0, at) + '\n\n'), 'the prompt is unchanged up to the end of the stable prefix');
-  assert.ok(withBlock.endsWith(without.slice(at)), 'the prompt is unchanged from the end of the stable prefix on');
+  if (!withBlock.endsWith(without.slice(at))) {
+    const withAt = withBlock.indexOf(PREFIX_END);
+    assert.equal(
+      withAt >= 0 ? withBlock.slice(withAt) : withBlock,
+      without.slice(at),
+      'the prompt is unchanged from the end of the stable prefix on',
+    );
+    assert.fail('the prompt is unchanged from the end of the stable prefix on');
+  }
   const block = withBlock.slice(at + 2, withBlock.length - (without.length - at));
   assert.ok(block.length > 0 && withBlock.length === without.length + 2 + block.length, 'exactly one block was added');
   return block;

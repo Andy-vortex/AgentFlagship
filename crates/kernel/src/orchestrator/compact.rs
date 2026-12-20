@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::direct::{Live, cli_args, run_cli};
+use super::direct::{CliUsage, Live, cli_args, run_cli};
 use super::memory::{self, CHECKPOINT_SYSTEM_PROMPT, Role};
 use super::planner::find_agent;
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of};
@@ -150,10 +150,10 @@ pub async fn fast_inference(
         let sup = supervisor.clone();
         let target = state.db.call(move |conn| super::api_model::planner_target(conn, &secrets, None, Some(&sup))).await.ok().flatten()?;
         let estimate = state.quotas.record_prompt(&target.agent_id, &format!("{system}\n{user}"), Some(&target.model));
-        let reply = super::api_model::generate(&target, &target.model, system, user, API_LIMIT).await.ok()?;
-        state.quotas.reconcile(&target.agent_id, &target.model, None, None, estimate);
+        let reply = super::api_model::generate_with_usage(&target, &target.model, system, user, API_LIMIT).await.ok()?;
+        state.quotas.reconcile_telemetry(&target.agent_id, &target.model, &reply.usage, estimate, 0);
         agents_updated(state, supervisor_id).await;
-        let clean = strip_model_thinking_tags(&reply);
+        let clean = strip_model_thinking_tags(&reply.text);
         return (!clean.is_empty()).then_some(clean);
     }
     if supervisor["kind"] != "cli" || supervisor["installed"] != true {
@@ -166,10 +166,12 @@ pub async fn fast_inference(
     let args = cli_args(&id, &prompt, workspace, mcp.is_file().then_some(mcp.as_path()))?;
     let policy = state.db.call(|conn| store::read_policy(conn)).await.ok()?;
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
-    state.quotas.record_prompt(&id, &prompt, None);
+    // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
+    let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
+    let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
     agents_updated(state, supervisor_id).await;
     let mut live = Live::quiet(state, session_id);
-    let out = run_cli(state, &id, executable, args, workspace, limit, &mut live).await;
+    let out = run_cli(state, &id, executable, args, &mut live, &CliUsage { cwd: workspace, limit, est_prompt, model }).await;
     agents_updated(state, supervisor_id).await;
     let text = super::cleaner::extract(&id, &out?, "", 1200);
     (!text.is_empty()).then_some(text)

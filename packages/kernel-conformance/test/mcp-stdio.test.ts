@@ -166,12 +166,18 @@ describe('--mcp-stdio dispatch_worker', () => {
   let held: string;
   let free: string;
   let marker: string;
+  let quotaFile: string;
+  const QUOTA = JSON.stringify({ codex: { modelId: 'o4-mini', usedTokens: 7, promptTokens: 7, completionTokens: 0, source: 'cli-config', updatedAt: 1 } });
   const cleanups: Array<() => unknown> = [];
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
   before(async () => {
     kernel = await startFlowKernel(t, {
-      prepare({ root, workspace }) {
+      prepare({ root, workspace, home }) {
         marker = path.join(root, 'check-ran.txt');
+        // Usage the kernel recorded earlier: the MCP process must leave the file as it is.
+        quotaFile = path.join(home, '.agenthub', 'quota-usage.json');
+        mkdirSync(path.dirname(quotaFile), { recursive: true });
+        writeFileSync(quotaFile, QUOTA);
         writeFileSync(path.join(workspace, 'check.cjs'), `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran\\n');\n`);
         const file = path.join(workspace, 'package.json');
         const pkg = JSON.parse(readFileSync(file, 'utf8'));
@@ -265,6 +271,15 @@ describe('--mcp-stdio dispatch_worker', () => {
     await settled(known, 'CHECK_PERMISSION');
     assert.ok(kernel.calls().some(c => c.event === 'worker' && c.match === '[执行单] task_1 '), 'the member ran the task');
     assert.equal(existsSync(path.join(kernel.workspace, 'mcp.txt')), false, 'nothing was merged');
+    // The run of the MCP process is metered into the shared database (telemetry row, dispatch
+    // transcript) but never into quota-usage.json, which only the kernel writes (the TypeScript
+    // kernel's stdio mode has no quota tracker at all).
+    const summary = (await kernel.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId: free } })).body;
+    const row = (summary.recent as Array<{ agentId: string; phase: string; threadId: string }>).find(r => r.threadId === body.threadId);
+    assert.deepEqual([row?.agentId, row?.phase], [WORKER, 'worker'], JSON.stringify(summary.recent));
+    const logs = (await kernel.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId: free } })).body.logs as Array<{ id: string; threadId: string; workerAgentId: string }>;
+    assert.ok(logs.some(l => l.threadId === body.threadId && l.workerAgentId === WORKER && !l.id.startsWith('legacy_')), JSON.stringify(logs));
+    assert.equal(readFileSync(quotaFile, 'utf8'), QUOTA, 'the MCP process does not write quota-usage.json');
   });
 
   it('a dispatched run is held by the workspace-command gate', { skip: rustOnly, timeout: 180_000 }, async () => {

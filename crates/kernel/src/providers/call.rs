@@ -47,6 +47,9 @@ pub struct Completion {
     pub finish: Finish,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
+    /// Prompt tokens the provider served from its cache, when it reported more than 0
+    /// (`extractCachedPromptTokens`).
+    pub cached_prompt_tokens: Option<u64>,
     /// Response headers in lower case (rate-limit figures for the quota view).
     pub headers: Vec<(String, String)>,
 }
@@ -125,6 +128,18 @@ pub fn parse(kind: Kind, body: &Value) -> Option<Parsed> {
     }
 }
 
+/// The prompt tokens a success body reports as served from the provider's cache: OpenAI's
+/// `usage.prompt_tokens_details.cached_tokens`, Anthropic's `usage.cache_read_input_tokens`;
+/// none when absent or 0.
+pub fn cached_tokens(kind: Kind, body: &Value) -> Option<u64> {
+    let usage = &body["usage"];
+    let n = match kind {
+        Kind::OpenAi => usage["prompt_tokens_details"]["cached_tokens"].as_f64(),
+        Kind::Anthropic => usage["cache_read_input_tokens"].as_f64(),
+    };
+    n.filter(|n| n.is_finite() && *n > 0.0).map(|n| n.round() as u64)
+}
+
 fn endpoint(request: &ChatRequest) -> String {
     match request.kind {
         Kind::OpenAi => format!("{}/chat/completions", super::openai_base(request.base_url)),
@@ -155,13 +170,14 @@ pub async fn complete(request: &ChatRequest<'_>, policy: &Policy) -> Result<Comp
         };
         let (failure, retry_after, last) = match net::send(http).await {
             Ok(answer) if answer.ok() => {
-                let parsed = answer.json().and_then(|v| parse(request.kind, &v)).ok_or(CallError::Malformed)?;
-                let (text, reason, prompt_tokens, completion_tokens) = parsed;
+                let reply = answer.json().ok_or(CallError::Malformed)?;
+                let (text, reason, prompt_tokens, completion_tokens) = parse(request.kind, &reply).ok_or(CallError::Malformed)?;
                 return Ok(Completion {
                     text,
                     finish: provider_retry::finish(reason.as_deref()),
                     prompt_tokens,
                     completion_tokens,
+                    cached_prompt_tokens: cached_tokens(request.kind, &reply),
                     headers: answer.headers,
                 });
             }
@@ -314,5 +330,16 @@ mod tests {
         assert!(raw.starts_with("POST /v1/messages "), "{raw}");
         assert!(raw.contains("x-api-key: sk-table"));
         assert!(raw.contains(r#""system":"sys""#));
+    }
+
+    #[test]
+    fn cached_prompt_tokens_are_read_from_either_usage_shape() {
+        let openai = json!({"usage": {"prompt_tokens": 9, "prompt_tokens_details": {"cached_tokens": 4}}});
+        assert_eq!(cached_tokens(Kind::OpenAi, &openai), Some(4));
+        let anthropic = json!({"usage": {"input_tokens": 9, "cache_read_input_tokens": 6}});
+        assert_eq!(cached_tokens(Kind::Anthropic, &anthropic), Some(6));
+        assert_eq!(cached_tokens(Kind::OpenAi, &json!({"usage": {"prompt_tokens_details": {"cached_tokens": 0}}})), None);
+        assert_eq!(cached_tokens(Kind::OpenAi, &anthropic), None);
+        assert_eq!(cached_tokens(Kind::Anthropic, &json!({})), None);
     }
 }

@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
-import { kernelLogTail, killLeftoverStubs, requestPlan, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
+import { kernelLogTail, killLeftoverStubs, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
 import { kernelCommand, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 import { dbPath, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
 
@@ -848,4 +848,62 @@ describe('a v1.2.0 database upgraded by either kernel', { skip }, () => {
     assert.ok(profile[0].economy_started_at > 0 && profile[0].economy_started_at === profile[0].updated_at);
     for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(cb[table], [], `${table} starts empty`);
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Usage written by one kernel and read by the other: the token telemetry rows, the dispatch
+// transcripts and quota-usage.json of a supervised run (stage 1 gaps B12, N2).
+// ---------------------------------------------------------------------------------------------
+
+if (runsHere) describe('switching kernels: usage recorded by the first kernel', { skip }, () => {
+  for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
+    it(`${label}: telemetry, dispatch transcripts and quota usage are read by the second`, { timeout: 240_000 }, async t => {
+      const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
+      const one = await startFlowKernel(t, { command: pick(first) });
+      const events = await one.ws<any>();
+      const sessionId = (await one.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+      assert.equal((await one.api<any>('PUT /api/routing-policy', { body: policyFor(one.workspace) })).status, 200);
+      one.setScript({ plan: { tasks: [task('usage', 'src/usage.ts')] }, review: { verdict: 'PASS' },
+        workers: [{ write: { 'src/usage.ts': 'export const usage = 1;\n' }, lines: ['model: stub-codex-7', 'tokens used: 2468'] }] });
+      const card = await requestPlan(one, events, sessionId);
+      const approved = await one.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+      assert.equal(approved.status, 200, JSON.stringify(approved.body));
+      const written = await until(async () => {
+        const s = (await one.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId } })).body;
+        return (s.recent as Array<{ phase: string }>).some(r => r.phase === 'worker') ? s : undefined;
+      }, 'the worker telemetry row' + kernelLogTail(one), 120_000);
+      const logs = (await one.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId } })).body.logs as Array<{ id: string }>;
+      const transcript = logs.find(l => !l.id.startsWith('legacy_'));
+      assert.ok(transcript, JSON.stringify(logs));
+      const codex = await until(async () => {
+        const q = (await one.api<any>('GET /api/agents')).body.agents.find((a: { id: string }) => a.id === 'codex')?.quota;
+        return q?.usedTokens >= 2468 ? q : undefined;
+      }, 'codex usage from its terminal');
+      // The TypeScript kernel writes streamed usage 300 ms later and does not write it when it stops:
+      // wait until the file holds the figures before stopping, so the second kernel reads them.
+      const usageFile = path.join(one.home, '.agenthub', 'quota-usage.json');
+      await until(() => existsSync(usageFile) && JSON.parse(readFileSync(usageFile, 'utf8')).codex?.usedTokens >= codex.usedTokens, 'codex usage in quota-usage.json');
+      await one.stop();
+      killLeftoverStubs(one.stubLog, one.root);
+
+      const two = await startKernel(t, { command: pick(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+      const read = (await two.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId } })).body;
+      const ids = (rows: Array<{ id: string }>) => rows.map(r => r.id).sort();
+      for (const row of written.recent as Array<{ id: string }>) {
+        assert.ok(ids(read.recent).includes(row.id), `telemetry row ${row.id} is read`);
+      }
+      const byId = new Map((read.recent as Array<Record<string, unknown>>).map(r => [r.id, r]));
+      for (const row of written.recent as Array<Record<string, unknown>>) assert.deepEqual(byId.get(row.id), row, 'the row reads the same');
+      assert.ok(read.workerTokens >= written.workerTokens && read.planningTokens >= written.planningTokens);
+      const readLogs = (await two.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId } })).body.logs as Array<{ id: string }>;
+      assert.deepEqual(readLogs.find(l => l.id === transcript.id), transcript, 'the dispatch transcript reads the same');
+      const quota = (await two.api<any>('GET /api/agents')).body.agents.find((a: { id: string }) => a.id === 'codex')?.quota;
+      const stored = JSON.parse(readFileSync(usageFile, 'utf8')).codex;
+      assert.ok(codex.usedTokens >= 2468 && stored.usedTokens >= codex.usedTokens, JSON.stringify(stored));
+      assert.equal(quota?.usedTokens, stored.usedTokens, 'quota-usage.json is read as written');
+      assert.equal(quota?.modelId, 'stub-codex-7');
+      assert.equal(quota?.source, 'pty-parsed');
+      await two.stop();
+    });
+  }
 });

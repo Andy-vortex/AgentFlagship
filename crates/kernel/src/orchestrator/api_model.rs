@@ -30,6 +30,8 @@ const MAX_OUTPUT_TOKENS: u32 = 8192;
 #[derive(Clone)]
 pub struct ApiTarget {
     pub agent_id: String,
+    /// The provider the call goes to (for its unit rate, `AF_UNIT_PRICES`).
+    pub provider_id: String,
     pub kind: Kind,
     pub base_url: String,
     pub api_key: String,
@@ -66,6 +68,7 @@ fn target(
     let Some(model) = model(&provider).filter(|_| !api_key.is_empty()) else { return Ok(None) };
     Ok(Some(ApiTarget {
         agent_id: agent_id.to_string(),
+        provider_id: provider_id.clone(),
         kind: Kind::of(provider["type"].as_str().unwrap_or_default()),
         base_url: provider["baseUrl"].as_str().unwrap_or_default().to_string(),
         api_key,
@@ -191,7 +194,47 @@ pub fn describe(error: &CallError) -> String {
 }
 
 /// One non-streaming call within `limit`. A truncated answer is an error.
+#[cfg(test)]
 pub async fn generate(target: &ApiTarget, model: &str, system: &str, prompt: &str, limit: Duration) -> Result<String, String> {
+    generate_with_usage(target, model, system, prompt, limit).await.map(|g| g.text)
+}
+
+/// An answer with what the call used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generated {
+    pub text: String,
+    /// The `onTelemetry` figures of `ProviderRouter.generateResponse`: the provider's prompt and
+    /// completion tokens, each replaced by its estimate when the provider reported none (or 0);
+    /// the total; the response headers; `measurement` classifies what the provider reported.
+    pub usage: crate::quota::Telemetry,
+}
+
+/// `onTelemetry` of a completed call: reported figures where the provider gave them (above 0),
+/// estimates of the system prompt and prompt, and of the answer, otherwise.
+pub fn usage_of(done: &call::Completion, system: &str, prompt: &str) -> crate::quota::Telemetry {
+    let reported = |n: Option<u64>| n.filter(|n| *n > 0);
+    let est = |text: &str| super::text::estimate_tokens(text).max(0) as u64;
+    let prompt_tokens = reported(done.prompt_tokens).unwrap_or_else(|| est(&format!("{system}\n{prompt}")));
+    let completion_tokens = reported(done.completion_tokens).unwrap_or_else(|| est(&done.text));
+    let as_i64 = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    crate::quota::Telemetry {
+        prompt_tokens: Some(prompt_tokens),
+        completion_tokens: Some(completion_tokens),
+        total_tokens: Some(prompt_tokens + completion_tokens),
+        cached_prompt_tokens: done.cached_prompt_tokens,
+        headers: done.headers.clone(),
+        measurement: Some(crate::accounting::classify(as_i64(done.prompt_tokens), as_i64(done.completion_tokens)).to_string()),
+    }
+}
+
+/// [`generate`] with the call's usage (`onTelemetry`), for callers that meter it.
+pub async fn generate_with_usage(
+    target: &ApiTarget,
+    model: &str,
+    system: &str,
+    prompt: &str,
+    limit: Duration,
+) -> Result<Generated, String> {
     let policy = Policy { total_timeout: limit, connect_timeout: limit.min(Duration::from_secs(10)), ..Policy::default() };
     let request = ChatRequest {
         kind: target.kind,
@@ -204,7 +247,10 @@ pub async fn generate(target: &ApiTarget, model: &str, system: &str, prompt: &st
     };
     match call::complete(&request, &policy).await {
         Ok(done) if done.finish == Finish::Truncated => Err("模型输出达到长度上限被截断，结果未采用。".into()),
-        Ok(done) => Ok(done.text),
+        Ok(done) => {
+            let usage = usage_of(&done, system, prompt);
+            Ok(Generated { text: done.text, usage })
+        }
         Err(error) => Err(describe(&error)),
     }
 }
@@ -239,15 +285,54 @@ pub(super) async fn plan(
         .unwrap_or_else(|| format!("{persona}\n\n当前请输出完整可执行蓝图与文件边界，再交给子 Agent 落地，严格输出 JSON 格式。"));
     let probe = ApiProbe(model.clone());
     let parse = |raw: &str| super::plan_json::parse(raw, workers);
+    let (meter, prefix, sent) = (budget.meter.clone(), budget.prefix.clone(), budget.sent_input.clone());
+    let level = input.assessment.level.as_str();
+    let supervisor_name = super::plans::display_name(&input.agents, &input.supervisor_id);
     let generate = |text: String, limit: Duration| {
-        let (model, system, out) = (model.clone(), system.clone(), out.clone());
+        let (model, system, out, meter, prefix, supervisor_name) =
+            (model.clone(), system.clone(), out.clone(), meter.clone(), prefix.clone(), supervisor_name.clone());
+        let sent = sent.clone();
         async move {
-            match generate(target, &model, &system, &text, limit).await {
-                Ok(answer) => {
+            let agent = target.agent_id.as_str();
+            let full = format!("{system}\n{text}");
+            let est = match &meter {
+                Some(m) => m.prompt(agent, &full, Some(&target.model)),
+                None => super::text::estimate_tokens(&full).max(0) as u64,
+            };
+            // `meter.input` is set before the request, so a failed request keeps it too.
+            sent.store(i64::try_from(est).unwrap_or(i64::MAX), std::sync::atomic::Ordering::SeqCst);
+            if let Some(m) = &meter {
+                // `onEffectiveModel`: the adaptive model chosen for the thinking level.
+                m.thinking(agent, level, Some(&model));
+            }
+            match generate_with_usage(target, &model, &system, &text, limit).await {
+                Ok(Generated { text: answer, usage }) => {
                     // Not streamed: the whole answer reaches the terminal and the plan preview at once.
                     let _ = out.send(Stream::Terminal(answer.replace('\n', "\r\n"))).await;
                     let _ = out.send(Stream::Answer(answer.clone())).await;
-                    Some(answer)
+                    let rate = crate::accounting::snapshot_rate(Some(&target.provider_id), &model);
+                    let as_i64 = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+                    let counts = crate::accounting::Counts {
+                        prompt_tokens: as_i64(usage.prompt_tokens),
+                        completion_tokens: as_i64(usage.completion_tokens),
+                        measurement: usage.measurement.clone(),
+                    };
+                    if let Some(m) = &meter {
+                        m.reconcile(agent, &model, &usage, est, 0);
+                        let row = crate::repo::TelemetryRow {
+                            agent_id: agent.to_string(),
+                            agent_name: supervisor_name,
+                            model_id: model.clone(),
+                            prompt_tokens: usage.prompt_tokens.unwrap_or(est) as f64,
+                            completion_tokens: usage.completion_tokens.unwrap_or(0) as f64,
+                            cached_prompt_tokens: usage.cached_prompt_tokens.unwrap_or(0) as f64,
+                            static_prefix_tokens: prefix.tokens as f64,
+                            prefix_hash: prefix.hash,
+                            ..Default::default()
+                        };
+                        m.planning_row(row).await;
+                    }
+                    Some(super::budget::Answer { text: answer, input: i64::try_from(est).ok(), counts: Some(counts), rate })
                 }
                 Err(reason) => {
                     crate::logging::warn("PLAN", "API 规划请求失败", serde_json::json!({ "agent": target.agent_id, "reason": reason }));

@@ -52,6 +52,10 @@ pub(super) async fn orchestrate(
     if directive.target_agent_id.is_some() {
         let files = intent::file_paths(&directive.clean_content);
         let assessment = assess(&directive, &attachments, files.len(), directive.explicit_skill_name.as_deref());
+        // `setAgentThinkingLevel` of the named member (the dispatch then refreshes the agent list).
+        if let Some(target) = &directive.target_agent_id {
+            state.quotas.set_thinking_level(target, assessment.level.as_str(), None);
+        }
         return super::mention::dispatch(state, &session, &directive, &assessment, attachments, message_id).await;
     }
     plan_directive(state, &session, &supervisor, agents, directive, attachments, message_id).await

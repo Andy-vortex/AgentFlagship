@@ -3,15 +3,15 @@
 //! `history.db` (sql/007_world.sql); amounts are whole coins.
 //!
 //! Hook points outside this folder, all placed once by the skeleton:
-//! - `main.rs`: `world::startup` after interrupted runs are marked, and `world::events::start`
-//!   once the shared state exists;
+//! - `main.rs`: `world::events::start`, then `world::check_at_start` (the start-up check with
+//!   its background retries), once the shared state exists and before anyone connects;
 //! - `routes.rs`: `world::routes::routes` in the route chain;
 //! - `db.rs`: `world::events::hand_off` after every job of the database thread;
 //! - `orchestrator/runs.rs`: `world::payroll::on_merged` in `save_run`.
 //!
 //! Every other part of the world is changed only inside this folder.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use axum::http::StatusCode;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -35,19 +35,46 @@ pub mod persona;
 pub mod profile;
 #[allow(dead_code)]
 pub mod purchase;
+pub mod recheck;
 pub mod routes;
 #[allow(dead_code)]
 pub mod validate;
 
-/// Whether money must not move: true until a start-up check (`startup`) has run to the end and
-/// found the ledger sound, and again whenever a check finds it corrupt (a negative sum, purchases
-/// and owned items that do not match) or cannot run at all (fail closed). While set, the money
-/// routes answer 503 `WORLD_LEDGER_CORRUPT` and payroll waits for a healthy check; everything
-/// else, the world routes that move no money included, works as usual.
-static LEDGER_CORRUPT: AtomicBool = AtomicBool::new(true);
+/// What the last start-up check (`startup`) found, which decides whether money may move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoneyState {
+    /// No check has run to the end yet in this process (none started, one is running, or the last
+    /// one could not finish, for example because the database was locked). Money waits.
+    Unchecked = 0,
+    /// The last check ran to the end and found the ledger sound. Money moves.
+    Sound = 1,
+    /// The last check ran to the end and found the ledger corrupt (a negative sum, purchases and
+    /// owned items that do not match). Money waits until someone repairs the file and the kernel
+    /// checks again; nothing retries on its own.
+    Corrupt = 2,
+}
 
+/// The current `MoneyState`. It starts `Unchecked` in every process (fail closed). While it is
+/// not `Sound`, the money routes answer 503 `WORLD_LEDGER_CORRUPT` and payroll waits for a
+/// sound check; everything else, the world routes that move no money included, works as usual.
+static MONEY: AtomicU8 = AtomicU8::new(MoneyState::Unchecked as u8);
+
+fn set_money(state: MoneyState) {
+    MONEY.store(state as u8, Ordering::SeqCst);
+}
+
+pub fn money_state() -> MoneyState {
+    match MONEY.load(Ordering::SeqCst) {
+        1 => MoneyState::Sound,
+        2 => MoneyState::Corrupt,
+        _ => MoneyState::Unchecked,
+    }
+}
+
+/// Whether money must not move (`money_state()` is not `Sound`); the tests' shorthand.
+#[cfg(test)]
 pub fn ledger_corrupt() -> bool {
-    LEDGER_CORRUPT.load(Ordering::SeqCst)
+    money_state() != MoneyState::Sound
 }
 
 /// Held by the test that sets the corrupt flag and by tests whose outcome reads it (payroll
@@ -59,16 +86,28 @@ pub static CORRUPT_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 /// (the flag starts closed in every process).
 #[cfg(test)]
 pub fn open_money_for_test() {
-    LEDGER_CORRUPT.store(false, Ordering::SeqCst);
+    set_money(MoneyState::Sound);
 }
 
-/// The answer of every world route while the ledger is corrupt.
+/// The answer of every money route while money waits: 503 `WORLD_LEDGER_CORRUPT` in both cases,
+/// with a message that says which.
 #[allow(dead_code)]
 pub fn ensure_ledger_ok() -> ApiResult<()> {
-    if ledger_corrupt() {
-        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "小世界账本数据异常，请检查数据库", Some("WORLD_LEDGER_CORRUPT")));
+    let message = match money_state() {
+        MoneyState::Sound => return Ok(()),
+        MoneyState::Unchecked => "小世界启动核对尚未完成，暂时不能买东西，请稍后再试",
+        MoneyState::Corrupt => "小世界账本数据异常，请检查数据库",
+    };
+    Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, message, Some("WORLD_LEDGER_CORRUPT")))
+}
+
+/// The start-up check as the kernel runs it, once the shared state exists and before anyone
+/// connects: `startup` on the database thread, and when it could not run to the end, the
+/// background retries of `recheck` until one does.
+pub async fn check_at_start(state: &crate::server::Shared) {
+    if state.db.call(|conn: &mut Connection| startup(conn)).await.is_err() {
+        recheck::spawn(state);
     }
-    Ok(())
 }
 
 /// What `startup` found and did.
@@ -82,14 +121,17 @@ pub struct Startup {
     pub back_paid: usize,
 }
 
-/// Start-up step (and the way to check again without a restart: it can be called any time on the
-/// database thread), run once after `runs::recover` and before anyone connects, in one IMMEDIATE
-/// transaction: the balances are checked against the ledger (and rebuilt from it when they
-/// differ), purchases are checked against the owned items, then salaries that a failed write
-/// left out are paid. With a corrupt ledger (a negative sum, or purchases and owned items that do
-/// not match) nothing is changed or paid and the money routes answer 503.
+/// The start-up check, in one IMMEDIATE transaction on the database thread: the balances are
+/// checked against the ledger (and rebuilt from it when they differ), purchases are checked
+/// against the owned items, then salaries that a failed write left out are paid. The kernel runs
+/// it once after `runs::recover`, before anyone connects (`check_at_start`); when it returns an
+/// error it could not run to the end, money stays `Unchecked` and `recheck` calls it again in the
+/// background until one call runs to the end. A call that runs to the end sets `Sound` or
+/// `Corrupt`; with a corrupt ledger (a negative sum, or purchases and owned items that do not
+/// match) nothing is changed or paid and the money routes answer 503 until a later check, after a
+/// repair, finds it sound.
 pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
-    LEDGER_CORRUPT.store(true, Ordering::SeqCst);
+    set_money(MoneyState::Unchecked);
     let result = check_and_back_pay(conn);
     if let Err(error) = &result {
         logging::error("WORLD", "小世界启动核对没能完成，涉及金钱的接口暂停，重新核对成功后恢复", json!({ "error": error.message }));
@@ -97,8 +139,7 @@ pub fn startup(conn: &mut Connection) -> ApiResult<Startup> {
     result
 }
 
-/// `startup` without its fail-closed frame: the flag is cleared only at the end, and only when
-/// nothing was found wrong.
+/// `startup` without its fail-closed frame: the state is set only at the end.
 fn check_and_back_pay(conn: &mut Connection) -> ApiResult<Startup> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let balances = ledger::reconcile(&tx)?;
@@ -109,7 +150,7 @@ fn check_and_back_pay(conn: &mut Connection) -> ApiResult<Startup> {
         _ => 0,
     };
     tx.commit()?;
-    LEDGER_CORRUPT.store(corrupt, Ordering::SeqCst);
+    set_money(if corrupt { MoneyState::Corrupt } else { MoneyState::Sound });
     match &balances {
         ledger::Reconciled::Consistent => {}
         ledger::Reconciled::Rebuilt { accounts } => {
@@ -175,6 +216,8 @@ mod tests {
         assert!(ledger_corrupt());
         let error = ensure_ledger_ok().unwrap_err();
         assert_eq!((error.status, error.code), (StatusCode::SERVICE_UNAVAILABLE, Some("WORLD_LEDGER_CORRUPT")));
+        assert!(error.message.contains("数据异常"), "{}", error.message);
+        assert_eq!(money_state(), MoneyState::Corrupt);
         assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
 
         let mut healthy = util::test_conn("world-startup-healthy");
@@ -217,7 +260,10 @@ mod tests {
         conn.busy_timeout(std::time::Duration::from_millis(50)).unwrap();
         assert!(startup(&mut conn).is_err(), "the check cannot take the write lock");
         assert!(ledger_corrupt(), "a check that did not run leaves money shut");
-        assert_eq!(ensure_ledger_ok().unwrap_err().code, Some("WORLD_LEDGER_CORRUPT"));
+        let error = ensure_ledger_ok().unwrap_err();
+        assert_eq!(error.code, Some("WORLD_LEDGER_CORRUPT"));
+        assert!(error.message.contains("启动核对尚未完成"), "a check that did not finish is not called corrupt: {}", error.message);
+        assert_eq!(money_state(), MoneyState::Unchecked);
         holder.execute_batch("ROLLBACK").unwrap();
         assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30, "members": { "codex": 270 } }), "nothing moved");
 

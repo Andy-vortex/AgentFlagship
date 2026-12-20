@@ -278,24 +278,6 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             )
         }
     };
-    let sid = run.session_id.clone();
-    if state.orchestrator.shutting_down() || state.db.call(move |conn| repo::get_session(conn, &sid)).await.ok().flatten().is_none() {
-        return;
-    }
-    persist_logged(state, &run, phase).await;
-    let resumed = run.evidence.get("resumed") == Some(&json!(true));
-    let rid = run.run_id.clone();
-    let planned =
-        state.db.call(move |conn| super::runs::get_run(conn, &rid)).await.ok().flatten().is_some_and(|r| super::runs::truthy(&r["planId"]));
-    if let Some(c) = &candidate
-        && !(relay && phase == "INTERRUPTED" && !run.cancelled)
-        && !retain_for_checks(phase, &run.evidence, planned)
-        && !(resumed && phase == "REVIEWED")
-        && let Err(e) = c.close(keep).await
-    {
-        logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));
-        result.push_str(&format!("\n\n候选工作树仍保留：`{}`。", c.execution_path.to_string_lossy()));
-    }
     if !candidate_label.is_empty() && keep {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
@@ -309,43 +291,83 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     if phase == "NO_CHANGES" && threads.len() == 1 && threads[0]["receipt"]["outputExcerpt"].as_str().is_some_and(|e| !e.is_empty()) {
         result.push_str("\n\n子任务原文可在任务回执中查看。");
     }
-    let success = phase == "PUBLISHED" || phase == "NO_CHANGES";
-    run.feedback_emitted = true;
-    if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
-        ctl.feedback.store(true, Ordering::SeqCst);
-    }
     let supervisor_name = if reviewed {
         let agents = state.agents(Some(run.supervisor_id.clone())).await.unwrap_or_default();
         super::planner::find_agent(&agents, &run.supervisor_id).and_then(|a| a["displayName"].as_str()).unwrap_or("主控验收").to_string()
     } else {
         "本轮证据摘要".into()
     };
+    if state.orchestrator.shutting_down() {
+        return;
+    }
+    let success = phase == "PUBLISHED" || phase == "NO_CHANGES";
     let sender = if reviewed { run.supervisor_id.clone() } else { "system".into() };
     let feedback_id = util::uuid_prefix(36);
     run.evidence.insert("feedbackId".into(), json!(feedback_id));
-    let (sid, first, rid, snapshot_phase) =
-        (run.session_id.clone(), run.thread_ids.first().cloned(), run.run_id.clone(), phase.to_string());
+    let (sid, first, rid) = (run.session_id.clone(), run.thread_ids.first().cloned(), run.run_id.clone());
     let mut snapshot = run.snapshot(phase, Some(&result));
     let content = result.clone();
-    let message = state
+    // Commit EXECUTION_FEEDBACK and the terminal run phase in one transaction before closing the
+    // candidate work tree, so no observer can see a terminal phase before its feedback message
+    // exists, and a crash during work-tree cleanup still preserves the merged/terminal outcome.
+    let saved = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            if repo::get_session(&tx, &sid)?.is_none() {
+                return Ok(None);
+            }
             let message = add_linked(&tx, &sid, (&sender, &supervisor_name), "EXECUTION_FEEDBACK", &content, first.as_deref())?;
             snapshot["feedbackId"] = message["id"].clone();
-            super::runs::save_run(&tx, &rid, &snapshot)?;
+            let run_saved = super::runs::save_run(&tx, &rid, &snapshot)?;
             tx.commit()?;
-            Ok(message)
+            Ok(Some((message, super::runs::truthy(&run_saved["planId"]))))
         })
         .await;
-    let _ = snapshot_phase;
-    match message {
-        Ok(message) => {
+    let (mut message, planned) = match saved {
+        Ok(Some((message, planned))) => {
+            run.feedback_emitted = true;
+            if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
+                ctl.feedback.store(true, Ordering::SeqCst);
+            }
             run.evidence.insert("feedbackId".into(), message["id"].clone());
-            emit(state, "MESSAGE_ADDED", "message", message);
+            (message, planned)
         }
-        Err(e) => logging::error("REVIEW", "状态写入失败", json!({"error": e.message})),
+        Ok(None) => return,
+        Err(e) => {
+            logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+            return;
+        }
+    };
+    let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    if let Some(c) = &candidate
+        && !(relay && phase == "INTERRUPTED" && !run.cancelled)
+        && !retain_for_checks(phase, &run.evidence, planned)
+        && !(resumed && phase == "REVIEWED")
+        && let Err(e) = c.close(keep).await
+    {
+        logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));
+        result.push_str(&format!("\n\n候选工作树仍保留：`{}`。", c.execution_path.to_string_lossy()));
+        if let Some(mid) = message["id"].as_str().map(str::to_string) {
+            let updated_content = result.clone();
+            match state
+                .db
+                .call(move |conn| {
+                    super::store::update_message(
+                        conn,
+                        &mid,
+                        super::store::MessagePatch { content: Some(updated_content), ..Default::default() },
+                    )
+                })
+                .await
+            {
+                Ok(Some(updated)) => message = updated,
+                Ok(None) => {}
+                Err(e) => logging::error("REVIEW", "状态写入失败", json!({"error": e.message})),
+            }
+        }
     }
+    emit(state, "MESSAGE_ADDED", "message", message);
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
     recompute(state, &session, Some((&run_id, success))).await;
     if success && !run.aborted() {

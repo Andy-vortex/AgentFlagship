@@ -204,7 +204,7 @@ pub fn map_message(row: &Row) -> Value {
 }
 
 pub fn list_messages(conn: &Connection, session_id: &str) -> ApiResult<Vec<Value>> {
-    let mut stmt = conn.prepare_cached("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC")?;
+    let mut stmt = conn.prepare_cached("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC")?;
     let rows = stmt.query_map([session_id], |row| Ok(map_message(row)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
