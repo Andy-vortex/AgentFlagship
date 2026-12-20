@@ -26,7 +26,7 @@ use std::time::Duration;
 use contain::common::Identity;
 use contain::common::{Containment, Pid};
 
-use crate::containment::ReleaseOutcome;
+use crate::containment::{KnownChildGuard, ReleaseOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sig {
@@ -142,6 +142,7 @@ pub struct Tree {
     process: contain::windows::Process,
     #[cfg(windows)]
     job: Option<contain::windows::Job>,
+    known_guard: KnownChildGuard,
 }
 
 impl std::fmt::Debug for Tree {
@@ -152,28 +153,34 @@ impl std::fmt::Debug for Tree {
 
 #[cfg(unix)]
 impl Tree {
-    /// Pins a child that was started as the leader of its own process group (`process_group(0)`).
-    /// Call it right after the spawn; nothing else may wait for this child.
-    pub fn pin_group_leader(pid: u32, containment: Containment) -> io::Result<Tree> {
-        Ok(Tree {
-            pinned: contain::posix::Pinned::group_leader(pid)?,
+    /// Wraps a child already pinned as the leader of its own process group (`process_group(0)`).
+    pub(crate) fn from_pinned(pinned: contain::posix::Pinned, containment: Containment, known_guard: KnownChildGuard) -> Tree {
+        Tree {
+            pinned,
             containment,
             known: std::sync::Mutex::default(),
             #[cfg(target_os = "linux")]
             shim: None,
-        })
+            known_guard,
+        }
     }
 
     /// Wraps an authenticated Linux pipe-mode containment shim whose process is already pinned as
     /// a group leader (design 2.2, ruling M2).
     #[cfg(target_os = "linux")]
-    pub fn with_pipe_shim(pinned: contain::posix::Pinned, link: contain::linux::control::ShimLink, token: contain::common::Token) -> Tree {
+    pub(crate) fn with_pipe_shim(
+        pinned: contain::posix::Pinned,
+        link: contain::linux::control::ShimLink,
+        token: contain::common::Token,
+        known_guard: KnownChildGuard,
+    ) -> Tree {
         let not_before = contain::posix::start_time(pinned.pid()).ok().flatten();
         Tree {
             pinned,
             containment: Containment::Subreaper,
             known: std::sync::Mutex::default(),
             shim: Some(PipeShim::new(link, token, not_before)),
+            known_guard,
         }
     }
 
@@ -373,10 +380,16 @@ impl Tree {
                 }
             }
             self.reap_shim();
+            if self.pinned.is_reaped() {
+                self.known_guard.unregister();
+            }
             crate::containment::attempt_ended(&shim.token);
             return outcome;
         }
         let _ = self.pinned.reap();
+        if self.pinned.is_reaped() {
+            self.known_guard.unregister();
+        }
         ReleaseOutcome::confirmed()
     }
 
@@ -408,9 +421,12 @@ impl Drop for Tree {
             crate::containment::attempt_ended(&shim.token);
         }
         // Reap an exited child that was never released; a running one is left alone (the caller
-        // ends it first, see `KillOnDrop` in mod.rs).
+        // ends it first, see `KillOnDrop` in mod.rs). Only unregister from `KNOWN` once reaped.
         if !self.pinned.is_reaped() && matches!(self.pinned.try_exit(), Ok(Some(_))) {
             let _ = self.pinned.reap();
+        }
+        if !self.pinned.is_reaped() {
+            self.known_guard.disarm();
         }
     }
 }
@@ -420,17 +436,24 @@ impl Tree {
     /// Takes a child started with `CREATE_SUSPENDED` when `job` is given: puts it into the Job and
     /// resumes it. Without a Job (it could not be created), or if the child cannot be put into it,
     /// the tree is degraded and the child is resumed as it is.
-    pub fn adopt(child: &std::process::Child, job: Option<contain::windows::Job>) -> io::Result<Tree> {
+    pub(crate) fn adopt(
+        child: &std::process::Child,
+        job: Option<contain::windows::Job>,
+        known_guard: KnownChildGuard,
+    ) -> Result<Tree, (io::Error, KnownChildGuard)> {
         use std::os::windows::io::AsHandle;
-        let process = contain::windows::Process::duplicate(child.as_handle())?;
-        let Some(job) = job else { return Ok(Tree { process, job: None }) };
+        let process = match contain::windows::Process::duplicate(child.as_handle()) {
+            Ok(process) => process,
+            Err(error) => return Err((error, known_guard)),
+        };
+        let Some(job) = job else { return Ok(Tree { process, job: None, known_guard }) };
         match job.assign(&process) {
             Ok(()) => {
                 if let Err(error) = process.resume_suspended() {
                     let _ = job.terminate(contain::windows::TERMINATED_EXIT_CODE);
-                    return Err(error);
+                    return Err((error, known_guard));
                 }
-                Ok(Tree { process, job: Some(job) })
+                Ok(Tree { process, job: Some(job), known_guard })
             }
             Err(error) => {
                 crate::logging::warn(
@@ -438,8 +461,10 @@ impl Tree {
                     "子进程无法放入作业对象，退回快照方式收容",
                     serde_json::json!({ "pid": process.pid(), "error": error.to_string() }),
                 );
-                process.resume_suspended()?;
-                Ok(Tree { process, job: None })
+                if let Err(resume_err) = process.resume_suspended() {
+                    return Err((resume_err, known_guard));
+                }
+                Ok(Tree { process, job: None, known_guard })
             }
         }
     }
@@ -493,9 +518,10 @@ impl Tree {
         }
     }
 
-    /// Nothing to reap on Windows; the handles close when the tree is dropped (and a Job that still
-    /// held anything ends it then).
+    /// Nothing to reap on Windows; unregisters from `KNOWN` immediately (and `KnownChildGuard`
+    /// guarantees unregistration on drop as well).
     pub fn release(&self) -> ReleaseOutcome {
+        self.known_guard.unregister();
         ReleaseOutcome::confirmed()
     }
 }

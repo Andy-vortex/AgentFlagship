@@ -389,7 +389,7 @@ impl KillOnDrop {
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if let Some(tree) = self.0.take() {
-            tree.kill_all();
+            abandon(tree);
         }
     }
 }
@@ -580,21 +580,20 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
         flags |= contain::windows::CREATE_SUSPENDED;
     }
     command.creation_flags(flags);
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
-        crate::containment::register_child(child.id());
-        child
+        let guard = crate::containment::KnownChildGuard::register(child.id());
+        (child, guard)
     };
-    let pid = child.id();
-    match Tree::adopt(&child, job) {
+    match Tree::adopt(&child, job, known_guard) {
         Ok(tree) => Ok((child, tree)),
-        Err(error) => {
+        Err((error, known_guard)) => {
             // The child never ran (still suspended) or its Job was ended; end it through the
-            // handle `std` holds and wait, so nothing is left behind.
+            // handle `std` holds and wait, so nothing is left behind, then drop `known_guard`.
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             Err(SpawnError::Start(error))
         }
     }
@@ -612,19 +611,19 @@ fn start_contained_direct(
 ) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
-        crate::containment::register_child(child.id());
-        child
+        let guard = crate::containment::KnownChildGuard::register(child.id());
+        (child, guard)
     };
     let pid = child.id();
-    match Tree::pin_group_leader(pid, containment) {
-        Ok(tree) => Ok((child, tree)),
+    match contain::posix::Pinned::group_leader(pid) {
+        Ok(pinned) => Ok((child, Tree::from_pinned(pinned, containment, known_guard))),
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             Err(SpawnError::Start(error))
         }
     }
@@ -709,12 +708,12 @@ fn start_pipe_shim_or_degrade(
     shim_cmd.envs(prepared.env.iter().map(|(k, v)| (k, v)));
     shim_cmd.process_group(0);
 
-    let mut child = {
+    let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         match shim_cmd.spawn() {
             Ok(child) => {
-                crate::containment::register_child(child.id());
-                child
+                let guard = crate::containment::KnownChildGuard::register(child.id());
+                (child, guard)
             }
             Err(error) => {
                 prepared.server.gate().revoke(&prepared.key);
@@ -731,7 +730,7 @@ fn start_pipe_shim_or_degrade(
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             prepared.server.gate().revoke(&prepared.key);
             crate::containment::attempt_ended(&prepared.token);
             return Err(SpawnError::Start(error));
@@ -746,12 +745,12 @@ fn start_pipe_shim_or_degrade(
     }
 
     match auth {
-        Ok(link) => Ok((child, Tree::with_pipe_shim(pinned, link, prepared.token))),
+        Ok(link) => Ok((child, Tree::with_pipe_shim(pinned, link, prepared.token, known_guard))),
         Err(reason) => {
             let _ = pinned.signal_group(contain::posix::Signal::Kill);
             let _ = pinned.wait_exit();
             let _ = pinned.reap();
-            crate::containment::unregister_child(pid);
+            drop(known_guard);
             crate::containment::attempt_ended(&prepared.token);
             drop(child);
             fallback(PipeShimFallback::AuthFailed, Some(reason), launch)
@@ -782,15 +781,19 @@ fn async_pipes(
     ))
 }
 
-/// Ends a tree whose run could not be set up, and releases it once the child is gone.
+/// Ends a tree whose run could not be set up (or whose task was cancelled), and releases it once
+/// the child is gone. `Tree`'s `KnownChildGuard` guarantees unregistration from `KNOWN` even if
+/// spawning the reaper thread fails.
 fn abandon(tree: Arc<Tree>) {
     tree.kill_all();
-    let pid = tree.pid();
-    let _ = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
+    let fallback = tree.clone();
+    let spawned = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
         tree.wait_exit();
         let _ = tree.release();
-        crate::containment::unregister_child(pid);
     });
+    if spawned.is_err() {
+        let _ = fallback.release();
+    }
 }
 
 /// Starts a child in the kernel's registry.
@@ -920,7 +923,6 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         if tokio::task::spawn_blocking(move || release_tree.release()).await.is_err() {
             let _ = tree.release();
         }
-        crate::containment::unregister_child(pid);
         guard.disarm();
         control.stdin.lock().await.take();
         let (stdout, cut_out) = collect(stdout).await;

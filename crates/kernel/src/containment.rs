@@ -166,6 +166,39 @@ pub fn unregister_child(pid: Pid) {
     lock(&KNOWN).remove(&pid);
 }
 
+/// RAII guard that registers a child PID in `KNOWN` on creation and unregisters it automatically
+/// on [`KnownChildGuard::unregister`] or [`Drop`], unless explicitly disarmed via
+/// [`KnownChildGuard::disarm`] (e.g. when a POSIX child could not be reaped and must stay in
+/// `KNOWN`).
+pub(crate) struct KnownChildGuard {
+    pid: Pid,
+    active: AtomicBool,
+}
+
+impl KnownChildGuard {
+    pub(crate) fn register(pid: Pid) -> Self {
+        register_child(pid);
+        Self { pid, active: AtomicBool::new(true) }
+    }
+
+    pub(crate) fn unregister(&self) {
+        if self.active.swap(false, Ordering::SeqCst) {
+            unregister_child(self.pid);
+        }
+    }
+
+    #[cfg(any(unix, test))]
+    pub(crate) fn disarm(&self) {
+        self.active.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Drop for KnownChildGuard {
+    fn drop(&mut self) {
+        self.unregister();
+    }
+}
+
 /// Snapshot of all currently registered child process ids.
 pub fn known_children() -> Vec<Pid> {
     lock(&KNOWN).iter().copied().collect()
@@ -1266,6 +1299,34 @@ mod tests {
         assert!(is_known_child(4_000_000_001));
         unregister_child(4_000_000_001);
         assert!(!is_known_child(4_000_000_001));
+    }
+
+    #[test]
+    fn known_child_guard_unregisters_on_drop_and_unwind_unless_disarmed() {
+        let pid_drop = 4_000_000_011;
+        {
+            let _guard = KnownChildGuard::register(pid_drop);
+            assert!(is_known_child(pid_drop));
+        }
+        assert!(!is_known_child(pid_drop));
+
+        let pid_unwind = 4_000_000_012;
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = KnownChildGuard::register(pid_unwind);
+            assert!(is_known_child(pid_unwind));
+            panic!("simulated unwind");
+        });
+        assert!(!is_known_child(pid_unwind));
+
+        let pid_disarm = 4_000_000_013;
+        {
+            let guard = KnownChildGuard::register(pid_disarm);
+            assert!(is_known_child(pid_disarm));
+            guard.disarm();
+        }
+        assert!(is_known_child(pid_disarm));
+        unregister_child(pid_disarm);
+        assert!(!is_known_child(pid_disarm));
     }
 
     #[cfg(target_os = "linux")]
