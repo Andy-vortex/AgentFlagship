@@ -28,7 +28,7 @@ pub struct Context {
     pub concurrency: i64,
 }
 
-/// `previewDispatch` (profiles come from project insights, which the Rust kernel keeps empty).
+/// `previewDispatch` (profiles come from project insights, computed in `insights.rs`).
 pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], profiles: &[Value]) -> Value {
     let mut candidates: Vec<String> = agents
         .iter()

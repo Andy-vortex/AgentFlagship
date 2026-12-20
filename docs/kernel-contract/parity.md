@@ -23,6 +23,7 @@ test (`crates/kernel/…`), or `none`.
 | end of round R5b | 146 | 45 | 10 | 201 |
 | process containment batch, contract first (D45–D49 added, not implemented yet) | 146 | 45 | 15 | 206 |
 | small world W9 review (R51 same → differs) | 145 | 46 | 15 | 206 |
+| stage 6 GZ parity close-out (gaps, containment, RF1, SP1, S4; D50 added) | 158 | 49 | 0 | 207 |
 
 Rows of a batch that is under way are counted `missing` until the Rust kernel does them; their
 Rust column names the target status the batch aims for.
@@ -30,8 +31,7 @@ Rust column names the target status the batch aims for.
 
 ## 1. HTTP routes (85 operations)
 
-Test names: `access`, `lifecycle`, `sessions`, `settings`, `workspace`, `consent`, `flow-plan`,
-`flow-run`, `flow-workers`, `flow-recovery`, `cross-kernel-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
+Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `parity`, `cross-kernel-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
 conformance files of that name. Every operation is called by at least one of them; its answer is
 checked against `openapi.yaml`. General rules (access guard, bearer token, CORS, JSON errors) are
 section 7.
@@ -41,9 +41,9 @@ section 7.
 | R1 | `GET /api/health` | server.ts:338 | same | access, stdin-exit |
 | R2 | `GET /api/logs/recent` | server.ts:342 | differs: the lines are the Rust log's JSON lines (log format differs, section 6) | settings |
 | R3 | `GET /api/bootstrap` | server.ts:348 | same | sessions, flow-*, parity |
-| R4 | `GET /api/agents` | server.ts:395 | differs: usage figures are not updated from worker output or model calls (B12) | settings |
+| R4 | `GET /api/agents` | server.ts:395 | same | settings, flow-usage |
 | R5 | `POST /api/agents/scan` | server.ts:401 | same | settings |
-| R6 | `POST /api/agents/quota/refresh` | server.ts:416 | same (models, balances; tallies see B12) | settings |
+| R6 | `POST /api/agents/quota/refresh` | server.ts:416 | same | settings, flow-usage |
 | R7 | `GET /api/cli-store` | server.ts:424 | same | settings |
 | R8 | `POST /api/cli-store/{id}/install` | server.ts:428 | differs: output read from pipes, not a terminal | settings, `install.rs` tests |
 | R9 | `GET /api/workbench` | server.ts:459 | same | workspace |
@@ -51,7 +51,7 @@ section 7.
 | R11 | `GET /api/sessions/{id}/draft` | server.ts:469 | same | sessions |
 | R12 | `PUT /api/sessions/{id}/draft` | server.ts:475 | differs: malformed draft is 400 `INVALID_DRAFT` (TS: 409, item 2) | sessions |
 | R13 | `GET /api/sessions` | server.ts:481 | same | sessions |
-| R14 | `POST /api/sessions` | server.ts:485 | same | sessions, lifecycle |
+| R14 | `POST /api/sessions` | server.ts:485 | differs: default session title is truncated to 100 code points with control characters stripped (TS does not truncate) | sessions, lifecycle, `repo/session_title.rs` tests |
 | R15 | `GET /api/sessions/{id}/timeline` | server.ts:496 | same | sessions, flow-run |
 | R16 | `GET /api/sessions/{id}/original-instruction` | server.ts:508 | same | sessions |
 | R17 | `GET /api/sessions/{id}` | server.ts:515 | same | sessions |
@@ -64,11 +64,11 @@ section 7.
 | R24 | `GET /api/sessions/{id}/context-packs` | server.ts:627 | differs: fractional `limit` rounded down (TS: SQLite error) | sessions |
 | R25 | `POST /api/sessions/{id}/uploads` | server.ts:638 | same (limits, names, types, storage) | sessions, `uploads.rs` tests |
 | R26 | `GET /api/uploads/{sessionId}/{filename}` | server.ts:675 | same | sessions |
-| R27 | `GET /api/sessions/{id}/recoveries` | server.ts:698 | differs: no model explanation (`explainAdjustment`), `prepare` never offered (B9) | flow-recovery, flow-run |
-| R28 | `GET /api/sessions/{id}/project-insights` | server.ts:710 | differs: no member profiles (B12) | sessions |
+| R27 | `GET /api/sessions/{id}/recoveries` | server.ts:698 | same | flow-recovery, flow-run, flow-review-integrity |
+| R28 | `GET /api/sessions/{id}/project-insights` | server.ts:710 | differs: `tally` treats a stored `null` `input`/`output` as missing and skips pricing (TS prices it as 0) | sessions, flow-insights, `insights.rs` tests |
 | R29 | `GET /api/deliveries/pending` | server.ts:717 | same | sessions, flow-run |
 | R30 | `POST /api/sessions/{id}/deliveries/{runId}/check` | server.ts:724 | same | flow-run, workspace |
-| R31 | `POST /api/sessions/{id}/recoveries/{runId}` | server.ts:732 | differs: `prepare` never eligible (B9); malformed body 400 | flow-recovery |
+| R31 | `POST /api/sessions/{id}/recoveries/{runId}` | server.ts:732 | same | flow-recovery, flow-review-integrity |
 | R32 | `GET /api/sessions/{id}/plan/{planId}/teams` | server.ts:742 | same | flow-run, workspace |
 | R33 | `POST /api/sessions/{id}/plan/{planId}/teams` | server.ts:747 | same | flow-run, workspace |
 | R34 | `GET /api/sessions/{id}/plan/{planId}/dispatch-preview` | server.ts:756 | same | flow-run, workspace |
@@ -87,15 +87,15 @@ section 7.
 | R47 | `GET /api/providers` | server.ts:894 | same | settings |
 | R48 | `POST /api/providers` | server.ts:901 | differs: unknown `type` is 400 (TS item 5) | settings |
 | R49 | `DELETE /api/providers/{id}` | server.ts:928 | same | settings |
-| R50 | `POST /api/providers/test` | server.ts:947 | differs: address rule on every request, no redirects (net.rs) | settings, `net.rs` tests |
+| R50 | `POST /api/providers/test` | server.ts:947 | differs: address rule on every request, no redirects (`net.rs`); a stored key that cannot be opened answers `API_KEY_REQUIRED` (TS treats it as no key) | settings, `net.rs` tests, `providers/mod.rs` tests |
 | R51 | `POST /api/custom-agents` | server.ts:959 | differs: a new member with a caller-chosen `id` outside `[A-Za-z0-9._:@-]{1,128}` is 400 `INVALID_CUSTOM_AGENT` (the small world addresses members by that rule; the interface never sends an id, and members stored earlier can still be updated). TS takes any id | settings, `repo/providers.rs` tests |
 | R52 | `DELETE /api/custom-agents/{id}` | server.ts:982 | same | settings |
 | R53 | `GET /api/routing-policy` | server.ts:1004 | same | settings |
 | R54 | `PUT /api/routing-policy` | server.ts:1011 | differs: wrongly typed fields read leniently (TS item 18: 500) | settings |
-| R55 | `POST /api/routing-policy/simulate` | server.ts:1033 | differs: no model is ever exhausted (B12) | settings |
-| R56 | `GET /api/routing-policy/dispatch-logs` | server.ts:1065 | same | settings |
+| R55 | `POST /api/routing-policy/simulate` | server.ts:1033 | same | settings, flow-usage |
+| R56 | `GET /api/routing-policy/dispatch-logs` | server.ts:1065 | same | settings, flow-usage |
 | R57 | `DELETE /api/routing-policy/dispatch-logs` | server.ts:1074 | same | settings |
-| R58 | `GET /api/telemetry/token-efficiency` | server.ts:1080 | differs: no new records are written (B12), so the summary only shows older rows | settings |
+| R58 | `GET /api/telemetry/token-efficiency` | server.ts:1080 | same | settings, flow-usage, cross-kernel-db |
 | R59 | `GET /api/office3d/diy-config` | server.ts:1085 | same | settings |
 | R60 | `PUT /api/office3d/diy-config` | server.ts:1089 | same | settings |
 | R61 | `GET /api/local-relays` | server.ts:1102 | same | settings |
@@ -146,7 +146,7 @@ section 7.
 | W16 | `SESSION_UPDATED` | orchestrator, server.ts | same | sessions, flow-run |
 | W17 | `SKILLS_UPDATED` | server.ts | same | settings |
 | W18 | `THREAD_HANDOFF` | ops-workers.ts | same | flow-run |
-| W19 | `THREAD_UPDATED` | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers, flow-recovery |
+| W19 | `THREAD_UPDATED` | ops-workers.ts, ops-lifecycle.ts | same (also carries `exitConfirmation` while unconfirmed/abandoned, D45) | flow-run, flow-workers, flow-recovery, flow-usage, flow-containment |
 
 ## 3. Arguments, environment, start-up and shutdown
 
@@ -154,7 +154,7 @@ section 7.
 |---|---|---|---|---|
 | P1 | `--ready-file` | ready-file.ts | same | every kernel test |
 | P2 | Node IPC ready message and `disconnect` | index.ts | differs: none; `--exit-when-stdin-closes` instead | stdin-exit |
-| P3 | `--dev-ui` | index.ts | differs: refused (exit 1) | none |
+| P3 | `--dev-ui` | index.ts | same | dev-ui |
 | P4 | `--mcp-stdio` | index.ts | same (tools: section 5) | mcp-stdio, `tests/mcp_stdio.rs` |
 | P5 | `--mcp-stdio` ends on end of stdin | SDK | differs: waits up to 30 s for calls in flight | `tests/mcp_stdio.rs` |
 | P6 | `--mcp-stdio` ends when its parent dies | SDK (stdin closes) | same (end of stdin) | none |
@@ -162,15 +162,15 @@ section 7.
 | P8 | `HOST`, `AGENT_OFFICE_HOST` | index.ts, server.ts | same | lifecycle |
 | P9 | `AGENT_OFFICE_WORKSPACE`, `INIT_CWD` | index.ts | same | every kernel test |
 | P10 | `AGENT_OFFICE_UI_DIST` | index.ts | same | lifecycle |
-| P11 | `HOME`/`USERPROFILE`, `PATH`, `APPDATA`, `SYSTEMROOT` | scanner | same | settings, `process/` tests |
+| P11 | `HOME`/`USERPROFILE`, `PATH`, `APPDATA`, `SYSTEMROOT` | scanner | differs: on Windows, CLI discovery searches `PATH` folders (empty entries ignored, never the current directory) and `%APPDATA%\npm` instead of running `where` (hardening), and child env patches replace Windows variable names case-insensitively (TS can leave both `Path` and `PATH`) | settings, `cli.rs` tests, `process/` tests |
 | P12 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `ANTIGRAVITY_MODEL`, `GROK_MODEL`, `KIMI_MODEL` | model-quota-tracker.ts | same | `cli_configs.rs` tests |
-| P13 | `AF_UNIT_PRICES` (cost snapshot of a call record) | accounting.ts | missing (no call records, B12); passed through to workers | none |
-| P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | missing (no integrity blocks, B9) | none |
+| P13 | `AF_UNIT_PRICES` (cost snapshot of a call record; stripped from worker env in both kernels) | accounting.ts | same | flow-usage, `accounting.rs` tests |
+| P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
 | P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle, shutdown-idle-connection |
 | P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`) | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
-| P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `main.rs` |
+| P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 
 ## 4. Chat directives and orchestration
 
@@ -178,10 +178,10 @@ section 7.
 |---|---|---|---|---|
 | D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same | flow-run |
 | D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
-| D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it); a CLI other than Claude shows its raw output in the terminal and is read at the end (TS parses some live, D26) | parity |
+| D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it) | parity, flow-answers |
 | D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:326, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |
 | D5 | direct answer checked by the delivery verifier; falls back to planning when it should have produced a file | ops-directives.ts:420 | differs: answer-only check ported line by line; files named in the answer are resolved by their real path, so a link out of the workspace does not count (hardening) | `delivery_check_tests.rs` (TS fixture) |
-| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | differs: the member's thinking level is not recorded in its usage figures (B12) | parity |
+| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | same | parity, flow-usage |
 | D7 | `/compact` and `/压缩记忆` | ops-directives.ts:188 | same | parity |
 | D8 | `/skill:<name>` and `skillName` | ops-directives.ts:111, server.ts:579 | same | parity, sessions |
 | D9 | `thinkingMode` | ops-directives.ts | same | `complexity.rs` tests |
@@ -196,35 +196,36 @@ section 7.
 | D18 | API planner (provider call) | ops-planning.ts | differs: whole answer, retries, length check | `api_model_tests.rs` |
 | D19 | plan revise / cancel | ops-approval.ts | same (R37) | flow-plan |
 | D20 | approve, run record, dispatch | ops-approval.ts | same | flow-run |
-| D21 | scheduling, slots, dependencies | ops-scheduling.ts | same | flow-run, `dispatch.rs` |
+| D21 | scheduling, slots, dependencies, same-provider exclusion | ops-scheduling.ts | same | flow-run, flow-usage, `dispatch.rs`, `managed.rs` |
 | D22 | worker run in its work tree, time limit, receipt, rework | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers |
 | D23 | worker prompt: blueprint, repo map, context pack, skills, session memory, attachment text | ops-prompts.ts, ops-workers.ts | differs: same blocks in the same order and the same delivery hint and compact blueprint (unit tests against the TS strings); the context pack and repo map come from the Rust index, whose ranking is not compared line by line | parity (delivery hint), worker_prompt unit tests |
-| D24 | read-back blobs of a worker's files | readback.ts | missing | none |
+| D24 | read-back blobs of a worker's files | readback.ts | same | flow-delivery, `readback.rs` tests, `git_run_tests.rs` |
 | D25 | answer cleaning: Claude stream-json, Codex, noise filter | cli-output-cleaner.ts | same | `cleaner.rs` tests |
-| D26 | answer cleaning: OpenCode, Aider, generic stream-json; live terminal parsing | cli-output-cleaner.ts | missing (generic path) | none |
-| D27 | delivery verifier: deeper per-file checks | delivery-verifier.ts | missing (exists, non-empty, changed) | none |
+| D26 | answer cleaning: OpenCode, Aider, generic stream-json; live terminal parsing | cli-output-cleaner.ts | differs: structured CLIs render parsed terminal text to `PTY_DATA` while the thread log keeps raw output; OpenCode growing text replaces instead of duplicating paragraphs (TS defect not copied); Aider workers use the Aider extractor instead of the generic line filter (TS defect not copied); neither kernel pushes `MESSAGE_STREAM_DELTA` for managed worker runs | flow-answers, `parse/` tests, `live.rs` tests |
+| D27 | delivery verifier: deeper per-file checks | readback.ts, delivery-verifier.ts | differs: JS/TS syntax checked with `oxc_parser` (no TypeScript error codes; skips syntax check past 192 KiB; rejects some constructs TypeScript defers to its checker) | flow-delivery, `js_syntax.rs` tests, `delivery_check_tests.rs` |
 | D28 | interventions: pause, resume, stop, retry, message | ops-lifecycle.ts | same | flow-workers |
-| D29 | batch review: preflight, coverage, consent gate, trusted checks, supervisor review | ops-scheduling.ts, run-review.ts | same | flow-run |
-| D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | missing | none |
-| D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | missing | none |
+| D29 | batch review: preflight, coverage, consent gate, trusted checks, supervisor review | ops-scheduling.ts, run-review.ts | same | flow-run, flow-review-integrity |
+| D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | same | flow-review-integrity, `preflight.rs` tests |
+| D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
 | D32 | batch review: check output interleaved | run-review.ts | differs: stdout then stderr | none |
 | D33 | review stopped for workspace commands: `repairReasons` | ops-scheduling.ts, repair.ts | same (line-by-line; the `repair.rs` test inputs give the same reasons from repair.ts) | `repair.rs` tests |
-| D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | same | flow-run |
+| D34 | merge (fast-forward), feedback message, session completion | run-integration.ts, ops-scheduling.ts | differs: commits `EXECUTION_FEEDBACK` and the terminal run phase in one transaction before closing the candidate work tree (the TypeScript kernel has the same window between terminal phase and feedback; the new black-box case in `flow-delivery` is required of the Rust kernel only) | flow-run, flow-delivery |
 | D35 | next plan stage offered after a merge (`offerNextPlanStage`) | ops-scheduling.ts, ops-receipts.ts | same (after a merged or unchanged run and after a recovered run; plan card message also carries `skillUsed` as `persistPlanMessage` does) | parity (staged plans), `stages.rs` tests |
-| D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery |
-| D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | missing | none |
+| D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery, `recovery_matrix_tests.rs` |
+| D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | same (nothing calls `explainAdjustment` in the TypeScript kernel, only its unit test; neither kernel asks a model for recovery explanations) | none (code reading) |
 | D38 | Git command output over its bound | run-integration.ts | differs: counts as failed | `git_run.rs` tests |
 | D39 | stop-all | ops-lifecycle.ts | same | sessions, flow-workers |
 | D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
 | D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
-| D42 | routes marked exhausted after a usage limit (`markRouteExhausted`) | ops-context.ts:83 | same (nothing calls `markRouteExhausted` in the TS kernel, so its exhausted set is always empty; the Rust kernel passes an empty set) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |
+| D42 | routes marked exhausted after a runtime failure (`markRouteExhausted`, 10 min circuit breaker) | ops-context.ts:83 | same (nothing calls `markRouteExhausted` in the TS kernel, so neither kernel has a runtime-failure trigger; usage-limit exhaustion is `isCandidateExhaustedByUsage` / `exhausted_by_usage`, D41) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |
 | D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: no caller in the TypeScript kernel, so neither kernel does it | none (code reading) |
-| D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
-| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
-| D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | missing (process containment batch; target: same) | none yet (flow-containment, planned) |
-| D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | missing (process containment batch; target: differs: the Rust kernel contains the tree, the TypeScript kernel does not) | none yet (flow-containment-windows, planned) |
-| D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | missing (process containment batch; target: differs: the Rust kernel contains them on Linux and Windows and as far as it can find them on macOS, the TypeScript kernel does not) | none yet (flow-containment-posix, planned) |
+| D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`exit_confirm.rs`); the TypeScript kernel on this branch has no exit confirmation | flow-containment, `exit_confirm.rs` tests |
+| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the TypeScript kernel on this branch has no quarantine | flow-containment, `worktree_quarantine.rs` tests |
+| D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the TypeScript kernel on this branch has no quarantine | flow-containment, `worktree_quarantine.rs` tests |
+| D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | differs: the Rust kernel contains every worker and one-shot child in a kill-on-close job object (no breakaway) and hardens its own process DACL/privileges; the TypeScript kernel does not | flow-containment-windows, `crates/contain/tests/` |
+| D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | differs: the Rust kernel contains them via the subreaper shim on Linux (terminals and process-layer AI CLIs), via the pipe-mode shim (process-layer AI CLIs) and process-group/session/token scanning (terminals) on macOS, and via job objects on Windows; the TypeScript kernel does not | flow-containment-posix, `crates/contain/tests/` |
+| D50 | API worker execution (`executeApiWorker`) | ops-workers.ts:45 | differs: reads the whole answer in one piece without streaming, omits attachments and extended-thinking options, fails on output-limit truncation, enforces `workerTimeoutSeconds`, and truncates/redacts provider error text to 300 chars | flow-api-worker, `api_worker.rs` tests |
 
 ## 5. MCP tools (`--mcp-stdio`)
 
@@ -232,8 +233,8 @@ section 7.
 |---|---|---|---|---|
 | M1 | tool list, `initialize`, argument checks | mcp-server.ts | same | mcp-stdio, `tests/mcp_stdio.rs` |
 | M2 | `match_and_load_skill` | mcp-server.ts:250 | same | `mcp/tools.rs` tests |
-| M3 | `propose_execution_plan` | mcp-server.ts:312 | differs: refused with an error result after the grant check; deliberate, planning from the MCP process is not ported (open-questions.md, MCP stdio mode) | line-by-line: `mcp/tools.rs` `run` has no arm for it and answers the refusal |
-| M4 | `dispatch_worker` | mcp-server.ts:343, ops-receipts.ts `dispatchWorker` | same: one task locked to the member, a run of its own that does not publish, started in the MCP process; held by the same workspace-command gate as any run (fork PR #9). Differs only in how the process ends (open-questions.md, MCP stdio mode) | mcp-stdio (`--mcp-stdio dispatch_worker`; the gate case Rust only) |
+| M3 | `propose_execution_plan` | mcp-server.ts:312 | differs: permanently refused with an error result after the grant check; planning from the MCP process is not ported (submit plans through the main chat interface instead; open-questions.md, MCP stdio mode) | line-by-line: `mcp/tools.rs` `run` has no arm for it and answers the refusal |
+| M4 | `dispatch_worker` | mcp-server.ts:343, ops-receipts.ts `dispatchWorker` | same: one task locked to the member, a run of its own that does not publish, started in the MCP process; held by the same workspace-command gate as any run (fork PR #9), with containment and shared-DB quarantine. Differs only in how the process ends and skips process-level subreaper/start-up prune (open-questions.md, MCP stdio mode) | mcp-stdio (`--mcp-stdio dispatch_worker`; the gate case Rust only) |
 | M5 | `inspect_and_verify` | mcp-server.ts:377 | same | `mcp/tools.rs` tests |
 | M6 | `search_conversation_history` | mcp-server.ts:409 | same | `mcp/tools.rs` tests |
 | M7 | `read_history_message` | mcp-server.ts:446 | same | `mcp/tools.rs` tests |
@@ -256,10 +257,10 @@ section 7.
 | B6 | `secret.key` | secret-box.ts | same | `secret.rs` tests, cross-kernel-db |
 | B7 | log file and rotation | logger.ts | differs: JSON lines, `kernel.1.log`…`kernel.4.log` | `logging.rs` tests |
 | B8 | uploads under `uploads/<session>/` | upload-manager.ts | same | sessions |
-| B9 | review integrity blocks and lock-file preflight | coverage.ts, preflight.ts | missing (D30, D31) | none |
+| B9 | review integrity blocks and lock-file preflight | coverage.ts, preflight.ts | same | flow-review-integrity, `preflight.rs` tests, `coverage.rs` tests |
 | B10 | skills folder and seeded defaults | skill-manager.ts | same | settings, `skills/tests.rs` |
 | B11 | work trees under `worktrees/` | worktree-manager.ts | same | flow-run |
-| B12 | usage tallies and call records: prompt/stream tokens of planner, reviewer, direct answers and workers (`recordPromptTokens`, `reconcileApiTelemetry`, `ingestPtyChunk`, `recordTelemetryMetric`), exhausted keys | model-quota-tracker.ts, ops-context.ts | missing | none |
+| B12 | usage tallies and call records: prompt/stream tokens of planner, reviewer, direct answers and workers (`recordPromptTokens`, `reconcileApiTelemetry`, `ingestPtyChunk`, `recordTelemetryMetric`), usage-limit exhaustion | model-quota-tracker.ts, ops-context.ts | same (MCP process keeps its tracker read-only so it never overwrites the main kernel's file; flushes at shutdown) | flow-usage, cross-kernel-db, `quota.rs` tests, `usage.rs` tests |
 | B13 | `mcp/supervisor-mcp.json` | mcp-server.ts | differs: as P18 | none |
 | B14 | ready file | ready-file.ts | same | every kernel test |
 | B15 | candidate work trees `agentoffice-run-*` in the temp folder | run-integration.ts | same | flow-run |
