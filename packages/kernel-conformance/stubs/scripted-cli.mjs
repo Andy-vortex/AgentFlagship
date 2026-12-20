@@ -167,11 +167,13 @@ async function spawnDescendants(specs) {
       });
       child.unref();
     } else if (kind === 'sudo') {
-      // Keep sudo in the worker's process group and session (detached: false). Calling setsid()
-      // before elevating to root leaves macOS (no subreaper, root env/cwd unreadable via EPERM)
-      // with no OS-level link back to the worker; Linux's subreaper shim sees it either way.
+      // On macOS sudo stays in the worker's process group and session. A descendant that calls
+      // setsid() and then becomes root leaves macOS (no subreaper, root's environment and folder
+      // unreadable) with no link back to the worker: that is the platform's documented limit, not
+      // what this case is about. On Linux the shim's subtree finds it either way, so Linux keeps
+      // the harder form (own session and root).
       child = spawnChild('sudo', ['-n', process.execPath, probeChildScript, cfgFile], {
-        cwd: childCwd, detached: false, stdio: 'ignore',
+        cwd: childCwd, detached: process.platform !== 'darwin', stdio: 'ignore',
       });
       child.unref();
     } else {
