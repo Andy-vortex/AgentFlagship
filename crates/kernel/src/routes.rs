@@ -105,7 +105,8 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
             ))
         })
         .await?;
-    let (summary, detail, sessions, providers, custom_agents, memories, path, policy, routing_providers) = data;
+    let (summary, mut detail, sessions, providers, custom_agents, memories, path, policy, routing_providers) = data;
+    crate::orchestrator::exit_confirm::overlay_session(&mut detail);
     let supervisor = summary["supervisorAgentId"].as_str().unwrap_or_default().to_string();
     let agents = state.agents(Some(supervisor.clone())).await?;
     let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy);
@@ -180,7 +181,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
     let workspace = state.workspace.clone();
     let first = state.first_installed_cli.clone();
-    let (summary, detail) = state
+    let (summary, mut detail) = state
         .db
         .call(move |conn| {
             let input = repo::NewSession {
@@ -197,6 +198,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
             Ok((summary, detail))
         })
         .await?;
+    crate::orchestrator::exit_confirm::overlay_session(&mut detail);
     state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": summary }));
     Ok(json_response(StatusCode::CREATED, json!({ "session": detail })))
 }
@@ -208,7 +210,7 @@ fn checked_title(raw: &str) -> ApiResult<String> {
 
 async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
-    let detail = state
+    let mut detail = state
         .db
         .call(move |conn| {
             let cursor = repo::Cursor::default();
@@ -216,6 +218,7 @@ async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(
         })
         .await?
         .ok_or_else(ApiError::session_not_found)?;
+    crate::orchestrator::exit_confirm::overlay_session(&mut detail);
     ok(json!({ "session": detail }))
 }
 

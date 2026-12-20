@@ -15,19 +15,39 @@ use tokio::sync::watch;
 
 use super::Overlay;
 use super::complexity::Level;
+use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
-use super::receipt::{Exit, ReceiptInput, cli_args, prompt, receipt};
+use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, receipt_with};
 use super::text::{js_len, js_tail};
-use crate::pty::PtySpec;
+use crate::pty::{Confirmation, PtySpec};
 use crate::server::Shared;
-use crate::worktree::Worktrees;
-use crate::{repo, util};
+use crate::worktree::{Context, Worktrees};
+use crate::worktree_quarantine::{self, Kind, Target};
+use crate::{logging, repo, util};
 
 /// The log a thread keeps in memory while it runs (the TypeScript kernel keeps 40 000 characters
 /// and persists the last 16 000).
 const LOG_CHARS: usize = 40_000;
-/// `STOP_CONFIRM_MS`: how long a stopped CLI may take to report its exit.
-const STOP_CONFIRM: Duration = Duration::from_millis(1_500 + 5_000);
+
+struct RunOutcome {
+    exit: Exit,
+    abandoned: Option<AbandonedInfo>,
+    setup_failed: Option<String>,
+}
+
+/// Maps a worker's attempt exit to the call evidence status (security audit #19: timeout wins
+/// over exit code 0).
+fn call_status(aborted: bool, exit: &Exit) -> &'static str {
+    if aborted {
+        "interrupted"
+    } else if exit.timed_out {
+        "failed"
+    } else if exit.code == Some(0) {
+        "completed"
+    } else {
+        "failed"
+    }
+}
 
 /// `ThreadRuntimeState`.
 pub struct Runtime {
@@ -101,9 +121,18 @@ pub struct PromptInput {
     pub prerequisites_disabled: bool,
 }
 
-async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, dir: &str, timeout_s: i64, input: &PromptInput) -> Exit {
-    if let Some(exit) = super::api_worker::execute(state, rt, job, thread, dir, timeout_s, input).await {
-        return exit;
+async fn execute(
+    state: &Shared,
+    rt: &Arc<Runtime>,
+    job: &Job,
+    thread: &Value,
+    ctx: &Context,
+    timeout_s: i64,
+    input: &PromptInput,
+) -> RunOutcome {
+    let dir = ctx.execution_path.to_string_lossy().into_owned();
+    if let Some(exit) = super::api_worker::execute(state, rt, job, thread, &dir, timeout_s, input).await {
+        return RunOutcome { exit, abandoned: None, setup_failed: None };
     }
     let agent = &job.agent;
     let display = s(agent, "displayName");
@@ -115,7 +144,7 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
                 s(agent, "name")
             ),
         );
-        return Exit { code: Some(1), timed_out: false, started: false };
+        return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
     };
     let policy = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
     let id = s(agent, "id");
@@ -127,7 +156,7 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
         .map(str::to_string);
     super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
     super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
-    let (args, mut env) = cli_args(id, &text, dir, job.level, model.as_deref());
+    let (args, mut env) = cli_args(id, &text, &dir, job.level, model.as_deref());
     let level = job.level;
     let preview = super::receipt::cli_preview(id, level, model.as_deref());
     let program = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -142,17 +171,57 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
         ),
     );
     if rt.aborted_by_user.load(Ordering::SeqCst) {
-        return Exit { code: Some(1), timed_out: false, started: false };
+        return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
     }
     env.push(("AGENT_OFFICE_ROLE".into(), Some("worker".into())));
-    let mut spec = PtySpec::new(&rt.thread_id, &rt.session_id, exe, args, dir);
+    let mut spec = PtySpec::new(&rt.thread_id, &rt.session_id, exe, args, &dir);
     spec.env = env;
     let watched = match state.pty.create_watched(spec) {
         Ok((_, watched)) => watched,
         Err(e) => {
             rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {e}\r\n"));
-            return Exit { code: Some(1), timed_out: false, started: false };
+            return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
         }
+    };
+    let target = Target {
+        path: ctx.execution_path.clone(),
+        workspace_path: ctx.workspace_path.clone(),
+        branch_name: ctx.branch_name.clone(),
+        thread_id: Some(rt.thread_id.clone()),
+    };
+    let confirm_gen = exit_confirm::register(state, &rt.thread_id, target.clone());
+    let mut confirm_rx = watched.confirmation();
+    let observer = {
+        let state = state.clone();
+        let rt = rt.clone();
+        tokio::spawn(async move {
+            let mut logged_unconfirmed = false;
+            let mut last_seen: Option<(String, Vec<u32>)> = None;
+            while confirm_rx.changed().await.is_ok() {
+                let current = confirm_rx.borrow().clone();
+                if let Confirmation::Unconfirmed { since_ms, reason, pids } = current {
+                    let key = (reason.clone(), pids.clone());
+                    if last_seen.as_ref() == Some(&key) {
+                        continue;
+                    }
+                    last_seen = Some(key);
+                    if let Some(line) = exit_confirm::mark_unconfirmed(&state, &rt.thread_id, confirm_gen, since_ms, &reason, &pids, None) {
+                        if !logged_unconfirmed {
+                            logged_unconfirmed = true;
+                            logging::warn(
+                                "DISPATCH",
+                                &format!("线程 {} {line}", rt.thread_id),
+                                json!({ "threadId": rt.thread_id, "pids": pids }),
+                            );
+                            rt.append(&state, &format!("\r\n\x1b[33m[退出未确认]\x1b[0m {line}\r\n"));
+                        }
+                        if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(&state) {
+                            update_thread(&state, &rt.thread_id, json!({"latestLine": line})).await;
+                        }
+                    }
+                }
+            }
+        })
     };
     let mut abort = rt.abort.subscribe();
     let limit = async {
@@ -173,10 +242,11 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
             }
         }
     };
-    let waited = watched.wait();
     let mut timed_out = false;
+    // All three paths (natural exit, timeout, user/shutdown stop) wait for `watched.wait()` so the
+    // slot is never released while the process tree is still unconfirmed (design 3.3).
     let outcome = tokio::select! {
-        out = waited => Some(out),
+        out = watched.wait() => Some(out),
         _ = limit => {
             timed_out = true;
             rt.append(state, &format!("\r\n\x1b[33m[超时保护]\x1b[0m 子 CLI 执行超过 {timeout_s} 秒，安全收尾当前输出。\r\n"));
@@ -185,17 +255,57 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
         _ = abort.wait_for(|a| *a) => None,
         _ = ticker => None,
     };
-    let outcome = match outcome {
-        Some(o) => Some(o),
+    let (pty_exit, output) = match outcome {
+        Some(out) => out,
         None => {
-            let stopping = state.pty.stop(&rt.thread_id);
-            let _ = tokio::time::timeout(STOP_CONFIRM, stopping).await;
-            tokio::time::timeout(Duration::from_millis(500), watched.wait()).await.ok()
+            let (st, tid) = (state.clone(), rt.thread_id.clone());
+            tokio::spawn(async move {
+                let _ = st.pty.stop(&tid).await;
+            });
+            watched.wait().await
         }
     };
-    let (code, output) = match outcome {
-        Some((exit, output)) => (Some(exit.code.map(i64::from).unwrap_or(1)), output),
-        None => (None, String::new()),
+    observer.abort();
+
+    let (code, abandoned_info) = if pty_exit.abandoned {
+        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+            exit_confirm::unregister(&rt.thread_id, confirm_gen);
+            (pty_exit.code.map(i64::from), None)
+        } else {
+            let q_reason = "执行器退出后仍有进程存活";
+            let quarantined = worktree_quarantine::quarantine(state, &target, Kind::Unconfirmed, q_reason, &pty_exit.survivors).await;
+            let q_path = worktree_quarantine::resolve(&target.path).to_string_lossy().into_owned();
+            let summary = if pty_exit.survivors.is_empty() {
+                "退出未确认，工作区已隔离".to_string()
+            } else {
+                let joined: Vec<String> = pty_exit.survivors.iter().map(u32::to_string).collect();
+                format!("退出未确认，工作区已隔离（存活 PID {}）", joined.join(", "))
+            };
+            let won = exit_confirm::mark_abandoned(
+                state,
+                &rt.thread_id,
+                AbandonTransition {
+                    generation: confirm_gen,
+                    since_ms: util::now_ms(),
+                    reason: &summary,
+                    pids: &pty_exit.survivors,
+                    containment: pty_exit.containment,
+                    quarantined_path: quarantined.then_some(q_path.as_str()),
+                },
+            );
+            if won {
+                logging::error(
+                    "DISPATCH",
+                    &format!("线程 {} 等待 {} 秒仍无法确认进程结束", rt.thread_id, exit_confirm::EXIT_CONFIRM_LIMIT.as_secs()),
+                    json!({ "threadId": rt.thread_id, "pids": pty_exit.survivors, "path": q_path }),
+                );
+            }
+            let info = won.then(|| AbandonedInfo { path: q_path, reason: q_reason.into(), pids: pty_exit.survivors.clone() });
+            (None, info)
+        }
+    } else {
+        exit_confirm::mark_confirmed(&rt.thread_id, confirm_gen);
+        (Some(pty_exit.code.map(i64::from).unwrap_or(1)), None)
     };
     {
         let mut log = rt.log.lock().unwrap_or_else(|p| p.into_inner());
@@ -204,7 +314,11 @@ async fn execute(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, d
     }
     let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
     rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
-    Exit { code, timed_out, started: true }
+    RunOutcome {
+        exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
+        abandoned: abandoned_info,
+        setup_failed: pty_exit.setup_failed.clone(),
+    }
 }
 
 /// The CLI output goes between the lines logged before the CLI and the time-limit line.
@@ -392,9 +506,11 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     )
     .await;
     let prompt_input = PromptInput { blocks, revision, workspace: workspace.clone(), prerequisites_disabled };
-    let exit = execute(state, rt, job, thread, &dir, timeout_s, &prompt_input).await;
+    let run_outcome = execute(state, rt, job, thread, &ctx, timeout_s, &prompt_input).await;
+    let exit = run_outcome.exit;
     let aborted = rt.aborted_by_user.load(Ordering::SeqCst);
-    // onClosed: the attempt's exit is recorded even while the kernel shuts down.
+    // onClosed: the attempt's exit is recorded even while the kernel shuts down (and ShutdownAbandoned
+    // never blocks writing exitedAt).
     {
         let mut run = run_ref.lock().await;
         let (feedback, finalizing) = (run.feedback_emitted, run.finalizing);
@@ -409,13 +525,7 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
             run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|c| c.iter_mut().find(|c| c["id"] == attempt_id.as_str()))
         {
             c["elapsedMs"] = json!(now - started_at);
-            c["status"] = json!(if aborted {
-                "interrupted"
-            } else if exit.code == Some(0) {
-                "completed"
-            } else {
-                "failed"
-            });
+            c["status"] = json!(call_status(aborted, &exit));
             super::usage::call_finished(c, state, job, &exit, aborted);
         }
         if !feedback && !finalizing {
@@ -423,7 +533,7 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
         }
     }
     super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
-    if state.orchestrator.shutting_down() {
+    if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
     update_thread(
@@ -461,8 +571,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
         prior: &prior,
         assistant: &assistant,
     };
-    let mut rec = receipt(input, &worktrees).await;
-    if state.orchestrator.shutting_down() {
+    let meta = ReceiptMeta { timeout_s, abandoned: run_outcome.abandoned, setup_failed: run_outcome.setup_failed };
+    let mut rec = receipt_with(input, &worktrees, meta).await;
+    if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
     let status = rec["status"].as_str().unwrap_or_default().to_string();
@@ -543,4 +654,19 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     );
     card(state, final_thread.as_ref().unwrap_or(thread), &job.agent, &text).await;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_wins_over_zero_exit_code_for_call_status() {
+        // Security audit #19: timed_out with exit code 0 must be "failed", never "completed".
+        assert_eq!(call_status(false, &Exit { code: Some(0), timed_out: true, started: true }), "failed");
+        assert_eq!(call_status(false, &Exit { code: Some(0), timed_out: false, started: true }), "completed");
+        assert_eq!(call_status(false, &Exit { code: Some(1), timed_out: false, started: true }), "failed");
+        assert_eq!(call_status(true, &Exit { code: Some(0), timed_out: true, started: true }), "interrupted");
+        assert_eq!(call_status(true, &Exit { code: Some(0), timed_out: false, started: true }), "interrupted");
+    }
 }

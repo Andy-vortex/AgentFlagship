@@ -509,7 +509,7 @@ async fn client(state: Shared, socket: WebSocket) {
 /// `SESSION_RESUMED` for one socket, windowed and filtered by the versions the client knows.
 async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value>) -> ApiResult<Value> {
     let id = session_id.clone();
-    let detail = state
+    let (mut detail, order) = state
         .db
         .call(move |conn| {
             let cursor = timeline.as_ref().map(|t| repo::Cursor {
@@ -536,8 +536,11 @@ async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value
             Ok((detail, order))
         })
         .await?;
-    let mut event = json!({ "type": "SESSION_RESUMED", "sessionId": session_id, "detail": detail.0 });
-    if let Some(order) = detail.1 {
+    if let Some(detail) = detail.as_mut() {
+        crate::orchestrator::exit_confirm::overlay_session(detail);
+    }
+    let mut event = json!({ "type": "SESSION_RESUMED", "sessionId": session_id, "detail": detail });
+    if let Some(order) = order {
         event["order"] = Value::Array(order);
     }
     Ok(event)

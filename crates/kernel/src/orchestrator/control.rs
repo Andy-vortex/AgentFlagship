@@ -16,7 +16,11 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
     let thread = get_thread(state, thread_id).await.ok_or_else(|| format!("Thread not found: {thread_id}"))?;
     let registry = state.orchestrator.registry();
     let rt = registry.runtime(thread_id);
-    let current = |fallback: Value| async move { get_thread(state, thread_id).await.unwrap_or(fallback) };
+    let current = |fallback: Value| async move {
+        let mut t = get_thread(state, thread_id).await.unwrap_or(fallback);
+        super::exit_confirm::overlay_thread(&mut t);
+        t
+    };
     match (action, input) {
         ("pause", _) => {
             if let Some(rt) = rt {
@@ -71,10 +75,16 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
                 json!({"status": "FAILED", "latestLine": "已由指挥官手动终止", "reworkReason": "用户手动终止"}),
             )
             .await;
-            Ok(updated.unwrap_or(thread))
+            let mut result = updated.unwrap_or(thread);
+            super::exit_confirm::overlay_thread(&mut result);
+            Ok(result)
         }
         ("retry", _) => Err("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑".into()),
-        _ => Ok(thread),
+        _ => {
+            let mut result = thread;
+            super::exit_confirm::overlay_thread(&mut result);
+            Ok(result)
+        }
     }
 }
 
@@ -188,5 +198,85 @@ mod tests {
         wait_for(&mut lifecycles, Duration::from_millis(100)).await;
         assert_eq!(lifecycles.len(), 1);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    // Ruling (4): a worker that takes more than 2 s to stop still records `exitedAt` in SQLite
+    // during `settle`, before `abandon_all` and `db.close()`.
+    #[tokio::test]
+    async fn a_worker_stopping_longer_than_2s_records_exited_at_before_db_closes() {
+        let dir = crate::util::test_dir("shutdown-over-2s");
+        let opened = crate::db::open_database(&dir).unwrap();
+        let db = crate::db::Db::start(opened.conn);
+        let hub = Arc::new(crate::server::Hub::default());
+        let state = Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db,
+            secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+            hub,
+            installs: crate::install::Installs::default(),
+            home: dir.to_path_buf(),
+            data_dir: dir.to_path_buf(),
+            workspace: dir.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(vec![]),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(&dir),
+            skills: crate::skills::Library::open(&dir),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        });
+        let run_id = format!("run-{}", crate::util::uuid_prefix(8));
+        let attempt_id = format!("att-{}", crate::util::uuid_prefix(8));
+        let initial = json!({
+            "sessionId": "s1",
+            "workspace": dir.to_string_lossy(),
+            "phase": "RUNNING",
+            "threadIds": ["t1"],
+            "attempts": [{"id": attempt_id, "threadId": "t1", "taskId": "task1", "startedAt": 1000}],
+        });
+        {
+            let (rid, snap) = (run_id.clone(), initial.clone());
+            state.db.call(move |conn| crate::orchestrator::runs::save_run(conn, &rid, &snap).map(|_| ())).await.unwrap();
+        }
+        let registry = state.orchestrator.registry();
+        let (st, rid, aid) = (state.clone(), run_id.clone(), attempt_id.clone());
+        // Simulate a worker lifecycle whose stop takes 2.5 s (past the 2 s `shut_down` wait),
+        // then writes `exitedAt` before `settle` finishes.
+        registry.track(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            let now = crate::util::now_ms();
+            let _ = st
+                .db
+                .call(move |conn| {
+                    if let Some(mut snap) = crate::orchestrator::runs::get_run(conn, &rid)? {
+                        if let Some(list) = snap["attempts"].as_array_mut()
+                            && let Some(a) = list.iter_mut().find(|a| a["id"] == aid.as_str())
+                        {
+                            a["exitedAt"] = json!(now);
+                            a["exitCode"] = json!(0);
+                        }
+                        crate::orchestrator::runs::save_run(conn, &rid, &snap)?;
+                    }
+                    Ok(())
+                })
+                .await;
+        }));
+
+        // Exact `main.rs` shutdown sequence: shut_down -> pty.stop_all -> settle -> abandon_all -> check DB.
+        state.orchestrator.shut_down();
+        let lifecycles = shut_down(&state).await;
+        assert_eq!(lifecycles.len(), 1, "worker taking >2s is handed back to caller");
+        let _ = state.pty.stop_all(Duration::from_secs(3)).await;
+        settle(lifecycles).await;
+        crate::orchestrator::exit_confirm::abandon_all(&state).await;
+
+        let rid = run_id.clone();
+        let saved = state.db.call(move |conn| crate::orchestrator::runs::get_run(conn, &rid)).await.unwrap().unwrap();
+        let att = saved["attempts"].as_array().unwrap().first().unwrap();
+        assert!(att["exitedAt"].as_i64().is_some(), "exitedAt must be recorded before db.close(): {saved}");
+        assert_eq!(att["exitCode"], json!(0));
+        crate::orchestrator::exit_confirm::clear_for_test(&state);
     }
 }
