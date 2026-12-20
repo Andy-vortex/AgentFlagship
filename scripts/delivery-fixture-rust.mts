@@ -549,7 +549,7 @@ async function seedScenario(
   workspace: string,
   scenario: string,
 ): Promise<void> {
-  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART') return;
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -1003,11 +1003,12 @@ async function seedScenario(
     return;
   }
 
-  // Delivery receipt scenarios: AWAITING_MERGE, MERGED, CHECK_PERMISSION, MISSING_DEPENDENCY, INCOMPLETE_DIFF.
-  const deliveryScenarios = ['AWAITING_MERGE', 'MERGED', 'CHECK_PERMISSION', 'MISSING_DEPENDENCY', 'INCOMPLETE_DIFF'];
+  // Delivery receipt scenarios: AWAITING_MERGE, MERGED, CHECK_PERMISSION, MISSING_DEPENDENCY, INCOMPLETE_DIFF, WORKBENCH.
+  const deliveryScenarios = ['AWAITING_MERGE', 'MERGED', 'CHECK_PERMISSION', 'MISSING_DEPENDENCY', 'INCOMPLETE_DIFF', 'WORKBENCH'];
   if (!deliveryScenarios.includes(scenario)) {
-    throw new Error(`Unsupported Rust fixture scenario in F1a: ${scenario}`);
+    throw new Error(`Unsupported Rust fixture scenario: ${scenario}`);
   }
+  const effectiveScenario = scenario === 'WORKBENCH' ? 'AWAITING_MERGE' : scenario;
 
   const git = initGitRepo(workspace, gitEnv);
   const baseline = git('rev-parse', 'HEAD');
@@ -1018,12 +1019,12 @@ async function seedScenario(
   git('commit', '-qm', 'candidate');
   const sha = git('rev-parse', 'HEAD');
   git('switch', '-q', 'main');
-  if (scenario === 'MERGED') git('merge', '--ff-only', sha);
-  if (scenario === 'AWAITING_MERGE') writeFileSync(path.join(workspace, 'notes.txt'), 'draft');
+  if (effectiveScenario === 'MERGED') git('merge', '--ff-only', sha);
+  if (effectiveScenario === 'AWAITING_MERGE') writeFileSync(path.join(workspace, 'notes.txt'), 'draft');
 
   // Set approved checks via HTTP PUT /api/routing-policy when required, then read the canonical policy object
   // from GET /api/routing-policy so `managedRun.policy` matches `recovery.rs:assert_policy` exactly.
-  if (scenario !== 'CHECK_PERMISSION') {
+  if (effectiveScenario !== 'CHECK_PERMISSION') {
     const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
       approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] },
     });
@@ -1040,7 +1041,7 @@ async function seedScenario(
   const goal = '避免最后一个名额被重复预约';
   const planId = 'plan_demo';
   const runId = `run_${planId}`;
-  const passed = scenario === 'MERGED' || scenario === 'AWAITING_MERGE';
+  const passed = effectiveScenario === 'MERGED' || effectiveScenario === 'AWAITING_MERGE';
   const task = {
     id: 'api',
     title: '检查重复预约',
@@ -1067,7 +1068,7 @@ async function seedScenario(
   const planMsgId = 'msg_fixture_plan';
   const mainThreadId = 'thr_fixture_api';
   const extraThreads =
-    scenario === 'INCOMPLETE_DIFF'
+    effectiveScenario === 'INCOMPLETE_DIFF'
       ? [
           { id: 'thr_fixture_fe', agentId: 'codex', agentName: 'Codex CLI', title: '前端交付' },
           { id: 'thr_fixture_doc', agentId: 'gemini', agentName: 'Gemini CLI', title: '文档交付' },
@@ -1194,7 +1195,7 @@ async function seedScenario(
       tasks: [task],
       graphVersion: 1,
       remainingStages: [[{ ...task, id: 'ui', title: '同步按钮状态' }]],
-      phase: passed ? (scenario === 'MERGED' ? 'PUBLISHED' : 'REVIEWED') : 'BLOCKED',
+      phase: passed ? (effectiveScenario === 'MERGED' ? 'PUBLISHED' : 'REVIEWED') : 'BLOCKED',
       calls: [
         {
           id: 'first',
@@ -1245,7 +1246,7 @@ async function seedScenario(
           receipt: 'PASSED',
         },
       ],
-      ...(scenario === 'INCOMPLETE_DIFF'
+      ...(effectiveScenario === 'INCOMPLETE_DIFF'
         ? {
             impact: [
               {
@@ -1271,7 +1272,7 @@ async function seedScenario(
         : {}),
       ...(passed
         ? { publishIntent: sha, review: { sha, checks: ['test'], passed: true, reasons: ['已核对'] } }
-        : { blockReason: scenario }),
+        : { blockReason: effectiveScenario }),
     };
 
     db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(
@@ -1312,8 +1313,70 @@ async function seedScenario(
   );
   if (delivRes.status !== 200) throw new Error(`${scenario} deliveries readback failed (${delivRes.status})`);
   const rbDeliv = delivRes.body?.deliveries?.find((d) => d.runId === runId);
-  if (!rbDeliv || rbDeliv.reason !== scenario || rbDeliv.revision !== 1 || (scenario === 'AWAITING_MERGE' && rbDeliv.canCheck !== true)) {
+  if (!rbDeliv || rbDeliv.reason !== effectiveScenario || rbDeliv.revision !== 1 || (effectiveScenario === 'AWAITING_MERGE' && rbDeliv.canCheck !== true)) {
     throw new Error(`${scenario} delivery readback mismatch for ${runId}: ${JSON.stringify(rbDeliv)}`);
+  }
+
+  if (scenario === 'WORKBENCH') {
+    const secondDir = path.join(homeDir, '并行验证·长项目目录', 'last-seat');
+    mkdirSync(secondDir, { recursive: true });
+    const created = await kernel.api<{ session: BootstrapSession['activeSession'] }>('POST', '/api/sessions', {
+      title: '说明评审',
+      workspacePath: secondDir,
+    });
+    if (created.status !== 200 && created.status !== 201) {
+      throw new Error(`WORKBENCH create second session failed (${created.status})`);
+    }
+    const otherId = created.body?.session?.session?.id;
+    if (!otherId) throw new Error(`WORKBENCH second session missing id: ${JSON.stringify(created.body)}`);
+
+    // SQLite write (table `messages`, DDL: crates/kernel/sql/001_core.sql:15-28):
+    // Pending plan card with fixed `planId: 'plan_beta'` and empty proposedTasks on the second session.
+    const db2 = openFixtureDb(kernel.dbPath);
+    try {
+      db2
+        .prepare(
+          `INSERT INTO messages (
+            id, session_id, sender_id, sender_name, type, content,
+            attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'msg_fixture_plan_beta',
+          otherId,
+          'supervisor',
+          '主控',
+          'PLAN_APPROVAL_CARD',
+          '验证二号方案',
+          '[]',
+          null,
+          JSON.stringify({
+            status: 'PENDING',
+            planId: 'plan_beta',
+            planMarkdown: '仅二号确认',
+            proposedTasks: [],
+            revisionCount: 0,
+            feedbackHistory: [],
+          }),
+          null,
+          Date.now(),
+        );
+    } finally {
+      db2.close();
+    }
+
+    // HTTP readback verification of the second session's pending plan card.
+    const rbOther = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${otherId}`);
+    const hasBeta = rbOther.body?.session?.messages?.some(
+      (m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.planId === 'plan_beta' && m.planPayload?.status === 'PENDING',
+    );
+    if (rbOther.status !== 200 || !hasBeta) {
+      throw new Error(`WORKBENCH second session readback failed (${rbOther.status})`);
+    }
+
+    await new Promise((r) => setTimeout(r, 15));
+    const renamed = await kernel.api('PATCH', `/api/sessions/${sessionId}`, { title: '接口验收' });
+    if (renamed.status !== 200) throw new Error(`WORKBENCH rename primary session failed (${renamed.status})`);
   }
 }
 
@@ -1325,10 +1388,26 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const workspace = path.join(home, 'last-seat');
   mkdirSync(workspace, { recursive: true });
 
+  // For WORKBENCH turn 0, seed a minimal pre-existing schema-v0 SQLite file before the Rust kernel
+  // opens it so the kernel exercises its real P17 pre-upgrade backup (`history.db.schema-v0.bak`).
+  if (scenario === 'WORKBENCH') {
+    const dataDir = path.join(home, '.agenthub');
+    mkdirSync(dataDir, { recursive: true });
+    const preDbPath = path.join(dataDir, 'history.db');
+    if (!existsSync(preDbPath)) {
+      const preDb = new DatabaseSync(preDbPath);
+      try {
+        preDb.exec('PRAGMA user_version = 0; CREATE TABLE _af_pre_upgrade (id INTEGER); DROP TABLE _af_pre_upgrade;');
+      } finally {
+        preDb.close();
+      }
+    }
+  }
+
   const installedClis =
     scenario === 'CROWD'
       ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
-      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC'].includes(scenario)
+      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART'].includes(scenario)
         ? []
         : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
           ? ['claude', 'codex']
