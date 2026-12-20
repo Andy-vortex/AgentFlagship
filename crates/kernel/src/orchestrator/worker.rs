@@ -177,7 +177,7 @@ async fn execute(
     let mut spec = PtySpec::new(&rt.thread_id, &rt.session_id, exe, args, &dir);
     spec.env = env;
     let watched = match state.pty.create_watched(spec) {
-        Ok((_, watched)) => watched,
+        Ok((_, watched)) => Arc::new(watched),
         Err(e) => {
             rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {e}\r\n"));
             return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
@@ -189,33 +189,84 @@ async fn execute(
         branch_name: ctx.branch_name.clone(),
         thread_id: Some(rt.thread_id.clone()),
     };
-    let confirm_gen = exit_confirm::register(state, &rt.thread_id, target.clone());
+    let confirm_gen = exit_confirm::register(state, &rt.thread_id, target.clone(), Some(watched.clone()));
     let mut confirm_rx = watched.confirmation();
     let observer = {
         let state = state.clone();
         let rt = rt.clone();
+        let watched = watched.clone();
         tokio::spawn(async move {
             let mut logged_unconfirmed = false;
-            let mut last_seen: Option<(String, Vec<u32>)> = None;
-            while confirm_rx.changed().await.is_ok() {
-                let current = confirm_rx.borrow().clone();
-                if let Confirmation::Unconfirmed { since_ms, reason, pids } = current {
-                    let key = (reason.clone(), pids.clone());
-                    if last_seen.as_ref() == Some(&key) {
-                        continue;
+            let mut containment: Option<contain::common::Containment> = None;
+            let mut last_seen: Option<(i64, String, Vec<u32>, Option<contain::common::Containment>)> = None;
+            let mut leader_fut = Box::pin(watched.leader_exited());
+            let mut leader_done = false;
+
+            let handle_unconfirmed =
+                |since_ms: i64,
+                 reason: String,
+                 pids: Vec<u32>,
+                 containment: Option<contain::common::Containment>,
+                 logged: &mut bool,
+                 last: &mut Option<(i64, String, Vec<u32>, Option<contain::common::Containment>)>| {
+                    let key = (since_ms, reason.clone(), pids.clone(), containment);
+                    if last.as_ref() == Some(&key) {
+                        return None;
                     }
-                    last_seen = Some(key);
-                    if let Some(line) = exit_confirm::mark_unconfirmed(&state, &rt.thread_id, confirm_gen, since_ms, &reason, &pids, None) {
-                        if !logged_unconfirmed {
-                            logged_unconfirmed = true;
-                            logging::warn(
-                                "DISPATCH",
-                                &format!("线程 {} {line}", rt.thread_id),
-                                json!({ "threadId": rt.thread_id, "pids": pids }),
-                            );
-                            rt.append(&state, &format!("\r\n\x1b[33m[退出未确认]\x1b[0m {line}\r\n"));
+                    *last = Some(key);
+                    let line = exit_confirm::mark_unconfirmed(&state, &rt.thread_id, confirm_gen, since_ms, &reason, &pids, containment)?;
+                    if !*logged {
+                        *logged = true;
+                        logging::warn(
+                            "DISPATCH",
+                            &format!("线程 {} {line}", rt.thread_id),
+                            json!({ "threadId": rt.thread_id, "pids": pids }),
+                        );
+                        rt.append(&state, &format!("\r\n\x1b[33m[退出未确认]\x1b[0m {line}\r\n"));
+                    }
+                    Some(line)
+                };
+
+            // Inspect the initial confirmation value before entering the change loop so an early
+            // `Unconfirmed` emitted before the observer is first polled is not delayed until the
+            // next 2 s retry.
+            let initial = confirm_rx.borrow_and_update().clone();
+            if let Confirmation::Unconfirmed { since_ms, reason, pids } = initial
+                && let Some(line) = handle_unconfirmed(since_ms, reason, pids, containment, &mut logged_unconfirmed, &mut last_seen)
+                && !state.orchestrator.shutting_down()
+                && !exit_confirm::is_shutdown_abandoned(&state)
+            {
+                update_thread(&state, &rt.thread_id, json!({"latestLine": line})).await;
+            }
+
+            loop {
+                tokio::select! {
+                    leader = &mut leader_fut, if !leader_done => {
+                        leader_done = true;
+                        if let Some(exit) = leader
+                            && exit.containment.is_some()
+                        {
+                            containment = exit.containment;
+                            if let Some((since_ms, reason, pids, prev_c)) = last_seen.clone()
+                                && prev_c.is_none()
+                                && let Some(line) = handle_unconfirmed(since_ms, reason, pids, containment, &mut logged_unconfirmed, &mut last_seen)
+                                && !state.orchestrator.shutting_down()
+                                && !exit_confirm::is_shutdown_abandoned(&state)
+                            {
+                                update_thread(&state, &rt.thread_id, json!({"latestLine": line})).await;
+                            }
                         }
-                        if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(&state) {
+                    }
+                    changed = confirm_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let current = confirm_rx.borrow_and_update().clone();
+                        if let Confirmation::Unconfirmed { since_ms, reason, pids } = current
+                            && let Some(line) = handle_unconfirmed(since_ms, reason, pids, containment, &mut logged_unconfirmed, &mut last_seen)
+                            && !state.orchestrator.shutting_down()
+                            && !exit_confirm::is_shutdown_abandoned(&state)
+                        {
                             update_thread(&state, &rt.thread_id, json!({"latestLine": line})).await;
                         }
                     }
@@ -269,42 +320,49 @@ async fn execute(
 
     let (code, abandoned_info) = if pty_exit.abandoned {
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-            exit_confirm::unregister(&rt.thread_id, confirm_gen);
+            exit_confirm::unregister(state, &rt.thread_id, confirm_gen);
             (pty_exit.code.map(i64::from), None)
-        } else {
+        } else if let Some(claimed) = exit_confirm::claim_abandoned(state, &rt.thread_id, confirm_gen, util::now_ms(), pty_exit.containment)
+        {
             let q_reason = "执行器退出后仍有进程存活";
             let quarantined = worktree_quarantine::quarantine(state, &target, Kind::Unconfirmed, q_reason, &pty_exit.survivors).await;
             let q_path = worktree_quarantine::resolve(&target.path).to_string_lossy().into_owned();
-            let summary = if pty_exit.survivors.is_empty() {
-                "退出未确认，工作区已隔离".to_string()
+            let pid_suffix = if pty_exit.survivors.is_empty() {
+                String::new()
             } else {
                 let joined: Vec<String> = pty_exit.survivors.iter().map(u32::to_string).collect();
-                format!("退出未确认，工作区已隔离（存活 PID {}）", joined.join(", "))
+                format!("（存活 PID {}）", joined.join(", "))
             };
-            let won = exit_confirm::mark_abandoned(
+            let summary = if quarantined {
+                format!("退出未确认，工作区已隔离{pid_suffix}")
+            } else {
+                format!("退出未确认，工作区隔离失败（写入隔离清单失败）{pid_suffix}")
+            };
+            exit_confirm::publish_abandoned_overlay(
                 state,
                 &rt.thread_id,
                 AbandonTransition {
                     generation: confirm_gen,
-                    since_ms: util::now_ms(),
+                    since_ms: claimed.since_ms,
                     reason: &summary,
                     pids: &pty_exit.survivors,
-                    containment: pty_exit.containment,
+                    containment: claimed.containment,
                     quarantined_path: quarantined.then_some(q_path.as_str()),
                 },
             );
-            if won {
-                logging::error(
-                    "DISPATCH",
-                    &format!("线程 {} 等待 {} 秒仍无法确认进程结束", rt.thread_id, exit_confirm::EXIT_CONFIRM_LIMIT.as_secs()),
-                    json!({ "threadId": rt.thread_id, "pids": pty_exit.survivors, "path": q_path }),
-                );
-            }
-            let info = won.then(|| AbandonedInfo { path: q_path, reason: q_reason.into(), pids: pty_exit.survivors.clone() });
-            (None, info)
+            logging::error(
+                "DISPATCH",
+                &format!("线程 {} 等待 {} 秒仍无法确认进程结束", rt.thread_id, exit_confirm::EXIT_CONFIRM_LIMIT.as_secs()),
+                json!({ "threadId": rt.thread_id, "pids": pty_exit.survivors, "path": q_path, "quarantined": quarantined }),
+            );
+            let info = AbandonedInfo { path: q_path, reason: q_reason.into(), pids: pty_exit.survivors.clone(), quarantined };
+            (None, Some(info))
+        } else {
+            // Shutdown (`abandon_all`) or a newer attempt already claimed this record.
+            (None, None)
         }
     } else {
-        exit_confirm::mark_confirmed(&rt.thread_id, confirm_gen);
+        exit_confirm::mark_confirmed(state, &rt.thread_id, confirm_gen);
         (Some(pty_exit.code.map(i64::from).unwrap_or(1)), None)
     };
     {
@@ -536,12 +594,14 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
-    update_thread(
-        state,
-        tid,
-        json!({"status": "REVIEWING", "progress": 88, "latestLine": "正在抓取 Diff 并进行质量验收...", "logSnapshot": rt.log()}),
-    )
-    .await;
+    if run_outcome.abandoned.is_none() {
+        update_thread(
+            state,
+            tid,
+            json!({"status": "REVIEWING", "progress": 88, "latestLine": "正在抓取 Diff 并进行质量验收...", "logSnapshot": rt.log()}),
+        )
+        .await;
+    }
     let (cancelled, plan_id) = {
         let run = run_ref.lock().await;
         let rid = run.run_id.clone();

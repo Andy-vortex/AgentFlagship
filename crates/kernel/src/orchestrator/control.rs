@@ -18,7 +18,7 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
     let rt = registry.runtime(thread_id);
     let current = |fallback: Value| async move {
         let mut t = get_thread(state, thread_id).await.unwrap_or(fallback);
-        super::exit_confirm::overlay_thread(&mut t);
+        super::exit_confirm::overlay_thread(state, &mut t);
         t
     };
     match (action, input) {
@@ -65,7 +65,7 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
                     return Ok(current(thread).await);
                 }
             }
-            let Some(rt) = rt else { return Ok(thread) };
+            let Some(rt) = rt else { return Ok(current(thread).await) };
             rt.cancel();
             let (st, id) = (state.clone(), thread_id.to_string());
             tokio::spawn(async move { st.pty.stop(&id).await });
@@ -76,13 +76,13 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             )
             .await;
             let mut result = updated.unwrap_or(thread);
-            super::exit_confirm::overlay_thread(&mut result);
+            super::exit_confirm::overlay_thread(state, &mut result);
             Ok(result)
         }
         ("retry", _) => Err("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑".into()),
         _ => {
             let mut result = thread;
-            super::exit_confirm::overlay_thread(&mut result);
+            super::exit_confirm::overlay_thread(state, &mut result);
             Ok(result)
         }
     }
@@ -241,11 +241,12 @@ mod tests {
             state.db.call(move |conn| crate::orchestrator::runs::save_run(conn, &rid, &snap).map(|_| ())).await.unwrap();
         }
         let registry = state.orchestrator.registry();
-        let (st, rid, aid) = (state.clone(), run_id.clone(), attempt_id.clone());
-        // Simulate a worker lifecycle whose stop takes 2.5 s (past the 2 s `shut_down` wait),
-        // then writes `exitedAt` before `settle` finishes.
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (st, rid, aid, gate) = (state.clone(), run_id.clone(), attempt_id.clone(), release.clone());
+        // Simulate a worker lifecycle whose stop takes longer than `shut_down`'s 2 s wait, then
+        // writes `exitedAt` once released during `settle` (deterministic via `Notify`, no timing window).
         registry.track(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2500)).await;
+            gate.notified().await;
             let now = crate::util::now_ms();
             let _ = st
                 .db
@@ -269,6 +270,7 @@ mod tests {
         let lifecycles = shut_down(&state).await;
         assert_eq!(lifecycles.len(), 1, "worker taking >2s is handed back to caller");
         let _ = state.pty.stop_all(Duration::from_secs(3)).await;
+        release.notify_one();
         settle(lifecycles).await;
         crate::orchestrator::exit_confirm::abandon_all(&state).await;
 
@@ -277,6 +279,86 @@ mod tests {
         let att = saved["attempts"].as_array().unwrap().first().unwrap();
         assert!(att["exitedAt"].as_i64().is_some(), "exitedAt must be recorded before db.close(): {saved}");
         assert_eq!(att["exitCode"], json!(0));
+        crate::orchestrator::exit_confirm::clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn intervene_abort_without_runtime_preserves_exit_confirmation_overlay() {
+        let dir = crate::util::test_dir("intervene-abort-overlay");
+        let opened = crate::db::open_database(&dir).unwrap();
+        let db = crate::db::Db::start(opened.conn);
+        let hub = Arc::new(crate::server::Hub::default());
+        let state = Arc::new(crate::server::AppState {
+            access: crate::access::Access::new(0, false),
+            db,
+            secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
+            pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+            hub,
+            installs: crate::install::Installs::default(),
+            home: dir.to_path_buf(),
+            data_dir: dir.to_path_buf(),
+            workspace: dir.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(vec![]),
+            first_installed_cli: "claude".into(),
+            orchestrator: crate::orchestrator::Orchestrator::default(),
+            quotas: crate::quota::Tracker::load(&dir),
+            skills: crate::skills::Library::open(&dir),
+            relays: crate::relays::Cache::default(),
+            code_index: crate::code_index::Indexer::default(),
+        });
+        let tid = format!("t-abort-{}", crate::util::uuid_prefix(8));
+        let tid_db = tid.clone();
+        let ws = dir.to_string_lossy().into_owned();
+        state
+            .db
+            .call(move |conn| {
+                let session = crate::repo::create_session(
+                    conn,
+                    crate::repo::NewSession {
+                        title: Some("s".into()),
+                        workspace_path: Some(ws),
+                        supervisor_agent_id: None,
+                        require_plan_approval: None,
+                    },
+                    &dir.to_string_lossy(),
+                    "claude",
+                )?;
+                let sid = session["id"].as_str().unwrap().to_string();
+                crate::orchestrator::runs::create_thread(
+                    conn,
+                    &json!({
+                        "id": tid_db,
+                        "sessionId": sid,
+                        "agentId": "claude",
+                        "agentName": "Claude",
+                        "title": "t",
+                        "status": "FAILED",
+                    }),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let generation = crate::orchestrator::exit_confirm::register(&state, &tid, crate::worktree_quarantine::Target::default(), None);
+        assert!(crate::orchestrator::exit_confirm::mark_abandoned(
+            &state,
+            &tid,
+            crate::orchestrator::exit_confirm::AbandonTransition {
+                generation,
+                since_ms: 1000,
+                reason: "退出未确认，工作区已隔离",
+                pids: &[777],
+                containment: Some(contain::common::Containment::Job),
+                quarantined_path: Some("/tmp/q"),
+            },
+        ));
+
+        // No runtime in registry for `tid`; `intervene("abort")` hits the early-return branch.
+        let result = intervene(&state, &tid, "abort", None).await.unwrap();
+        assert_eq!(result["exitConfirmation"]["state"], json!("abandoned"));
+        assert_eq!(result["exitConfirmation"]["quarantinedPath"], json!("/tmp/q"));
         crate::orchestrator::exit_confirm::clear_for_test(&state);
     }
 }

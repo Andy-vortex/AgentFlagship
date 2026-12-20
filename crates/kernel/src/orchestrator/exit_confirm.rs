@@ -14,14 +14,15 @@
 //! `db` or `hub` while held, so no lock-order cycle with `pty` or `containment` can exist.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use contain::common::Containment;
 use serde_json::{Map, Value, json};
 
 use crate::logging;
-use crate::server::Shared;
+use crate::pty::Watched;
+use crate::server::{AppState, Shared};
 use crate::worktree_quarantine::{self, Kind, Target};
 
 /// Retry interval while exit confirmation is unconfirmed (2 s, TS `EXIT_CONFIRM_RETRY_MS`).
@@ -39,6 +40,16 @@ pub struct AbandonedInfo {
     pub path: String,
     pub reason: String,
     pub pids: Vec<u32>,
+    /// Whether `worktree_quarantine::quarantine` succeeded in recording the path.
+    pub quarantined: bool,
+}
+
+/// Ownership token returned when a worker wins the atomic claim to transition an active record to
+/// `Abandoned` (preventing concurrent double-quarantine with [`abandon_all`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimedAbandon {
+    pub since_ms: i64,
+    pub containment: Option<Containment>,
 }
 
 /// Formats `latestLine` / `exitConfirmation.reason` while unconfirmed (matches TS `ops-workers.ts`).
@@ -90,9 +101,9 @@ pub fn build_overlay(fields: OverlayFields<'_>) -> Value {
 // Process-wide registry & thread overlay
 
 struct ActiveRecord {
-    state_key: usize,
     generation: u64,
     target: Target,
+    watched: Option<Arc<Watched>>,
     containment: Option<Containment>,
     since_ms: Option<i64>,
     last_reason: String,
@@ -101,10 +112,52 @@ struct ActiveRecord {
 
 #[derive(Default)]
 struct Store {
-    active: HashMap<String, ActiveRecord>,
-    overlays: HashMap<String, (u64, Value)>,
-    shutdown_states: HashSet<usize>,
+    instances: Vec<(u64, Weak<AppState>)>,
+    next_instance_id: u64,
+    active: HashMap<(u64, String), ActiveRecord>,
+    overlays: HashMap<(u64, String), (u64, Value)>,
+    shutdown_states: HashSet<u64>,
     next_gen: u64,
+}
+
+impl Store {
+    /// Drops all records belonging to `AppState` instances that have already been freed so heap
+    /// address reuse can never leak shutdown flags or overlays into a later `AppState`.
+    fn prune_dead(&mut self) {
+        let mut dead = Vec::new();
+        self.instances.retain(|(id, weak)| {
+            if weak.strong_count() > 0 {
+                true
+            } else {
+                dead.push(*id);
+                false
+            }
+        });
+        if dead.is_empty() {
+            return;
+        }
+        for id in &dead {
+            self.shutdown_states.remove(id);
+        }
+        self.active.retain(|(inst, _), _| !dead.contains(inst));
+        self.overlays.retain(|(inst, _), _| !dead.contains(inst));
+    }
+
+    fn find_instance_id(&mut self, state: &Shared) -> Option<u64> {
+        self.prune_dead();
+        let needle = Arc::downgrade(state);
+        self.instances.iter().find(|(_, weak)| weak.ptr_eq(&needle)).map(|(id, _)| *id)
+    }
+
+    fn instance_id(&mut self, state: &Shared) -> u64 {
+        if let Some(id) = self.find_instance_id(state) {
+            return id;
+        }
+        self.next_instance_id = self.next_instance_id.wrapping_add(1).max(1);
+        let id = self.next_instance_id;
+        self.instances.push((id, Arc::downgrade(state)));
+        id
+    }
 }
 
 static STATE: LazyLock<Mutex<Store>> = LazyLock::new(Mutex::default);
@@ -113,30 +166,19 @@ fn lock_store() -> std::sync::MutexGuard<'static, Store> {
     STATE.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn state_key(state: &Shared) -> usize {
-    Arc::as_ptr(state) as usize
-}
-
 /// Registers a worker attempt as active for exit confirmation and clears any previous overlay for
 /// this thread (e.g. from an earlier attempt). Returns a monotonic generation token that guards
 /// all subsequent state updates for this attempt.
-pub fn register(state: &Shared, thread_id: &str, target: Target) -> u64 {
-    let key = state_key(state);
+pub fn register(state: &Shared, thread_id: &str, target: Target, watched: Option<Arc<Watched>>) -> u64 {
     let mut store = lock_store();
+    let inst = store.instance_id(state);
     store.next_gen = store.next_gen.wrapping_add(1).max(1);
     let generation = store.next_gen;
-    store.overlays.remove(thread_id);
+    let key = (inst, thread_id.to_string());
+    store.overlays.remove(&key);
     store.active.insert(
-        thread_id.to_string(),
-        ActiveRecord {
-            state_key: key,
-            generation,
-            target,
-            containment: None,
-            since_ms: None,
-            last_reason: String::new(),
-            last_pids: Vec::new(),
-        },
+        key,
+        ActiveRecord { generation, target, watched, containment: None, since_ms: None, last_reason: String::new(), last_pids: Vec::new() },
     );
     generation
 }
@@ -153,15 +195,16 @@ pub fn mark_unconfirmed(
     pids: &[u32],
     containment: Option<Containment>,
 ) -> Option<String> {
-    let key = state_key(state);
     let retry_ms = EXIT_CONFIRM_RETRY.as_millis() as u64;
     let timeout_ms = EXIT_CONFIRM_LIMIT.as_millis() as u64;
     let line = format_unconfirmed_line(reason, pids, retry_ms, timeout_ms);
     let mut store = lock_store();
-    if store.shutdown_states.contains(&key) {
+    let inst = store.find_instance_id(state)?;
+    if store.shutdown_states.contains(&inst) {
         return None;
     }
-    let record = store.active.get_mut(thread_id)?;
+    let key = (inst, thread_id.to_string());
+    let record = store.active.get_mut(&key)?;
     if record.generation != generation {
         return None;
     }
@@ -182,19 +225,21 @@ pub fn mark_unconfirmed(
         containment: record.containment,
         quarantined_path: None,
     });
-    store.overlays.insert(thread_id.to_string(), (generation, overlay));
+    store.overlays.insert(key, (generation, overlay));
     Some(line)
 }
 
 /// Marks `(thread_id, generation)` as confirmed: removes its active record and clears its
 /// `exitConfirmation` overlay so subsequent `THREAD_UPDATED` and `session_detail` omit the field.
-pub fn mark_confirmed(thread_id: &str, generation: u64) {
+pub fn mark_confirmed(state: &Shared, thread_id: &str, generation: u64) {
     let mut store = lock_store();
-    if store.active.get(thread_id).is_some_and(|r| r.generation == generation) {
-        store.active.remove(thread_id);
+    let Some(inst) = store.find_instance_id(state) else { return };
+    let key = (inst, thread_id.to_string());
+    if store.active.get(&key).is_some_and(|r| r.generation == generation) {
+        store.active.remove(&key);
     }
-    if store.overlays.get(thread_id).is_some_and(|(g, _)| *g == generation) {
-        store.overlays.remove(thread_id);
+    if store.overlays.get(&key).is_some_and(|(g, _)| *g == generation) {
+        store.overlays.remove(&key);
     }
 }
 
@@ -208,73 +253,120 @@ pub struct AbandonTransition<'a> {
     pub quarantined_path: Option<&'a str>,
 }
 
-/// Marks `(thread_id, generation)` as abandoned (60 s limit reached, not shutdown): removes its
-/// active record and publishes the `abandoned` overlay (with `quarantinedPath`). Returns `true`
-/// if this call won the transition, or `false` if shutdown (`abandon_all`) or a newer attempt
-/// already claimed the record.
-pub fn mark_abandoned(state: &Shared, thread_id: &str, transition: AbandonTransition<'_>) -> bool {
-    let key = state_key(state);
+/// Atomically claims the active record for `(thread_id, generation)` before running quarantine I/O.
+/// Returns `Some(ClaimedAbandon)` if this caller won the transition and owns quarantining the
+/// worktree, or `None` if [`abandon_all`] or a newer attempt already claimed the record.
+pub fn claim_abandoned(
+    state: &Shared,
+    thread_id: &str,
+    generation: u64,
+    fallback_since_ms: i64,
+    containment: Option<Containment>,
+) -> Option<ClaimedAbandon> {
+    let mut store = lock_store();
+    let inst = store.find_instance_id(state)?;
+    if store.shutdown_states.contains(&inst) {
+        return None;
+    }
+    let key = (inst, thread_id.to_string());
+    if !store.active.get(&key).is_some_and(|r| r.generation == generation) {
+        return None;
+    }
+    let record = store.active.remove(&key)?;
+    Some(ClaimedAbandon { since_ms: record.since_ms.unwrap_or(fallback_since_ms), containment: containment.or(record.containment) })
+}
+
+/// Publishes the `abandoned` overlay after [`claim_abandoned`] won and quarantine completed.
+/// No-op if shutdown started or a newer attempt registered in the meantime.
+pub fn publish_abandoned_overlay(state: &Shared, thread_id: &str, transition: AbandonTransition<'_>) {
     let retry_ms = EXIT_CONFIRM_RETRY.as_millis() as u64;
     let timeout_ms = EXIT_CONFIRM_LIMIT.as_millis() as u64;
     let mut store = lock_store();
-    if store.shutdown_states.contains(&key) {
-        return false;
+    let Some(inst) = store.find_instance_id(state) else { return };
+    if store.shutdown_states.contains(&inst) {
+        return;
     }
-    let Some(record) = store.active.get(thread_id) else {
-        return false;
-    };
-    if record.generation != transition.generation {
-        return false;
+    let key = (inst, thread_id.to_string());
+    if store.active.get(&key).is_some_and(|r| r.generation > transition.generation) {
+        return;
     }
-    let effective_since = record.since_ms.unwrap_or(transition.since_ms);
-    let effective_containment = transition.containment.or(record.containment);
-    store.active.remove(thread_id);
+    if store.overlays.get(&key).is_some_and(|(g, _)| *g > transition.generation) {
+        return;
+    }
     let overlay = build_overlay(OverlayFields {
         state: "abandoned",
         reason: transition.reason,
         pids: transition.pids,
         outsiders: None,
-        since_ms: effective_since,
+        since_ms: transition.since_ms,
         retry_ms,
         timeout_ms,
-        containment: effective_containment,
+        containment: transition.containment,
         quarantined_path: transition.quarantined_path,
     });
-    store.overlays.insert(thread_id.to_string(), (transition.generation, overlay));
+    store.overlays.insert(key, (transition.generation, overlay));
+}
+
+/// Atomically claims `(thread_id, generation)` as abandoned and publishes its overlay.
+/// Returns `true` if this call won the transition, or `false` if shutdown (`abandon_all`) or a
+/// newer attempt already claimed the record.
+#[cfg(test)]
+pub fn mark_abandoned(state: &Shared, thread_id: &str, transition: AbandonTransition<'_>) -> bool {
+    let Some(claimed) = claim_abandoned(state, thread_id, transition.generation, transition.since_ms, transition.containment) else {
+        return false;
+    };
+    publish_abandoned_overlay(
+        state,
+        thread_id,
+        AbandonTransition {
+            generation: transition.generation,
+            since_ms: claimed.since_ms,
+            reason: transition.reason,
+            pids: transition.pids,
+            containment: claimed.containment,
+            quarantined_path: transition.quarantined_path,
+        },
+    );
     true
 }
 
 /// Removes an active record without touching overlays (used when an attempt exits on shutdown or
 /// fails before entering confirmation).
-pub fn unregister(thread_id: &str, generation: u64) {
+pub fn unregister(state: &Shared, thread_id: &str, generation: u64) {
     let mut store = lock_store();
-    if store.active.get(thread_id).is_some_and(|r| r.generation == generation) {
-        store.active.remove(thread_id);
+    let Some(inst) = store.find_instance_id(state) else { return };
+    let key = (inst, thread_id.to_string());
+    if store.active.get(&key).is_some_and(|r| r.generation == generation) {
+        store.active.remove(&key);
     }
 }
 
 /// Whether `abandon_all` has already run for this `AppState`.
 pub fn is_shutdown_abandoned(state: &Shared) -> bool {
-    lock_store().shutdown_states.contains(&state_key(state))
+    let mut store = lock_store();
+    store.find_instance_id(state).is_some_and(|inst| store.shutdown_states.contains(&inst))
 }
 
 /// Lays both per-thread usage (`usage::overlay_thread`) and `exitConfirmation` over a `ThreadNode`.
 /// Called from `managed::emit_thread` (`THREAD_UPDATED`), `control::intervene`, and
 /// [`overlay_session`] (`routes.rs` & `server.rs` `session_detail` call sites).
-pub fn overlay_thread(thread: &mut Value) {
+pub fn overlay_thread(state: &Shared, thread: &mut Value) {
     super::usage::overlay_thread(thread);
     let Some(id) = thread["id"].as_str() else { return };
-    let overlay = lock_store().overlays.get(id).map(|(_, v)| v.clone());
+    let overlay = {
+        let mut store = lock_store();
+        store.find_instance_id(state).and_then(|inst| store.overlays.get(&(inst, id.to_string())).map(|(_, v)| v.clone()))
+    };
     if let (Some(overlay), Some(map)) = (overlay, thread.as_object_mut()) {
         map.insert("exitConfirmation".into(), overlay);
     }
 }
 
 /// Applies [`overlay_thread`] to every thread inside a `SessionDetail` JSON object.
-pub fn overlay_session(detail: &mut Value) {
+pub fn overlay_session(state: &Shared, detail: &mut Value) {
     if let Some(threads) = detail.get_mut("threads").and_then(Value::as_array_mut) {
         for thread in threads {
-            overlay_thread(thread);
+            overlay_thread(state, thread);
         }
     }
 }
@@ -288,15 +380,15 @@ pub fn overlay_session(detail: &mut Value) {
 /// Note (ruling 3): `ShutdownAbandoned` never blocks a worker from recording `exitedAt` on its
 /// run attempt before the database closes.
 pub async fn abandon_all(state: &Shared) {
-    let key = state_key(state);
     let remaining: Vec<(String, ActiveRecord)> = {
         let mut store = lock_store();
-        store.shutdown_states.insert(key);
-        let ids: Vec<String> = store.active.iter().filter(|(_, r)| r.state_key == key).map(|(id, _)| id.clone()).collect();
-        let mut drained = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(rec) = store.active.remove(&id) {
-                drained.push((id, rec));
+        let inst = store.instance_id(state);
+        store.shutdown_states.insert(inst);
+        let keys: Vec<(u64, String)> = store.active.keys().filter(|(i, _)| *i == inst).cloned().collect();
+        let mut drained = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(rec) = store.active.remove(&key) {
+                drained.push((key.1, rec));
             }
         }
         drained
@@ -304,20 +396,39 @@ pub async fn abandon_all(state: &Shared) {
     if remaining.is_empty() {
         return;
     }
-    for (tid, _) in &remaining {
-        state.pty.abandon(tid);
+    for (tid, rec) in &remaining {
+        if let Some(watched) = &rec.watched {
+            watched.abandon();
+        } else {
+            state.pty.abandon(tid);
+        }
     }
     let results = futures_util::future::join_all(remaining.into_iter().map(|(tid, rec)| {
         let state = state.clone();
         async move {
-            let final_exit = tokio::time::timeout(ABANDON_WAIT, state.pty.wait(&tid)).await.ok().flatten();
-            let (confirmed, pids) = match final_exit {
-                Some(exit) if !exit.abandoned => (true, Vec::new()),
-                Some(exit) => {
-                    let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
-                    (false, pids)
+            let (confirmed, pids) = if let Some(watched) = &rec.watched {
+                match tokio::time::timeout(ABANDON_WAIT, watched.wait()).await {
+                    Ok((exit, _)) if !exit.abandoned => (true, Vec::new()),
+                    Ok((exit, _)) => {
+                        let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
+                        (false, pids)
+                    }
+                    Err(_) => (false, rec.last_pids.clone()),
                 }
-                None => (false, rec.last_pids.clone()),
+            } else if state.pty.has(&tid) {
+                match tokio::time::timeout(ABANDON_WAIT, state.pty.wait(&tid)).await.ok().flatten() {
+                    Some(exit) if !exit.abandoned => (true, Vec::new()),
+                    Some(exit) => {
+                        let pids = if !exit.survivors.is_empty() { exit.survivors.clone() } else { rec.last_pids.clone() };
+                        (false, pids)
+                    }
+                    None => (rec.since_ms.is_none(), rec.last_pids.clone()),
+                }
+            } else {
+                // Terminal handle is already gone from `pty`: if this record never entered
+                // `Unconfirmed`, it already finished cleanly; only quarantine if it was known
+                // unconfirmed.
+                (rec.since_ms.is_none(), rec.last_pids.clone())
             };
             if !confirmed {
                 let reason = if rec.last_reason.is_empty() { SHUTDOWN_REASON.to_string() } else { rec.last_reason.clone() };
@@ -337,14 +448,12 @@ pub async fn abandon_all(state: &Shared) {
 /// Drops test-only records for a given `AppState` (keeps tests isolated without leaking `STATE`).
 #[cfg(test)]
 pub(crate) fn clear_for_test(state: &Shared) {
-    let key = state_key(state);
     let mut store = lock_store();
-    let ids: Vec<String> = store.active.iter().filter(|(_, r)| r.state_key == key).map(|(id, _)| id.clone()).collect();
-    for id in ids {
-        store.active.remove(&id);
-        store.overlays.remove(&id);
-    }
-    store.shutdown_states.remove(&key);
+    let Some(inst) = store.find_instance_id(state) else { return };
+    store.active.retain(|(i, _), _| *i != inst);
+    store.overlays.retain(|(i, _), _| *i != inst);
+    store.shutdown_states.remove(&inst);
+    store.instances.retain(|(i, _)| *i != inst);
 }
 
 #[cfg(test)]
@@ -962,13 +1071,13 @@ mod tests {
         // Race 4: thread restarts (attempt + 1) while an old confirmation handle tries to update.
         let (_dir, state) = test_state("exit-confirm-gen");
         let tid = format!("thread-gen-{}", util::uuid_prefix(8));
-        let gen1 = register(&state, &tid, Target::default());
+        let gen1 = register(&state, &tid, Target::default(), None);
         assert!(mark_unconfirmed(&state, &tid, gen1, 1000, EXIT_UNCONFIRMED, &[101], Some(Containment::Job)).is_some());
 
-        let gen2 = register(&state, &tid, Target::default());
+        let gen2 = register(&state, &tid, Target::default(), None);
         assert_ne!(gen1, gen2);
         let mut node = json!({"id": tid});
-        overlay_thread(&mut node);
+        overlay_thread(&state, &mut node);
         assert!(node.get("exitConfirmation").is_none(), "new attempt must clear stale overlay");
 
         assert!(mark_unconfirmed(&state, &tid, gen1, 2000, EXIT_UNCONFIRMED, &[101], None).is_none());
@@ -984,18 +1093,18 @@ mod tests {
                 quarantined_path: Some("/old"),
             },
         ));
-        mark_confirmed(&tid, gen1);
+        mark_confirmed(&state, &tid, gen1);
 
         assert!(mark_unconfirmed(&state, &tid, gen2, 3000, EXIT_UNCONFIRMED, &[202], Some(Containment::Subreaper)).is_some());
         let mut node2 = json!({"id": tid});
-        overlay_thread(&mut node2);
+        overlay_thread(&state, &mut node2);
         assert_eq!(node2["exitConfirmation"]["state"], json!("unconfirmed"));
         assert_eq!(node2["exitConfirmation"]["pids"], json!([202]));
         assert_eq!(node2["exitConfirmation"]["containment"], json!("subreaper"));
 
-        mark_confirmed(&tid, gen2);
+        mark_confirmed(&state, &tid, gen2);
         let mut node3 = json!({"id": tid});
-        overlay_thread(&mut node3);
+        overlay_thread(&state, &mut node3);
         assert!(node3.get("exitConfirmation").is_none());
         clear_for_test(&state);
     }
@@ -1006,13 +1115,13 @@ mod tests {
         // phantom THREAD_UPDATED), and mark_confirmed cleans up the overlay cleanly.
         let (_dir, state) = test_state("exit-confirm-deleted");
         let tid = format!("thread-del-{}", util::uuid_prefix(8));
-        let generation = register(&state, &tid, Target::default());
+        let generation = register(&state, &tid, Target::default(), None);
         let line = mark_unconfirmed(&state, &tid, generation, 1000, EXIT_UNCONFIRMED, &[555], Some(Containment::Group)).unwrap();
         let updated = super::super::managed::update_thread(&state, &tid, json!({"latestLine": line})).await;
         assert!(updated.is_none(), "deleted thread must not be resurrected or broadcast");
-        mark_confirmed(&tid, generation);
+        mark_confirmed(&state, &tid, generation);
         let mut node = json!({"id": tid});
-        overlay_thread(&mut node);
+        overlay_thread(&state, &mut node);
         assert!(node.get("exitConfirmation").is_none());
         clear_for_test(&state);
     }
@@ -1042,9 +1151,9 @@ mod tests {
 
         let tid_ok = format!("t-ok-{}", util::uuid_prefix(8));
         let tid_stuck = format!("t-stuck-{}", util::uuid_prefix(8));
-        let gen_ok = register(&state, &tid_ok, ok_target);
-        let gen_stuck = register(&state, &tid_stuck, stuck_target);
-        mark_confirmed(&tid_ok, gen_ok);
+        let gen_ok = register(&state, &tid_ok, ok_target, None);
+        let gen_stuck = register(&state, &tid_stuck, stuck_target, None);
+        mark_confirmed(&state, &tid_ok, gen_ok);
         assert!(mark_unconfirmed(&state, &tid_stuck, gen_stuck, 1000, EXIT_UNCONFIRMED, &[4321], Some(Containment::Job)).is_some());
 
         abandon_all(&state).await;
@@ -1062,13 +1171,13 @@ mod tests {
     fn overlay_session_applies_exit_confirmation_to_matching_threads() {
         let (_dir, state) = test_state("exit-confirm-overlay-session");
         let tid = format!("t-ov-{}", util::uuid_prefix(8));
-        let generation = register(&state, &tid, Target::default());
+        let generation = register(&state, &tid, Target::default(), None);
         assert!(mark_unconfirmed(&state, &tid, generation, 1234, EXIT_UNCONFIRMED, &[99], Some(Containment::Degraded)).is_some());
         let mut detail = json!({
             "session": {"id": "s1"},
             "threads": [{"id": tid, "status": "RUNNING"}, {"id": "other-thread", "status": "DONE"}],
         });
-        overlay_session(&mut detail);
+        overlay_session(&state, &mut detail);
         assert_eq!(detail["threads"][0]["exitConfirmation"]["state"], json!("unconfirmed"));
         assert_eq!(detail["threads"][0]["exitConfirmation"]["pids"], json!([99]));
         assert_eq!(detail["threads"][0]["exitConfirmation"]["containment"], json!("degraded"));
@@ -1076,5 +1185,152 @@ mod tests {
         assert_eq!(detail["threads"][0]["exitConfirmation"]["timeoutMs"], json!(60000));
         assert!(detail["threads"][1].get("exitConfirmation").is_none());
         clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn abandon_all_and_claim_abandoned_race_only_one_winner_quarantines() {
+        // Must-fix #2: whoever atomically removes the active record performs quarantine; the
+        // losing side does nothing.
+        // Case A: worker claims first, then abandon_all runs -> abandon_all sees nothing to quarantine.
+        let (dir_a, state_a) = test_state("exit-confirm-race-a");
+        let wt_a = dir_a.join("worktrees").join("s1").join("t-race-a");
+        std::fs::create_dir_all(&wt_a).unwrap();
+        let target_a = Target {
+            path: wt_a.clone(),
+            workspace_path: dir_a.to_path_buf(),
+            branch_name: Some("agentoffice/t-race-a".into()),
+            thread_id: Some("t-race-a".into()),
+        };
+        let gen_a = register(&state_a, "t-race-a", target_a, None);
+        assert!(mark_unconfirmed(&state_a, "t-race-a", gen_a, 1000, EXIT_UNCONFIRMED, &[111], Some(Containment::Job)).is_some());
+        let claimed = claim_abandoned(&state_a, "t-race-a", gen_a, 2000, None);
+        assert!(claimed.is_some());
+        assert_eq!(claimed.unwrap().since_ms, 1000);
+        // Second claim by worker or abandon_all cannot also win.
+        assert!(claim_abandoned(&state_a, "t-race-a", gen_a, 2000, None).is_none());
+        abandon_all(&state_a).await;
+        let worktrees_a = crate::worktree::Worktrees::new(&state_a.data_dir);
+        assert!(!worktrees_a.is_quarantined(&wt_a).await, "abandon_all must not quarantine a record already claimed by worker");
+        clear_for_test(&state_a);
+
+        // Case B: abandon_all runs first, then worker tries to claim -> worker loses and skips quarantine.
+        let (dir_b, state_b) = test_state("exit-confirm-race-b");
+        let wt_b = dir_b.join("worktrees").join("s1").join("t-race-b");
+        std::fs::create_dir_all(&wt_b).unwrap();
+        let target_b = Target {
+            path: wt_b.clone(),
+            workspace_path: dir_b.to_path_buf(),
+            branch_name: Some("agentoffice/t-race-b".into()),
+            thread_id: Some("t-race-b".into()),
+        };
+        let gen_b = register(&state_b, "t-race-b", target_b, None);
+        assert!(mark_unconfirmed(&state_b, "t-race-b", gen_b, 1000, EXIT_UNCONFIRMED, &[222], Some(Containment::Job)).is_some());
+        abandon_all(&state_b).await;
+        assert!(claim_abandoned(&state_b, "t-race-b", gen_b, 2000, None).is_none(), "worker must lose claim after abandon_all");
+        let worktrees_b = crate::worktree::Worktrees::new(&state_b.data_dir);
+        assert!(worktrees_b.is_quarantined(&wt_b).await, "abandon_all won and quarantined wt_b");
+        let _ = worktrees_b.quarantine_list().remove(&wt_b).await;
+        clear_for_test(&state_b);
+    }
+
+    #[tokio::test]
+    async fn abandon_all_does_not_quarantine_terminal_already_confirmed_and_removed_from_pty() {
+        // Must-fix #3: when a real terminal has already exited and been confirmed (so `pty.has` is
+        // false and `pty.wait` would return `None`), `abandon_all` must read the confirmed exit
+        // via the stored `Watched` handle and must NOT mis-quarantine the worktree.
+        let (dir, state) = test_state("exit-confirm-already-done");
+        let wt = dir.join("worktrees").join("s1").join("t-done");
+        std::fs::create_dir_all(&wt).unwrap();
+        let tid = format!("t-done-{}", util::uuid_prefix(8));
+        #[cfg(windows)]
+        let spec = crate::pty::PtySpec::new(&tid, "s1", "cmd.exe", vec!["/C".into(), "exit".into(), "0".into()], wt.clone());
+        #[cfg(not(windows))]
+        let spec = crate::pty::PtySpec::new(&tid, "s1", "true", vec![], wt.clone());
+        let (_, watched) = state.pty.create_watched(spec).expect("spawn short-lived terminal");
+        let watched = Arc::new(watched);
+        let target = Target {
+            path: wt.clone(),
+            workspace_path: dir.to_path_buf(),
+            branch_name: Some("agentoffice/t-done".into()),
+            thread_id: Some(tid.clone()),
+        };
+        let _gen = register(&state, &tid, target, Some(watched.clone()));
+        // Wait for the process to exit and be confirmed; deliberately do NOT call `mark_confirmed`
+        // to simulate `abandon_all` racing ahead of the worker's post-wait bookkeeping.
+        let (exit, _) = watched.wait().await;
+        assert!(!exit.abandoned, "short-lived process should confirm cleanly");
+        assert!(!state.pty.has(&tid), "terminal should already be removed from pty map");
+
+        abandon_all(&state).await;
+        let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
+        assert!(!worktrees.is_quarantined(&wt).await, "confirmed terminal removed from pty map must not be quarantined");
+        clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn dropped_app_state_shutdown_flag_never_leaks_to_new_app_state() {
+        // Must-fix #4: dropping an `AppState` after `abandon_all` (without `clear_for_test`) must
+        // prune its monotonic instance ID so a later `AppState` never inherits shutdown state.
+        let old_dir = {
+            let (dir, state) = test_state("exit-confirm-drop-old");
+            let _gen = register(&state, "t-drop", Target::default(), None);
+            abandon_all(&state).await;
+            assert!(is_shutdown_abandoned(&state));
+            // Deliberately drop `state` without calling `clear_for_test`.
+            dir
+        };
+        let (_new_dir, fresh_state) = test_state("exit-confirm-drop-new");
+        assert!(!is_shutdown_abandoned(&fresh_state), "fresh AppState must not inherit shutdown flag");
+        let gen_new = register(&fresh_state, "t-drop", Target::default(), None);
+        assert!(mark_unconfirmed(&fresh_state, "t-drop", gen_new, 500, EXIT_UNCONFIRMED, &[42], None).is_some());
+        clear_for_test(&fresh_state);
+        drop(old_dir);
+    }
+
+    #[test]
+    fn multiple_app_states_with_same_thread_id_are_isolated_and_clear_for_test_clears_abandoned_overlay() {
+        // Must-fix #5: concurrent `AppState` instances using the same thread ID must not see or
+        // overwrite each other's active records or overlays, and `clear_for_test` must drop
+        // already-abandoned overlays too.
+        let (_dir1, state1) = test_state("exit-confirm-iso-1");
+        let (_dir2, state2) = test_state("exit-confirm-iso-2");
+        let tid = "shared-thread-id";
+
+        let gen1 = register(&state1, tid, Target::default(), None);
+        let gen2 = register(&state2, tid, Target::default(), None);
+        assert!(mark_unconfirmed(&state1, tid, gen1, 100, EXIT_UNCONFIRMED, &[1001], Some(Containment::Job)).is_some());
+        assert!(mark_abandoned(
+            &state2,
+            tid,
+            AbandonTransition {
+                generation: gen2,
+                since_ms: 200,
+                reason: "state2 abandoned",
+                pids: &[2002],
+                containment: Some(Containment::Group),
+                quarantined_path: Some("/q/2"),
+            },
+        ));
+
+        let mut node1 = json!({"id": tid});
+        let mut node2 = json!({"id": tid});
+        overlay_thread(&state1, &mut node1);
+        overlay_thread(&state2, &mut node2);
+        assert_eq!(node1["exitConfirmation"]["state"], json!("unconfirmed"));
+        assert_eq!(node1["exitConfirmation"]["pids"], json!([1001]));
+        assert_eq!(node2["exitConfirmation"]["state"], json!("abandoned"));
+        assert_eq!(node2["exitConfirmation"]["pids"], json!([2002]));
+
+        // `clear_for_test(&state2)` must remove the already-abandoned overlay of state2 without
+        // disturbing state1.
+        clear_for_test(&state2);
+        let mut node2_after = json!({"id": tid});
+        overlay_thread(&state2, &mut node2_after);
+        assert!(node2_after.get("exitConfirmation").is_none(), "clear_for_test must remove abandoned overlays");
+
+        let mut node1_after = json!({"id": tid});
+        overlay_thread(&state1, &mut node1_after);
+        assert_eq!(node1_after["exitConfirmation"]["state"], json!("unconfirmed"));
+        clear_for_test(&state1);
     }
 }

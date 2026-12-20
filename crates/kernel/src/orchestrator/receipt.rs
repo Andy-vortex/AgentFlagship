@@ -313,6 +313,39 @@ pub struct ReceiptMeta {
 /// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
 pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: ReceiptMeta) -> Value {
     let duration = (util::now_ms() - input.started_at).max(100);
+    let excerpt = cleaner::extract(input.agent, input.log, input.assistant, 28_000);
+    let tail = js_tail(input.log, 800).to_string();
+    // Abandoned worktrees may still have live processes inside; never touch them with git
+    // (`git add -N` / `git diff`) or enter file collection.
+    if let Some(abandoned) = &meta.abandoned {
+        let pid_suffix = if abandoned.pids.is_empty() {
+            String::new()
+        } else {
+            let joined: Vec<String> = abandoned.pids.iter().map(u32::to_string).collect();
+            format!("（存活 PID {}）", joined.join(", "))
+        };
+        let summary = if abandoned.quarantined {
+            format!("退出未确认，工作区已隔离{pid_suffix}")
+        } else {
+            format!("退出未确认，工作区隔离失败（写入隔离清单失败）{pid_suffix}")
+        };
+        let mut r = json!({
+            "status": "FAILED",
+            "durationMs": duration,
+            "filesChanged": 0,
+            "additions": 0,
+            "deletions": 0,
+            "files": [],
+            "summary": summary,
+            "outputExcerpt": excerpt,
+            "verifiedAt": util::now_ms(),
+            "testOutput": tail,
+        });
+        if abandoned.quarantined {
+            r["quarantine"] = json!({"path": abandoned.path, "reason": abandoned.reason, "pids": abandoned.pids});
+        }
+        return r;
+    }
     let files = match input.ctx {
         Some(ctx) => collect_files(ctx).await,
         None => vec![],
@@ -321,24 +354,10 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
     // Security audit #17: trust only the kernel's structured timeout flag, never worker-controlled log text.
     let timed_out = input.exit.timed_out;
-    let excerpt = cleaner::extract(input.agent, input.log, input.assistant, 28_000);
     let base = |status: &str, summary: String| {
         json!({"status": status, "durationMs": duration, "filesChanged": files.len(), "additions": additions, "deletions": deletions,
                "files": files, "summary": summary, "outputExcerpt": excerpt, "verifiedAt": util::now_ms()})
     };
-    let tail = js_tail(input.log, 800).to_string();
-    if let Some(abandoned) = &meta.abandoned {
-        let summary = if abandoned.pids.is_empty() {
-            "退出未确认，工作区已隔离".to_string()
-        } else {
-            let joined: Vec<String> = abandoned.pids.iter().map(u32::to_string).collect();
-            format!("退出未确认，工作区已隔离（存活 PID {}）", joined.join(", "))
-        };
-        let mut r = base("FAILED", summary);
-        r["testOutput"] = json!(tail);
-        r["quarantine"] = json!({"path": abandoned.path, "reason": abandoned.reason, "pids": abandoned.pids});
-        return r;
-    }
     if let Some(reason) = meta.setup_failed.as_deref() {
         if let Some(ctx) = input.ctx {
             worktrees.cleanup(ctx).await;
@@ -719,6 +738,7 @@ mod tests {
                     path: "/tmp/wt/t3".into(),
                     reason: "执行器退出后仍有进程存活".into(),
                     pids: vec![1234, 5678],
+                    quarantined: true,
                 }),
                 setup_failed: None,
             },
@@ -729,5 +749,110 @@ mod tests {
         assert!(rec["summary"].as_str().unwrap_or_default().contains("1234"));
         assert_eq!(rec["quarantine"]["path"], json!("/tmp/wt/t3"));
         assert_eq!(rec["quarantine"]["pids"], json!([1234, 5678]));
+    }
+
+    #[tokio::test]
+    async fn abandoned_receipt_does_not_touch_quarantined_worktree_git_index() {
+        let dir = crate::util::test_dir("receipt-abandoned-no-git");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(worktree::git(&repo, &["init"]).await.ok);
+        assert!(worktree::git(&repo, &["config", "user.email", "test@example.com"]).await.ok);
+        assert!(worktree::git(&repo, &["config", "user.name", "Test"]).await.ok);
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        assert!(worktree::git(&repo, &["add", "base.txt"]).await.ok);
+        assert!(worktree::git(&repo, &["commit", "-m", "init"]).await.ok);
+        // Create an untracked file in the worktree; `collect_files` would run `git add -N` on it.
+        std::fs::write(repo.join("dirty.txt"), "untracked\n").unwrap();
+
+        let ctx = Context {
+            is_git_worktree: true,
+            workspace_path: repo.clone(),
+            execution_path: repo.clone(),
+            branch_name: Some("agentoffice/t-ab".into()),
+            ..Default::default()
+        };
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t-ab", "title": "写入", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "implement", "writeScope": ["dirty.txt"]});
+        let exit = Exit { code: None, timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "partial output",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "写入",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta {
+                timeout_s: 600,
+                abandoned: Some(crate::orchestrator::exit_confirm::AbandonedInfo {
+                    path: repo.to_string_lossy().into_owned(),
+                    reason: "执行器退出后仍有进程存活".into(),
+                    pids: vec![4242],
+                    quarantined: true,
+                }),
+                setup_failed: None,
+            },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        assert_eq!(rec["filesChanged"], json!(0));
+        assert_eq!(rec["files"], json!([]));
+        // Verify `git add -N` was never run: `dirty.txt` must still be untracked (`??`), not intent-to-add (` A`).
+        let status = worktree::git(&repo, &["status", "--porcelain"]).await;
+        assert!(status.ok);
+        assert_eq!(status.stdout.trim(), "?? dirty.txt", "abandoned receipt must not modify git index: {}", status.stdout);
+    }
+
+    #[tokio::test]
+    async fn abandoned_receipt_reports_quarantine_failure_honestly() {
+        let dir = crate::util::test_dir("receipt-abandoned-qfail");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t4", "title": "写入", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "implement", "writeScope": ["a.ts"]});
+        let exit = Exit { code: None, timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: "some output",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 500,
+                agent: "claude",
+                goal: "写入",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta {
+                timeout_s: 600,
+                abandoned: Some(crate::orchestrator::exit_confirm::AbandonedInfo {
+                    path: "/tmp/wt/t4".into(),
+                    reason: "执行器退出后仍有进程存活".into(),
+                    pids: vec![9999],
+                    quarantined: false,
+                }),
+                setup_failed: None,
+            },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"));
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(!summary.contains("工作区已隔离"), "must not claim quarantined when quarantine() returned false: {summary}");
+        assert!(summary.contains("工作区隔离失败"), "expected failure reason in summary: {summary}");
+        assert!(summary.contains("9999"));
+        assert!(rec.get("quarantine").is_none(), "must omit quarantine object when quarantine() failed: {rec}");
     }
 }
