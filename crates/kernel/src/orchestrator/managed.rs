@@ -361,7 +361,8 @@ pub(crate) fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
 }
 
 pub(crate) fn emit_thread(state: &Shared, thread: Option<Value>) {
-    if let Some(thread) = thread {
+    if let Some(mut thread) = thread {
+        super::exit_confirm::overlay_thread(state, &mut thread);
         emit(state, "THREAD_UPDATED", "thread", thread);
     }
 }
