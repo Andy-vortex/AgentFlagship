@@ -4,7 +4,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { startFakeProvider } from '../src/fake-provider.js';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanTask, type Script } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
 
 // Usage, call records and dispatch transcripts (stage 1 gaps B12, P13, N2): the quota each agent
 // shows, the token telemetry of planning, worker and rework attempts, the dispatch transcripts,
@@ -314,9 +314,9 @@ describe('usage: a member whose usage is exhausted is not started', () => {
   });
 });
 
-// New black-box cases are required of the Rust kernel only (they run against the kernel
-// AO_KERNEL_CMD names and are skipped when the suite falls back to the TypeScript kernel).
-const rustOnly = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+// New black-box cases are required of the Rust kernel only (skipped when explicitly running
+// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
+const rustOnly = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 describe('usage: an API worker\'s call', { skip: rustOnly }, () => {
   it('is metered from the provider\'s figures: quota, telemetry row with cached tokens, dispatch transcript with its system prompt', { timeout: 120_000 }, async t => {

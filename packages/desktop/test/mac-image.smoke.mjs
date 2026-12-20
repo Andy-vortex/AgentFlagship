@@ -5,11 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as mac from '../scripts/package-mac.mjs';
 import {
-  findLocalRustKernelBinary,
   put,
+  requireLocalRustKernelBinary,
   temporary,
   tinyApp,
-  writeStandinKernelScript,
 } from './mac-fixture.mjs';
 
 test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后均卸载并清理', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -19,13 +18,11 @@ test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后
   const local = join(dir, 'agentflagship-kernel');
   const wrongLocal = join(dir, 'wrong-kernel');
 
-  const realBin = findLocalRustKernelBinary('darwin');
-  const version = realBin ? mac.readKernelVersion(realBin) : '1.3.0';
-  const standinScript = realBin ? undefined : writeStandinKernelScript(dir);
+  const realBin = requireLocalRustKernelBinary('darwin');
+  const version = mac.readKernelVersion(realBin);
   const { kernelBin } = tinyApp(app, {
     version,
-    kernelBin: realBin ?? undefined,
-    standinScript,
+    kernelBin: realBin,
   });
 
   mac.signApp(app);

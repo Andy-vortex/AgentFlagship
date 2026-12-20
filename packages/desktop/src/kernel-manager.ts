@@ -18,7 +18,7 @@ export { findAvailablePort, isPortHealthy, type KernelStartResult } from './kern
 
 /**
  * 托管调度内核后台进程（含 UI 静态资源托管与完整登录 PATH 注入）。
- * 用哪个内核由环境变量 AF_DESKTOP_KERNEL=ts|rust 决定（默认 ts），启动、就绪、关闭的细节在 kernel-launch.ts。
+ * 用哪个内核由环境变量 AF_DESKTOP_KERNEL=ts|rust 决定（默认 rust），启动、就绪、关闭的细节在 kernel-launch.ts。
  */
 export class KernelProcessManager {
   private readonly launcher = new KernelLauncher({

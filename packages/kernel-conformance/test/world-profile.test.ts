@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
-import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 import { dbPath, seedVersion4 } from '../src/world-db.js';
 
 // World and member profiles (stage 2), against docs/kernel-contract/world-operations.json
@@ -20,7 +20,7 @@ import { dbPath, seedVersion4 } from '../src/world-db.js';
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 const TONE_PRESETS = ['default', 'warm', 'concise', 'humorous', 'formal', 'calm', 'energetic'];

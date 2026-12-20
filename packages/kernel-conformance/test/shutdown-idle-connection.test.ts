@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { describe, it } from 'node:test';
-import { startKernel, type Kernel } from '../src/kernel.js';
+import { isTypeScriptKernel, kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 import { upgrade } from '../src/ws-client.js';
 
 // A clean stop (process.md, Shutdown) finishes in bounded time whatever clients still hold open:
@@ -20,8 +20,8 @@ import { upgrade } from '../src/ws-client.js';
 const STOP_WITHIN_MS = 5000;
 
 const windows = process.platform === 'win32';
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
-const underTest = !!process.env.AO_KERNEL_CMD;
+const features = kernelFeatures();
+const underTest = !isTypeScriptKernel();
 const stdinStop = underTest && features.includes('exit-when-stdin-closes');
 const stopPath = !windows ? 'SIGTERM' : stdinStop ? 'stdin closed' : underTest ? undefined : 'IPC disconnect';
 const skip = stopPath ? false : 'on Windows a kernel under test needs exit-when-stdin-closes for a clean stop';

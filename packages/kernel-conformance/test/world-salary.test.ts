@@ -4,7 +4,7 @@ import {
   approveNextPlan, grantTestCommand, policyFor, startFlowKernel, startFlowKernelOnCopy, task, until, waitForDelivery, WORKER, WORKING_REASONS,
   type DeliveryReceipt, type FlowKernel, type PlanTask, type ReviewVerdict, type Script, type WorkerRule,
 } from '../src/flow.js';
-import type { EventSocket, Kernel } from '../src/kernel.js';
+import { kernelFeatures, type EventSocket, type Kernel } from '../src/kernel.js';
 
 // Salaries (stage 3): a merged run pays each of its tasks once, at its tier less one per rework,
 // with 10% to the treasury; a run that is not merged pays nothing; saving a run again or restarting
@@ -30,7 +30,7 @@ import type { EventSocket, Kernel } from '../src/kernel.js';
 // but before its salaries were written (the startup back-pay of design 3.1 point 7 and 2.5); and
 // NO_CHANGES runs. Both belong to the payroll unit tests.
 
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 interface SalaryDetail { runId: string; taskId: string; sessionId: string; taskTitle: string; baseTier: number; reworkCount: number; finalTier: number }

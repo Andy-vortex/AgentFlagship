@@ -169,11 +169,13 @@ function main() {
   function run(file, entry) {
     const env = { ...process.env, AO_KERNEL_FEATURES: (progress.features ?? []).join(',') };
     if (entry.pair === 'typescript') {
-      // The TypeScript kernel is A (AO_KERNEL_CMD unset), the Rust kernel is B.
+      // The TypeScript kernel is A (AO_KERNEL_MODE=ts), the Rust kernel is B.
       delete env.AO_KERNEL_CMD;
       delete env.AO_KERNEL_CWD;
+      env.AO_KERNEL_MODE = 'ts';
       env.AO_KERNEL_CMD_B = JSON.stringify([bin]);
     } else {
+      delete env.AO_KERNEL_MODE;
       env.AO_KERNEL_CMD = JSON.stringify([bin]);
       delete env.AO_KERNEL_CWD;
     }

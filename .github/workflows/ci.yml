@@ -37,7 +37,11 @@ jobs:
       GIT_AUTHOR_EMAIL: ci@example.invalid
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
     steps:
+      - name: Keep LF line endings in Git
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -67,8 +71,23 @@ jobs:
           pnpm store path
           python3 --version || python --version || true
           c++ --version || true
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
       - run: pnpm test
       - run: pnpm build
       # macOS only: it mounts a real disk image with hdiutil. There is no Windows
@@ -77,7 +96,8 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm --filter @agent-office/desktop test:mac-image
 
-  # The Rust kernel (crates/kernel). The TypeScript kernel above stays the one the app ships.
+  # The Rust kernel (crates/kernel) is now the default kernel; packages/kernel remains as a
+  # transition fallback (AF_DESKTOP_KERNEL=ts / AO_KERNEL_MODE=ts) until removal.
   #
   # Its checks run as two kinds of job, so that no job comes near the 30-minute limit (one job
   # doing all of them was cancelled at 30 minutes on windows-2025 again and again, and a cancelled
@@ -224,8 +244,7 @@ jobs:
       - name: Desktop launcher smoke test with the real Rust kernel
         if: startsWith(matrix.shard, '1/')
         run: node --experimental-strip-types --test packages/desktop/test/kernel-launch.rust-smoke.mjs
-      # The upgrade rehearsal with the release binary: the verify job has no Rust build and runs
-      # these tests against a stand-in.
+      # The upgrade rehearsal and macOS disk image smoke test against the release binary built above.
       - name: Upgrade rehearsal with the real Rust kernel
         if: startsWith(matrix.shard, '1/')
         run: node --experimental-strip-types --test packages/desktop/test/package-mac.test.mjs

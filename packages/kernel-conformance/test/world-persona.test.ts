@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import { deliveryOf, planAndApprove, policyFor, runToMerge, startFlowKernel, SUPERVISOR, task, WORKER, type FlowKernel, type Script } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 
 // Member tone in prompts (stage 2, docs/kernel-contract/world-operations.json for the profile route;
 // the prompt rules are the design's, stage2-3-world-data.md section 5, and world ruling 9):
@@ -22,7 +22,7 @@ import type { EventSocket } from '../src/kernel.js';
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
 //
 // The prompts are read from the scripted stub's full prompt log (AF_STUB_PROMPT_LOG).
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 /** The header line of the tone block (design 5.1). */

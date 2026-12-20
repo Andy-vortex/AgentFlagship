@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
-import { kernelCommand, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { kernelCommand, kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 import { dbPath, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
 
 // Both kernels must be able to open the other's database. AO_KERNEL_CMD_B names the second
@@ -463,7 +463,7 @@ const wsPath = (root: string, name: WorkspaceName) => path.join(root, 'ws-' + na
 async function startRunKernel(t: { after(fn: () => unknown): void }, command: { argv: string[]; cwd?: string }, reuse?: Kernel): Promise<RunKernel> {
   let root = '';
   // On Windows only a kernel that exits when its stdin closes is stopped cleanly (see kernel.ts).
-  const stdinStop = process.platform === 'win32' && (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim()).includes('exit-when-stdin-closes');
+  const stdinStop = process.platform === 'win32' && kernelFeatures().includes('exit-when-stdin-closes');
   const kernel = await startKernel(t, {
     command, scripted: RUN_AGENTS, ...(stdinStop ? { args: ['--exit-when-stdin-closes'], stdinPipe: true } : {}),
     ...(reuse ? { reuse: { root: reuse.root, home: reuse.home, workspace: reuse.workspace } } : {}),

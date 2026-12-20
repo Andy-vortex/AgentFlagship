@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { startKernel, type Kernel } from '../src/kernel.js';
+import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 import { dbPath, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES } from '../src/world-db.js';
 
 // Database version 7 (stage 2), as docs/kernel-contract/process.md ("SQLite database") and the
@@ -17,7 +17,7 @@ import { dbPath, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, 
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
 const STEPS = [

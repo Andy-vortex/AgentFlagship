@@ -1,14 +1,14 @@
 /**
  * 怎么启动内核、怎么知道它就绪、怎么关掉它。两种实现：
  *
- * - `ts`（默认）：用 Node 跑 `packages/kernel` 的 JS 入口，经 Node IPC 收 `kernel-ready`，
- *   关闭时 SIGTERM，3 秒后 SIGKILL。行为与抽出之前的 kernel-manager.ts 相同。
- * - `rust`：直接执行 Rust 内核二进制，带 `--ready-file`、`--exit-when-stdin-closes`；
+ * - `rust`（默认）：直接执行 Rust 内核二进制，带 `--ready-file`、`--exit-when-stdin-closes`；
  *   就绪看 ready 文件，关闭时先关 stdin 让内核自己收尾（子进程组、数据库、收容），
  *   最多等 10 秒再强杀。Windows 上 `kill()` 就是 TerminateProcess，内核的清理一步都不会跑，
  *   所以这条路径绝不先发信号。
+ * - `ts`（显式回退）：用 Node 跑 `packages/kernel` 的 JS 入口，经 Node IPC 收 `kernel-ready`，
+ *   关闭时 SIGTERM，3 秒后 SIGKILL。行为与抽出之前的 kernel-manager.ts 相同。
  *
- * 选择开关是环境变量 `AF_DESKTOP_KERNEL=ts|rust`（不设即 `ts`），保留到删除 TS 内核为止。
+ * 选择开关是环境变量 `AF_DESKTOP_KERNEL=ts|rust`（不设即 `rust`），保留到删除 TS 内核为止。
  * 崩溃自动重启的策略在 kernel-restart.ts，两条路径共用。
  *
  * 本文件不 import electron，也不 import 本包的其他模块，node:test 可以直接加载。
@@ -37,12 +37,12 @@ export type KernelLogLevel = 'INFO' | 'WARN' | 'ERROR';
 /** 写 desktop-kernel.log 的回调；scope 与抽出前相同（SPAWN/STDOUT/STDERR/EXIT/BOOT/READY/TIMEOUT），Rust 另有 STOP */
 export type KernelLogSink = (level: KernelLogLevel, scope: string, message: string, detail?: unknown) => void;
 
-/** 读开关。不设或为空时是 `ts`；其他值报错，免得拼错时悄悄落回 TS。 */
+/** 读开关。不设或为空时是 `rust`；其他值报错，免得拼错时悄悄落回默认值。 */
 export function resolveKernelMode(env: NodeJS.ProcessEnv = process.env): KernelMode {
   const raw = env[KERNEL_MODE_ENV];
   const value = (raw ?? '').trim().toLowerCase();
-  if (value === '' || value === 'ts') return 'ts';
-  if (value === 'rust') return 'rust';
+  if (value === '' || value === 'rust') return 'rust';
+  if (value === 'ts') return 'ts';
   throw new Error(`环境变量 ${KERNEL_MODE_ENV} 只能是 ts 或 rust，当前为 "${raw}"`);
 }
 
@@ -423,7 +423,7 @@ export class KernelLauncher {
 
   private readonly options: KernelLauncherOptions;
   private child: ChildProcess | null = null;
-  private childMode: KernelMode = 'ts';
+  private childMode: KernelMode = 'rust';
   private readyDir: string | null = null;
   private managed = false;
   private sessionToken?: string;

@@ -25,14 +25,14 @@ import {
   type PlanTask,
   type Script,
 } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 
 // Cross-platform process containment black-box cases (design stage1-process-containment.md 7.1, 7.2):
 // X1, X2, S1, S2, S3, Q1, Q2, Q3, D1, D2 (macOS skipped), E1.
 // Only kernels advertising `process-containment` in AO_KERNEL_FEATURES run this suite; the
 // TypeScript kernel does not implement process tree containment and skips cleanly.
-const features = (process.env.AO_KERNEL_FEATURES ?? '').split(',').map(f => f.trim());
+const features = kernelFeatures();
 const hasContainment = features.includes('process-containment');
 const skipSuite = hasContainment
   ? false

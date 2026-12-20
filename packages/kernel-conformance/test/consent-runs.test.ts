@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
-import type { EventSocket } from '../src/kernel.js';
+import { isTypeScriptKernel, type EventSocket } from '../src/kernel.js';
 
 // The workspace-command gate in real runs, through HTTP and WebSocket only (moved from the
 // TypeScript kernel's workspace-command-consent unit tests): a run stops before an unapproved
@@ -16,10 +16,9 @@ import type { EventSocket } from '../src/kernel.js';
 // The project's `test` script appends a line to a file outside the repository, so every time it
 // ran is visible without changing the repository.
 
-// New black-box cases are required of the Rust kernel only. They run against the kernel AO_KERNEL_CMD
-// names (pnpm test:kernel-rs) and are skipped when the suite falls back to this repository's
-// TypeScript kernel.
-const skip = process.env.AO_KERNEL_CMD ? false : 'new black-box case, required of the kernel named by AO_KERNEL_CMD only';
+// New black-box cases are required of the Rust kernel only (skipped when explicitly running
+// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
+const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 const CHECK = 'node check.cjs';
 const OFFLINE = 'aider';

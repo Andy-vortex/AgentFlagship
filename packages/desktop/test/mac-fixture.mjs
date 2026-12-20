@@ -21,25 +21,26 @@ export function put(path, content) {
 }
 
 /**
- * 优先复用已编译的 Rust 内核二进制（AF_KERNEL_BIN -> target/release -> target/debug）；
- * 尚未编译时返回 null，由测试改用替身脚本覆盖流程。
+ * 定位已编译的 Rust 内核 release 二进制（AF_KERNEL_BIN -> target/release，不回退到 target/debug）。
+ * 缺失时直接报错，正向升级演练与镜像校验不再回退到替身脚本。
  */
-export function findLocalRustKernelBinary(platform = process.platform) {
+export function requireLocalRustKernelBinary(platform = process.platform) {
   const binName = kernelBinaryName(platform);
-  const candidates = [];
-  if (process.env.AF_KERNEL_BIN?.trim()) {
-    candidates.push(resolve(process.env.AF_KERNEL_BIN.trim()));
-  }
-  candidates.push(
-    join(repoRoot, 'target', 'release', binName),
-    join(repoRoot, 'target', 'debug', binName),
-  );
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      return candidate;
+  const override = process.env.AF_KERNEL_BIN?.trim();
+  if (override) {
+    const resolved = resolve(override);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      return resolved;
     }
+    throw new Error(`AF_KERNEL_BIN 指向的 Rust 内核不存在: ${resolved}`);
   }
-  return null;
+  const release = join(repoRoot, 'target', 'release', binName);
+  if (fs.existsSync(release) && fs.statSync(release).isFile()) {
+    return release;
+  }
+  throw new Error(
+    `未找到 Rust 内核 release 二进制: ${release}。请先运行 cargo build --release -p agentflagship-kernel，或用 AF_KERNEL_BIN 指定路径。`,
+  );
 }
 
 export function writeStandinKernelScript(dir) {
@@ -111,30 +112,10 @@ process.stdin.resume();
   return scriptPath;
 }
 
-function compileMachOKernelFixture(outPath, { version, standinScript }) {
+function compileMachOKernelFixture(outPath, { version }) {
   fs.mkdirSync(join(outPath, '..'), { recursive: true });
   const versionLiteral = JSON.stringify(version);
-  const source = standinScript
-    ? `#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-int main(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "--version") == 0) {
-    printf("agentflagship-kernel %s\\n", ${versionLiteral});
-    return 0;
-  }
-  char **next = calloc((size_t)argc + 2, sizeof(char *));
-  if (!next) return 1;
-  next[0] = ${JSON.stringify(process.execPath)};
-  next[1] = ${JSON.stringify(standinScript)};
-  for (int i = 1; i < argc; i++) next[i + 1] = argv[i];
-  execv(next[0], next);
-  perror("execv");
-  return 127;
-}
-`
-    : `#include <stdio.h>
+  const source = `#include <stdio.h>
 #include <string.h>
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--version") == 0) {
@@ -169,7 +150,7 @@ export function tinyApp(app, options = {}) {
     fs.copyFileSync(options.kernelBin, kernelBin);
     fs.chmodSync(kernelBin, 0o755);
   } else {
-    compileMachOKernelFixture(kernelBin, { version, standinScript: options.standinScript });
+    compileMachOKernelFixture(kernelBin, { version });
   }
   return { resources, kernelBin };
 }
