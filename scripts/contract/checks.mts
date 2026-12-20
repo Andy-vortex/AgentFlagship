@@ -1,7 +1,17 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { WORLD_ERROR_CODES, WORLD_ROUTES } from '../../packages/shared/src/world.ts';
+import { pathToFileURL } from 'node:url';
 import { repoRoot } from './generate.mts';
+
+const requireFromConformance = createRequire(path.join(repoRoot, 'packages', 'kernel-conformance', 'package.json'));
+const requireFromUi = createRequire(path.join(repoRoot, 'packages', 'ui', 'package.json'));
+const yaml = requireFromConformance('yaml') as { parse(text: string): unknown };
+const { WORLD_ERROR_CODES, WORLD_ROUTES } = (await import(
+  pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href,
+)) as {
+  WORLD_ERROR_CODES: readonly string[];
+  WORLD_ROUTES: Record<string, { method: string; path: string }>;
+};
 
 /** One entry of world-operations.json; type names are exports of @agent-office/shared. */
 export interface DeclaredOperation {
@@ -62,9 +72,6 @@ export function checkWorldOperations(doc: unknown): DeclaredOperation[] {
   }
   return list;
 }
-
-const requireFromConformance = createRequire(path.join(repoRoot, 'packages', 'kernel-conformance', 'package.json'));
-const yaml = requireFromConformance('yaml') as { parse(text: string): unknown };
 
 const INFORMATIVE_SCHEMA_KEYS = [
   'type', '$ref', 'const', 'enum', 'oneOf', 'anyOf', 'allOf',
