@@ -11,6 +11,12 @@ publish = false
 name = "agentflagship-kernel"
 path = "src/main.rs"
 
+[features]
+# Test-only fault injection hooks for `tests/fatal_exit.rs`. Must stay disabled in release builds
+# and packaged binaries.
+default = []
+fault-injection = []
+
 [dependencies]
 aes-gcm = "0.10.3"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "multipart"] }
