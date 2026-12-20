@@ -244,7 +244,7 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
             failed(state, rt, &target, &model, message)
         }
         Outcome::TimedOut => {
-            // The receipt reads the limit from this line, as for a CLI worker.
+            // The receipt uses the structured `timed_out` flag and configured timeout; this line is for log display only.
             rt.append(
                 state,
                 &format!("\r\n\x1b[33m[超时保护]\x1b[0m 子 CLI 执行超过 {} 秒，安全收尾当前输出。（API 调用已停止）\r\n", limit.as_secs()),
