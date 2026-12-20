@@ -263,10 +263,13 @@ impl ConfirmTiming {
 }
 
 #[cfg(test)]
+pub(crate) type CheckHook = Arc<dyn Fn(&containment::Check) -> containment::Check + Send + Sync>;
+
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
     /// Replaces the result of each member check (receives the real result, returns the one to use).
-    pub check: Option<Arc<dyn Fn(&containment::Check) -> containment::Check + Send + Sync>>,
+    pub check: Option<CheckHook>,
     /// When true, skips forced kills inside `stop_terminal`.
     pub skip_kill: Option<Arc<AtomicBool>>,
 }
