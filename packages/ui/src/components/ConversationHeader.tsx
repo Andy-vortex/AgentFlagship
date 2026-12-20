@@ -189,7 +189,7 @@ export const ConversationHeader: React.FC = () => {
               <span
                 data-testid="conversation-avatar-overflow"
                 title={`另外还有 ${avatarSlice.overflow} 位成员`}
-                className="h-5 min-w-5 px-1 rounded-full bg-ao-elevated text-ao-secondary text-[10px] font-medium font-mono-tabular inline-flex items-center justify-center ring-2 ring-[color:var(--ao-bg-canvas)]"
+                className="h-5 min-w-5 px-1 rounded-full bg-ao-elevated text-ao-secondary text-ao-caption font-medium font-mono-tabular inline-flex items-center justify-center ring-2 ring-[color:var(--ao-bg-canvas)]"
               >
                 +{avatarSlice.overflow}
               </span>
