@@ -76,5 +76,8 @@
     "office3d_diy_config",
     "plugins",
     "workbench"
-  ]
+  ],
+  "skillMtimes": {
+    "cross-kernel-skill.md": 1797791996197
+  }
 }

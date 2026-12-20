@@ -50,7 +50,7 @@ rm -rf /tmp/af-fixture
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -474,7 +474,12 @@ async function generateMore(): Promise<void> {
     }
     cpSync(path.join(one.home, '.agenthub', 'uploads'), path.join(dst, '.agenthub', 'uploads'), { recursive: true });
     cpSync(path.join(one.home, '.agenthub', 'skills'), path.join(dst, '.agenthub', 'skills'), { recursive: true });
-    writeFileSync(path.join(dst, 'meta.json'), JSON.stringify({ workspace: one.workspace, basic, more, counts, settingKinds: kinds }, null, 2) + '\n');
+    const skillMtimes = Object.fromEntries(
+      readdirSync(path.join(one.home, '.agenthub', 'skills'))
+        .filter(f => f.endsWith('.md'))
+        .map(f => [f, Math.floor(statSync(path.join(one.home, '.agenthub', 'skills', f)).mtimeMs)]),
+    );
+    writeFileSync(path.join(dst, 'meta.json'), JSON.stringify({ workspace: one.workspace, basic, more, counts, settingKinds: kinds, skillMtimes }, null, 2) + '\n');
     console.log('generated more');
   } finally { await t.flush(); }
 }

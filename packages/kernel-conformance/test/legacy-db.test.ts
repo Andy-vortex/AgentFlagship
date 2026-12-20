@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -242,7 +242,12 @@ function checkWorldUpgraded(home: string): void {
 describe('legacy TS v6 database: drafts, uploads, skills, settings, code index', () => {
   it('everything the legacy TS kernel stored is listed and readable by the Rust kernel', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'more');
-    const meta = readMeta<{ workspace: string; basic: { id: string; masked: string }; more: MoreData; settingKinds: string[] }>('more');
+    const meta = readMeta<{ workspace: string; basic: { id: string; masked: string }; more: MoreData; settingKinds: string[]; skillMtimes?: Record<string, number> }>('more');
+    // Git does not preserve file mtimes across clones, while plugin skill grants hash skill mtime.
+    for (const [file, ms] of Object.entries(meta.skillMtimes ?? {})) {
+      const target = path.join(folders.home, '.agenthub', 'skills', file);
+      if (existsSync(target)) utimesSync(target, new Date(ms), new Date(ms));
+    }
     const counts = rowCounts(folders.home);
     for (const table of FILLED_TABLES) assert.ok(counts[table] > 0, `${table} holds rows: ${JSON.stringify(counts)}`);
     assert.equal(userVersion(folders.home), 6);
