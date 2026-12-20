@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, type PlanTask, type Script, type StubCall } from '../src/flow.js';
-import { kernelCommand, kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { isTypeScriptKernel, kernelCommand, kernelFeatures, startKernel, type EventSocket, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
 
 // Both kernels must be able to open the other's database. AO_KERNEL_CMD_B names the second
@@ -25,6 +25,16 @@ function commandB(): { argv: string[] } | undefined {
 
 const b = commandB();
 const skip = b ? false : 'AO_KERNEL_CMD_B is not set';
+
+/** Clean shutdown options for kernel A (TS when AO_KERNEL_MODE=ts) or B (Rust) on Windows. */
+function stopOptionsFor(which: 'A' | 'B'): Pick<StartOptions, 'args' | 'stdinPipe' | 'ipc'> {
+  if (process.platform !== 'win32') return {};
+  if (which === 'A' && isTypeScriptKernel()) return { ipc: true };
+  if (which === 'B' && kernelFeatures().includes('exit-when-stdin-closes')) {
+    return { args: ['--exit-when-stdin-closes'], stdinPipe: true };
+  }
+  return {};
+}
 
 /**
  * Every row of the given tables (all tables but SQLite's own when none are given), sorted by their
@@ -101,9 +111,9 @@ async function check(kernel: Kernel, { id, masked }: { id: string; masked: strin
 
 describe('switching kernels on one data directory', { skip }, () => {
   for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
-    it(`${label}: the second kernel reads everything the first wrote, schema unchanged`, async t => {
+    it(`${label}: the second kernel reads everything the first wrote, schema unchanged`, { timeout: 120_000 }, async t => {
       const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
-      const one = await startKernel(t, { command: pick(first) });
+      const one = await startKernel(t, { command: pick(first), ...stopOptionsFor(first) });
       const written = await fill(one);
       const code = await one.stop();
       if (process.platform !== 'win32') assert.equal(code, 0, one.output());
@@ -111,7 +121,7 @@ describe('switching kernels on one data directory', { skip }, () => {
       const before = schema(one.home);
       const data = rows(one.home);
       const world = first === 'B' ? rows(one.home, V7_TABLES) : undefined;
-      const two = await startKernel(t, { command: pick(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+      const two = await startKernel(t, { command: pick(second), ...stopOptionsFor(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
       await check(two, written);
       await two.stop();
       const after = schema(one.home);
@@ -135,7 +145,7 @@ describe('switching kernels on one data directory', { skip }, () => {
         assert.deepEqual(after, before, 'opening the database does not change its schema');
         assert.deepEqual(rows(one.home, V7_TABLES), world, 'the world tables are unchanged');
         // Back on the Rust kernel, the start-up check finds the balances equal to the ledger.
-        const three = await startKernel(t, { command: pick('B'), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+        const three = await startKernel(t, { command: pick('B'), ...stopOptionsFor('B'), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
         await check(three, written);
         await three.stop();
         assert.deepEqual(rows(one.home, V7_TABLES), world, 'the world tables are still unchanged');
@@ -148,10 +158,10 @@ describe('switching kernels on one data directory', { skip }, () => {
     });
   }
 
-  it('both kernels create the same schema from scratch', async t => {
-    const a = await startKernel(t, { command: kernelCommand() });
+  it('both kernels create the same schema from scratch', { timeout: 120_000 }, async t => {
+    const a = await startKernel(t, { command: kernelCommand(), ...stopOptionsFor('A') });
     await a.stop();
-    const other = await startKernel(t, { command: b! });
+    const other = await startKernel(t, { command: b!, ...stopOptionsFor('B') });
     await other.stop();
     assert.equal(userVersion(other.home), 7);
     assert.deepEqual(splitV7(schema(other.home)).base, schema(a.home), 'the same schema apart from version 7');
@@ -361,7 +371,7 @@ describe('switching kernels: drafts, uploads, skills, settings, code index', { s
   for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
     it(`${label}: everything the first kernel stored is listed and readable by the second`, { timeout: 120_000 }, async t => {
       const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
-      const one = await startKernel(t, { command: pick(first) });
+      const one = await startKernel(t, { command: pick(first), ...stopOptionsFor(first) });
       const basic = await fill(one);
       const more = await fillMore(one);
       const code = await one.stop();
@@ -379,7 +389,7 @@ describe('switching kernels: drafts, uploads, skills, settings, code index', { s
         }
       }
       const world = first === 'B' ? rows(one.home, V7_TABLES) : undefined;
-      const two = await startKernel(t, { command: pick(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+      const two = await startKernel(t, { command: pick(second), ...stopOptionsFor(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
       await check(two, basic);
       await checkMore(two, more);
       await two.stop();
@@ -436,7 +446,7 @@ function pointStub(bin: string, name: string, target: string, scriptFile: string
 }
 
 function gitIn(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim();
 }
 
 /** A git repository with one commit and a package.json whose `test` script is a trivial Node command (as flow.ts makes it). */
@@ -460,12 +470,10 @@ const WORKSPACES = ['main', 'gate', 'plan', 'second', 'dirty'] as const;
 type WorkspaceName = typeof WORKSPACES[number];
 const wsPath = (root: string, name: WorkspaceName) => path.join(root, 'ws-' + name);
 
-async function startRunKernel(t: { after(fn: () => unknown): void }, command: { argv: string[]; cwd?: string }, reuse?: Kernel): Promise<RunKernel> {
+async function startRunKernel(t: { after(fn: () => unknown): void }, which: 'A' | 'B', command: { argv: string[]; cwd?: string }, reuse?: Kernel): Promise<RunKernel> {
   let root = '';
-  // On Windows only a kernel that exits when its stdin closes is stopped cleanly (see kernel.ts).
-  const stdinStop = process.platform === 'win32' && kernelFeatures().includes('exit-when-stdin-closes');
   const kernel = await startKernel(t, {
-    command, scripted: RUN_AGENTS, ...(stdinStop ? { args: ['--exit-when-stdin-closes'], stdinPipe: true } : {}),
+    command, scripted: RUN_AGENTS, ...stopOptionsFor(which),
     ...(reuse ? { reuse: { root: reuse.root, home: reuse.home, workspace: reuse.workspace } } : {}),
     prepare(folders) {
       root = folders.root;
@@ -684,12 +692,12 @@ describe('switching kernels in the middle of supervised runs', { skip }, () => {
   for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
     it(`${label}: the second kernel lists every run and carries the interrupted ones on`, { timeout: 600_000 }, async t => {
       const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
-      const one = await startRunKernel(t, pick(first));
+      const one = await startRunKernel(t, first, pick(first));
       const d = await drive(one);
       await one.stop();
       killLeftovers(one);
       const world = first === 'B' ? rows(one.home, V7_TABLES) : undefined;
-      const two = await startRunKernel(t, pick(second), one);
+      const two = await startRunKernel(t, second, pick(second), one);
       t.after(() => killLeftovers(two));
       const events = await two.ws<any>();
 
@@ -803,8 +811,8 @@ function contents(home: string): Record<string, unknown[]> {
 describe('a v1.2.0 database upgraded by either kernel', { skip }, () => {
   it('both kernels upgrade it to the same version 6 schema and rows (the Rust kernel adds version 7), and keep its history readable', { timeout: 120_000 }, async t => {
     const upgraded: Array<{ home: string; kernel: Kernel }> = [];
-    for (const command of [kernelCommand(), b!]) {
-      const kernel = await startKernel(t, { command, prepare: ({ home }) => writeV120(home) });
+    for (const [which, command] of [['A', kernelCommand()], ['B', b!]] as const) {
+      const kernel = await startKernel(t, { command, ...stopOptionsFor(which), prepare: ({ home }) => writeV120(home) });
       const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
       assert.equal(old.status, 200, kernel.output());
       assert.deepEqual(old.body.session.messages.filter((m: { id: string }) => ['m1', 'm2'].includes(m.id)).map((m: { content: string }) => m.content),
@@ -853,7 +861,7 @@ describe('switching kernels: usage recorded by the first kernel', { skip }, () =
   for (const [label, first, second] of [['A then B', 'A', 'B'], ['B then A', 'B', 'A']] as const) {
     it(`${label}: telemetry, dispatch transcripts and quota usage are read by the second`, { timeout: 240_000 }, async t => {
       const pick = (which: 'A' | 'B') => (which === 'A' ? kernelCommand() : b!);
-      const one = await startFlowKernel(t, { command: pick(first) });
+      const one = await startFlowKernel(t, { command: pick(first), ...stopOptionsFor(first) });
       const events = await one.ws<any>();
       const sessionId = (await one.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
       assert.equal((await one.api<any>('PUT /api/routing-policy', { body: policyFor(one.workspace) })).status, 200);
@@ -880,7 +888,7 @@ describe('switching kernels: usage recorded by the first kernel', { skip }, () =
       await one.stop();
       killLeftoverStubs(one.stubLog, one.root);
 
-      const two = await startKernel(t, { command: pick(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
+      const two = await startKernel(t, { command: pick(second), ...stopOptionsFor(second), reuse: { root: one.root, home: one.home, workspace: one.workspace } });
       const read = (await two.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId } })).body;
       const ids = (rows: Array<{ id: string }>) => rows.map(r => r.id).sort();
       for (const row of written.recent as Array<{ id: string }>) {

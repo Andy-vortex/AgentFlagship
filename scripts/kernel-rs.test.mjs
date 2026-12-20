@@ -4,7 +4,18 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_FILE_SECONDS, FILE_SECONDS, parseShard, shardFiles, shardParts } from './kernel-rs.mjs';
+import {
+  DEFAULT_FILE_SECONDS,
+  FILE_SECONDS,
+  FILE_TIMEOUT_MULTIPLIER,
+  MAX_FILE_TIMEOUT_SECONDS,
+  MIN_FILE_TIMEOUT_SECONDS,
+  fileTimeoutSeconds,
+  parseShard,
+  runCommandWithTimeout,
+  shardFiles,
+  shardParts,
+} from './kernel-rs.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const listed = Object.keys(
@@ -93,4 +104,53 @@ test('the script refuses a bad --shard and --shard with --only before building a
   const both = spawnSync(process.execPath, [script, '--shard', '1/2', '--only', 'access.test.ts'], { encoding: 'utf8' });
   assert.equal(both.status, 1);
   assert.match(both.stderr, /do not go together/);
+});
+
+test('fileTimeoutSeconds applies floor, multiplier, fallback, and ceiling', () => {
+  assert.equal(fileTimeoutSeconds('shutdown-idle-connection.test.ts'), MIN_FILE_TIMEOUT_SECONDS);
+  assert.equal(fileTimeoutSeconds('flow-checkpoint.test.ts'), FILE_SECONDS['flow-checkpoint.test.ts'] * FILE_TIMEOUT_MULTIPLIER);
+  assert.equal(fileTimeoutSeconds('unlisted-new.test.ts'), DEFAULT_FILE_SECONDS * FILE_TIMEOUT_MULTIPLIER);
+  assert.equal(fileTimeoutSeconds('cross-kernel-db.test.ts'), MAX_FILE_TIMEOUT_SECONDS);
+  for (const file of listed) {
+    const limit = fileTimeoutSeconds(file);
+    assert.ok(limit >= MIN_FILE_TIMEOUT_SECONDS && limit <= MAX_FILE_TIMEOUT_SECONDS, `${file}: ${limit}`);
+  }
+});
+
+test('runCommandWithTimeout returns normal output when the command finishes before the limit', async () => {
+  const res = await runCommandWithTimeout(process.execPath, ['-e', 'console.log("hello-ok")'], { timeoutMs: 10_000 });
+  assert.equal(res.timedOut, false);
+  assert.equal(res.status, 0);
+  assert.match(res.output, /hello-ok/);
+});
+
+test('runCommandWithTimeout terminates a hanging child process tree and resolves as timedOut', async () => {
+  // Spawn a parent that spawns a long-lived child holding stdout open, then both sleep.
+  const script = [
+    "const { spawn } = require('node:child_process');",
+    "const ch = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });",
+    "console.log('CHILD_PID=' + ch.pid);",
+    'setInterval(() => {}, 60000);',
+  ].join(' ');
+  const startedAt = Date.now();
+  const res = await runCommandWithTimeout(process.execPath, ['-e', script], { timeoutMs: 1_500 });
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(res.timedOut, true);
+  assert.ok(elapsedMs < 15_000, `expected prompt cleanup after timeout, took ${elapsedMs}ms`);
+  const match = /CHILD_PID=(\d+)/.exec(res.output);
+  assert.ok(match, 'captured child pid before timeout: ' + res.output);
+  const childPid = Number(match[1]);
+  // Give the OS a brief moment to reap the killed grandchild.
+  const deadline = Date.now() + 5_000;
+  let alive = true;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(childPid, 0);
+      await new Promise(r => setTimeout(r, 100));
+    } catch {
+      alive = false;
+      break;
+    }
+  }
+  assert.equal(alive, false, `grandchild pid ${childPid} should be terminated with the process tree`);
 });

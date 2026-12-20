@@ -10,7 +10,7 @@
 // The parts are balanced by the expected run time of each file (FILE_SECONDS below) and together
 // they hold every listed file exactly once; a file missing from FILE_SECONDS still runs, with
 // DEFAULT_FILE_SECONDS as its weight. Within a part the rules above are unchanged.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,6 +69,115 @@ export const FILE_SECONDS = {
 // Weight of a file that FILE_SECONDS does not list yet (a new file); every file runs regardless.
 export const DEFAULT_FILE_SECONDS = 60;
 
+// Per-file wall-clock ceiling: 3x the worst windows-2025 time in FILE_SECONDS, clamped to
+// [120s, 1200s]. 120s leaves headroom for tsx + kernel cold start on fast files; 1200s (20 min)
+// gives cross-kernel-db.test.ts (668s) ~1.8x headroom while keeping a hung file from burning a
+// 45-minute CI job before the remaining files run.
+export const FILE_TIMEOUT_MULTIPLIER = 3;
+export const MIN_FILE_TIMEOUT_SECONDS = 120;
+export const MAX_FILE_TIMEOUT_SECONDS = 1200;
+
+/** Wall-clock timeout (seconds) for one conformance test file. */
+export function fileTimeoutSeconds(file, weights = FILE_SECONDS, fallback = DEFAULT_FILE_SECONDS) {
+  const expected = Object.hasOwn(weights, file) ? weights[file] : fallback;
+  return Math.max(
+    MIN_FILE_TIMEOUT_SECONDS,
+    Math.min(MAX_FILE_TIMEOUT_SECONDS, Math.ceil(expected * FILE_TIMEOUT_MULTIPLIER)),
+  );
+}
+
+/** Terminates `pid` and its entire descendant process tree. */
+export function killProcessTree(pid, platform = process.platform) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 15_000,
+      });
+    } catch { /* process may already have exited */ }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+  }
+}
+
+/**
+ * Runs a command with a wall-clock timeout. On timeout, kills the entire child process tree,
+ * destroys stdio pipes so the parent never waits on inherited handles, and resolves with
+ * `timedOut: true`.
+ */
+export function runCommandWithTimeout(command, args, options = {}) {
+  const {
+    cwd,
+    env,
+    timeoutMs,
+    maxBuffer = 64 * 1024 * 1024,
+  } = options;
+  return new Promise(resolve => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    const chunks = [];
+    let buffered = 0;
+    const onData = chunk => {
+      if (buffered >= maxBuffer) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const remaining = maxBuffer - buffered;
+      chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
+      buffered += Math.min(buf.length, remaining);
+    };
+    child.stdout?.on('data', onData);
+    child.stderr?.on('data', onData);
+
+    let settled = false;
+    let timedOut = false;
+    let killFallbackTimer;
+    const finish = (status, signal) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killFallbackTimer) clearTimeout(killFallbackTimer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      resolve({
+        status,
+        signal,
+        timedOut,
+        output: Buffer.concat(chunks).toString('utf8'),
+      });
+    };
+
+    const timeoutTimer = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          if (child.pid) killProcessTree(child.pid);
+          try { child.kill('SIGKILL'); } catch { /* already dead */ }
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          killFallbackTimer = setTimeout(() => finish(null, 'SIGKILL'), 5_000);
+          killFallbackTimer.unref();
+        }, timeoutMs)
+      : undefined;
+    timeoutTimer?.unref();
+
+    child.once('error', err => {
+      onData(Buffer.from(`\nspawn error: ${err.message}\n`, 'utf8'));
+      finish(1, null);
+    });
+    child.once('close', (code, signal) => finish(code, signal));
+  });
+}
+
 /** Parses "<i>/<n>" (1 <= i <= n); throws on anything else. */
 export function parseShard(text) {
   const match = /^(\d+)\/(\d+)$/.exec(String(text ?? ''));
@@ -104,7 +213,7 @@ export function shardFiles(files, index, count, weights, fallback) {
   return shardParts(files, count, weights, fallback)[index - 1].files;
 }
 
-function main() {
+async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const suiteDir = path.join(root, 'packages', 'kernel-conformance');
   const progress = JSON.parse(readFileSync(path.join(root, 'docs', 'kernel-contract', 'rust-kernel-progress.json'), 'utf8'));
@@ -166,7 +275,7 @@ function main() {
     return match ? Number(match[1]) : undefined;
   };
 
-  function run(file, entry) {
+  async function run(file, entry) {
     const env = { ...process.env, AO_KERNEL_FEATURES: (progress.features ?? []).join(',') };
     if (entry.pair === 'typescript') {
       // The TypeScript kernel is A (AO_KERNEL_MODE=ts), the Rust kernel is B.
@@ -179,20 +288,23 @@ function main() {
       env.AO_KERNEL_CMD = JSON.stringify([bin]);
       delete env.AO_KERNEL_CWD;
     }
-    const result = spawnSync(process.execPath, [tsxCli, '--test', '--test-concurrency=2', path.join('test', file)], {
-      cwd: suiteDir, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    });
-    const output = (result.stdout ?? '') + (result.stderr ?? '');
+    const timeoutSeconds = fileTimeoutSeconds(file);
+    const result = await runCommandWithTimeout(
+      process.execPath,
+      [tsxCli, '--test', '--test-concurrency=2', path.join('test', file)],
+      { cwd: suiteDir, env, timeoutMs: timeoutSeconds * 1000, maxBuffer: 64 * 1024 * 1024 },
+    );
+    const output = result.output ?? '';
     const tests = count(output, 'tests') ?? 0;
     const pass = count(output, 'pass') ?? 0;
     const fail = count(output, 'fail') ?? 0;
     const skipped = count(output, 'skipped') ?? 0;
     const platformMismatch = Array.isArray(entry.platforms) && !entry.platforms.includes(process.platform);
     const allowedSkipped = Number(entry.allowSkippedByPlatform?.[process.platform] ?? 0);
-    const full = platformMismatch
+    const full = !result.timedOut && (platformMismatch
       ? result.status === 0 && fail === 0 && pass === 0 && skipped === tests
-      : result.status === 0 && fail === 0 && skipped <= allowedSkipped && pass > 0 && pass + skipped === tests;
-    return { full, platformMismatch, tests, pass, fail, skipped, status: result.status, output };
+      : result.status === 0 && fail === 0 && skipped <= allowedSkipped && pass > 0 && pass + skipped === tests);
+    return { full, timedOut: result.timedOut, timeoutSeconds, platformMismatch, tests, pass, fail, skipped, status: result.status, output };
   }
 
   let problems = 0;
@@ -200,10 +312,15 @@ function main() {
     const entry = progress.files[file];
     if (only && file !== only) continue;
     for (let round = 1; round <= repeat; round++) {
-      const r = run(file, entry);
+      const r = await run(file, entry);
       const counts = `tests ${r.tests}, pass ${r.pass}, fail ${r.fail}, skipped ${r.skipped}, exit ${r.status}`;
       const tag = repeat > 1 ? ` [run ${round}/${repeat}]` : '';
-      if (entry.status === 'pass' && !r.full) {
+      if (r.timedOut) {
+        problems++;
+        console.log(`TIMEOUT   ${file}${tag}: timed out after ${r.timeoutSeconds}s (${counts})`);
+        const tail = r.output.split('\n').filter(Boolean).slice(-40);
+        if (tail.length) console.log(tail.join('\n'));
+      } else if (entry.status === 'pass' && !r.full) {
         problems++;
         console.log(`FAIL      ${file}${tag}: expected to pass (${counts})`);
         console.log(r.output.split('\n').filter(l => /^\s*\u2716|Error/.test(l)).slice(0, 20).join('\n'));
@@ -226,4 +343,9 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}
