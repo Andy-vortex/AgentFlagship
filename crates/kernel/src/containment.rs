@@ -694,6 +694,36 @@ impl ReleaseOutcome {
     }
 }
 
+/// How long the kernel waits for a pinned child to exit (both before and after `SIGKILL`).
+#[cfg(unix)]
+pub(crate) const REAP_WAIT_LIMIT: Duration = Duration::from_secs(2);
+
+/// Polls `pinned.try_exit()` until the process exits or `limit` passes. Returns `true` if the
+/// process exited and can be reaped, `false` on timeout or error.
+#[cfg(unix)]
+pub(crate) fn wait_exit_bounded(pinned: &contain::posix::Pinned, limit: Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match pinned.try_exit() {
+            Ok(Some(_)) => return true,
+            Err(_) => return false,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Combines a release outcome with whether the pinned process was actually reaped within the
+/// bounded wait: an unreaped process can never be reported as confirmed.
+#[cfg(any(unix, test))]
+pub(crate) fn apply_reap_outcome(outcome: ReleaseOutcome, reaped: bool) -> ReleaseOutcome {
+    if reaped { outcome } else { ReleaseOutcome::unconfirmed(outcome.remaining) }
+}
+
 /// Evaluates the shim's reply to `KernelMessage::Exit` (design 3.2, K1a M1): only
 /// `Bye { drained: true, .. }` counts as confirmed; `drained: false` or a missing/unexpected reply
 /// is unconfirmed.
@@ -908,7 +938,9 @@ impl Contained {
             lock(&self.link).set_never_up();
             logging::warn("CONTAIN", "收容垫片未连上，执行器没有启动", json!({ "pid": self.pid }));
             let _ = self.leader.signal_group(contain::posix::Signal::Kill);
-            let _ = self.leader.wait_exit();
+            if !wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
+                logging::warn("CONTAIN", "收容垫片未连上，发送 SIGKILL 后仍未在时限内退出", json!({ "pid": self.pid }));
+            }
             return LeaderExit { setup_failed: Some("收容垫片未连上".into()), ..LeaderExit::default() };
         };
         let (requests, inbox) = std::sync::mpsc::channel::<Request>();
@@ -1178,28 +1210,27 @@ impl Contained {
             }
         }
         #[cfg(unix)]
-        self.reap_leader();
+        let outcome = apply_reap_outcome(outcome, self.reap_leader());
         attempt_ended(&self.token);
         outcome
     }
 
     #[cfg(unix)]
-    fn reap_leader(&self) {
+    fn reap_leader(&self) -> bool {
         // A Linux shim told to `exit` leaves right after its `bye`; give it a moment of its own.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !matches!(self.leader.try_exit(), Ok(Some(_)) | Err(_)) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if matches!(self.leader.try_exit(), Ok(Some(_))) {
+        if wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
             let _ = self.leader.reap();
             unregister_child(self.pid);
-            return;
+            return true;
         }
         let _ = self.leader.signal_group(contain::posix::Signal::Kill);
-        if self.leader.wait_exit().is_ok() {
+        if wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
             let _ = self.leader.reap();
+            unregister_child(self.pid);
+            return true;
         }
-        unregister_child(self.pid);
+        logging::warn("CONTAIN", "发送 SIGKILL 后进程仍未在时限内退出，无法回收，视为退出未确认", json!({ "pid": self.pid }));
+        false
     }
 }
 
@@ -1406,5 +1437,13 @@ mod tests {
         // Pending abandon/release decides NeverUp iff the one-time gate key was still unused.
         assert_eq!(pending_abandon_phase(true), LinkPhase::NeverUp);
         assert_eq!(pending_abandon_phase(false), LinkPhase::Gone);
+    }
+
+    #[test]
+    fn unreaped_process_downgrades_release_outcome_to_unconfirmed() {
+        assert_eq!(apply_reap_outcome(ReleaseOutcome::confirmed(), true), ReleaseOutcome::confirmed());
+        assert_eq!(apply_reap_outcome(ReleaseOutcome::confirmed(), false), ReleaseOutcome::unconfirmed(None));
+        assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), false), ReleaseOutcome::unconfirmed(Some(2)));
+        assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), true), ReleaseOutcome::unconfirmed(Some(2)));
     }
 }

@@ -233,10 +233,12 @@ impl Tree {
                         serde_json::json!({ "pid": self.pid() }),
                     );
                     self.kill_shim_fallback(shim);
-                    return match self.pinned.wait_exit() {
-                        Ok(exit) => Exit { code: exit.code, signal: exit.signal },
-                        Err(_) => Exit::default(),
-                    };
+                    if crate::containment::wait_exit_bounded(&self.pinned, crate::containment::REAP_WAIT_LIMIT)
+                        && let Ok(Some(exit)) = self.pinned.try_exit()
+                    {
+                        return Exit { code: exit.code, signal: exit.signal };
+                    }
+                    return Exit::default();
                 }
             }
         }
@@ -379,12 +381,12 @@ impl Tree {
                     None => crate::logging::warn("PROC", message, serde_json::json!({ "pid": self.pid() })),
                 }
             }
-            self.reap_shim();
-            if self.pinned.is_reaped() {
+            let reaped = self.reap_shim();
+            if reaped && self.pinned.is_reaped() {
                 self.known_guard.unregister();
             }
             crate::containment::attempt_ended(&shim.token);
-            return outcome;
+            return crate::containment::apply_reap_outcome(outcome, reaped);
         }
         let _ = self.pinned.reap();
         if self.pinned.is_reaped() {
@@ -394,19 +396,22 @@ impl Tree {
     }
 
     #[cfg(target_os = "linux")]
-    fn reap_shim(&self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !matches!(self.pinned.try_exit(), Ok(Some(_)) | Err(_)) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if matches!(self.pinned.try_exit(), Ok(Some(_))) {
+    fn reap_shim(&self) -> bool {
+        if crate::containment::wait_exit_bounded(&self.pinned, crate::containment::REAP_WAIT_LIMIT) {
             let _ = self.pinned.reap();
-            return;
+            return true;
         }
         let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
-        if self.pinned.wait_exit().is_ok() {
+        if crate::containment::wait_exit_bounded(&self.pinned, crate::containment::REAP_WAIT_LIMIT) {
             let _ = self.pinned.reap();
+            return true;
         }
+        crate::logging::warn(
+            "PROC",
+            "发送 SIGKILL 后收容垫片仍未在时限内退出，无法回收，视为退出未确认",
+            serde_json::json!({ "pid": self.pid() }),
+        );
+        false
     }
 }
 
