@@ -1,16 +1,16 @@
 # agentflagship-kernel (Rust)
 
-Stage 5 of the Rust kernel: a process that starts, publishes the ready file, enforces the local
-access rules, opens and migrates the same SQLite database as the TypeScript kernel, serves the
-session, message, consent and CLI store part of the HTTP + WebSocket API, runs child
-processes, terminals and git work trees through one process layer, plans chat messages with
-the supervisor CLI, and runs approved plans: worker CLIs in their own work trees, receipts, the
-batch review with the approved workspace checks, the merge, and recovery after a restart (see
-"Orchestrator" below). Stage 5 adds the periphery the desktop app needs: settings, providers
-and their connectivity test, the quota view, local relays, the skill library, the workbench,
-the read-only workspace views, the code index (see "Code index" below) and the MCP stdio mode. The TypeScript
-kernel (`packages/kernel`)
-is still the one the desktop app starts. The interface both must follow is in
+The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
+local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
+database (versions 1–6 shared with the TypeScript kernel, plus version 7 for the small world),
+serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
+relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
+work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and
+work-tree quarantine, serves `--mcp-stdio`, and runs full orchestration (planning, API and CLI
+workers, read-back and `oxc_parser` delivery verification, live terminal parsing and answer
+cleaning, usage/cost accounting and project insights, lock-file preflight and diff integrity
+blocks, atomic finish ordering, and recovery). The TypeScript kernel (`packages/kernel`) stays the
+default the desktop app starts until the switch step. The interface both must follow is in
 [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the conformance suite in
 `packages/kernel-conformance` checks it from the outside.
 
@@ -32,13 +32,15 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 
 | module | what it does |
 |---|---|
-| `main.rs` | arguments, environment checks, start-up order, ready file, signals, stdin watch, panic policy, shutdown deadlines |
+| `main.rs` | arguments (`--ready-file`, `--dev-ui`, `--mcp-stdio`, `--exit-when-stdin-closes`, `--version`, `--contain-shim`), environment checks, start-up order, ready file, signals, stdin watch, panic policy, shutdown deadlines |
 | `server.rs` | shared state (`AppState`), WebSocket hub and subscription/resume, the request pipeline (Host/Origin guard, CORS, bearer token, common headers), body limits, JSON helpers, the list of contract operations, 404/501 fallbacks, router |
 | `routes.rs`, `routes/` | the `/api` handlers of sessions, messages and the other core routes; typed request structs; the router chain of the route modules below; project memories and external-source consent (`routes/memories.rs`) |
-| `access.rs` | allowed hosts and origins, session token, constant-time token check |
+| `access.rs` | allowed hosts and origins (including `--dev-ui` Vite origins), session token, constant-time token check |
+| `accounting.rs` | `AF_UNIT_PRICES` parsing and validation, cost rate snapshots, usage classification |
+| `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–6 (`sql/*.sql`, same DDL as the TypeScript kernel), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–7 (`sql/*.sql`, v1–v6 shared with the TypeScript kernel, v7 small world), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
@@ -60,7 +62,8 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
-| `worktree.rs` | git work trees per thread (see below) |
+| `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
+| `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
 | `fsutil.rs` | owner-only folders and files, private atomic writes |
@@ -91,6 +94,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `memory/` | `session-memory.ts`, `ops-context.ts` | the session memory block (long-term memories, checkpoint, recall, task ledger, recent turns), the status report, checkpoint compaction rules |
 | `skill_use.rs` | `ops-directives.ts`, `skill-manager.ts` | granted project skills, matching and named skills, prerequisite skills and their prompt sections, usage records |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
+| `api_worker.rs` | `ops-workers.ts` `executeApiWorker` | API model worker execution (whole answer, worker timeout, error truncation/redaction) |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
 | `plugins.rs` | `mcp/plugin-registry.ts` | project-scoped grants of the built-in MCP tools and the skills (`plugins:v1:<hash>` in `app_settings`), the MCP call checks and usage records |
 | `plans.rs` | `ops-directives.ts`, `ops-approval.ts`, `ops-receipts.ts` | planning a chat message and proposing the plan; a session without plan approval dispatches at once |
@@ -101,7 +105,13 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `managed.rs` | `run-batch.ts`, `execution-slots.ts` | the in-memory run (`Run`, `RunCtl`), the registry of runs, threads, runtimes and slots, snapshots |
 | `runs.rs` | `queries-runs.ts` | threads and managed run rows, the snapshot merge, start-up recovery marking, recovery claims |
 | `dispatch.rs` | `ops-scheduling.ts` `dispatchProposedTasks`, `pumpManagedRun` | threads of a run, the candidate work tree, scheduling by dependencies and free slots |
-| `worker.rs` | `ops-lifecycle.ts` `runThreadLifecycle`, `executeCliWorker` | one attempt in a thread work tree through `pty.rs`: prompt, time limit, progress, receipt, staging into the candidate |
+| `worker.rs`, `worker_tap.rs` | `ops-lifecycle.ts` `runThreadLifecycle`, `executeCliWorker` | one attempt in a thread work tree through `pty.rs`: prompt, time limit, progress, live output tap, exit confirmation, receipt, staging into the candidate |
+| `exit_confirm.rs` | (process containment) | exit confirmation state machine (2 s retry, 60 s abandon/quarantine), `exitConfirmation` & usage thread overlay, shutdown `abandon_all` |
+| `readback.rs`, `js_syntax.rs` | `readback.ts` | mandatory work-tree read-back, git blob verification at staging, `oxc_parser` JS/TS syntax check |
+| `live.rs`, `parse/` | `cli-output-cleaner.ts`, `ops-workers.ts` | live terminal parsing and offline extractors for OpenCode, Aider, Codex and generic stream-json CLIs |
+| `usage.rs` | `ops-context.ts`, `model-quota-tracker.ts` | per-worker metering, PTY chunk parsing, dispatch transcripts, token telemetry, shutdown flush |
+| `preflight.rs`, `coverage.rs` | `preflight.ts`, `coverage.ts` | lock-file `prepare` eligibility & offline `preparedChecks`, split diff integrity blocks (`AF_SHADOW_DIFF`) |
+| `insights.rs` | `insights.ts`, `shared/accounting.ts` | `tally` call cost aggregation and project insights (single/team counts, member profiles, matched/recent) |
 | `receipt.rs` | `ops-prompts.ts`, `ops-receipts.ts`, `repair.ts` | worker CLI arguments, worker prompt, execution receipt, failure classes, rework reasons |
 | `worker_prompt.rs` | `ops-workers.ts`, `ops-prompts.ts` | the worker prompt's context blocks: compact blueprint, sibling boundaries, context pack or repo map, prerequisite skills, session memory, delivery hint, attachment text |
 | `repair.rs` | `repair.ts` `repairReasons` | a failed check that names one delivered file goes back to that file's task |
@@ -244,4 +254,7 @@ hints), `regex` (the orchestrator's text rules, ported from JavaScript regular e
 lookaheads are written out by hand), `reqwest` with `rustls` only (outbound HTTP in `net.rs`; no
 native TLS, no cookies, no redirects), `sha1` (the skill ids the TypeScript kernel derives with
 SHA-1), `ignore` (the `.gitignore` matcher of the code index; only its matcher is used, the walk is
-the kernel's own). License: MIT.
+the kernel's own), `oxc_parser` / `oxc_allocator` / `oxc_diagnostics` / `oxc_span` (JS/TS syntax
+verification in `readback.rs` / `js_syntax.rs`), and the workspace crate `contain` (`crates/contain`,
+isolating all OS containment FFI and `unsafe` code so `agentflagship-kernel` keeps
+`#![forbid(unsafe_code)]`). License: MIT.

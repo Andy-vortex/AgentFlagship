@@ -58,7 +58,7 @@ AO_KERNEL_CMD='["/path/to/kernel","--some-flag"]' AO_KERNEL_CWD=/path/to/workdir
 
 ### Optional cases
 
-- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has: `exit-when-stdin-closes` (see `process.md`) and `world` (the small-world routes and events; without it `test/world-*.test.ts` are skipped; the TypeScript kernel does not have them). With `exit-when-stdin-closes`, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
+- `AO_KERNEL_FEATURES`: comma-separated list of optional behaviours the kernel under test has: `exit-when-stdin-closes` (see `process.md`), `world` (the small-world routes and events; without it `test/world-*.test.ts` are skipped; the TypeScript kernel does not have them), and `process-containment` (process-tree containment, exit confirmation and work-tree quarantine; without it `test/flow-containment*.test.ts` are skipped). With `exit-when-stdin-closes`, `test/stdin-exit.test.ts` starts the kernel with a stdin pipe and `--exit-when-stdin-closes`, closes the pipe and expects exit code 0. Without it that case is skipped. The TypeScript kernel does not have the flag.
 - `AO_KERNEL_CMD_B`: a second kernel, written like `AO_KERNEL_CMD`. With it, `test/cross-kernel-db.test.ts` lets each kernel write a session, a message, a memory, a consent and a sealed provider key, stops it, starts the other on the same home folder and checks it reads them all; it also compares `sqlite_master` (whitespace folded, planner statistics tables left out) from a fresh start of each. It needs Node's `node:sqlite`. Without it the file is skipped.
 
 ```sh
@@ -68,7 +68,7 @@ AO_KERNEL_CMD_B='["/abs/path/target/release/agentflagship-kernel"]' pnpm --filte
 
 ## Rust kernel
 
-`crates/kernel` (package and binary `agentflagship-kernel`) is the stage-2 skeleton of a kernel in Rust: process shell, log, database, local access rules and the session/message routes. The TypeScript kernel stays the one the desktop app starts. Module map and how to add a route: [`crates/kernel/README.md`](../../crates/kernel/README.md).
+`crates/kernel` (package and binary `agentflagship-kernel`) is the Rust kernel implementation: full HTTP + WebSocket API (including the small-world routes), orchestration, usage/cost accounting, read-back and `oxc_parser` delivery checks, lock-file preflight and diff integrity blocks, process-tree containment with exit confirmation and work-tree quarantine (`crates/contain`), `--mcp-stdio`, and `--dev-ui`. The TypeScript kernel stays the default the desktop app starts until the switch step. Module map and how to add a route: [`crates/kernel/README.md`](../../crates/kernel/README.md).
 
 ```sh
 cargo build --release -p agentflagship-kernel          # toolchain pinned in rust-toolchain.toml
@@ -90,10 +90,10 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 85 | 93 | the 8 rust-only world routes have a reason in `uncovered.json` until blocks W6 and W10 write their cases |
-| HTTP routes with a success case | 85 | 93 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`) |
+| HTTP routes with at least one conformance case | 93 | 93 | 85 shared routes plus the 8 rust-only world routes (`world-*.test.ts`) |
+| HTTP routes with a success case | 93 | 93 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts` |
 | `/api` routes refused without token / with a wrong token | 92 | 92 | one generic test walks every operation in `openapi.yaml` |
-| Server events observed (and schema-checked) | 16 | 19 | the 3 world events have a reason in `uncovered.json` until blocks W6 and W10 |
+| Server events observed (and schema-checked) | 19 | 19 | 16 core events plus the 3 rust-only world events (`world-*.test.ts`) |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
@@ -110,7 +110,7 @@ Stages 2 and 3 add world and member profiles, a ledger with salaries and purchas
 - Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (the generator checks).
 - Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` by the generator with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends).
 - Events: `WORLD_PROFILE_UPDATED`, `MEMBER_PROFILE_UPDATED`, `LEDGER_APPENDED` (see `ws.md`).
-- Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of leading and trailing whitespace; length limits apply to the trimmed value. A member `revision` rises on every real change, equipment included. `WorldSnapshot.ledgerHead` is the highest ledger id in the snapshot (0 when empty). A purchase answered with `duplicate: true` repeats the stored first response, whose `balances` a client must not use.
+- Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of leading and trailing whitespace; length limits apply to the trimmed value. Zero-width joiner (`U+200D`) is allowed only between emoji; when sanitising (`crates/kernel/src/world/validate.rs`), disallowed characters are stripped first (evaluating `U+200D` in context), then trimmed and truncated to the code-point limit, then stripped and trimmed once more so a trailing `U+200D` orphaned by truncation is removed. A member `revision` rises on every real change, equipment included. `WorldSnapshot.ledgerHead` is the highest ledger id in the snapshot (0 when empty). A purchase answered with `duplicate: true` repeats the stored first response, whose `balances` a client must not use.
 - All of it is additive, so `PROTOCOL_VERSION` stays 1. That relies on clients ignoring event types they do not know.
 - Status: the Rust kernel serves all eight world routes and sends all three events. The `test/world-*.test.ts` files run when `AO_KERNEL_FEATURES` lists `world` (the Rust kernel's progress file does); their status is in `rust-kernel-progress.json`. Money moves only after the kernel's start-up check of the ledger has run and found it sound: before that, or when the check finds the ledger corrupt, purchases answer `503 WORLD_LEDGER_CORRUPT` (the message says which of the two) and salaries wait for the next sound check; the routes that move no money keep working. A check that cannot run to the end (for example a locked database) is tried again in the background after about 5 s, 15 s and 60 s, then every 5 minutes, until one runs to the end; a check that finds the ledger corrupt is not retried.
 - Session titles, the same in both kernels and in the UI: `PATCH /api/sessions/{id}` and `POST /api/sessions` trim a `title` at both ends (the set `String.prototype.trim` uses: U+FEFF is trimmed, U+0085 is not), then refuse it with `400 INVALID_SESSION` when it is empty, contains a control character (category Cc: U+0000–U+001F, U+007F–U+009F, so line breaks and tabs too) or is longer than 100 Unicode code points; the trimmed title is stored. On `POST`, an absent title or one that trims to nothing still gets the default title. `crates/kernel/src/repo/session_title_cases.json` pins the rule for both kernels.
