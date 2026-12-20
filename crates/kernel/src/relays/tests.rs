@@ -143,3 +143,29 @@ async fn relays_elsewhere_are_not_asked_and_say_why() {
         assert!(!on_this_machine(elsewhere), "{elsewhere}");
     }
 }
+
+#[tokio::test]
+async fn n15_ccswitch_is_not_read_without_consent() {
+    let home = util::test_dir("relay-ccswitch-consent");
+    let db_path = ccswitch::db_path(&home);
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, is_current INTEGER);
+         INSERT INTO providers VALUES ('ch1', 'claude', 'SecretChannel', '{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9/v1\",\"ANTHROPIC_AUTH_TOKEN\":\"cc-secret\"}}', 1);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let without = read_files(&home, &[]);
+    assert!(without.ccswitch_exists);
+    assert!(!without.ccswitch_granted);
+    assert!(without.ccswitch.is_none());
+    let raw = build(&without, "magpie").await;
+    let cc = raw.relays.iter().find(|r| r["id"] == "cc-switch").unwrap();
+    assert_eq!(cc["online"], false);
+    assert_eq!(cc["channels"], json!([]));
+    assert!(cc["summary"].as_str().unwrap().contains("同意读取"), "{}", cc["summary"]);
+    assert!(!serde_json::to_string(&raw.relays).unwrap().contains("SecretChannel"));
+    assert!(!serde_json::to_string(&raw.relays).unwrap().contains("cc-secret"));
+}

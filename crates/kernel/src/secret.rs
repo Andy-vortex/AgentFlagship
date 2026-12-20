@@ -409,4 +409,39 @@ mod tests {
         assert_eq!(mask_api_key("123456789"), "1234****6789");
         assert!(is_sealed("afsec:v1:x") && is_sealed("afsec:v12:x") && !is_sealed("afsec:vx:y") && !is_sealed("sk"));
     }
+
+    #[test]
+    fn n11_fresh_nonce_bit_flips_truncation_and_wrong_key_are_refused() {
+        const KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+        let dir = util::test_dir("secret-n11");
+        let file = dir.join("secret.key");
+        let box_a = SecretBox::new(file.clone());
+        let a = box_a.seal(KEY).unwrap();
+        let b = box_a.seal(KEY).unwrap();
+        assert!(a.starts_with(PREFIX_V1));
+        assert_ne!(a, b, "fresh nonce per seal");
+        assert!(!a.contains(KEY));
+        assert_eq!(box_a.seal("").unwrap(), "");
+        assert_eq!(box_a.open(&a), Opened::Value(KEY.into()));
+
+        // Flip one bit in nonce, tag, first and last ciphertext byte.
+        let raw = util::base64url_decode(a.strip_prefix(PREFIX_V1).unwrap()).unwrap();
+        for index in [0, 12, 28, raw.len() - 1] {
+            let mut changed = raw.clone();
+            changed[index] ^= 0x01;
+            let tampered = format!("{PREFIX_V1}{}", util::base64url(&changed));
+            assert_ne!(tampered, a);
+            assert_eq!(box_a.open(&tampered), Opened::Corrupt, "byte {index}");
+        }
+        let truncated = format!("{PREFIX_V1}{}", util::base64url(&raw[..raw.len() - 1]));
+        assert_eq!(box_a.open(&truncated), Opened::Corrupt);
+
+        // Wrong 32-byte key cannot decrypt and yields empty via open_or_empty.
+        let other_file = dir.join("other.key");
+        fs::write(&other_file, [7u8; KEY_BYTES]).unwrap();
+        let wrong = SecretBox::new(other_file);
+        assert_eq!(wrong.open(&a), Opened::Corrupt);
+        assert_eq!(wrong.open_or_empty("prov_1", &a), "");
+        assert_eq!(box_a.open("afsec:v9:abc"), Opened::UnknownFormat);
+    }
 }

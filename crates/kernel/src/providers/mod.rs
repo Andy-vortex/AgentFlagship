@@ -287,4 +287,21 @@ mod tests {
         let requests = server.requests.lock().unwrap();
         assert!(requests[1].starts_with("POST /v1/chat/completions "), "{}", requests[1]);
     }
+
+    #[tokio::test]
+    async fn n15_test_and_fetch_models_enforces_single_total_deadline_across_fallback_probe() {
+        let server = stub::start(vec![
+            stub::Reply { delay_ms: 150, ..stub::Reply::json(404, "{}") },
+            stub::Reply {
+                delay_ms: 800,
+                ..stub::Reply::json(200, r#"{"choices":[{"message":{"content":"pong"},"finish_reason":"length"}]}"#)
+            },
+        ])
+        .await;
+        let started = Instant::now();
+        let result = test_and_fetch_models("openai-compatible", &server.base, "sk", Some("probe-model"), Duration::from_millis(300)).await;
+        let elapsed = started.elapsed();
+        assert_eq!(result["ok"], false, "fallback probe should time out within total deadline: {result}");
+        assert!(elapsed < Duration::from_secs(1), "total elapsed {elapsed:?} exceeded single deadline");
+    }
 }

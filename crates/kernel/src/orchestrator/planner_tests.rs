@@ -91,3 +91,70 @@ async fn an_endless_planning_output_is_cut_off() {
     assert_eq!(result, Err(PLANNER_OVERFLOW.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// N15: Claude planner passes strict tool/MCP/hook isolation flags and supervisor env vars.
+#[tokio::test]
+async fn n15_claude_planner_passes_strict_isolation_flags_and_supervisor_env() {
+    let dir = crate::util::test_dir("planner-isolation");
+    let dump = dir.join("captured.json");
+    let script = dir.join("stub.cjs");
+    std::fs::write(
+        &script,
+        format!(
+            "const fs=require('fs');\n\
+             fs.writeFileSync({}, JSON.stringify({{argv:process.argv.slice(2), role:process.env.AGENT_OFFICE_ROLE, traffic:process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC}}));\n\
+             process.stdout.write(JSON.stringify({{type:'result', subtype:'success', is_error:false, result:'{{\"planMarkdown\":\"ok\",\"proposedTasks\":[]}}'}})+'\\n');\n",
+            serde_json::to_string(&dump.to_string_lossy().to_string()).unwrap()
+        ),
+    )
+    .unwrap();
+    #[cfg(windows)]
+    let stub = {
+        let cmd = dir.join("claude.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\stub.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude");
+        std::fs::write(&sh, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display())).unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let probe = CliProbe::default();
+    let cli = Cli {
+        executable: stub.to_str().unwrap(),
+        cwd: dir.to_str().unwrap(),
+        level: "high",
+        model: Some("claude-sonnet-4-6"),
+        system: None,
+    };
+    let res = run_claude_metered(cli, "design feature", Duration::from_secs(15), &tx, &probe, None).await;
+    drop(tx);
+    let _ = drain.await;
+    assert!(res.is_ok(), "{res:?}");
+
+    let captured: Value = serde_json::from_str(&std::fs::read_to_string(&dump).unwrap()).unwrap();
+    let argv: Vec<&str> = captured["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let has_pair = |k: &str, v: &str| argv.windows(2).any(|w| w[0] == k && w[1] == v);
+    assert!(has_pair("-p", "design feature"), "{argv:?}");
+    assert!(has_pair("--effort", "high"), "{argv:?}");
+    assert!(has_pair("--model", "claude-sonnet-4-6"), "{argv:?}");
+    assert!(has_pair("--tools", ""), "{argv:?}");
+    assert!(argv.contains(&"--strict-mcp-config"), "{argv:?}");
+    assert!(has_pair("--mcp-config", r#"{"mcpServers":{}}"#), "{argv:?}");
+    assert!(has_pair("--permission-mode", "plan"), "{argv:?}");
+    assert!(argv.contains(&"--disable-slash-commands"), "{argv:?}");
+    assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
+    assert!(has_pair("--setting-sources", "user"), "{argv:?}");
+    assert!(has_pair("--settings", r#"{"disableAllHooks":true}"#), "{argv:?}");
+    assert_eq!(captured["role"], "supervisor");
+    assert_eq!(captured["traffic"], "1");
+}

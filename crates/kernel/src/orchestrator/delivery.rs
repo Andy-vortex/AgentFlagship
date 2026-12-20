@@ -585,4 +585,201 @@ mod tests {
         assert_eq!(criteria_for(&tasks).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["a:1", "b:1", "b:2"]);
         assert_eq!(affected_tasks(&tasks, &["a".into()]), ["a", "b"]);
     }
+
+    fn reviewed_two_criteria_run() -> Value {
+        let mut r = run("PUBLISHED");
+        r["publishIntent"] = json!(B);
+        r["tasks"] = json!([{
+            "id": "api", "title": "api", "executionSpec": "do it",
+            "acceptanceCriteria": ["只有一个名额", "重复请求不会扣减名额"]
+        }]);
+        r["taskThreads"] = json!({"api": "thr_1"});
+        r["attempts"] = json!([{
+            "id": "x", "taskId": "api", "threadId": "thr_1", "agentId": "codex",
+            "exitedAt": 5, "exitCode": 0, "receipt": "PASSED", "after": B, "before": A,
+            "input": A, "dependencies": {}, "files": ["api.txt"]
+        }]);
+        r["review"] = json!({"sha": B, "checks": ["test"], "passed": true, "reasons": ["ok"]});
+        r["preflight"] = json!({"sha": B, "results": [{"name": "test", "exitCode": 0, "status": "passed"}]});
+        r["qualityRequired"] = json!(true);
+        let verdict = Verdict {
+            verdict: "PASS",
+            reasons: vec![
+                Reason {
+                    message: "m1".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec!["api".into()],
+                    criteria: vec!["api:1".into()],
+                },
+                Reason {
+                    message: "m2".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec!["api".into()],
+                    criteria: vec!["api:2".into()],
+                },
+            ],
+            partial: None,
+        };
+        r["quality"] = quality_report(
+            r["tasks"].as_array().unwrap(),
+            r["attempts"].as_array().unwrap(),
+            "claude",
+            B,
+            &["test".into()],
+            1,
+            Some(&verdict),
+        );
+        r
+    }
+
+    #[test]
+    fn has_review_rejects_all_eight_tampering_faults() {
+        let base = reviewed_two_criteria_run();
+        assert!(has_review(&base));
+        let ok = project(&base);
+        assert_eq!(ok["reason"], "MERGED");
+        assert_eq!(ok["quality"]["state"], "passed");
+        assert_eq!(ok["quality"]["tasks"][0]["files"], json!(["api.txt"]));
+
+        for fault in ["sha", "member", "claim", "checks", "missing", "label", "duplicate", "evidence"] {
+            let mut bad = base.clone();
+            match fault {
+                "sha" => bad["quality"]["sha"] = json!(A),
+                "member" => bad["attempts"][0]["agentId"] = bad["supervisorId"].clone(),
+                "claim" => bad["quality"]["reviewer"] = json!("not-the-supervisor"),
+                "checks" => bad["preflight"]["results"][0]["exitCode"] = json!(1),
+                "missing" => {
+                    bad.as_object_mut().unwrap().remove("quality");
+                }
+                "label" => bad["tasks"][0]["acceptanceCriteria"][0] = json!("替换的标准"),
+                "duplicate" => bad["quality"]["rows"][1] = bad["quality"]["rows"][0].clone(),
+                "evidence" => bad["quality"]["rows"][0]["checks"] = json!([]),
+                _ => unreachable!(),
+            }
+            assert!(!has_review(&bad), "fault {fault} must invalidate has_review");
+            let receipt = project(&bad);
+            assert_ne!(receipt["reason"], "MERGED", "fault {fault} must not project as MERGED");
+            assert_ne!(receipt["quality"]["state"], "passed", "fault {fault} must not project quality.state=passed");
+        }
+    }
+
+    #[test]
+    fn quality_report_forbids_borrowing_evidence_across_criteria_and_self_review() {
+        let tasks = vec![json!({
+            "id": "api", "title": "api", "executionSpec": "do it",
+            "acceptanceCriteria": ["只有一个名额", "重复请求不会扣减名额"]
+        })];
+        let attempts = vec![json!({
+            "id": "x", "taskId": "api", "threadId": "thr_1", "agentId": "codex",
+            "exitedAt": 5, "exitCode": 0, "receipt": "PASSED", "after": B, "files": ["api.txt"]
+        })];
+        let required = vec!["test".to_string()];
+
+        // Partial: only api:1 cited with diff + check:test, api:2 missing.
+        let partial = Verdict {
+            verdict: "BLOCKED",
+            reasons: vec![Reason { message: "gap".into(), evidence: vec![], tasks: vec![], criteria: vec![] }],
+            partial: Some(vec![Reason {
+                message: "ok".into(),
+                evidence: vec!["diff".into(), "check:test".into()],
+                tasks: vec!["api".into()],
+                criteria: vec!["api:1".into()],
+            }]),
+        };
+        let q_partial = quality_report(&tasks, &attempts, "claude", B, &required, 1, Some(&partial));
+        assert_eq!(q_partial["state"], "incomplete");
+        assert_eq!(
+            q_partial["rows"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["cited", "missing"]
+        );
+        assert_eq!(q_partial["rows"][1]["checks"], json!([]));
+
+        // Split: api:1 has only diff, api:2 has diff + check:test -> api:1 cannot borrow check:test.
+        let split = Verdict {
+            verdict: "BLOCKED",
+            reasons: vec![Reason { message: "gap".into(), evidence: vec![], tasks: vec![], criteria: vec![] }],
+            partial: Some(vec![
+                Reason { message: "d".into(), evidence: vec!["diff".into()], tasks: vec!["api".into()], criteria: vec!["api:1".into()] },
+                Reason {
+                    message: "c".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec!["api".into()],
+                    criteria: vec!["api:2".into()],
+                },
+            ]),
+        };
+        let q_split = quality_report(&tasks, &attempts, "claude", B, &required, 1, Some(&split));
+        assert_eq!(q_split["state"], "incomplete");
+        assert_eq!(
+            q_split["rows"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["missing", "cited"]
+        );
+        assert_eq!(q_split["rows"][0]["checks"], json!([]));
+
+        // Unchecked (no verdict): all rows missing, never fabricated as passed.
+        let q_unchecked = quality_report(&tasks, &attempts, "claude", B, &required, 1, None);
+        assert_eq!(q_unchecked["state"], "unchecked");
+        assert_eq!(
+            q_unchecked["rows"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["missing", "missing"]
+        );
+
+        // Self-review conflict: supervisor participated in an attempt.
+        let mut self_attempts = attempts.clone();
+        self_attempts[0]["agentId"] = json!("claude");
+        let q_conflict = quality_report(&tasks, &self_attempts, "claude", B, &required, 1, None);
+        assert_eq!(q_conflict["state"], "conflict");
+    }
+
+    #[test]
+    fn estimated_order_does_not_break_review_and_invalidated_supervisor_attempt_breaks_independence() {
+        let mut r = run("PUBLISHED");
+        r["publishIntent"] = json!(B);
+        r["tasks"] = json!([
+            {"id": "api", "title": "api", "executionSpec": "do", "writeScope": ["api.txt"], "acceptanceCriteria": ["c1"], "estimatedOrder": 1},
+            {"id": "docs", "title": "docs", "executionSpec": "do", "writeScope": ["docs.txt"], "acceptanceCriteria": ["c2"], "estimatedOrder": 2}
+        ]);
+        r["taskThreads"] = json!({"api": "t1", "docs": "t2"});
+        r["attempts"] = json!([
+            {"id": "old", "taskId": "api", "threadId": "t0", "agentId": "codex", "exitedAt": 2, "exitCode": 0, "receipt": "PASSED", "after": A, "invalidated": true, "dependencies": {}},
+            {"id": "a1", "taskId": "api", "threadId": "t1", "agentId": "codex", "exitedAt": 5, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {}},
+            {"id": "a2", "taskId": "docs", "threadId": "t2", "agentId": "gemini", "exitedAt": 6, "exitCode": 0, "receipt": "PASSED", "after": B, "dependencies": {}}
+        ]);
+        r["review"] = json!({"sha": B, "checks": ["test"], "passed": true, "reasons": ["ok"]});
+        r["preflight"] = json!({"sha": B, "results": [{"name": "test", "exitCode": 0, "status": "passed"}]});
+        r["qualityRequired"] = json!(true);
+        let verdict = Verdict {
+            verdict: "PASS",
+            reasons: vec![
+                Reason {
+                    message: "m1".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec!["api".into()],
+                    criteria: vec!["api:1".into()],
+                },
+                Reason {
+                    message: "m2".into(),
+                    evidence: vec!["diff".into(), "check:test".into()],
+                    tasks: vec!["docs".into()],
+                    criteria: vec!["docs:1".into()],
+                },
+            ],
+            partial: None,
+        };
+        r["quality"] = quality_report(
+            r["tasks"].as_array().unwrap(),
+            r["attempts"].as_array().unwrap(),
+            "claude",
+            B,
+            &["test".into()],
+            2,
+            Some(&verdict),
+        );
+        // Reversing task order when estimatedOrder is set still validates against the sorted graph.
+        r["tasks"].as_array_mut().unwrap().reverse();
+        assert!(has_review(&r));
+        // Even an invalidated attempt performed by the supervisor invalidates independence.
+        r["attempts"][0]["agentId"] = r["supervisorId"].clone();
+        assert!(!has_review(&r));
+    }
 }
