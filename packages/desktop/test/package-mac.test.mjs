@@ -26,7 +26,7 @@ test('先签原生组件再签 framework、Helper 和主应用，包含 Rust 内
   const framework = join(helper, 'Contents/Frameworks/Lib.framework');
   const binary = join(framework, 'Versions/A/Lib');
   const native = join(app, 'Contents/Resources/darwin/pty.node');
-  const rustKernel = join(app, 'Contents/Resources/kernel-rs/agentflagship-kernel');
+  const rustKernel = join(app, 'Contents/Resources/kernel/agentflagship-kernel');
   put(binary, Buffer.from('cffaedfe', 'hex'));
   fs.chmodSync(binary, 0o755);
   put(native, Buffer.from('cafebabe', 'hex'));

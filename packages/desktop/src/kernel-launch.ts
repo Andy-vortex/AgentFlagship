@@ -218,17 +218,14 @@ export function rustKernelBinaryName(platform: NodeJS.Platform = process.platfor
   return platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
 }
 
-/**
- * 打包后二进制所在的资源子目录。过渡期（两个内核都进包）是 `kernel-rs`；
- * 删除 TS 内核（D1）时改名为 `kernel`。最终位置由 S3（prepare-bundle 和 extraResources）定，改动只改这里。
- */
-export const PACKAGED_RUST_KERNEL_DIR = 'kernel-rs';
+/** 打包后 Rust 内核二进制所在的资源子目录（resources/kernel/） */
+export const PACKAGED_RUST_KERNEL_DIR = 'kernel';
 
 export type RustKernelBinaryResolution = { bin: string } | { error: string };
 
 /**
  * 找 Rust 内核二进制：
- * - 打包态：`<resourcesPath>/kernel-rs/agentflagship-kernel[.exe]`，不看 AF_KERNEL_BIN。
+ * - 打包态：`<resourcesPath>/kernel/agentflagship-kernel[.exe]`，不看 AF_KERNEL_BIN。
  * - 开发态：`AF_KERNEL_BIN`（显式覆盖，相对路径按 cwd 解析；指定了却不存在就报错，不再往下找），
  *   否则 `<repoRoot>/target/release/agentflagship-kernel[.exe]`。
  *   不回退到 `target/debug`，免得拿到旧版本而不自知。

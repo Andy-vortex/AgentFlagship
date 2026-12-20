@@ -46,18 +46,11 @@
         "to": "kernel"
       },
       {
-        "from": "bundle/kernel/node_modules",
-        "to": "kernel/node_modules"
-      },
-      {
-        "from": "bundle/kernel-rs",
-        "to": "kernel-rs"
-      },
-      {
         "from": "bundle/ui",
         "to": "ui"
       }
     ],
+    "npmRebuild": false,
     "asar": true,
     "mac": {
       "category": "public.app-category.developer-tools",

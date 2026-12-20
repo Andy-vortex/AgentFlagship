@@ -133,7 +133,7 @@ export function tinyApp(app, options = {}) {
   const version = options.version ?? '1.3.0';
   const resources = join(app, 'Contents/Resources');
   const main = join(app, 'Contents/MacOS/Sample');
-  const kernelBin = join(resources, 'kernel-rs', kernelBinaryName('darwin'));
+  const kernelBin = join(resources, 'kernel', kernelBinaryName('darwin'));
   put(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.agentflagship.desktop</string>

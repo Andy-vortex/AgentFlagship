@@ -200,9 +200,9 @@ test('sanitizeLogText: 脱敏令牌、Authorization 头、Bearer 与 URL 查询�
 test('findDescendantProcesses 与 isKernelProcessEntry: 仅按父子关系找内核子进程，不按全机进程名误匹配', () => {
   const snapshot = [
     { pid: 100, ppid: 1, name: 'AgentFlagship.exe', executablePath: 'C:\\app\\AgentFlagship.exe' },
-    { pid: 101, ppid: 100, name: 'agentflagship-kernel.exe', executablePath: 'C:\\app\\resources\\kernel-rs\\agentflagship-kernel.exe' },
+    { pid: 101, ppid: 100, name: 'agentflagship-kernel.exe', executablePath: 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe' },
     { pid: 102, ppid: 100, name: 'AgentFlagship.exe', executablePath: 'C:\\app\\AgentFlagship.exe' },
-    { pid: 103, ppid: 102, name: 'agentflagship-kernel.exe', executablePath: 'C:\\app\\resources\\kernel-rs\\agentflagship-kernel.exe' },
+    { pid: 103, ppid: 102, name: 'agentflagship-kernel.exe', executablePath: 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe' },
     // Unrelated process with the same binary name owned by another PID:
     { pid: 999, ppid: 50, name: 'agentflagship-kernel.exe', executablePath: 'C:\\other\\agentflagship-kernel.exe' },
   ];
@@ -215,7 +215,7 @@ test('findDescendantProcesses 与 isKernelProcessEntry: 仅按父子关系找内
   assert.deepEqual(kernelPids, [101, 103]);
   assert.ok(!kernelPids.includes(999));
 
-  assert.equal(isKernelProcessEntry({ name: 'agentflagship-kernel', executablePath: '/opt/app/resources/kernel-rs/agentflagship-kernel' }, 'linux'), true);
+  assert.equal(isKernelProcessEntry({ name: 'agentflagship-kernel', executablePath: '/opt/app/resources/kernel/agentflagship-kernel' }, 'linux'), true);
   assert.equal(isKernelProcessEntry({ name: 'chrome-sandbox', executablePath: '/opt/app/chrome-sandbox' }, 'linux'), false);
 });
 
@@ -485,8 +485,8 @@ function buildFakeAppHarness(root, { fakeKernelPid, stopBehavior = 'clean' }) {
           ppid: fakeChildPid,
           name: process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel',
           executablePath: process.platform === 'win32'
-            ? 'C:\\app\\resources\\kernel-rs\\agentflagship-kernel.exe'
-            : '/app/resources/kernel-rs/agentflagship-kernel',
+            ? 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe'
+            : '/app/resources/kernel/agentflagship-kernel',
         },
       ];
     },
@@ -546,7 +546,7 @@ test('verifyPackagedApp: 模拟完整冒烟链路（DevTools -> 断言 a-e -> Ta
         const fakeChildPid = Number(fs.readFileSync(harness.appPidFile, 'utf8').trim());
         return [
           { pid: fakeChildPid, ppid: process.pid, name: 'node', executablePath: process.execPath },
-          { pid: fakeKernelPid, ppid: fakeChildPid, name: 'agentflagship-kernel', executablePath: '/app/resources/kernel-rs/agentflagship-kernel' },
+          { pid: fakeKernelPid, ppid: fakeChildPid, name: 'agentflagship-kernel', executablePath: '/app/resources/kernel/agentflagship-kernel' },
         ];
       },
       createCdp: createMockCdp((params) => {
@@ -595,7 +595,7 @@ test('verifyPackagedApp: macOS 路径通过 SIGTERM 触发退出并校验正常�
         const fakeChildPid = Number(fs.readFileSync(harness.appPidFile, 'utf8').trim());
         return [
           { pid: fakeChildPid, ppid: process.pid, name: 'node', executablePath: process.execPath },
-          { pid: fakeKernelPid, ppid: fakeChildPid, name: 'agentflagship-kernel', executablePath: '/app/Contents/Resources/kernel-rs/agentflagship-kernel' },
+          { pid: fakeKernelPid, ppid: fakeChildPid, name: 'agentflagship-kernel', executablePath: '/app/Contents/Resources/kernel/agentflagship-kernel' },
         ];
       },
       sendSignal: (pid, signal) => {

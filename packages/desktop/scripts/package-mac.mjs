@@ -346,7 +346,7 @@ async function matchesLocalKernelBinary(installedBin, localBin, scratchDir) {
   const installedHash = await sha256Hex(installedBin);
   if (installedHash === await sha256Hex(localBin)) return true;
   if (process.platform !== 'darwin') return false;
-  // signApp 会原地给 Mach-O 内核二进制写入 ad-hoc 签名；若 localBin 是 bundle/kernel-rs 下未签名产物，
+  // signApp 会原地给 Mach-O 内核二进制写入 ad-hoc 签名；若 localBin 是 bundle/kernel 下未签名产物，
   // 将其复制到临时目录并以相同参数签名后再比对哈希。
   const signedCopyDir = join(scratchDir, 'signed-local');
   fs.mkdirSync(signedCopyDir, { recursive: true });

@@ -135,7 +135,7 @@ test('时限：Rust 就绪 30 秒；关 stdin 后 10 秒强杀，POSIX 在 8 秒
 });
 
 test('Rust 启动计划：直接执行二进制，传 HOST/PORT/工作区/UI，不带开关变量和 ELECTRON_RUN_AS_NODE，不弹窗', () => {
-  const bin = path.join(path.sep + 'app', 'resources', 'kernel-rs', 'agentflagship-kernel');
+  const bin = path.join(path.sep + 'app', 'resources', 'kernel', 'agentflagship-kernel');
   const plan = buildRustKernelPlan({
     bin, port: 4100, workspaceDir: '/ws', uiDistDir: '/ui',
     shellEnv: { PATH: '/bin', AF_DESKTOP_KERNEL: 'rust', AF_KERNEL_BIN: '/x', ELECTRON_RUN_AS_NODE: '1', AF_UNIT_PRICES: '{}' },
@@ -150,12 +150,12 @@ test('Rust 启动计划：直接执行二进制，传 HOST/PORT/工作区/UI，�
   assert.equal('AGENT_OFFICE_UI_DIST' in buildRustKernelPlan({ bin, port: 1, workspaceDir: '/ws', shellEnv: {} }).env, false);
 });
 
-test('Rust 二进制：打包态在 resources/kernel-rs；开发态 AF_KERNEL_BIN 优先，其次 target/release，不回退 debug', () => {
+test('Rust 二进制：打包态在 resources/kernel；开发态 AF_KERNEL_BIN 优先，其次 target/release，不回退 debug', () => {
   assert.equal(rustKernelBinaryName('win32'), 'agentflagship-kernel.exe');
   assert.equal(rustKernelBinaryName('darwin'), 'agentflagship-kernel');
   const repoRoot = path.resolve('/repo');
   const resourcesPath = path.resolve('/app/resources');
-  const packagedBin = path.join(resourcesPath, 'kernel-rs', 'agentflagship-kernel.exe');
+  const packagedBin = path.join(resourcesPath, 'kernel', 'agentflagship-kernel.exe');
   const has = (...files) => file => files.includes(file);
 
   assert.deepEqual(resolveRustKernelBinary({ packaged: true, resourcesPath, repoRoot, platform: 'win32', env: { AF_KERNEL_BIN: '/elsewhere' }, exists: has(packagedBin, path.resolve('/elsewhere')) }), { bin: packagedBin }, 'packaged ignores AF_KERNEL_BIN');
