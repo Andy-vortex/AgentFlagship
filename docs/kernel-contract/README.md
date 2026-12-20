@@ -73,7 +73,7 @@ pnpm test:kernel-rs                                    # builds (release) and ru
 
 `pnpm test:kernel-rs` (`scripts/kernel-rs.mjs`) is not part of `pnpm test`. It discovers and runs every conformance file in `packages/kernel-conformance/test/` against the Rust release binary; every file must pass in full (with per-file timeouts and `--shard` support). Options: `--skip-build`, `--bin <path>`, `--only <file>`, `--repeat <n>`, `--shard <i>/<n>`.
 
-A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the suite reports such a route as a failure, which is what keeps those files `not-yet`. Where the Rust kernel knowingly answers differently from the TypeScript kernel, `open-questions.md` lists it under "Rust kernel differences".
+A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the conformance suite reports any unserved route as a failure. Where the Rust kernel knowingly answers differently from the legacy TypeScript kernel, `open-questions.md` lists it under "Rust kernel differences".
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 

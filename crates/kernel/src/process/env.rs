@@ -209,22 +209,32 @@ mod tests {
         assert_eq!(worker_env(base, &vec![], false).len(), 6);
     }
 
-    /// Every entry in `KERNEL_ONLY_KEYS` is unique and covers the core kernel-only variables.
+    /// Every entry in `KERNEL_ONLY_KEYS` is unique and matches the frozen `5cd67ea`
+    /// TypeScript `packages/kernel/src/pty/worker-env.ts` list (`KERNEL_ONLY_KEYS`).
     #[test]
-    fn the_list_has_no_duplicates_and_covers_core_kernel_keys() {
-        let rust: std::collections::BTreeSet<&str> = KERNEL_ONLY_KEYS.iter().copied().collect();
-        assert_eq!(rust.len(), KERNEL_ONLY_KEYS.len(), "no name twice");
-        for required in [
+    fn the_list_matches_the_frozen_ts_kernel_list_from_5cd67ea() {
+        // Frozen from `packages/kernel/src/pty/worker-env.ts` at baseline commit `5cd67ea`.
+        const FROZEN_TS_5CD67EA: &[&str] = &[
+            "HOST",
+            "PORT",
+            "AGENT_OFFICE_HOST",
             "AGENT_OFFICE_WORKSPACE",
             "AGENT_OFFICE_UI_DIST",
+            "AF_UNIT_PRICES",
+            "AF_SHADOW_DIFF",
+            "ELECTRON_RUN_AS_NODE",
+            "NODE_CHANNEL_FD",
+            "NODE_CHANNEL_SERIALIZATION_MODE",
+            "NODE_UNIQUE_ID",
+            "AF_DESKTOP_KERNEL",
+            "AF_KERNEL_BIN",
             "AGENT_OFFICE_CONTAIN_TOKEN",
             "AGENT_OFFICE_SHIM_ADDR",
             "AGENT_OFFICE_SHIM_KEY",
-            "AF_KERNEL_BIN",
-            "AF_DESKTOP_KERNEL",
-            "ELECTRON_RUN_AS_NODE",
-        ] {
-            assert!(rust.contains(required), "missing required stripped key {required}");
-        }
+        ];
+        let rust: std::collections::BTreeSet<&str> = KERNEL_ONLY_KEYS.iter().copied().collect();
+        let frozen: std::collections::BTreeSet<&str> = FROZEN_TS_5CD67EA.iter().copied().collect();
+        assert_eq!(rust.len(), KERNEL_ONLY_KEYS.len(), "no name twice");
+        assert_eq!(rust, frozen, "KERNEL_ONLY_KEYS must equal the frozen 5cd67ea TS list");
     }
 }

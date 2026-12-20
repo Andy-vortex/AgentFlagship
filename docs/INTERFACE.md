@@ -67,7 +67,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 `packages/kernel-conformance` 只从外部检查内核：经 HTTP、WebSocket 和 stdio，不导入内核源码。
 
 ```sh
-pnpm --filter @agent-office/kernel-conformance test                                 # 检查本仓库的 TypeScript 内核
+pnpm test:kernel-rs                                                                     # 检查本仓库的 Rust 内核
 AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conformance test  # 检查另一个内核程序
 ```
 

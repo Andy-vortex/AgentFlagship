@@ -25,9 +25,9 @@ v1.9.0 引入这项功能时没有数据库结构变更，沿用当时 schema 5 
 
 ## 复验
 
-- pnpm --filter @agent-office/kernel exec tsx --test test/plugins.test.ts test/local-access.test.ts：临时 SQLite、独立读写连接、MCP SDK 内存传输、真实 HTTP；部分处理器为本地替身。
-- node --import ./packages/kernel/node_modules/tsx/dist/loader.mjs scripts/verify-plugin-stdio.mts：真实 MCP stdio 子进程和 SDK 客户端，跨进程确认拒绝、授权、撤销及回执脱敏。
-- pnpm build 后，使用装有 Chrome 与 Playwright 的 Python 运行 python3 scripts/verify-plugins-browser.py /tmp/af-plugin-proof。该演练用真实 UI 和内核、内存传输、合成会话，不调用外部模型。
+- `cargo test --locked -j 8 -p agentflagship-kernel skills::tests` 与 `cargo test --locked -j 8 -p agentflagship-kernel --test mcp_stdio`：临时 SQLite、独立读写连接、真实 MCP stdio 子进程，确认拒绝、授权、撤销及回执脱敏。
+- `node scripts/kernel-rs.mjs --only mcp-stdio.test.ts`：黑盒一致性套件对真实 Rust 内核验证 `--mcp-stdio` 工具授权与回执。
+- `pnpm --filter @agent-office/ui build` 后，使用装有 Chrome 与 Playwright 的 Python 运行 `python3 scripts/verify-plugins-browser.py /tmp/af-plugin-proof`。该演练用真实 UI 和 Rust 内核、合成会话，不调用外部模型。
 
 ## English
 
