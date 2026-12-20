@@ -439,7 +439,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_starts_containment_and_binds_quarantine_database_without_cleanup() {
+    async fn serve_runs_the_start_hook_first_and_binds_quarantine_database_without_cleanup() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = crate::util::test_dir("mcp-serve-start");
@@ -483,8 +483,11 @@ mod tests {
             home,
             data_dir.clone(),
             workspace.to_string_lossy().into_owned(),
-            move |state| async move {
-                crate::containment::start(&state).await;
+            // A stand-in for `containment::start`: the real one binds the process-wide control
+            // socket and cleans stale sockets under the runtime directory, which a unit test
+            // sharing its process with every other test must not do. That `serve` passes the real
+            // one is covered by the conformance suite against the built kernel.
+            move |_state| async move {
                 started_flag.store(true, Ordering::SeqCst);
             },
             move || (lines, frames, None),
@@ -493,7 +496,7 @@ mod tests {
         line_sender.send(Input::Line(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec())).unwrap();
         let reply = frame_receiver.recv().await.expect("ping reply");
         assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
-        assert!(started.load(Ordering::SeqCst), "serve must invoke containment::start before handling requests");
+        assert!(started.load(Ordering::SeqCst), "serve must run the containment start hook before handling requests");
 
         // Quarantine a worktree while serve is running; it must persist to the shared database.
         let target = crate::worktree_quarantine::Target {
