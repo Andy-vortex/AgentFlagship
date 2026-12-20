@@ -6,9 +6,9 @@
 // the trimmed text. An empty display name is allowed here and means "use the tool's own name" (sent
 // as null); the other two texts may be empty.
 import type { AgentInfo, TonePreset, UpdateMemberProfileRequest, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
-// A runtime constant: imported from world.ts by path, like world/api.ts does, so the unit tests can
-// load this file under `node --experimental-strip-types`.
-import { TONE_PRESETS } from '../../../../shared/src/world.ts';
+// A runtime constant: imported via the shared subpath export so the unit tests can load this file
+// under `node --experimental-strip-types`.
+import { TONE_PRESETS } from '@agent-office/shared/world';
 import type { WorldApiError } from '../../world/api.ts';
 import { selectMemberDisplayName, textProblem, TEXT_LIMITS, type TextField, type WorldData, type WorldStatus } from '../../world/model.ts';
 import type { ProfileWriteOutcome } from '../../world/store.ts';

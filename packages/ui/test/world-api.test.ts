@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import * as shared from '../../shared/src/world.ts';
+import * as shared from '@agent-office/shared/world';
 import {
   WORLD_ERROR_CODES,
   WORLD_ROUTES,

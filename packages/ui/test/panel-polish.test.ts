@@ -43,6 +43,23 @@ test('roster card: uninstalled member @ mention button is disabled with aria-dis
   assert.match(view, /if \(!mention\.disabled\) handleMentionAndReturn/);
 });
 
+test('roster card: uninstalled @ mention button shows a single tooltip on hover/focus with no native title or wrapper duplicate', () => {
+  const view = src('components/OfficeDirectoryView.tsx');
+  const css = src('index.css');
+  // Screen-reader description node referenced by aria-describedby exists once in the view.
+  assert.match(view, /<span id=\{ROSTER_UNINSTALLED_MENTION_HINT_ID\} className="sr-only">/);
+  // Extract the mention button block inside the card footer.
+  const footerStart = view.indexOf('{/* 操作脚部 */}');
+  const mentionBlock = view.slice(footerStart, view.indexOf('<span>点名调用</span>', footerStart) + 60);
+  // Single tooltip source: one data-disabled-tip and one ao-disabled-tip, no native title, no native disabled.
+  assert.equal((mentionBlock.match(/data-disabled-tip=/g) ?? []).length, 1, 'exactly one data-disabled-tip attribute');
+  assert.equal((mentionBlock.match(/\bao-disabled-tip\b/g) ?? []).length, 1, 'exactly one ao-disabled-tip class');
+  assert.doesNotMatch(mentionBlock, /\btitle=/, 'no native title attribute that would spawn a second browser tooltip');
+  assert.doesNotMatch(mentionBlock, /(?<!aria-)disabled=/, 'stays focusable via aria-disabled instead of native disabled');
+  // CSS shows the tooltip on both mouse hover and keyboard focus-visible.
+  assert.match(css, /\.ao-disabled-tip:hover::before,\s*\.ao-disabled-tip:focus-visible::before\s*\{[^}]*opacity:\s*1;[^}]*visibility:\s*visible;/);
+});
+
 // ── 2. Roster card task line agrees with the state chip ─────────────────────────────────────────────
 test('roster card: a queued thread is 「排队中」, never 「正在执行」', () => {
   assert.equal(rosterTaskLine({ status: 'PENDING', title: '编写帮助文档' }, true), '排队中：编写帮助文档');

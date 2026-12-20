@@ -1,10 +1,10 @@
 // Client for the eight world routes (stage 2 and 3 data contract, packages/shared/src/world.ts).
 // This is the only place that decides between the real kernel and the fake one in fixture.ts.
 //
-// WORLD_ROUTES and WORLD_ERROR_CODES are the shared constants themselves, imported from world.ts by
-// path: the unit tests run this file under `node --experimental-strip-types`, which cannot load the
-// package index of @agent-office/shared (its re-exports name .js files), but world.ts imports
-// nothing and loads as it is. Types still come from the package.
+// WORLD_ROUTES and WORLD_ERROR_CODES are the shared constants themselves, imported via the
+// `@agent-office/shared/world` subpath export: the unit tests run this file under
+// `node --experimental-strip-types`, which cannot load the package index of @agent-office/shared
+// (its re-exports name .js files), while the subpath resolves directly to world.ts.
 import type {
   ApiErrorResponse,
   ApparelSlot,
@@ -21,7 +21,7 @@ import type {
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
-import { WORLD_ERROR_CODES, WORLD_ROUTES } from '../../../shared/src/world.ts';
+import { WORLD_ERROR_CODES, WORLD_ROUTES } from '@agent-office/shared/world';
 import { describeFailure, kernelHttpError, kernelTransportError, type ActionId, type KernelError, type UiError } from '../api/errors.ts';
 import { kernelFetch } from '../api/session.ts';
 import { createFixtureWorld } from './fixture.ts';

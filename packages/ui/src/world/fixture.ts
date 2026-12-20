@@ -20,8 +20,8 @@ import type {
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
-// world.ts has no imports of its own, so node can load it directly (see api.ts).
-import { APPAREL_SLOTS as SLOTS, TONE_PRESETS as TONES, WORLD_ROUTES } from '../../../shared/src/world.ts';
+// world.ts has no imports of its own, so node can load `@agent-office/shared/world` directly.
+import { APPAREL_SLOTS as SLOTS, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
 import { cleanText } from './model.ts';
 
 export const FIXTURE_CATALOG: WorldCatalog = {

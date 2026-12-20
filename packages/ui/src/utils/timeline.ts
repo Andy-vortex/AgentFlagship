@@ -1,7 +1,7 @@
 import type { ChatMessage, TimelinePage } from '@agent-office/shared';
-// Runtime values come straight from the file: the package entry re-exports with .js suffixes,
-// which node --experimental-strip-types (the UI test runner) cannot resolve. Same as world/api.ts.
-import { TIMELINE_SIZE, isTimelineNoise } from '../../../shared/src/protocol.ts';
+// Runtime values come from the shared subpath export: the package root re-exports with .js
+// suffixes, which node --experimental-strip-types (the UI test runner) cannot resolve.
+import { TIMELINE_SIZE, isTimelineNoise } from '@agent-office/shared/protocol';
 
 interface WindowState { messages: ChatMessage[]; history?: TimelinePage }
 
