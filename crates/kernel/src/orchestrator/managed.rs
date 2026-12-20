@@ -241,7 +241,7 @@ pub struct Registry {
     thread_runs: StdMutex<HashMap<String, String>>,
     pub(crate) runtimes: StdMutex<HashMap<String, Arc<worker::Runtime>>>,
     slots: StdMutex<Slots>,
-    lifecycles: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
+    lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
 }
 
@@ -325,14 +325,30 @@ impl Registry {
         lock(&self.slots).busy(agent, provider)
     }
 
+    #[cfg(test)]
     pub fn track(&self, handle: tokio::task::JoinHandle<()>) {
+        self.track_inner(None, handle);
+    }
+
+    pub fn track_thread(&self, thread_id: String, handle: tokio::task::JoinHandle<()>) {
+        self.track_inner(Some(thread_id), handle);
+    }
+
+    fn track_inner(&self, thread_id: Option<String>, handle: tokio::task::JoinHandle<()>) {
         let mut list = lock(&self.lifecycles);
-        list.retain(|h| !h.is_finished());
-        list.push(handle);
+        list.retain(|(_, h)| !h.is_finished());
+        list.push((thread_id, handle));
     }
 
     /// Lifecycle tasks still running (shutdown waits for them to record their exits).
+    #[cfg(test)]
     pub fn take_lifecycles(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        std::mem::take(&mut *lock(&self.lifecycles)).into_iter().map(|(_, h)| h).collect()
+    }
+
+    /// Lifecycle tasks with their optional worker thread IDs, so shutdown can skip waiting on
+    /// workers already known to be `Unconfirmed`.
+    pub fn take_tracked_lifecycles(&self) -> Vec<(Option<String>, tokio::task::JoinHandle<()>)> {
         std::mem::take(&mut *lock(&self.lifecycles))
     }
 
@@ -369,9 +385,14 @@ pub(crate) fn emit_thread(state: &Shared, thread: Option<Value>) {
 
 /// `updateThread` + `THREAD_UPDATED`.
 pub(crate) async fn update_thread(state: &Shared, id: &str, patch: Value) -> Option<Value> {
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return None;
+    }
     let id = id.to_string();
     let thread = state.db.call(move |conn| runs::update_thread(conn, &id, &patch)).await.ok().flatten();
-    emit_thread(state, thread.clone());
+    if !super::exit_confirm::is_shutdown_abandoned(state) {
+        emit_thread(state, thread.clone());
+    }
     thread
 }
 
@@ -395,6 +416,9 @@ pub(crate) async fn persist(state: &Shared, run: &Run, phase: &str, summary: Opt
 }
 
 pub(crate) async fn persist_logged(state: &Shared, run: &Run, phase: &str) {
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
     if let Err(e) = persist(state, run, phase, None).await {
         logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
     }

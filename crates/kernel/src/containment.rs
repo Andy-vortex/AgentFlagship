@@ -411,12 +411,23 @@ fn sweep_adopted(idle: bool) {
     }
 }
 
+/// Selects the terminal-release wait cap for [`finish_with_budget`]: the short unconfirmed cap
+/// when every remaining terminal is already `Unconfirmed`/`Abandoned`, otherwise the normal cap.
+pub(crate) fn finish_wait_cap(pty: &crate::pty::PtyManager) -> Duration {
+    if pty.all_unconfirmed() { crate::shutdown::ABANDON_UNCONFIRMED_WAIT } else { crate::shutdown::FINISH_ABANDON_WAIT }
+}
+
 /// Shutdown step 6 (design 3.5): terminals still confirming are given up (a last kill, then
 /// released), and adopted orphans that carry one of this start's tokens are killed after an
 /// identity check; those without a token are left alone. Runs after the database is closed and
 /// does not use it.
-pub async fn finish(state: &Shared) {
-    let left = state.pty.abandon_all(Duration::from_secs(3)).await;
+///
+/// Caps the terminal-release wait by `budget.for_finish(...)` (using the short unconfirmed cap
+/// when all remaining terminals are already `Unconfirmed`/`Abandoned`), and always executes the
+/// non-blocking cleanup (`sweep_adopted` and control-socket removal).
+pub async fn finish_with_budget(state: &Shared, budget: crate::shutdown::ShutdownBudget) {
+    let cap = finish_wait_cap(&state.pty);
+    let left = state.pty.abandon_all(budget.for_finish(cap)).await;
     if left > 0 {
         logging::warn("CONTAIN", "关机时仍有终端未释放", json!({ "terminals": left }));
     }

@@ -259,10 +259,16 @@ impl Registry {
     }
 
     /// Stops every running child; returns how many were still running when `deadline` passed.
+    /// Signals every child first so even `deadline == Duration::ZERO` still delivers the stop.
     pub async fn stop_all(&self, deadline: Duration) -> usize {
         let all: Vec<Running> = self.running.lock().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
-        let stops = all.iter().map(|r| r.stop());
-        let _ = tokio::time::timeout(deadline, futures_util::future::join_all(stops)).await;
+        for running in &all {
+            running.signal_stop();
+        }
+        if !all.is_empty() && !deadline.is_zero() {
+            let waits = all.iter().map(|r| r.wait());
+            let _ = tokio::time::timeout(deadline, futures_util::future::join_all(waits)).await;
+        }
         self.count()
     }
 
@@ -331,12 +337,17 @@ impl Running {
         self.control.stdin.lock().await.take();
     }
 
-    /// Asks the child to stop (polite step, grace, forced step for the whole tree) and returns
-    /// once it has exited and its tree was ended.
-    pub async fn stop(&self) -> Arc<Finished> {
+    /// Delivers the stop signal without waiting for exit.
+    fn signal_stop(&self) {
         if let Some(sender) = self.control.stop.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = sender.send(());
         }
+    }
+
+    /// Asks the child to stop (polite step, grace, forced step for the whole tree) and returns
+    /// once it has exited and its tree was ended.
+    pub async fn stop(&self) -> Arc<Finished> {
+        self.signal_stop();
         self.wait().await
     }
 
