@@ -26,6 +26,7 @@ import {
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
+import { shouldAutoCollapseLeftRail as computeAutoCollapseLeftRail } from './utils/layoutBounds.ts';
 import { useWorldSync } from './world/hooks';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
@@ -47,8 +48,6 @@ function OnDemandSettings() {
  * - 右侧：看过程（终端输出与改动的代码），⌘J 打开；窄窗口时变成抽屉
  * - 流程、办公室、名单、分屏可以铺在侧边或变成小窗
  */
-const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
-const LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH = 1440;
 const INSPECTOR_DOCK_MIN_WIDTH = 1440;
 const MIN_CENTER_CHAT_WIDTH = 560;
 /** The docked inspector's width limits (the store clamps to the same range) and the width Enter restores. */
@@ -63,6 +62,7 @@ export const App: React.FC = () => {
   const leftRailExpanded = useOfficeStore((s) => s.leftRailExpanded);
   const stageFloatOpen = useOfficeStore((s) => s.stageFloatOpen);
   const stageDisplayMode = useOfficeStore((s) => s.stageDisplayMode);
+  const stageDockedWidthPercent = useOfficeStore((s) => s.stageDockedWidthPercent);
   const wsStatus = useOfficeStore((s) => s.wsStatus);
 
   const bootstrap = useOfficeStore((s) => s.bootstrap);
@@ -90,9 +90,11 @@ export const App: React.FC = () => {
   const prevShouldAutoCollapseRef = useRef<boolean | null>(null);
 
   const isStageDocked = stageFloatOpen && stageDisplayMode === 'docked';
-  const shouldAutoCollapseLeftRail =
-    viewportWidth < LEFT_RAIL_AUTO_COLLAPSE_WIDTH ||
-    (isStageDocked && viewportWidth < LEFT_RAIL_DOCKED_STAGE_COLLAPSE_WIDTH);
+  const shouldAutoCollapseLeftRail = computeAutoCollapseLeftRail(
+    viewportWidth,
+    isStageDocked,
+    stageDockedWidthPercent,
+  );
 
   // 右侧监视栏停靠预算：仅在超宽屏、未开启侧边停靠工作台且中央聊天列至少保留 560px 时停靠，其余情况自动降级为滑出抽屉
   const leftRailOccupiedPx = leftRailExpanded && viewportWidth >= 768 ? 260 : 52;

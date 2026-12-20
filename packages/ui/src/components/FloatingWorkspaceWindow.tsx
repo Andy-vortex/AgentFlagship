@@ -17,6 +17,18 @@ import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
 import { VIEW_NAMES, VIEW_ORDER, workspaceActiveBadge } from './uiNames.ts';
+import {
+  FLOAT_MIN_HEIGHT,
+  FLOAT_MIN_WIDTH,
+  SPLIT_FLOW_MAX_PERCENT,
+  SPLIT_FLOW_MIN_PERCENT,
+  clampFloatRect,
+  defaultFloatRect,
+  floatingPlayfield,
+  floatingWindowTitle,
+  splitFlowHeightPercent,
+  type Rect,
+} from '../utils/layoutBounds.ts';
 
 import { OfficeDirectoryView } from './OfficeDirectoryView';
 
@@ -37,27 +49,43 @@ const DOCK_RESIZE: SeparatorRange = { min: 32, max: 74, reset: 56, step: 2, pane
  * that floats over a narrow window does not count). The window opens inside it, and maximized it covers
  * exactly this, edge to edge (block P3c: no gap showing the top bar's tabs, nothing over the rail's text).
  */
-interface Area { top: number; left: number; width: number; height: number }
+type Area = Rect;
 
-function measureWorkspace(): Area {
-  if (typeof window === 'undefined') return { top: 0, left: 0, width: 1280, height: 800 };
+interface WorkspaceMetrics {
+  area: Area;
+  headerBottom: number | null;
+}
+
+function measureWorkspace(): WorkspaceMetrics {
+  if (typeof window === 'undefined') return { area: { top: 0, left: 0, width: 1280, height: 800 }, headerBottom: null };
   const main = document.querySelector('main');
-  if (!main) return { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight };
+  if (!main) return { area: { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight }, headerBottom: null };
   const box = main.getBoundingClientRect();
   let left = box.left;
   const rail = main.querySelector('[data-testid="left-space-rail"]');
   if (rail && getComputedStyle(rail).position !== 'absolute') left = Math.max(left, rail.getBoundingClientRect().right);
-  return { top: box.top, left, width: Math.max(0, box.right - left), height: Math.max(0, box.bottom - box.top) };
+  const header = main.querySelector('[data-testid="conversation-header"]');
+  const headerBottom = header ? header.getBoundingClientRect().bottom : null;
+  return {
+    area: { top: box.top, left, width: Math.max(0, box.right - left), height: Math.max(0, box.bottom - box.top) },
+    headerBottom,
+  };
 }
 
-/** The workspace area, kept up to date while `active` (the rail folding, the window resizing, a banner). */
-function useWorkspaceArea(active: boolean): Area {
-  const [area, setArea] = useState<Area>(measureWorkspace);
+/** The workspace area and conversation header bottom, kept up to date while `active`. */
+function useWorkspaceMetrics(active: boolean): WorkspaceMetrics {
+  const [metrics, setMetrics] = useState<WorkspaceMetrics>(measureWorkspace);
   useLayoutEffect(() => {
     if (!active) return;
-    const update = () => setArea((prev) => {
+    const update = () => setMetrics((prev) => {
       const next = measureWorkspace();
-      return prev.top === next.top && prev.left === next.left && prev.width === next.width && prev.height === next.height ? prev : next;
+      return prev.area.top === next.area.top &&
+        prev.area.left === next.area.left &&
+        prev.area.width === next.area.width &&
+        prev.area.height === next.area.height &&
+        prev.headerBottom === next.headerBottom
+        ? prev
+        : next;
     });
     update();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
@@ -66,6 +94,8 @@ function useWorkspaceArea(active: boolean): Area {
       observer.observe(main);
       const rail = main.querySelector('[data-testid="left-space-rail"]');
       if (rail) observer.observe(rail);
+      const header = main.querySelector('[data-testid="conversation-header"]');
+      if (header) observer.observe(header);
     }
     window.addEventListener('resize', update);
     return () => {
@@ -73,20 +103,17 @@ function useWorkspaceArea(active: boolean): Area {
       window.removeEventListener('resize', update);
     };
   }, [active]);
-  return area;
+  return metrics;
 }
 
-/** The floating window's size limits: at least 480×360, at most the workspace less a 16px margin. */
-const floatLimits = (area: Area) => ({
-  width: { min: 480, max: Math.max(480, area.width - 32), reset: defaultFloatSize(area).width, step: 16 },
-  height: { min: 360, max: Math.max(360, area.height - 32), reset: defaultFloatSize(area).height, step: 16 },
-});
-function defaultFloatSize(area: Area = measureWorkspace()) {
+/** The floating window's keyboard resize limits inside the safe playfield. */
+const floatLimits = (playfield: Rect) => {
+  const def = defaultFloatRect(playfield);
   return {
-    width: Math.max(480, Math.min(1040, Math.round(area.width * 0.88), area.width - 32)),
-    height: Math.max(360, Math.min(680, Math.round(area.height * 0.85), area.height - 32)),
+    width: { min: Math.min(FLOAT_MIN_WIDTH, playfield.width), max: Math.max(0, playfield.width), reset: def.width, step: 16 },
+    height: { min: Math.min(FLOAT_MIN_HEIGHT, playfield.height), max: Math.max(0, playfield.height), reset: def.height, step: 16 },
   };
-}
+};
 
 const ACTIVE_STATUS_SET = new Set([
   'PENDING',
@@ -96,42 +123,116 @@ const ACTIVE_STATUS_SET = new Set([
   'REWORKING',
 ]);
 
-function useActiveThreadCount(): number {
+function useCurrentRunThreads() {
   const threads = useOfficeStore((s) => s.threads);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   return useMemo(() => {
     const runBatches = groupThreadsIntoRuns(threads);
-    const currentThreads =
-      selectedRunId === 'all'
-        ? threads
-        : selectedRunId === 'latest'
-          ? runBatches[0]?.threads ?? []
-          : runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
-    return currentThreads.filter((t) => ACTIVE_STATUS_SET.has(t.status)).length;
+    return selectedRunId === 'all'
+      ? threads
+      : selectedRunId === 'latest'
+        ? runBatches[0]?.threads ?? []
+        : runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
   }, [selectedRunId, threads]);
 }
+
+function useActiveThreadCount(): number {
+  const currentThreads = useCurrentRunThreads();
+  return useMemo(
+    () => currentThreads.filter((t) => ACTIVE_STATUS_SET.has(t.status)).length,
+    [currentThreads],
+  );
+}
+
+const SplitStageContent: React.FC = () => {
+  const currentThreads = useCurrentRunThreads();
+  const nodeCount = 1 + currentThreads.length;
+  const [userSplitPercent, setUserSplitPercent] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const flowHeightPct = splitFlowHeightPercent(nodeCount, userSplitPercent);
+
+  useEffect(() => () => { dragCleanupRef.current?.(); }, []);
+
+  const handleStartResize = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    const container = containerRef.current;
+    if (!container) return;
+    const startY = e.clientY;
+    const startPct = flowHeightPct;
+    const totalH = Math.max(160, container.getBoundingClientRect().height);
+
+    const onMove = (moveEvt: PointerEvent) => {
+      const deltaPct = ((moveEvt.clientY - startY) / totalH) * 100;
+      setUserSplitPercent(splitFlowHeightPercent(nodeCount, startPct + deltaPct));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current?.();
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    dragCleanupRef.current = onUp;
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="split-stage-container"
+      className="w-full h-full flex flex-col overflow-hidden"
+    >
+      <div
+        data-testid="split-stage-top"
+        style={{ height: `${flowHeightPct}%` }}
+        className="w-full shrink-0 min-h-0"
+      >
+        <Flow2DView />
+      </div>
+      <button
+        type="button"
+        aria-label={`调整流程图与办公室的高度比例，当前流程图占 ${Math.round(flowHeightPct)}%。方向键上下调整，回车恢复自动`}
+        data-testid="split-stage-resizer"
+        data-percent={Math.round(flowHeightPct)}
+        title="上下拖动调整流程图高度（双击恢复自动高度）；聚焦后也可用 ↑ ↓ 调整，回车恢复"
+        onPointerDown={handleStartResize}
+        onDoubleClick={() => setUserSplitPercent(null)}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 10 : 2;
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setUserSplitPercent(splitFlowHeightPercent(nodeCount, flowHeightPct - step));
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setUserSplitPercent(splitFlowHeightPercent(nodeCount, flowHeightPct + step));
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            setUserSplitPercent(SPLIT_FLOW_MIN_PERCENT);
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            setUserSplitPercent(SPLIT_FLOW_MAX_PERCENT);
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            setUserSplitPercent(null);
+          }
+        }}
+        className="h-[5px] shrink-0 w-full block p-0 cursor-row-resize border-y border-ao-hairline bg-ao-rail/60 hover:bg-ao-active focus-visible:bg-ao-active transition-colors"
+      />
+      <div data-testid="split-stage-bottom" className="w-full flex-1 min-h-0">
+        <Office3DView />
+      </div>
+    </div>
+  );
+};
 
 const WorkspaceStageContent: React.FC<{ viewMode: ViewMode; panelProps?: React.HTMLAttributes<HTMLDivElement> }> = ({ viewMode, panelProps }) => (
   <div {...panelProps} className="flex-1 min-h-0 w-full relative overflow-hidden bg-ao-canvas">
     {viewMode === '2d' && <Flow2DView />}
     {viewMode === '3d' && <Office3DView />}
     {viewMode === 'list' && <OfficeDirectoryView />}
-    {viewMode === 'split' && (
-      <div
-        data-testid="split-stage-container"
-        className="w-full h-full flex flex-col overflow-hidden"
-      >
-        <div
-          data-testid="split-stage-top"
-          className="w-full h-1/2 min-h-0 border-b border-ao-hairline"
-        >
-          <Flow2DView />
-        </div>
-        <div data-testid="split-stage-bottom" className="w-full h-1/2 min-h-0">
-          <Office3DView />
-        </div>
-      </div>
-    )}
+    {viewMode === 'split' && <SplitStageContent />}
   </div>
 );
 
@@ -327,8 +428,8 @@ export const FloatingWorkspaceWindow: React.FC = () => {
   const wsStatus = useOfficeStore((s) => s.wsStatus);
   const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const area = useWorkspaceArea(stageFloatOpen && stageDisplayMode === 'floating');
-  const [floatSize, setFloatSize] = useState<{ width: number; height: number }>(() => defaultFloatSize());
+  const { area, headerBottom } = useWorkspaceMetrics(stageFloatOpen && stageDisplayMode === 'floating');
+  const [floatSize, setFloatSize] = useState<{ width: number; height: number } | null>(null);
   const viewTabs = tabList({ keys: FLOAT_TAB_KEYS, active: viewMode, onSelect: () => {}, idPrefix: FLOAT_TABS_PREFIX, label: '换视图' });
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -340,11 +441,20 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     }
   }, [stageFloatOpen, stageDisplayMode, stageFloatMaximized]);
 
-  // The size as shown: never bigger than the workspace (window resized, rail unfolded).
-  const size = {
-    width: Math.min(Math.max(480, area.width - 32), Math.max(480, floatSize.width)),
-    height: Math.min(Math.max(360, area.height - 32), Math.max(360, floatSize.height)),
-  };
+  const playfield = floatingPlayfield(area, headerBottom);
+  const defaultRect = defaultFloatRect(playfield);
+  // Clamped rectangle as shown: always below the conversation header + 8px and strictly inside the workspace.
+  const shownRect = clampFloatRect(
+    {
+      left: defaultRect.left + dragOffset.x,
+      top: defaultRect.top + dragOffset.y,
+      width: floatSize?.width ?? defaultRect.width,
+      height: floatSize?.height ?? defaultRect.height,
+    },
+    playfield,
+  );
+  const size = { width: shownRect.width, height: shownRect.height };
+  const winTitle = floatingWindowTitle(stageFloatMaximized, VIEW_NAMES[viewMode]);
 
   useEffect(() => {
     return () => {
@@ -361,18 +471,19 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
-    const origin = { ...dragOffset };
-
-    const maxOffsetX = Math.max(120, Math.round(window.innerWidth * 0.4));
-    const maxOffsetY = Math.max(80, Math.round(window.innerHeight * 0.35));
+    const originRect = { ...shownRect };
 
     const onMove = (moveEvt: PointerEvent) => {
-      const nextX = Math.max(
-        -maxOffsetX,
-        Math.min(maxOffsetX, origin.x + (moveEvt.clientX - startX)),
+      const next = clampFloatRect(
+        {
+          left: originRect.left + (moveEvt.clientX - startX),
+          top: originRect.top + (moveEvt.clientY - startY),
+          width: originRect.width,
+          height: originRect.height,
+        },
+        playfield,
       );
-      const nextY = Math.max(-72, Math.min(maxOffsetY, origin.y + (moveEvt.clientY - startY)));
-      setDragOffset({ x: nextX, y: nextY });
+      setDragOffset({ x: next.left - defaultRect.left, y: next.top - defaultRect.top });
     };
 
     const onUp = () => {
@@ -393,14 +504,20 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     e.stopPropagation();
     const startX = e.clientX;
     const startY = e.clientY;
-    const originSize = { ...size };
-    const maxW = Math.max(480, area.width - 32);
-    const maxH = Math.max(360, area.height - 32);
+    const originRect = { ...shownRect };
 
     const onMove = (moveEvt: PointerEvent) => {
-      const nextW = Math.max(480, Math.min(maxW, Math.round(originSize.width + (moveEvt.clientX - startX))));
-      const nextH = Math.max(360, Math.min(maxH, Math.round(originSize.height + (moveEvt.clientY - startY))));
-      setFloatSize({ width: nextW, height: nextH });
+      const next = clampFloatRect(
+        {
+          left: originRect.left,
+          top: originRect.top,
+          width: originRect.width + (moveEvt.clientX - startX),
+          height: originRect.height + (moveEvt.clientY - startY),
+        },
+        playfield,
+      );
+      setFloatSize({ width: next.width, height: next.height });
+      setDragOffset({ x: next.left - defaultRect.left, y: next.top - defaultRect.top });
     };
 
     const onUp = () => {
@@ -421,27 +538,29 @@ export const FloatingWorkspaceWindow: React.FC = () => {
     <div
       data-testid="floating-workspace-area"
       style={{ top: area.top, left: area.left, width: area.width, height: area.height }}
-      className={`fixed z-40 pointer-events-none flex items-center justify-center ${stageFloatMaximized ? '' : 'p-4'}`}
+      className="fixed z-40 pointer-events-none"
     >
       <section
         id="stage-floating-window"
         data-testid="floating-workspace-window"
         data-maximized={stageFloatMaximized ? 'true' : 'false'}
         role="dialog"
-        aria-label={`工作台小窗：${VIEW_NAMES[viewMode]}`}
+        aria-label={winTitle.ariaLabel}
         style={
           stageFloatMaximized
             ? undefined
             : {
-                width: `${size.width}px`,
-                height: `${size.height}px`,
-                transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                position: 'absolute',
+                left: `${shownRect.left - area.left}px`,
+                top: `${shownRect.top - area.top}px`,
+                width: `${shownRect.width}px`,
+                height: `${shownRect.height}px`,
               }
         }
         className={
           stageFloatMaximized
             ? 'pointer-events-auto relative w-full h-full bg-ao-surface flex flex-col overflow-hidden'
-            : 'pointer-events-auto relative rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
+            : 'pointer-events-auto rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-modal flex flex-col overflow-hidden'
         }
       >
         {/* 浮窗可拖拽标题栏 + 四视图切换 */}
@@ -457,7 +576,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <GripHorizontal className="w-3.5 h-3.5 text-ao-muted shrink-0" />
             <span className="text-ao-body font-semibold text-ao-primary truncate">
-              工作台 · 小窗
+              {winTitle.heading}
             </span>
             {activeBadge && (
               <span
@@ -530,11 +649,16 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             title="按住拖动改小窗大小；聚焦后也可以用方向键调整，回车恢复"
             onPointerDown={handleCornerResizeDown}
             onKeyDown={(e) => {
-              const limits = floatLimits(area);
+              const limits = floatLimits(playfield);
               const next = cornerSizeForKey(e.key, e.shiftKey, size, limits.width, limits.height);
               if (next === null) return;
               e.preventDefault();
-              setFloatSize(next);
+              const clamped = clampFloatRect(
+                { left: shownRect.left, top: shownRect.top, width: next.width, height: next.height },
+                playfield,
+              );
+              setFloatSize({ width: clamped.width, height: clamped.height });
+              setDragOffset({ x: clamped.left - defaultRect.left, y: clamped.top - defaultRect.top });
             }}
             className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-end justify-end p-0.5 text-ao-muted hover:text-ao-primary"
           >

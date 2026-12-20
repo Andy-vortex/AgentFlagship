@@ -323,8 +323,9 @@
   box-shadow: var(--ao-card-shadow);
   font-size: var(--ao-fs-body);
   white-space: nowrap;
+  overflow: hidden;
 }
-.o3d-inbox__title { flex: none; padding: 0 var(--o3d-space-1); font-weight: 600; line-height: 28px; }
+.o3d-inbox__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 var(--o3d-space-1); font-weight: 600; line-height: 28px; }
 /* One row of items; the ones that wrap below it are hidden (ui/DeskInbox.tsx marks them) until 「还有 N 项」 unfolds it. */
 .o3d-inbox__items { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); max-height: 28px; overflow: hidden; }
 .o3d-inbox[data-expanded] .o3d-inbox__items { max-height: none; }

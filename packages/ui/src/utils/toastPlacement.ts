@@ -27,8 +27,21 @@ const EXTRA_LINE = 22;
 /** Space kept free at the top for the top bar and the window and dock headers. */
 const TOP_CLEAR = 96;
 const GAP = 8;
+/** Total horizontal inset inside a column (12px on each side, so width <= columnWidth - 24). */
+export const COLUMN_HORIZONTAL_INSET = 24;
+const COLUMN_PAD = COLUMN_HORIZONTAL_INSET / 2;
 
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+const isValidColumn = (b: Box | null | undefined): b is Box => !!b && b.right - b.left > COLUMN_HORIZONTAL_INSET + 40 && b.bottom - b.top > 40;
+
+export interface ToastColumns {
+  /** Preferred column: the open workspace stage (docked or floating). */
+  stage?: Box | null;
+  /** Fallback column: the center chat column. */
+  chat?: Box | null;
+  /** The 3D office's 「等你处理」 strip, used to prefer placing toasts just above it. */
+  inbox?: Box | null;
+}
 
 export interface PlaceInput {
   viewport: { width: number; height: number };
@@ -38,6 +51,8 @@ export interface PlaceInput {
   avoid: readonly Box[];
   /** Covered as little as possible. */
   soft?: readonly Box[];
+  /** Optional column bounds: when given, candidates must stay completely inside one column. */
+  columns?: ToastColumns;
 }
 
 function sizeAt(place: ToastPlace, input: PlaceInput): { width: number; height: number } {
@@ -82,12 +97,134 @@ function bestAt(input: PlaceInput, width: number | undefined): { place: ToastPla
   return best;
 }
 
+interface CandidateResult {
+  place: ToastPlace;
+  hard: number;
+  soft: number;
+  distance: number;
+}
+
+/** Best place inside a single column at one width: never crosses the column's left/right edges. */
+function bestInColumnAt(
+  input: PlaceInput,
+  col: Box,
+  width: number | undefined,
+  targetBottom: number,
+): CandidateResult | null {
+  const { viewport: vw, avoid } = input;
+  const soft = input.soft ?? [];
+  const size = sizeAt({ ...DEFAULT_TOAST_PLACE, width }, input);
+  const maxColWidth = Math.floor(col.right - col.left - COLUMN_HORIZONTAL_INSET);
+  if (size.width > maxColWidth) return null;
+
+  const minLeft = col.left + COLUMN_PAD;
+  const maxRight = col.right - COLUMN_PAD;
+  const minTop = Math.max(TOP_CLEAR, Math.ceil(col.top) + GAP);
+  const maxBottom = Math.min(vw.height - DEFAULT_TOAST_PLACE.right, Math.floor(col.bottom) - GAP);
+  if (maxBottom - minTop < size.height) return null;
+
+  const targetRight = Math.round(vw.width - maxRight);
+  const rights = new Set<number>([targetRight, Math.round(vw.width - minLeft - size.width)]);
+  const bottoms = new Set<number>([targetBottom, DEFAULT_TOAST_PLACE.bottom, Math.round(vw.height - maxBottom)]);
+  for (const b of [...avoid, ...soft]) {
+    if (b.right <= col.left || b.left >= col.right) continue;
+    rights.add(Math.round(vw.width - b.left + GAP));
+    rights.add(Math.round(vw.width - b.right - GAP - size.width));
+    bottoms.add(Math.round(vw.height - b.top + GAP));
+    bottoms.add(Math.round(vw.height - b.bottom - GAP - size.height));
+  }
+
+  let best: CandidateResult | null = null;
+  for (const bottom of bottoms) {
+    for (const right of rights) {
+      const place: ToastPlace = width === undefined ? { right, bottom } : { right, bottom, width };
+      const box = boxAt(place, input);
+      if (box.left < minLeft - 0.5 || box.right > maxRight + 0.5 || box.top < minTop || box.bottom > maxBottom) continue;
+      const hard = avoid.filter((b) => overlaps(box, b)).length;
+      const covered = soft.filter((b) => overlaps(box, b)).length;
+      const distance = Math.abs(right - targetRight) + Math.abs(bottom - targetBottom);
+      if (
+        !best ||
+        hard < best.hard ||
+        (hard === best.hard && (covered < best.soft || (covered === best.soft && distance < best.distance)))
+      ) {
+        best = { place, hard, soft: covered, distance };
+      }
+    }
+  }
+  return best;
+}
+
+function candidateWidthsForColumn(input: PlaceInput, col: Box): Array<number | undefined> {
+  const maxColWidth = Math.floor(col.right - col.left - COLUMN_HORIZONTAL_INSET);
+  if (maxColWidth <= 0) return [];
+  const out: Array<number | undefined> = [];
+  if (input.size.width <= maxColWidth) {
+    out.push(undefined);
+  } else {
+    out.push(maxColWidth);
+  }
+  const topWidth = Math.min(input.size.width, maxColWidth);
+  for (const w of NARROW_TOAST_WIDTHS) {
+    if (w < topWidth) out.push(w);
+  }
+  return out;
+}
+
+function activeColumns(input: PlaceInput): Array<{ kind: 'stage' | 'chat'; col: Box }> {
+  const cols: Array<{ kind: 'stage' | 'chat'; col: Box }> = [];
+  if (isValidColumn(input.columns?.stage)) cols.push({ kind: 'stage', col: input.columns!.stage! });
+  if (isValidColumn(input.columns?.chat)) cols.push({ kind: 'chat', col: input.columns!.chat! });
+  return cols;
+}
+
+function fitsAnyColumn(place: ToastPlace, input: PlaceInput): boolean {
+  const cols = activeColumns(input);
+  if (cols.length === 0) return true;
+  const box = boxAt(place, input);
+  return cols.some(({ col }) => {
+    const maxColWidth = Math.floor(col.right - col.left - COLUMN_HORIZONTAL_INSET);
+    return (
+      box.right - box.left <= maxColWidth + 0.5 &&
+      box.left >= col.left + COLUMN_PAD - 0.5 &&
+      box.right <= col.right - COLUMN_PAD + 0.5
+    );
+  });
+}
+
 /**
  * The place that covers no `avoid` box and the fewest `soft` ones, nearest the usual spot, at the usual width
- * or else a narrower one. Candidates: the usual spot, the left edge, left of / right of / above / below each
- * box. With no place free of `avoid` boxes the usual spot stays, so the stack never leaves the window.
+ * or else a narrower one. When `columns` are provided, every candidate stays completely inside a single column
+ * (preferring the stage above 「等你处理」, falling back to the chat column) with width <= columnWidth - 24.
  */
 export function placeToasts(input: PlaceInput): ToastPlace {
+  const cols = activeColumns(input);
+  if (cols.length > 0) {
+    let fallback: CandidateResult | null = null;
+    for (const { kind, col } of cols) {
+      const inbox = input.columns?.inbox;
+      const inboxInStage = kind === 'stage' && inbox && inbox.right > col.left && inbox.left < col.right;
+      const targetBottom = inboxInStage
+        ? Math.round(input.viewport.height - inbox.top + GAP)
+        : kind === 'stage'
+          ? Math.round(input.viewport.height - col.bottom + COLUMN_PAD)
+          : DEFAULT_TOAST_PLACE.bottom;
+      for (const width of candidateWidthsForColumn(input, col)) {
+        const best = bestInColumnAt(input, col, width, targetBottom);
+        if (!best) continue;
+        if (best.hard === 0) return best.place;
+        if (
+          !fallback ||
+          best.hard < fallback.hard ||
+          (best.hard === fallback.hard && best.soft < fallback.soft)
+        ) {
+          fallback = best;
+        }
+      }
+    }
+    if (fallback) return fallback.place;
+  }
+
   for (const width of [undefined, ...NARROW_TOAST_WIDTHS.filter((w) => w < input.size.width)]) {
     const best = bestAt(input, width);
     if (best && best.hard === 0) return best.place;
@@ -104,12 +241,13 @@ export function coverAt(place: ToastPlace, input: PlaceInput): { hard: number; s
 export const samePlace = (a: ToastPlace, b: ToastPlace) => a.right === b.right && a.bottom === b.bottom && a.width === b.width;
 
 /**
- * Where the stack goes now, given where it is: it moves only when the new place covers strictly less, so it
- * does not hop around while it is read.
+ * Where the stack goes now, given where it is: it moves only when the new place covers strictly less
+ * (or when the current place crosses a column boundary), so it does not hop around while it is read.
  */
 export function nextToastPlace(current: ToastPlace, input: PlaceInput): ToastPlace {
   const best = placeToasts(input);
   if (samePlace(best, current)) return current;
+  if (!fitsAnyColumn(current, input)) return best;
   const now = coverAt(current, input);
   const then = coverAt(best, input);
   if (then.hard < now.hard || (then.hard === now.hard && then.soft < now.soft)) return best;
