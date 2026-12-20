@@ -1238,6 +1238,11 @@ pub(crate) mod tests {
 
         assert!(list.list().await.is_empty());
         assert_eq!(list.warn_count_for_test(), 1, "first corrupt read logs once");
+        let corrupt_msg = lock(&list.0.last_problem).clone().expect("corrupt read must record warning text");
+        assert!(
+            corrupt_msg.starts_with("读取失败或内容损坏，按空清单处理：") && corrupt_msg.len() > "读取失败或内容损坏，按空清单处理：".len(),
+            "unexpected corrupt warning text: {corrupt_msg}"
+        );
         assert!(list.list().await.is_empty());
         assert_eq!(list.warn_count_for_test(), 1, "repeated identical corruption must not log again");
 
@@ -1254,6 +1259,7 @@ pub(crate) mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(path_key(Path::new(entries[0].path())), path_key(&wt));
         assert_eq!(list.warn_count_for_test(), 1, "valid list after insert must not add warnings");
+        assert_eq!(*lock(&list.0.last_problem), None, "clean read after recovery clears last_problem");
     }
 
     // TS: worktree-quarantine.test.ts — 隔离清单读取异常、非数组、含无效条目：均降级处理并各记一条日志
@@ -1265,6 +1271,11 @@ pub(crate) mod tests {
 
         assert!(non_array.list().await.is_empty());
         assert_eq!(non_array.warn_count_for_test(), 1, "non-array object logs once");
+        assert_eq!(
+            lock(&non_array.0.last_problem).as_deref(),
+            Some("内容不是数组（object），按空清单处理"),
+            "non-array warning must name the unexpected JSON kind"
+        );
         assert!(non_array.list().await.is_empty());
         assert_eq!(non_array.warn_count_for_test(), 1, "repeated non-array must not log again");
 
@@ -1278,14 +1289,20 @@ pub(crate) mod tests {
         assert!(trees.quarantine(&target, Kind::Outsider, "ok", &[]).await);
         assert_eq!(non_array.list().await.len(), 1);
         assert_eq!(non_array.warn_count_for_test(), 1, "normal read after valid write must not log");
+        assert_eq!(*lock(&non_array.0.last_problem), None);
 
-        // Closed database triggers the read-failure fallback branch and logs once.
+        // Closed database triggers the read-failure fallback branch and logs once with the underlying error reason.
         let state = test_state(&data);
         let db_list = Quarantine::memory();
         db_list.use_database(&state);
         state.db.close();
         assert!(db_list.list().await.is_empty());
         assert_eq!(db_list.warn_count_for_test(), 1, "read failure must log once");
+        let read_err = lock(&db_list.0.last_problem).clone().expect("read failure must record warning text");
+        assert!(
+            read_err.starts_with("读取失败，按空清单处理：") && read_err.len() > "读取失败，按空清单处理：".len(),
+            "read failure warning must include underlying reason: {read_err}"
+        );
         assert!(db_list.list().await.is_empty());
         assert_eq!(db_list.warn_count_for_test(), 1, "repeated identical read failure is deduplicated");
     }

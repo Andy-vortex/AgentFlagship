@@ -1001,10 +1001,16 @@ mod tests {
         let sudo_reason = manual_install_reason("curl -LO https://example.invalid/a && sudo mv a /usr/local/bin/").unwrap();
         assert!(sudo_reason.contains("sudo") || sudo_reason.contains("管理员"), "unexpected sudo reason: {sudo_reason}");
 
-        // Plain `uv tool install` is allowed in-app and splits into argv without a shell.
-        let uv_cmd = "uv tool install openhands";
-        assert_eq!(manual_install_reason(uv_cmd), None);
-        let words: Vec<&str> = uv_cmd.split_whitespace().collect();
-        assert_eq!(words, ["uv", "tool", "install", "openhands"]);
+        // Plain `uv tool install` is allowed in-app and `install::plan_for` splits it into argv without a shell.
+        assert_eq!(manual_install_reason("uv tool install openhands"), None);
+        assert_eq!(
+            crate::install::plan_for("openhands"),
+            crate::install::Plan::InApp {
+                display_name: "OpenHands CLI",
+                shown: "uv tool install openhands",
+                program: "uv".into(),
+                args: vec!["tool".into(), "install".into(), "openhands".into()],
+            }
+        );
     }
 }

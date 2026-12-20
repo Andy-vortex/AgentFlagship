@@ -1179,6 +1179,11 @@ mod tests {
     // TS: exit-checkpoint.test.ts — 不得生成可操作断点：unknown / cancelled
     #[tokio::test]
     async fn unknown_and_cancelled_exits_do_not_create_actionable_checkpoint() {
+        // Note: on the FAILED path `worker::attempt` persists `exitedAt`/`exitCode` before
+        // computing `checkpoint`, and writes `checkpoint` into `run_ref` in memory (the DB row
+        // is only rewritten later by the orchestrator or on PASSED). Assert both in-memory
+        // `run_ref` attempts (what the product actually mutates here) and the DB snapshot.
+
         // Case 1: unknown exit status (code: None).
         {
             let (_ws, _data_dir, state, run_ref, job, run_id, tid) = setup_lifecycle_fixture("worker-no-cp-unknown").await;
@@ -1187,6 +1192,16 @@ mod tests {
                 RunOutcome { exit: Exit { code: None, timed_out: false, started: true }, abandoned: None, setup_failed: None }
             })
             .await;
+            {
+                let run = run_ref.lock().await;
+                let mem_attempts = run.attempts();
+                let mem_att = mem_attempts.first().expect("attempt must exist in memory");
+                assert!(
+                    mem_att.get("checkpoint").is_none() || mem_att["checkpoint"].is_null(),
+                    "unknown exit must not create checkpoint in memory: {mem_att}"
+                );
+                assert!(run.locks.is_empty(), "unknown exit must not acquire checkpoint lock: {:?}", run.locks);
+            }
             let rid = run_id.clone();
             let saved = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
             let att = saved["attempts"].as_array().and_then(|a| a.first()).expect("attempt must exist");
@@ -1205,6 +1220,16 @@ mod tests {
                 RunOutcome { exit: Exit { code: Some(17), timed_out: false, started: true }, abandoned: None, setup_failed: None }
             })
             .await;
+            {
+                let run = run_ref.lock().await;
+                let mem_attempts = run.attempts();
+                let mem_att = mem_attempts.first().expect("attempt must exist in memory");
+                assert!(
+                    mem_att.get("checkpoint").is_none() || mem_att["checkpoint"].is_null(),
+                    "cancelled exit must not create checkpoint in memory: {mem_att}"
+                );
+                assert!(run.locks.is_empty(), "cancelled exit must not acquire checkpoint lock: {:?}", run.locks);
+            }
             let rid = run_id.clone();
             let saved = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
             let att = saved["attempts"].as_array().and_then(|a| a.first()).expect("attempt must exist");
@@ -1218,61 +1243,57 @@ mod tests {
     // TS: exit-confirm.test.ts — 退出未确认期间不释放工位、不清理、不返工；确认结束后照常返工
     #[tokio::test]
     async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after_confirm() {
-        let (_ws, _data_dir, state, run_ref, job, run_id, tid) = setup_lifecycle_fixture("worker-unconf-rework").await;
-        let (release_tx, release_rx) = watch::channel::<Option<Arc<crate::pty::PtyExit>>>(None);
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<std::path::PathBuf>();
-        let entered_tx = Arc::new(StdMutex::new(Some(entered_tx)));
-        let release_rx_slot = Arc::new(StdMutex::new(Some(release_rx)));
-        let call_dirs: Arc<StdMutex<Vec<std::path::PathBuf>>> = Arc::default();
-        let last_kill_sent = Arc::new(AtomicBool::new(false));
+        let (_ws, data_dir, state, run_ref, mut job, run_id, tid) = setup_lifecycle_fixture("worker-unconf-rework").await;
 
+        // Build a minimal real CLI shim so attempt 1 runs through the real product `execute(...)`
+        // (real PTY, real `exit_confirm::register`, real product confirmation observer task).
+        let release_flag = data_dir.join("release-attempt-1.flag");
+        let script = data_dir.join("fake-cli.js");
+        std::fs::write(
+            &script,
+            format!(
+                "const fs = require('fs');\n\
+                 const flag = {};\n\
+                 const t = setInterval(() => {{ if (fs.existsSync(flag)) {{ clearInterval(t); process.exit(1); }} }}, 25);\n\
+                 setTimeout(() => {{ clearInterval(t); process.exit(2); }}, 45000);\n",
+                serde_json::to_string(&release_flag.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let cli_path = {
+            let shim = data_dir.join("fake-cli.cmd");
+            let content = "@ECHO off\r\nSET \"dp0=%~dp0\"\r\nSET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\fake-cli.js\" %*\r\n";
+            std::fs::write(&shim, content).unwrap();
+            shim
+        };
+        #[cfg(unix)]
+        let cli_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = data_dir.join("fake-cli");
+            std::fs::write(&bin, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display())).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+
+        job.agent["installed"] = json!(true);
+        job.agent["executablePath"] = json!(cli_path.to_string_lossy());
+
+        let call_dirs: Arc<StdMutex<Vec<std::path::PathBuf>>> = Arc::default();
         let call_dirs_clone = call_dirs.clone();
         let st_task = state.clone();
         let run_task = run_ref.clone();
         let handle = tokio::spawn(async move {
-            lifecycle_with(&st_task, run_task, job, move |state, _rt, job, thread, ctx, _timeout_s, _prompt| {
-                let entered_tx = entered_tx.clone();
-                let release_rx_slot = release_rx_slot.clone();
+            lifecycle_with(&st_task, run_task, job, move |state, rt, job, thread, ctx, timeout_s, prompt_input| {
                 let call_dirs_clone = call_dirs_clone.clone();
-                let last_kill_sent = last_kill_sent.clone();
                 async move {
                     let attempt_no = thread["attempt"].as_i64().unwrap_or(1);
                     call_dirs_clone.lock().unwrap().push(ctx.execution_path.clone());
                     if attempt_no == 1 {
-                        let target = Target {
-                            path: ctx.execution_path.clone(),
-                            workspace_path: ctx.workspace_path.clone(),
-                            branch_name: ctx.branch_name.clone(),
-                            thread_id: Some(job.thread_id.clone()),
-                        };
-                        let mut rx = release_rx_slot.lock().unwrap().take().unwrap();
-                        let confirm_gen =
-                            exit_confirm::register_pending_for_test(&state, &job.thread_id, target.clone(), rx.clone(), last_kill_sent);
-                        let line = exit_confirm::mark_unconfirmed(
-                            &state,
-                            &job.thread_id,
-                            confirm_gen,
-                            1000,
-                            crate::pty::EXIT_UNCONFIRMED,
-                            &[44556],
-                            None,
-                        )
-                        .expect("mark_unconfirmed must return formatted line");
-                        update_thread(&state, &job.thread_id, json!({"latestLine": line})).await;
-                        if let Some(tx) = entered_tx.lock().unwrap().take() {
-                            let _ = tx.send(ctx.execution_path.clone());
-                        }
-                        let pty_exit = loop {
-                            if let Some(exit) = rx.borrow().clone() {
-                                break exit;
-                            }
-                            if rx.changed().await.is_err() {
-                                break Arc::new(crate::pty::PtyExit { code: Some(1), ..Default::default() });
-                            }
-                        };
-                        let (code, abandoned) = finish_exit_confirmation(&state, &job.thread_id, confirm_gen, &target, &pty_exit).await;
-                        // Exit code 1 without checkpoint triggers NEEDS_REWORK on attempt 1 of 2.
-                        RunOutcome { exit: Exit { code, timed_out: false, started: true }, abandoned, setup_failed: None }
+                        // Run the real product `execute` so the product observer handles
+                        // `Confirmation::Unconfirmed` and `finish_exit_confirmation` confirms exit.
+                        execute(&state, &rt, &job, &thread, &ctx, timeout_s, &prompt_input).await
                     } else {
                         std::fs::write(ctx.execution_path.join("b.txt"), "reworked\n").unwrap();
                         RunOutcome { exit: Exit { code: Some(0), timed_out: false, started: true }, abandoned: None, setup_failed: None }
@@ -1282,12 +1303,50 @@ mod tests {
             .await;
         });
 
-        let first_dir = tokio::time::timeout(Duration::from_secs(10), entered_rx).await.unwrap().unwrap();
-        // While unconfirmed: thread stays RUNNING, latestLine mentions 退出未确认 and PID, attempt has no exitedAt, worktree exists, no 2nd dispatch.
-        let th_mid = get_thread(&state, &tid).await.unwrap();
-        assert_eq!(th_mid["status"], json!("RUNNING"));
-        let line_mid = th_mid["latestLine"].as_str().unwrap_or_default();
-        assert!(line_mid.contains("退出未确认") && line_mid.contains("44556"), "unexpected latestLine: {line_mid}");
+        // Wait until attempt 1's real PTY is running in `state.pty`.
+        let pty_ready = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if state.pty.has(&tid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(pty_ready.is_ok(), "attempt 1 real PTY did not start in time");
+
+        // Give the product observer task a brief moment to complete its initial check and wait on
+        // `confirm_rx.changed()`, then inject `Confirmation::Unconfirmed` through the real PTY's
+        // confirmation channel.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            state.pty.set_confirmation_for_test(
+                &tid,
+                Confirmation::Unconfirmed { since_ms: util::now_ms(), reason: crate::pty::EXIT_UNCONFIRMED.into(), pids: vec![44556] },
+            ),
+            "PTY must still be active when injecting Unconfirmed"
+        );
+
+        // Wait for the product observer to persist `latestLine` containing 退出未确认 and PID.
+        let saw_unconfirmed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(th) = get_thread(&state, &tid).await {
+                    let line = th["latestLine"].as_str().unwrap_or_default();
+                    if line.contains("退出未确认") && line.contains("44556") {
+                        return th;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("product observer must update latestLine with 退出未确认 and PID");
+
+        // While unconfirmed: thread stays RUNNING, latestLine mentions 退出未确认 and PID, attempt
+        // has no exitedAt, worktree exists, and no 2nd dispatch starts.
+        assert_eq!(saw_unconfirmed["status"], json!("RUNNING"));
+        assert!(exit_confirm::is_unconfirmed(&state, &tid), "product observer must mark thread unconfirmed");
+        let first_dir = call_dirs.lock().unwrap().first().expect("attempt 1 dir must be recorded").clone();
         assert!(first_dir.exists(), "worktree must remain while unconfirmed");
         assert_eq!(call_dirs.lock().unwrap().len(), 1, "must not start rework while unconfirmed");
         let rid = run_id.clone();
@@ -1298,9 +1357,12 @@ mod tests {
             "unconfirmed attempt must not have exitedAt: {att_mid}"
         );
 
-        // Confirm exit -> attempt 1 finishes with exitedAt and attempt 2 reworks in the same directory.
-        let _ = release_tx.send(Some(Arc::new(crate::pty::PtyExit { code: Some(1), ..Default::default() })));
-        tokio::time::timeout(Duration::from_secs(15), handle).await.expect("lifecycle must finish").unwrap();
+        // Release the real CLI process (exits with code 1 -> confirmed -> NEEDS_REWORK -> attempt 2).
+        // Under heavy `-j 8` suite load on Windows, the post-release path runs ~12 serial `git.exe`
+        // subprocesses (diff, worktree cleanup, rework prepare, diff, stage, cleanup) plus ConPTY
+        // teardown, so allow 60 s instead of 15 s to avoid spurious load timeouts.
+        std::fs::write(&release_flag, "go\n").unwrap();
+        tokio::time::timeout(Duration::from_secs(60), handle).await.expect("lifecycle must finish").unwrap();
 
         let dirs = call_dirs.lock().unwrap().clone();
         assert_eq!(dirs.len(), 2, "must rework once confirmed");
@@ -1313,6 +1375,79 @@ mod tests {
         let th_end = get_thread(&state, &tid).await.unwrap();
         assert_eq!(th_end["attempt"], json!(2));
         assert_eq!(th_end["status"], json!("DONE"));
+        exit_confirm::clear_for_test(&state);
+    }
+
+    // TS: exit-confirm.test.ts — 等待 60 秒后仍未确认：隔离工作树、记失败，不清理也不返工
+    // TS 文案是“仍有进程存活（PID n），工作树已隔离”，Rust 文案不同，计划方 12-20 裁定保留。
+    #[tokio::test]
+    async fn abandoned_unconfirmed_exit_quarantines_worktree_and_fails_without_rework() {
+        let (_ws, _data_dir, state, run_ref, job, _run_id, tid) = setup_lifecycle_fixture("worker-abandoned-quarantine").await;
+        let seen_dirs: Arc<StdMutex<Vec<std::path::PathBuf>>> = Arc::default();
+        let seen_dirs_clone = seen_dirs.clone();
+        let last_kill_sent = Arc::new(AtomicBool::new(false));
+        let (_done_tx, done_rx) = watch::channel::<Option<Arc<crate::pty::PtyExit>>>(None);
+
+        lifecycle_with(&state, run_ref.clone(), job, move |state, _rt, job, _thread, ctx, _timeout_s, _prompt| {
+            let seen_dirs_clone = seen_dirs_clone.clone();
+            let done_rx = done_rx.clone();
+            let last_kill_sent = last_kill_sent.clone();
+            async move {
+                seen_dirs_clone.lock().unwrap().push(ctx.execution_path.clone());
+                let target = Target {
+                    path: ctx.execution_path.clone(),
+                    workspace_path: ctx.workspace_path.clone(),
+                    branch_name: ctx.branch_name.clone(),
+                    thread_id: Some(job.thread_id.clone()),
+                };
+                let confirm_gen = exit_confirm::register_pending_for_test(&state, &job.thread_id, target.clone(), done_rx, last_kill_sent);
+                assert!(
+                    exit_confirm::mark_unconfirmed(
+                        &state,
+                        &job.thread_id,
+                        confirm_gen,
+                        1000,
+                        crate::pty::EXIT_UNCONFIRMED,
+                        &[55667],
+                        None,
+                    )
+                    .is_some()
+                );
+                let pty_exit = crate::pty::PtyExit { code: Some(0), abandoned: true, survivors: vec![55667], ..Default::default() };
+                let (code, abandoned) = finish_exit_confirmation(&state, &job.thread_id, confirm_gen, &target, &pty_exit).await;
+                RunOutcome { exit: Exit { code, timed_out: false, started: true }, abandoned, setup_failed: None }
+            }
+        })
+        .await;
+
+        let dirs = seen_dirs.lock().unwrap().clone();
+        assert_eq!(dirs.len(), 1, "abandoned unconfirmed attempt must not trigger rework");
+        assert!(dirs[0].exists(), "quarantined worktree directory must not be cleaned up");
+
+        let worktrees = Worktrees::new(&state.data_dir);
+        assert!(worktrees.is_quarantined(&dirs[0]).await, "abandoned worktree must be recorded in quarantine list");
+
+        let thread = get_thread(&state, &tid).await.expect("thread must exist");
+        assert_eq!(thread["status"], json!("FAILED"));
+        assert_eq!(thread["attempt"], json!(1));
+        let summary = thread["receipt"]["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.contains("退出未确认，工作区已隔离") && summary.contains("55667"),
+            "unexpected abandoned receipt summary: {summary}"
+        );
+        assert_eq!(thread["receipt"]["quarantine"]["pids"], json!([55667]));
+        assert!(thread["receipt"]["quarantine"]["path"].as_str().is_some_and(|p| !p.is_empty()));
+
+        let mut overlaid = thread.clone();
+        exit_confirm::overlay_thread(&state, &mut overlaid);
+        assert_eq!(overlaid["exitConfirmation"]["state"], json!("abandoned"));
+        let ov_reason = overlaid["exitConfirmation"]["reason"].as_str().unwrap_or_default();
+        assert!(
+            ov_reason.contains("退出未确认，工作区已隔离") && ov_reason.contains("55667"),
+            "unexpected abandoned overlay reason: {ov_reason}"
+        );
+
+        let _ = worktrees.quarantine_list().remove(&dirs[0]).await;
         exit_confirm::clear_for_test(&state);
     }
 }

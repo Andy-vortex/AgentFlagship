@@ -526,11 +526,17 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), entered_rx).await.expect("handler must be reached").unwrap();
 
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             let _ = release_tx.send(());
         });
 
-        let budget = ShutdownBudget::start();
+        // Scaled budget (1200 ms total -> ~900 ms http_limit) so the product's `http_limit` is
+        // exercised directly without hardcoding a timeout in the test closure.
+        let budget = ShutdownBudget::with_total(Duration::from_millis(1200));
+        let received_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let received_limit_c = received_limit.clone();
+        let http_timed_out = Arc::new(AtomicBool::new(false));
+        let http_timed_out_c = http_timed_out.clone();
         run_http_shutdown_with(
             &state,
             budget,
@@ -538,13 +544,20 @@ mod tests {
                 let _ = shutdown_tx.send(());
             },
             |_stop_limit| async move {},
-            |_http_limit| async move {
-                let res = tokio::time::timeout(Duration::from_secs(2), serve).await;
-                assert!(res.is_ok(), "graceful HTTP shutdown must complete within grace");
+            |http_limit| async move {
+                *received_limit_c.lock().unwrap() = Some(http_limit);
+                // Matches `run_http_shutdown`'s `close_http` closure verbatim.
+                if tokio::time::timeout(http_limit, serve).await.is_err() {
+                    http_timed_out_c.store(true, Ordering::SeqCst);
+                }
             },
             |_finish_budget| async move {},
         )
         .await;
+
+        let http_limit = received_limit.lock().unwrap().expect("close_http must receive http_limit");
+        assert!(http_limit <= HTTP_SHUTDOWN_DEADLINE, "http_limit {http_limit:?} exceeded cap");
+        assert!(!http_timed_out.load(Ordering::SeqCst), "graceful HTTP shutdown must complete within http_limit ({http_limit:?})");
 
         let body = tokio::time::timeout(Duration::from_secs(5), reply).await.unwrap().unwrap();
         assert_eq!(body, "finished", "in-flight answer must not be cut off");
@@ -598,9 +611,15 @@ mod tests {
         let reply = tokio::spawn(async move { client.get(format!("http://{addr}/hang")).send().await });
         tokio::time::timeout(Duration::from_secs(5), entered_rx).await.expect("handler must be reached").unwrap();
 
+        // Scaled budget (600 ms total -> ~450 ms http_limit) so the product's computed `http_limit`
+        // governs the timeout rather than a hardcoded duration.
+        let budget = ShutdownBudget::with_total(Duration::from_millis(600));
+        let expected_limit = budget.for_wait(HTTP_SHUTDOWN_DEADLINE);
+        let received_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let received_limit_c = received_limit.clone();
+        let http_timed_out = Arc::new(AtomicBool::new(false));
+        let http_timed_out_c = http_timed_out.clone();
         let started = std::time::Instant::now();
-        let budget = ShutdownBudget::start();
-        let mut serve_opt = Some(serve);
         run_http_shutdown_with(
             &state,
             budget,
@@ -608,16 +627,29 @@ mod tests {
                 let _ = shutdown_tx.send(());
             },
             |_stop_limit| async move {},
-            |_http_limit| async move {
-                let handle = serve_opt.take().unwrap();
-                let timed_out = tokio::time::timeout(Duration::from_millis(300), handle).await.is_err();
-                assert!(timed_out, "unanswered request must hit the HTTP grace deadline");
+            |http_limit| async move {
+                *received_limit_c.lock().unwrap() = Some(http_limit);
+                // Matches `run_http_shutdown`'s `close_http` closure verbatim.
+                if tokio::time::timeout(http_limit, serve).await.is_err() {
+                    http_timed_out_c.store(true, Ordering::SeqCst);
+                }
             },
             |_finish_budget| async move {},
         )
         .await;
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "unexpected shutdown duration: {took:?}");
+
+        let http_limit = received_limit.lock().unwrap().expect("close_http must receive http_limit");
+        assert!(http_timed_out.load(Ordering::SeqCst), "unanswered request must hit the HTTP grace deadline");
+        assert!(http_limit <= HTTP_SHUTDOWN_DEADLINE, "http_limit {http_limit:?} exceeded HTTP_SHUTDOWN_DEADLINE");
+        assert!(
+            http_limit >= expected_limit.saturating_sub(Duration::from_millis(150)),
+            "close_http received unexpectedly tiny http_limit {http_limit:?} (expected ~{expected_limit:?})"
+        );
+        assert!(
+            took >= http_limit.saturating_sub(Duration::from_millis(50)) && took < Duration::from_secs(2),
+            "unexpected shutdown duration: took={took:?}, http_limit={http_limit:?}"
+        );
 
         let _ = rt_stop_tx.send(());
         let _ = tokio::task::spawn_blocking(move || rt_thread.join()).await;

@@ -726,8 +726,10 @@ async fn abandon_all_freezes_confirmation_and_emits_exit_only_once() {
     // Waiting again returns the same single exit without emitting any further confirmation or exit event.
     let (second_exit, _) = watched.wait().await;
     assert!(Arc::ptr_eq(&first_exit, &second_exit), "wait() must resolve to the same single exit");
+    // Observe longer than `EXIT_CONFIRM_RETRY` (2 s) to verify late retry timers never fire again.
+    let observe = contain::common::EXIT_CONFIRM_RETRY + Duration::from_millis(300);
     assert!(
-        tokio::time::timeout(Duration::from_millis(200), confirm_rx.changed()).await.is_err() || *confirm_rx.borrow() == final_confirm,
+        tokio::time::timeout(observe, confirm_rx.changed()).await.is_err() || *confirm_rx.borrow() == final_confirm,
         "confirmation state must not change after abandon_all"
     );
     let exit_events: Vec<_> = lock(&order).iter().filter(|(id, kind)| id == "t-aband-once" && *kind == "exit").cloned().collect();
@@ -789,37 +791,46 @@ async fn windows_natural_exit_closes_console_without_leaking_workers_or_handles(
     };
 
     let (manager, data, _, _) = manager();
-    // Warm up one terminal so any one-time runtime handles are established before the baseline.
-    let (_, warm) = manager.create_watched(node("tw-warm", "process.stdout.write('bye');process.exit(0)", &[])).unwrap();
-    let (warm_exit, _) = warm.wait().await;
-    assert_eq!(warm_exit.code, Some(0));
-    assert!(until(Duration::from_secs(10), || warm.0.output_ended.load(Ordering::SeqCst)).await);
-    let handles_before = handle_count();
+    let run_batch = |batch: usize| {
+        let manager = manager.clone();
+        let data = data.clone();
+        async move {
+            let mut group = Vec::new();
+            for idx in 0..4 {
+                let id = format!("tw-{batch}-{idx}");
+                let (_, watched) = manager.create_watched(node(&id, "process.stdout.write('bye');process.exit(0)", &[])).unwrap();
+                group.push((id, watched));
+            }
+            for (id, watched) in group {
+                let (exit, scrollback) = watched.wait().await;
+                assert_eq!(exit.code, Some(0), "terminal {id} exit: {exit:?}");
+                assert!(!manager.has(&id), "terminal {id} still registered after exit");
+                assert!(scrollback.contains("bye") || output(&data, &id).contains("bye"), "missing output for {id}");
+                assert!(lock(&watched.0.master).is_none(), "master still open for {id}");
+                assert!(lock(&watched.0.writer).is_none(), "writer still open for {id}");
+                assert!(
+                    until(Duration::from_secs(10), || watched.0.output_ended.load(Ordering::SeqCst)).await,
+                    "reader thread still running for {id}"
+                );
+            }
+        }
+    };
 
-    for batch in 0..5 {
-        let mut group = Vec::new();
-        for idx in 0..4 {
-            let id = format!("tw-{batch}-{idx}");
-            let (_, watched) = manager.create_watched(node(&id, "process.stdout.write('bye');process.exit(0)", &[])).unwrap();
-            group.push((id, watched));
-        }
-        for (id, watched) in group {
-            let (exit, scrollback) = watched.wait().await;
-            assert_eq!(exit.code, Some(0), "terminal {id} exit: {exit:?}");
-            assert!(!manager.has(&id), "terminal {id} still registered after exit");
-            assert!(scrollback.contains("bye") || output(&data, &id).contains("bye"), "missing output for {id}");
-            assert!(lock(&watched.0.master).is_none(), "master still open for {id}");
-            assert!(lock(&watched.0.writer).is_none(), "writer still open for {id}");
-            assert!(
-                until(Duration::from_secs(10), || watched.0.output_ended.load(Ordering::SeqCst)).await,
-                "reader thread still running for {id}"
-            );
-        }
+    // Run batch 0 (4 concurrent terminals) first so all one-time ConPTY / worker-pool handles are
+    // established before taking the baseline.
+    run_batch(0).await;
+    let handles_after_batch1 = handle_count();
+
+    // Run 5 more batches (20 terminals total). A leak of even 1 handle per terminal would grow
+    // HandleCount by >= 20, exceeding the +12 margin; +12 absorbs transient handle churn from
+    // sibling tests sharing the cargo test process while still catching a 1-handle/terminal leak.
+    for batch in 1..=5 {
+        run_batch(batch).await;
     }
 
     assert!(
-        until(Duration::from_secs(10), || handle_count() <= handles_before.saturating_add(32)).await,
-        "process handle count leaked: before={handles_before}, after={}",
+        until(Duration::from_secs(10), || handle_count() <= handles_after_batch1.saturating_add(12)).await,
+        "process handle count leaked across 20 terminals: after_batch1={handles_after_batch1}, after_batch6={}",
         handle_count()
     );
 }
