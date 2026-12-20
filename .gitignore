@@ -15,3 +15,4 @@ promo-video/out
 packages/desktop/bundle
 packages/desktop/release
 /target/
+__pycache__/

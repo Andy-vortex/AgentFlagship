@@ -426,3 +426,25 @@ jobs:
           path: ${{ runner.temp }}/verify-world
           if-no-files-found: ignore
           retention-days: 14
+      # Delivery, team templates, history pagination, reconnect/deferred chunks, workbench and plugins
+      # against the default Rust fixture kernel.
+      - name: verify-delivery-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-delivery-browser.py "$RUNNER_TEMP/verify-flow/delivery"'
+      - name: verify-team-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-team-browser.py "$RUNNER_TEMP/verify-flow/team"'
+      - name: verify-history-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-history-browser.py "$RUNNER_TEMP/verify-flow/history"'
+      - name: verify-rc-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-rc-browser.py "$RUNNER_TEMP/verify-flow/rc"'
+      - name: verify-workbench-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"'
+      - name: verify-plugins-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"'
+      - name: Keep the flow screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-flow-browser
+          path: ${{ runner.temp }}/verify-flow
+          if-no-files-found: ignore
+          retention-days: 14
