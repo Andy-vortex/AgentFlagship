@@ -197,7 +197,14 @@ fn with_pipes_spawn_failure_closes_stdio_and_reports_127() {
         text
     });
     assert!(until(LIMIT, || out_reader.is_finished() && err_reader.is_finished()), "stdout and stderr reached EOF after spawn failure");
-    assert!(out_reader.join().unwrap().is_empty());
+    // `start_pipe_shim_program` re-executes this test binary, so Rust's libtest harness prints its
+    // own `running 1 test` header to stdout before `role_entry` runs (even with `--quiet`). Check
+    // that nothing beyond those harness header lines was written before stdout reached EOF.
+    let stdout_text = out_reader.join().unwrap();
+    assert!(
+        stdout_text.lines().all(|line| line.is_empty() || line == "running 1 test"),
+        "unexpected stdout after spawn failure: {stdout_text:?}"
+    );
     assert!(err_reader.join().unwrap().contains("cannot start"));
     assert!(shim.try_wait().unwrap().is_none(), "the shim is still there");
     assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(127), None)));
