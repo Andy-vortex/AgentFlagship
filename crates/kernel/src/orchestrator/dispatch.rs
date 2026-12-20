@@ -38,7 +38,7 @@ pub struct DispatchOptions {
     pub locked: Map<String, Value>,
     pub allow_auto_publish: bool,
     pub level: Option<Level>,
-    pub recovery: Option<(Arc<RunIntegration>, Vec<ResumeRow>)>,
+    pub recovery: Option<(Option<Arc<RunIntegration>>, Vec<ResumeRow>)>,
     /// `/noprereq` of the message, when the run record does not carry it.
     pub disable_prerequisites: bool,
 }
@@ -229,11 +229,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     if let Ok(Some(updated)) = state.db.call(move |conn| super::store::set_status(conn, &sid, "EXECUTING", Some(0.0))).await {
         emit(state, "SESSION_UPDATED", "session", updated);
     }
-    run.evidence.insert("creatingCandidate".into(), json!(!recovering));
+    run.evidence.insert("creatingCandidate".into(), json!(!opts.recovery.as_ref().is_some_and(|(i, _)| i.is_some())));
     persist_logged(state, &run, "PREPARING").await;
     let opened = match opts.recovery {
-        Some((integration, _)) => Ok(integration),
-        None => RunIntegration::open(std::path::Path::new(&run.workspace), &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
+        Some((Some(integration), _)) => Ok(integration),
+        _ => RunIntegration::open(std::path::Path::new(&run.workspace), &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
     };
     let checked = opened.and_then(|integration| {
         if snapshot["originalSha"].as_str().is_some_and(|sha| {

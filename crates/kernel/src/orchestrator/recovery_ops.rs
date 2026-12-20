@@ -305,7 +305,6 @@ async fn resume(
     }
     let r = run.clone();
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
-    let Some(integration) = integration else { return Err("缺少候选工作树记录".into()) };
     let rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
         .map(|row| ResumeRow {

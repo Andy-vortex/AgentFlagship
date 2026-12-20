@@ -1,7 +1,6 @@
 //! Recovery matrix tests (ST2 / design doc §4.3 N4).
 //!
-//! Covers the interruption points (Points 2–5; Point 1 `审批后未派发` is omitted due to a
-//! confirmed TS-vs-Rust discrepancy in `recovery_ops.rs:308`), 7 invalid evidence variants,
+//! Covers the interruption points (Points 1–5), 7 invalid evidence variants,
 //! manual fast-forward check, AF09 checkpoints (with optional stress repeats via
 //! `AF_AF09_REPEATS`), resumed-run workspace command consent gate, and legacy snapshot refusal.
 //!
@@ -805,6 +804,117 @@ async fn run_point_test(point: Point) {
     }
     assert_eq!(f.worker_calls(), expected_calls);
     assert_eq!(f.next_stage_cards().await.len(), 1);
+    f.shutdown_current().await;
+}
+
+// TS: recovery-matrix.test.ts — 审批后未派发 · 独立恢复 1/3–3/3
+#[tokio::test(flavor = "multi_thread")]
+async fn point_1_approved_not_dispatched() {
+    run_point_test(Point::ApprovedNotDispatched).await;
+}
+
+// PF2: claim 落盘后、派发前崩溃，重启后仍可再次续做到 REVIEWED
+#[tokio::test(flavor = "multi_thread")]
+async fn point_1_claimed_then_crashed_before_dispatch_can_resume_again() {
+    let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+    let original_history = f.reflog();
+    let first = f.restart().await;
+    let _preview = f.preview(&first).await;
+
+    let mut snap = f.snapshot().await;
+    snap["phase"] = json!("PREPARING");
+    snap["resumed"] = json!(true);
+    snap["settled"] = json!(false);
+    snap["feedbackId"] = json!("");
+    snap["publishIntent"] = json!("");
+    f.save_snapshot(&snap).await;
+
+    let second = f.restart().await;
+    let after_restart = f.snapshot().await;
+    assert_eq!(after_restart["phase"], "INTERRUPTED");
+    assert_eq!(after_restart["interruptedPhase"], "PREPARING");
+
+    let preview = f.preview(&second).await;
+    let actions: Vec<&str> = preview["actions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(actions.contains(&"resume"), "expected resume action: {preview}");
+    assert_eq!(preview["tasks"][0]["status"], "pending");
+
+    let req = recovery_request(&preview, "resume");
+    let res = recovery_ops::confirm(&second, &f.session_id, RUN_ID, &req).await.unwrap();
+    assert_eq!(res["duplicate"], false);
+
+    f.wait_for_feedback_and_phase("REVIEWED").await;
+    assert_eq!(f.snapshot().await["phase"], "REVIEWED");
+    assert_eq!(f.worker_calls(), vec!["api".to_string()]);
+    assert_eq!(f.reflog(), original_history);
+    f.shutdown_current().await;
+}
+
+// PF2: creatingCandidate=true 时重启仅提供 end，续做被拒且不消耗修订号或登记幂等键
+#[tokio::test(flavor = "multi_thread")]
+async fn point_1_candidate_creation_unknown_offers_only_end() {
+    let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+    let _first = f.restart().await;
+
+    let mut snap = f.snapshot().await;
+    snap["phase"] = json!("PREPARING");
+    snap["resumed"] = json!(true);
+    snap["settled"] = json!(false);
+    snap["feedbackId"] = json!("");
+    snap["publishIntent"] = json!("");
+    snap["creatingCandidate"] = json!(true);
+    f.save_snapshot(&snap).await;
+
+    let second = f.restart().await;
+    let preview = f.preview(&second).await;
+    assert_eq!(preview["actions"], json!(["end"]), "preview={preview}");
+    assert!(
+        preview["reason"].as_str().unwrap_or_default().contains("候选创建结果未知"),
+        "expected unknown candidate creation reason: {preview}"
+    );
+
+    let rev_before = f.snapshot().await["revision"].as_i64().unwrap();
+    let req = recovery_request(&preview, "resume");
+    assert!(recovery_ops::confirm(&second, &f.session_id, RUN_ID, &req).await.is_err());
+
+    assert_eq!(f.snapshot().await["revision"].as_i64(), Some(rev_before));
+    let claims: i64 = second
+        .db
+        .call(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM app_settings WHERE key LIKE 'recovery_claim:%'", [], |r| r.get(0)).map_err(Into::into)
+        })
+        .await
+        .unwrap();
+    assert_eq!(claims, 0, "no recovery_claim should be recorded");
+    assert!(f.worker_calls().is_empty());
+    f.shutdown_current().await;
+}
+
+// PF2: 原目标分支前进后，续做在 claim 之前被拒，不消耗修订号、不建分支、不登记幂等键
+#[tokio::test(flavor = "multi_thread")]
+async fn point_1_target_advanced_is_refused_before_claim() {
+    let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+    let state = f.restart().await;
+    let preview = f.preview(&state).await;
+    let rev_before = f.snapshot().await["revision"].as_i64().unwrap();
+
+    git(&f.workspace, &["commit", "--allow-empty", "-m", "advance"]);
+
+    let req = recovery_request(&preview, "resume");
+    let err = recovery_ops::confirm(&state, &f.session_id, RUN_ID, &req).await.unwrap_err();
+    assert!(err.message.contains("原目标已前进"), "unexpected error: {}", err.message);
+
+    assert_eq!(f.snapshot().await["revision"].as_i64(), Some(rev_before));
+    let claims: i64 = state
+        .db
+        .call(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM app_settings WHERE key LIKE 'recovery_claim:%'", [], |r| r.get(0)).map_err(Into::into)
+        })
+        .await
+        .unwrap();
+    assert_eq!(claims, 0, "no recovery_claim should be recorded");
+    assert_eq!(git(&f.workspace, &["branch", "--list", "agentoffice/*"]), "");
+    assert!(f.worker_calls().is_empty());
     f.shutdown_current().await;
 }
 
