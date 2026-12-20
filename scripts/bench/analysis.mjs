@@ -21,7 +21,7 @@ function stats(rows){
     currency:priced?rows[0].currency:null};
 }
 
-export function createProtocol({protocolHash,cases}) {
+export function createProtocol({protocolVersion=3,protocolHash,cases}) {
   function schedule(stage){
     if(!['pilot','full'].includes(stage)) throw Error('Expected pilot or full');
     const result=[];
@@ -36,7 +36,7 @@ export function createProtocol({protocolHash,cases}) {
         }
       }
     }
-    return {protocolHash,stage,approved:false,limits:null,records:result};
+    return {protocolVersion,protocolHash,stage,approved:false,limits:null,records:result};
   }
 
   function inspect(doc) {
@@ -45,7 +45,8 @@ export function createProtocol({protocolHash,cases}) {
     const original=schedule(doc.stage);
     const rows=doc.records;
     const legacy=doc.protocolHash==='48dcd211d92357c8cc3d19b05b0dbb1b641202d1825e585293c2ba7683c1816e';
-    if(!legacy && doc.protocolHash!==protocolHash) throw Error('协议指纹不一致，请使用同版本模板');
+    if(!legacy && (doc.protocolHash!==protocolHash || (doc.protocolVersion!==undefined && doc.protocolVersion!==protocolVersion)))
+      throw Error('协议指纹不一致，请使用同版本模板');
     if(rows.length!==original.records.length) throw Error('试验记录条数不符，请保留所有空行');
     for(const [i,r] of rows.entries()){
       const ref=original.records[i];
@@ -142,7 +143,7 @@ export function createProtocol({protocolHash,cases}) {
     const next=issues.length || !pending ? {hold:true,reason:issues[0]??'没有待运行题目'}:
       {hold:false,manualOnly:true,id:pending.id,arm:pending.arm,repeat:pending.repeat};
     const result=(decision,reason)=>({decision,reason,groups,autoRouting:false,issues,flagged,budgets,next,matrix,
-      attempted:attempted.length,expected:rows.length,stage:doc.stage,protocolHash:doc.protocolHash,legacy});
+      attempted:attempted.length,expected:rows.length,stage:doc.stage,protocolVersion:legacy?1:protocolVersion,protocolHash:doc.protocolHash,legacy});
     if(stop)return result('stop','出现硬性回归或预算触顶');
     if(issues.length)return result('hold',issues[0]);
     if(pending)return result('hold','尚未完成所有配对');

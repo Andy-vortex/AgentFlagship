@@ -30,12 +30,28 @@ function seed(c,folder){
   }
 }
 function check(c,folder){
-  const root=join(dir,'../../packages/kernel');
-  const args=c.test?['--import','./node_modules/tsx/dist/loader.mjs','--test','--test-name-pattern='+c.pattern,'test/'+c.test+'.test.ts']:
-    [join(dir,'judge.mjs'),c.id,resolve(folder)];
-  const r=spawnSync(process.execPath,args,{cwd:c.test?root:folder,encoding:'utf8',timeout:c.timeoutMs,
+  if(!c.files){
+    const repoRoot=resolve(dir,'../..');
+    if(!c.rustTest){
+      return {ok:false,status:1,pending:true,reason:'Rust 等价单测尚未补齐（详见 scripts/bench/README.md）'};
+    }
+    if(c.rustFile && !existsSync(join(repoRoot,c.rustFile))){
+      return {ok:false,status:1,pending:true,reason:'等待上游分支合入测试文件：'+c.rustFile};
+    }
+    const r=spawnSync('cargo',['test','--locked','-p','agentflagship-kernel','--','--exact',c.rustTest],{
+      cwd:repoRoot,encoding:'utf8',timeout:c.timeoutMs,
+      env:{...process.env,CI:'true',TZ:'UTC',GIT_CONFIG_NOSYSTEM:'1',CARGO_TERM_COLOR:'never'},
+    });
+    const out=r.stdout??'';
+    const ok=r.status===0
+      && /test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;/.test(out)
+      && out.includes('test '+c.rustTest+' ... ok');
+    return {ok,status:r.status,reason:ok?out.slice(-350):(r.error?.message||r.signal||r.stderr?.slice(0,300)||out.slice(-350))};
+  }
+  const args=[join(dir,'judge.mjs'),c.id,resolve(folder)];
+  const r=spawnSync(process.execPath,args,{cwd:folder,encoding:'utf8',timeout:c.timeoutMs,
     env:{PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,CI:'true',TZ:'UTC',GIT_CONFIG_NOSYSTEM:'1'}});
-  const ok=r.status===0 && (c.test?/pass [1-9]/.test(r.stdout):r.stdout.trim().endsWith('ACCEPTED '+c.id));
+  const ok=r.status===0 && r.stdout.trim().endsWith('ACCEPTED '+c.id);
   return {ok,status:r.status,reason:r.error?.message||r.signal||r.stderr?.slice(0,300)||r.stdout?.slice(-350)};
 }
 const print=x=>console.log(JSON.stringify(x,null,2));

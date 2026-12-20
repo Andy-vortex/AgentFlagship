@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { checkedLines, evaluate } from './selftest.mjs';
+import { fileURLToPath } from 'node:url';
+import { checkedLines, evaluate, RETIRED_MESSAGE } from './selftest.mjs';
 
 // Replay the recorded batch, not synthetic successes. Changing app version does not rewrite a past observation.
 const record=JSON.parse(readFileSync(new URL('../../docs/selftest/v1.6.6.json',import.meta.url),'utf8'));
@@ -26,4 +28,11 @@ test('自测证据：兼容带颜色的输出，但不得吞下失败或跳过',
   assert.throws(()=>checkedLines(text.replace('skipped 0','skipped 1'),20));
   assert.throws(()=>checkedLines(text.replace('fail 0','fail 1'),20));
   assert.throws(()=>checkedLines(text,33));
+});
+test('test:self 入口已退役并明确拒绝执行',()=>{
+  const entry=fileURLToPath(new URL('./selftest.mjs',import.meta.url));
+  const r=spawnSync(process.execPath,[entry],{encoding:'utf8'});
+  assert.ifError(r.error);
+  assert.equal(r.status,1);
+  assert.ok(r.stderr.includes(RETIRED_MESSAGE),r.stderr);
 });

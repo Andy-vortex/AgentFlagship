@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cases, schedule, report } from './protocol.mjs';
+import { cases, manifest, protocolHash, protocolVersion, schedule, report } from './protocol.mjs';
 
 // Fabricated records only test the decision function. They are not experimental observations.
 function control(){
@@ -174,4 +174,30 @@ test('Beta 2 · 小数金额累计触顶，汇总不丢失预算边界',()=>{
   assert.equal(view.budgets.single.cost,0.3);
   assert.equal(view.decision,'stop');
   assert.equal(view.next.hold,true);
+});
+
+test('协议 v3 · 版本号递增、拒绝跨版本模板，D 组仅指向 Rust 测试或显式空位',()=>{
+  assert.equal(protocolVersion,3);
+  assert.equal(manifest.protocolVersion,3);
+  assert.match(protocolHash,/^[0-9a-f]{64}$/);
+  const sheet=schedule('pilot');
+  assert.equal(sheet.protocolVersion,3);
+  assert.throws(()=>report({...sheet,protocolVersion:2}),/协议指纹不一致/);
+  const dCases=cases.filter(c=>c.id.startsWith('D'));
+  assert.equal(dCases.length,5);
+  for(const c of dCases){
+    assert.equal(c.test,undefined,c.id+' 不得再引用 TS 测试');
+    assert.equal(c.pattern,undefined,c.id+' 不得再引用 TS pattern');
+    if(c.rustTest){
+      assert.ok(c.rustFile.startsWith('crates/kernel/'),c.id);
+    }else{
+      assert.equal(c.rustFile,null,c.id);
+    }
+  }
+  const byId=Object.fromEntries(dCases.map(c=>[c.id,c]));
+  assert.equal(byId.D1.rustTest,null);
+  assert.equal(byId.D2.rustTest,null);
+  assert.equal(byId.D3.rustFile,'crates/kernel/src/orchestrator/coverage.rs');
+  assert.equal(byId.D4.rustFile,'crates/kernel/src/orchestrator/recovery_matrix_tests.rs');
+  assert.equal(byId.D5.rustFile,'crates/kernel/src/orchestrator/recovery_matrix_tests.rs');
 });
