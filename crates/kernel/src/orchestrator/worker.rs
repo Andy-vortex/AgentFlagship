@@ -1360,9 +1360,10 @@ mod tests {
         // Release the real CLI process (exits with code 1 -> confirmed -> NEEDS_REWORK -> attempt 2).
         // Under heavy `-j 8` suite load on Windows, the post-release path runs ~12 serial `git.exe`
         // subprocesses (diff, worktree cleanup, rework prepare, diff, stage, cleanup) plus ConPTY
-        // teardown, so allow 60 s instead of 15 s to avoid spurious load timeouts.
+        // teardown. Measured under a concurrent full-suite run: up to ~55 s after the release
+        // (about 5 s on an idle machine), so the limit is roughly twice that.
         std::fs::write(&release_flag, "go\n").unwrap();
-        tokio::time::timeout(Duration::from_secs(60), handle).await.expect("lifecycle must finish").unwrap();
+        tokio::time::timeout(Duration::from_secs(120), handle).await.expect("lifecycle must finish").unwrap();
 
         let dirs = call_dirs.lock().unwrap().clone();
         assert_eq!(dirs.len(), 2, "must rework once confirmed");

@@ -526,7 +526,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), entered_rx).await.expect("handler must be reached").unwrap();
 
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
             let _ = release_tx.send(());
         });
 
