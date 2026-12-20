@@ -910,3 +910,86 @@ async fn stop_all_with_zero_deadline_still_sends_stop_signal() {
 async fn run_in(spec: Spec, registry: &Arc<Registry>) -> Arc<Finished> {
     spawn_in(spec, registry).unwrap().wait().await
 }
+
+// TS: exit-confirm.test.ts — child_process：组长自然退出后，同进程组的后台写入进程在 onClosed 之前已被结束
+#[cfg(unix)]
+#[tokio::test]
+async fn same_group_grandchild_is_already_dead_when_wait_returns() {
+    let family = Family::new("natural-immediate");
+    let running = spawn_in(family.spec("same", "exit"), &registry()).unwrap();
+    let (_, grandchild) = family.started().await;
+    let grandchild = Watched::new(grandchild.expect("grandchild pid"));
+    family.go();
+    let finished = running.wait().await;
+    // Immediately upon wait() returning, the background writer must already be dead.
+    let alive_at_close = grandchild.alive();
+    let size_at_close = std::fs::metadata(family.probe()).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(finished.code, Some(0), "{finished:?}");
+    assert!(!alive_at_close, "same-group background writer must already be dead when wait() returns");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let size_later = std::fs::metadata(family.probe()).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(size_later, size_at_close, "probe file must not grow after wait() returned");
+}
+
+// TS: program-launch.test.ts — Windows arguments: the C runtime gets back exactly what was quoted
+// TS: program-launch.test.ts — child_process: a prompt with line breaks, quotes and cmd.exe characters reaches an installed CLI byte for byte
+#[tokio::test]
+async fn prompt_with_line_breaks_quotes_and_special_chars_reaches_cli_byte_for_byte() {
+    let dir = crate::util::test_dir("proc-argv-exact");
+    let out = dir.join("argv.json");
+    let rec = dir.join("rec.cjs");
+    std::fs::write(
+        &rec,
+        format!(
+            "require('fs').writeFileSync({}, JSON.stringify(process.argv.slice(2)));\n",
+            serde_json::to_string(&out.to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+
+    const PROMPT: &str =
+        "写入 src/core.ts\n第二行: \"quoted\" & | < > ^ % ! (x) 100% !VAR! %PATH%\r\nemoji 👨\u{200d}💻 tab\there \\\"\\ trailing\\";
+    let args = ["-p", PROMPT, "\"starts and ends with quotes\"", "", "C:\\dir\\", "plain"];
+
+    #[cfg(windows)]
+    let program = {
+        let shim = dir.join("fake-cli.cmd");
+        let content = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\rec.cjs\" %*\r\n";
+        std::fs::write(&shim, content).unwrap();
+        shim
+    };
+    #[cfg(unix)]
+    let program = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-cli");
+        std::fs::write(&script, format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", node_path(), rec.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+
+    let spec = Spec::new(program.to_string_lossy().into_owned(), args.iter().copied()).cwd(dir.to_path_buf());
+    let finished = run_in(spec, &registry()).await;
+    assert_eq!(finished.code, Some(0), "stdout={} stderr={}", finished.stdout, finished.stderr);
+    let got: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(got, args);
+}
+
+// TS: program-launch.test.ts — Windows: a batch file that is not an npm shim refuses arguments cmd.exe would change, and runs nothing
+#[cfg(windows)]
+#[tokio::test]
+async fn non_shim_batch_refuses_newline_arguments_and_quotes_safe_ones() {
+    let dir = crate::util::test_dir("proc-batch-policy");
+    let marker = dir.join("marker.txt");
+    let bat = dir.join("tool.bat");
+    std::fs::write(&bat, format!("@echo off\r\necho %* > \"{}\"\r\n", marker.display())).unwrap();
+
+    let bad = Spec::new(bat.to_string_lossy().into_owned(), ["-p", "line one\nline two"]).cwd(dir.to_path_buf());
+    let Err(err) = spawn_in(bad, &registry()) else { panic!("expected Quote error") };
+    assert!(matches!(err, SpawnError::Quote(_)), "expected Quote error, got {err:?}");
+    assert!(!marker.exists(), "refused batch file must not run");
+
+    let ok = Spec::new(bat.to_string_lossy().into_owned(), ["install", "a&b"]).cwd(dir.to_path_buf());
+    let finished = run_in(ok, &registry()).await;
+    assert_eq!(finished.code, Some(0), "{finished:?}");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "\"install\" \"a&b\"");
+}

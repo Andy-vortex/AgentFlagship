@@ -363,4 +363,23 @@ mod tests {
         let files = Fake::new(&[("/bin/codex.cmd", NPM_SHIM)]);
         assert_eq!(resolve("codex.cmd", &posix(&["/bin"]), &files), Ok(Launch::Direct("/bin/codex.cmd".into())));
     }
+
+    // TS: program-launch.test.ts — Windows programs: a bare name is looked up on PATH only, never in the current folder
+    #[test]
+    fn bare_windows_program_ignores_current_folder_decoy() {
+        let files = Fake::new(&[("codex.cmd", NPM_SHIM), ("C:\\npm\\codex.cmd", NPM_SHIM)]);
+        assert_eq!(found(find("codex", &windows(&[]), &files)), Err(ResolveError::NotFound("codex".into())));
+        assert_eq!(found(find("codex", &windows(&["C:\\npm"]), &files)), Ok("C:/npm/codex.cmd".into()));
+    }
+
+    // TS: cli-launch.test.ts — Windows starts an npm shim as node with its script, never through cmd.exe
+    #[test]
+    fn npm_shim_without_node_falls_back_to_batch_at_resolve_layer() {
+        // Intentional layering difference from TS: Rust's resolve layer returns `Launch::Batch`
+        // when neither PATH nor the shim folder has `node.exe`, and the launch layer (process/pty)
+        // enforces the narrow cmd.exe / refusal policy.
+        let files = Fake::new(&[("C:\\npm\\codex.cmd", NPM_SHIM), ("C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js", "// js")]);
+        let rules = windows(&["C:\\Tools", "C:\\npm"]);
+        assert_eq!(launched(resolve("codex", &rules, &files)), Ok(Launch::Batch("C:/npm/codex.cmd".into())));
+    }
 }
