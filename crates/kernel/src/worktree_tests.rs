@@ -460,6 +460,135 @@ async fn reclaiming_never_touches_folders_the_kernel_does_not_make() {
 }
 
 #[tokio::test]
+async fn reclaiming_a_missing_quarantined_worktree_removes_entry_and_own_branch() {
+    let ws = repo("wq-missing-branch").await;
+    let data = test_dir("wq-missing-branch-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-missing-branch-db");
+
+    // Case 1: folder removed by `git worktree remove --force` (as during a shutdown between
+    // folder removal and branch/list cleanup), leaving the own branch and quarantine entry behind.
+    let gone_git = worktrees.prepare(&db, &ws, "s1", "t_gone_git", Some("HEAD")).await.unwrap();
+    let target_git = crate::worktree_quarantine::Target {
+        path: gone_git.execution_path.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: gone_git.branch_name.clone(),
+        thread_id: Some("t_gone_git".into()),
+    };
+    assert!(worktrees.quarantine(&target_git, Kind::Outsider, "r", &[1]).await);
+    let gone_git_str = gone_git.execution_path.to_string_lossy().into_owned();
+    assert!(git(&ws, &["worktree", "remove", "--force", &gone_git_str]).await.ok);
+    assert!(!gone_git.execution_path.exists());
+    assert!(branch_exists(&ws, "agentoffice/t_gone_git").await);
+
+    // Case 2: folder removed directly on disk (leaving a prunable git worktree registration,
+    // its own branch, and the quarantine entry).
+    let gone_fs = worktrees.prepare(&db, &ws, "s1", "t_gone_fs", Some("HEAD")).await.unwrap();
+    let target_fs = crate::worktree_quarantine::Target {
+        path: gone_fs.execution_path.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: gone_fs.branch_name.clone(),
+        thread_id: Some("t_gone_fs".into()),
+    };
+    assert!(worktrees.quarantine(&target_fs, Kind::Outsider, "r", &[2]).await);
+    std::fs::remove_dir_all(&gone_fs.execution_path).unwrap();
+    assert!(!gone_fs.execution_path.exists());
+    assert!(branch_exists(&ws, "agentoffice/t_gone_fs").await);
+
+    // Case 3: missing folder entry carrying a non-own branch (`main`) must remove the entry
+    // without touching `main`.
+    let foreign_missing = worktrees.base().join("s1").join("t_foreign_missing");
+    let target_foreign = crate::worktree_quarantine::Target {
+        path: foreign_missing.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: Some("main".into()),
+        thread_id: Some("t_foreign_missing".into()),
+    };
+    assert!(worktrees.quarantine(&target_foreign, Kind::Outsider, "r", &[3]).await);
+
+    // Case 4: an occupied quarantined worktree coexisting in the same repo must not be disturbed.
+    let occupied = worktrees.prepare(&db, &ws, "s1", "t_occupied", Some("HEAD")).await.unwrap();
+    let outsider = Outsider::start(&occupied.execution_path);
+    let target_occupied = crate::worktree_quarantine::Target {
+        path: occupied.execution_path.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: occupied.branch_name.clone(),
+        thread_id: Some("t_occupied".into()),
+    };
+    assert!(worktrees.quarantine(&target_occupied, Kind::Outsider, "r", &[4]).await);
+
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 3, "{done:?}");
+    assert_eq!(done.kept.len(), 1, "{done:?}");
+    assert!(done.dropped.is_empty(), "{done:?}");
+    assert!(!worktrees.is_quarantined(&gone_git.execution_path).await);
+    assert!(!worktrees.is_quarantined(&gone_fs.execution_path).await);
+    assert!(!worktrees.is_quarantined(&foreign_missing).await);
+    assert!(worktrees.is_quarantined(&occupied.execution_path).await);
+    assert!(!branch_exists(&ws, "agentoffice/t_gone_git").await, "own branch of git-removed missing worktree must be deleted");
+    assert!(!branch_exists(&ws, "agentoffice/t_gone_fs").await, "own branch of fs-removed missing worktree must be deleted");
+    assert!(branch_exists(&ws, "main").await, "non-own branch must be kept");
+    assert!(occupied.execution_path.exists());
+    assert!(branch_exists(&ws, "agentoffice/t_occupied").await);
+    let registered = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
+    assert!(!registered.contains("t_gone_git"), "{registered}");
+    assert!(!registered.contains("t_gone_fs"), "{registered}");
+    assert!(registered.contains("t_occupied"), "{registered}");
+
+    outsider.stop();
+    let final_done = worktrees.reclaim_quarantined().await;
+    assert_eq!(final_done.reclaimed.len(), 1, "{final_done:?}");
+    assert!(!branch_exists(&ws, "agentoffice/t_occupied").await);
+    assert!(worktrees.quarantine_list().list().await.is_empty());
+    db.close();
+}
+
+#[tokio::test]
+async fn reclaiming_a_missing_quarantined_worktree_preserves_user_prunable_worktree() {
+    let ws = repo("wq-keep-user-wt").await;
+    let data = test_dir("wq-keep-user-wt-data");
+    let user_parent = test_dir("wq-keep-user-wt-outside");
+    let user_wt = user_parent.join("user-feature-wt");
+    let user_wt_str = user_wt.to_string_lossy().into_owned();
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-keep-user-wt-db");
+
+    // User creates their own worktree outside the kernel's worktrees root with a non-agentoffice
+    // branch, then its directory goes missing (e.g. unmounted drive), leaving a prunable entry.
+    assert!(git(&ws, &["worktree", "add", "-b", "user-feature", &user_wt_str, "HEAD"]).await.ok);
+    std::fs::remove_dir_all(&user_wt).unwrap();
+    assert!(!user_wt.exists());
+    let before = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
+    assert!(before.contains("user-feature-wt"), "user prunable worktree must be registered before reclaim: {before}");
+
+    // Kernel has its own quarantined worktree whose folder was removed directly on disk.
+    let gone_kernel = worktrees.prepare(&db, &ws, "s1", "t_kernel_gone", Some("HEAD")).await.unwrap();
+    let target = crate::worktree_quarantine::Target {
+        path: gone_kernel.execution_path.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: gone_kernel.branch_name.clone(),
+        thread_id: Some("t_kernel_gone".into()),
+    };
+    assert!(worktrees.quarantine(&target, Kind::Outsider, "r", &[1]).await);
+    std::fs::remove_dir_all(&gone_kernel.execution_path).unwrap();
+    assert!(!gone_kernel.execution_path.exists());
+
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    assert!(done.kept.is_empty(), "{done:?}");
+    assert!(done.dropped.is_empty(), "{done:?}");
+    assert!(!worktrees.is_quarantined(&gone_kernel.execution_path).await);
+    assert!(!branch_exists(&ws, "agentoffice/t_kernel_gone").await, "kernel own branch must be deleted");
+
+    let after = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
+    assert!(!after.contains("t_kernel_gone"), "kernel worktree registration must be removed: {after}");
+    assert!(after.contains("user-feature-wt"), "user's own prunable worktree registration must remain: {after}");
+    assert!(branch_exists(&ws, "user-feature").await, "user's own branch must remain");
+
+    db.close();
+}
+
+#[tokio::test]
 async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
     let ws = repo("wq-cand").await;
     let run = RunIntegration::open(&ws, "run_q").await.unwrap();

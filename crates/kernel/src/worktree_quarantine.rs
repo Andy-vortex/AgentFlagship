@@ -173,6 +173,8 @@ struct Inner {
     backend: Mutex<Backend>,
     /// The last read problem logged; the same problem is logged once until a read is clean.
     last_problem: Mutex<Option<String>>,
+    #[cfg(test)]
+    warn_count: std::sync::atomic::AtomicUsize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -191,7 +193,12 @@ impl Quarantine {
 
     /// A memory list that starts from `text` as stored (tests: what the TS kernel wrote, or junk).
     pub fn memory_with(text: Option<&str>) -> Quarantine {
-        Quarantine(Arc::new(Inner { backend: Mutex::new(Backend::Memory(text.map(str::to_string))), last_problem: Mutex::new(None) }))
+        Quarantine(Arc::new(Inner {
+            backend: Mutex::new(Backend::Memory(text.map(str::to_string))),
+            last_problem: Mutex::new(None),
+            #[cfg(test)]
+            warn_count: std::sync::atomic::AtomicUsize::new(0),
+        }))
     }
 
     /// The process-wide list every [`Worktrees::new`] uses: in memory until [`clean_up_on_start`]
@@ -217,11 +224,30 @@ impl Quarantine {
         *lock(&self.0.backend) = Backend::Database(Arc::downgrade(state));
     }
 
+    fn is_shutting_down(&self) -> bool {
+        let weak = match &*lock(&self.0.backend) {
+            Backend::Memory(_) => return false,
+            Backend::Database(weak) => weak.clone(),
+        };
+        weak.upgrade().is_none_or(|state| state.orchestrator.shutting_down())
+    }
+
+    fn warn(&self, message: &str, fields: Value) {
+        #[cfg(test)]
+        self.0.warn_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        logging::warn("WORKTREE", message, fields);
+    }
+
+    #[cfg(test)]
+    pub fn warn_count_for_test(&self) -> usize {
+        self.0.warn_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn note(&self, problem: Option<String>) {
         let mut last = lock(&self.0.last_problem);
         match problem {
             Some(problem) if last.as_deref() != Some(problem.as_str()) => {
-                logging::warn("WORKTREE", &format!("工作树隔离清单{problem}"), json!({}));
+                self.warn(&format!("工作树隔离清单{problem}"), json!({}));
                 *last = Some(problem);
             }
             Some(_) => {}
@@ -612,17 +638,33 @@ impl Worktrees {
     pub async fn reclaim_quarantined(&self) -> Reclaimed {
         let list = self.quarantine_list();
         let mut done = Reclaimed::default();
+        if list.is_shutting_down() {
+            return done;
+        }
         for entry in list.list().await {
+            if list.is_shutting_down() {
+                break;
+            }
             let path = PathBuf::from(entry.path());
             let shown = entry.path().to_string();
             let Some(kind) = self.managed(&path) else {
-                logging::warn("WORKTREE", "隔离清单里的路径不是内核建的目录，移出清单，目录不动", json!({ "path": shown }));
+                if list.is_shutting_down() {
+                    break;
+                }
+                list.warn("隔离清单里的路径不是内核建的目录，移出清单，目录不动", json!({ "path": shown }));
                 let _ = list.remove(&path).await;
                 done.dropped.push(shown);
                 continue;
             };
             match occupancy(&path).await {
                 Occupancy::Missing => {
+                    if list.is_shutting_down() {
+                        break;
+                    }
+                    self.finish_reclaimed_metadata(&entry, &path, kind, true).await;
+                    if list.is_shutting_down() {
+                        break;
+                    }
                     if list.remove(&path).await.is_ok() {
                         logging::info("WORKTREE", &format!("隔离目录已不存在，移出清单：{shown}"), json!({}));
                         done.reclaimed.push(shown);
@@ -631,19 +673,32 @@ impl Worktrees {
                     }
                 }
                 Occupancy::InUse(pids) => {
-                    logging::warn("WORKTREE", &format!("隔离目录内仍有进程（仅报告，未结束），继续隔离：{shown}"), json!({ "pids": pids }));
+                    if list.is_shutting_down() {
+                        break;
+                    }
+                    list.warn(&format!("隔离目录内仍有进程（仅报告，未结束），继续隔离：{shown}"), json!({ "pids": pids }));
                     done.kept.push(shown);
                 }
                 Occupancy::Unknown(error) => {
-                    logging::warn("WORKTREE", &format!("无法检查隔离目录内的进程，继续隔离：{shown}"), json!({ "error": error }));
+                    if list.is_shutting_down() {
+                        break;
+                    }
+                    list.warn(&format!("无法检查隔离目录内的进程，继续隔离：{shown}"), json!({ "error": error }));
                     done.kept.push(shown);
                 }
                 Occupancy::Idle => {
-                    if self.remove_reclaimed(&entry, &path, kind).await && list.remove(&path).await.is_ok() {
+                    if list.is_shutting_down() {
+                        break;
+                    }
+                    let removed = self.remove_reclaimed(&entry, &path, kind).await;
+                    if list.is_shutting_down() {
+                        break;
+                    }
+                    if removed && list.remove(&path).await.is_ok() {
                         logging::info("WORKTREE", &format!("隔离目录内已无进程，已回收：{shown}"), json!({}));
                         done.reclaimed.push(shown);
                     } else {
-                        logging::warn("WORKTREE", &format!("隔离目录回收失败，继续隔离：{shown}"), json!({}));
+                        list.warn(&format!("隔离目录回收失败，继续隔离：{shown}"), json!({}));
                         done.kept.push(shown);
                     }
                 }
@@ -671,14 +726,36 @@ impl Worktrees {
         if std::fs::symlink_metadata(path).is_ok() {
             return false;
         }
+        if self.quarantine_list().is_shutting_down() {
+            return true;
+        }
+        self.finish_reclaimed_metadata(entry, path, kind, false).await;
+        true
+    }
+
+    /// Cleans up post-removal artifacts for a reclaimed folder: for a work tree, removes any
+    /// stale registration for `path` (when the folder was already missing) and deletes the
+    /// kernel's own branch (`agentoffice/<folder_name>`); for a candidate, removes its empty
+    /// temp directory.
+    async fn finish_reclaimed_metadata(&self, entry: &Entry, path: &Path, kind: Managed, remove_missing_registration: bool) {
+        let workspace = PathBuf::from(entry.workspace_path());
+        let repository = workspace.is_dir();
         match kind {
             Managed::Worktree => {
                 // Only the branch the kernel names after this folder; a candidate's branch is kept.
                 let own = path.file_name().map(|n| format!("agentoffice/{}", n.to_string_lossy()));
-                if let (true, Some(branch)) = (repository, entry.branch_name())
-                    && own.as_deref() == Some(branch)
-                {
-                    worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
+                if repository {
+                    if remove_missing_registration {
+                        worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
+                    }
+                    if self.quarantine_list().is_shutting_down() {
+                        return;
+                    }
+                    if let Some(branch) = entry.branch_name()
+                        && own.as_deref() == Some(branch)
+                    {
+                        worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
+                    }
                 }
             }
             Managed::Candidate => {
@@ -688,7 +765,6 @@ impl Worktrees {
                 }
             }
         }
-        true
     }
 }
 
@@ -711,8 +787,16 @@ pub fn bind_database(state: &Shared) {
 /// session list could not be read, and then nothing is pruned.
 pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees, active_sessions: Option<Vec<String>>) {
     bind_database(state);
+    let state = Arc::downgrade(state);
     tokio::spawn(async move {
+        let shutting_down = || state.upgrade().is_none_or(|s| s.orchestrator.shutting_down());
+        if shutting_down() {
+            return;
+        }
         let done = worktrees.reclaim_quarantined().await;
+        if shutting_down() {
+            return;
+        }
         if !done.reclaimed.is_empty() || !done.kept.is_empty() || !done.dropped.is_empty() {
             logging::info(
                 "WORKTREE",
@@ -720,7 +804,9 @@ pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees, active_sessions: 
                 json!({ "reclaimed": done.reclaimed, "kept": done.kept, "dropped": done.dropped }),
             );
         }
-        if let Some(active) = active_sessions {
+        if let Some(active) = active_sessions
+            && !shutting_down()
+        {
             worktrees.prune_stale(Some(&active)).await;
         }
     });
@@ -1098,5 +1184,48 @@ pub(crate) mod tests {
         }
         state_a.db.close();
         state_b.db.close();
+    }
+
+    #[tokio::test]
+    async fn reclaim_stops_quietly_without_touching_db_or_logging_warn_when_shutting_down() {
+        let data = crate::util::test_dir("wq-shutdown-guard");
+        let folder = data.join("worktrees").join("sess_sd").join("t_sd");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let state = test_state(&data);
+        let stored = json!([{
+            "path": text(&resolve(&folder)),
+            "workspacePath": text(&resolve(&data)),
+            "branchName": "agentoffice/t_sd",
+            "reason": "shutting down test",
+            "pids": [],
+            "at": 1766000000000i64,
+            "kind": "outsider",
+            "kernel": "rust"
+        }])
+        .to_string();
+        state.db.call(move |conn| write_row(conn, &stored)).await.unwrap();
+
+        let list = Quarantine::memory();
+        list.use_database(&state);
+        let worktrees = Worktrees::with_quarantine(&data, list.clone());
+
+        state.orchestrator.shut_down();
+        state.db.close();
+
+        let done = worktrees.reclaim_quarantined().await;
+        assert_eq!(done, Reclaimed::default(), "reclaim must stop immediately when shutting down");
+        assert_eq!(state.db.closed_call_count(), 0, "reclaim must not call Db::call after shutdown starts");
+        assert_eq!(list.warn_count_for_test(), 0, "reclaim must exit quietly without WARN logs on shutdown");
+        assert!(folder.is_dir(), "folder must not be removed once shutdown has started");
+
+        // Reopen DB and verify the quarantine list entry is still intact.
+        let reopened = test_state(&data);
+        let persisted = reopened.db.call(|conn| read_row(conn)).await.unwrap().unwrap();
+        let (entries, problem) = parse_list(Some(&persisted));
+        assert_eq!(problem, None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(path_key(Path::new(entries[0].path())), path_key(&folder));
+        reopened.db.close();
     }
 }
