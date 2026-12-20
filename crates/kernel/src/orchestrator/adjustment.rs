@@ -313,4 +313,39 @@ mod tests {
         assert!(reason.contains("检查"), "{reason}");
         assert!(!reason.contains("secret-log"), "raw failure must not leak: {reason}");
     }
+
+    // TS: exit-checkpoint.test.ts — 按退出时路由限制费用：配置升档、余额耗尽、忙碌成员均不可改派，撤权与候选漂移拦截过期确认
+    #[test]
+    fn exit_checkpoint_cost_ceiling_blocks_upgraded_resume_and_filters_alternatives() {
+        let tasks = tasks();
+        let rows = rows();
+        let locks = json!({"B": "worker1"}).as_object().cloned().unwrap();
+        let exits = HashMap::from([("B".to_string(), "test-free".to_string())]);
+        let agents = [
+            cli("worker1", json!({"modelId": "opus"})),
+            cli("worker2", json!({"modelId": "test-free"})),
+            cli("costly", json!({"modelId": "opus"})),
+            cli("empty", json!({"quota": {"source": "cli-config", "remainingTokens": 0, "updatedAt": 1, "modelId": "test-free"}})),
+            cli("busy", json!({"status": "RUNNING"})),
+            cli("supervisor", json!({"isSupervisor": true})),
+        ];
+
+        assert!(!can_resume_with(&tasks[1], Some(&agents[0]), "test-free"));
+
+        let result = suggest(Adjust {
+            tasks: &tasks,
+            rows: &rows,
+            locks: &locks,
+            agents: &agents,
+            invalidated: &[],
+            failure: None,
+            exit_models: &exits,
+        })
+        .unwrap();
+        assert_eq!(result["kind"], "offline");
+        assert_eq!(result["taskId"], "B");
+        assert!(result["reason"].as_str().unwrap_or_default().contains("费用"), "reason={}", result["reason"]);
+        let alt_ids: Vec<&str> = result["alternatives"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+        assert_eq!(alt_ids, vec!["worker2"]);
+    }
 }
