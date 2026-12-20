@@ -225,10 +225,39 @@ fn control() -> Option<&'static contain::linux::control::ControlServer> {
         .as_ref()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HardeningLog {
+    Info(&'static str),
+    Warn { message: &'static str, error: Option<String> },
+}
+
+/// Maps [`contain::hardening_outcome`] to the log entry [`start`] emits.
+/// `active_platform` is true only on platforms where hardening actually does work (Windows), so
+/// other platforms never emit a misleading "enabled" line.
+fn hardening_log(active_platform: bool, outcome: Option<&Result<(), String>>) -> Option<HardeningLog> {
+    match outcome {
+        Some(Ok(())) if active_platform => Some(HardeningLog::Info("内核进程加固已启用")),
+        Some(Ok(())) => None,
+        Some(Err(error)) => Some(HardeningLog::Warn { message: "内核进程加固失败", error: Some(error.clone()) }),
+        None => Some(HardeningLog::Warn { message: "内核进程加固尚未执行（init_process 未调用）", error: None }),
+    }
+}
+
+fn log_hardening_outcome() {
+    match hardening_log(cfg!(windows), contain::hardening_outcome()) {
+        Some(HardeningLog::Info(message)) => logging::info("CONTAIN", message, json!({})),
+        Some(HardeningLog::Warn { message, error: Some(error) }) => logging::warn("CONTAIN", message, json!({ "error": error })),
+        Some(HardeningLog::Warn { message, error: None }) => logging::warn("CONTAIN", message, json!({})),
+        None => {}
+    }
+}
+
 /// Kernel-side containment services of the HTTP kernel, started once the app state exists and
-/// before any worker terminal can start: on Linux the control socket (falls back to degraded mode with a warning,
-/// never fails the start), the subreaper and cgroup reports, and the sweep of adopted children.
+/// before any worker terminal can start: logs the process-hardening outcome, and on Linux starts
+/// the control socket (falls back to degraded mode with a warning, never fails the start), the
+/// subreaper and cgroup reports, and the sweep of adopted children.
 pub async fn start(state: &Shared) {
+    log_hardening_outcome();
     #[cfg(target_os = "linux")]
     linux_start(state);
     #[cfg(not(target_os = "linux"))]
@@ -973,5 +1002,32 @@ mod tests {
         assert!(lock(&KNOWN).contains(&4_000_000_001));
         unregister_child(4_000_000_001);
         assert!(!lock(&KNOWN).contains(&4_000_000_001));
+    }
+
+    #[test]
+    fn hardening_outcome_maps_to_expected_log_level_and_message() {
+        let ok: Result<(), String> = Ok(());
+        let err: Result<(), String> = Err("access denied".into());
+
+        assert_eq!(hardening_log(true, Some(&ok)), Some(HardeningLog::Info("内核进程加固已启用")));
+        assert_eq!(hardening_log(false, Some(&ok)), None);
+
+        assert_eq!(
+            hardening_log(true, Some(&err)),
+            Some(HardeningLog::Warn { message: "内核进程加固失败", error: Some("access denied".into()) })
+        );
+        assert_eq!(
+            hardening_log(false, Some(&err)),
+            Some(HardeningLog::Warn { message: "内核进程加固失败", error: Some("access denied".into()) })
+        );
+
+        assert_eq!(
+            hardening_log(true, None),
+            Some(HardeningLog::Warn { message: "内核进程加固尚未执行（init_process 未调用）", error: None })
+        );
+        assert_eq!(
+            hardening_log(false, None),
+            Some(HardeningLog::Warn { message: "内核进程加固尚未执行（init_process 未调用）", error: None })
+        );
     }
 }
