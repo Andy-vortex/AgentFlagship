@@ -486,3 +486,259 @@ async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
     assert!(!path.parent().unwrap().exists(), "the empty temp folder goes too");
     assert!(branch_exists(&ws, &run.candidate_branch).await);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Metadata queue (design 4.3 N15; TS `worktree-queue.test.ts`) & worktree/quarantine edge cases
+
+async fn queue_fixture(label: &str) -> (crate::util::TestDir, PathBuf, PathBuf, PathBuf) {
+    let root = test_dir(&format!("af nested {label} "));
+    let main_repo = root.join("repo");
+    let linked = root.join("linked");
+    let other = root.join("other");
+    std::fs::create_dir_all(&main_repo).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    for r in [&main_repo, &other] {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "fixture@example.invalid"],
+            vec!["config", "user.name", "fixture"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            assert!(git(r, &args).await.ok);
+        }
+    }
+    assert!(git(&main_repo, &["commit", "-q", "--allow-empty", "-m", "init"]).await.ok);
+    assert!(git(&other, &["commit", "-q", "--allow-empty", "-m", "init"]).await.ok);
+    let linked_str = linked.to_string_lossy().to_string();
+    assert!(git(&main_repo, &["worktree", "add", "--detach", &linked_str]).await.ok);
+    (root, main_repo, linked, other)
+}
+
+#[tokio::test]
+async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_root, main_repo, linked, _other) = queue_fixture("queue-ser").await;
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main repo lock");
+    let lock_linked = metadata_lock(&linked, GIT_TIME_LIMIT).await.expect("linked worktree lock");
+    assert!(Arc::ptr_eq(&lock_main, &lock_linked), "main repo and linked worktree share one metadata lock");
+
+    let busy = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for i in 0..18usize {
+        let cwd = if i % 2 == 1 { main_repo.clone() } else { linked.clone() };
+        let busy = busy.clone();
+        let peak = peak.clone();
+        handles.push(tokio::spawn(async move {
+            let lock = metadata_lock(&cwd, GIT_TIME_LIMIT).await.expect("lock");
+            let _guard = lock.lock().await;
+            let now = busy.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            busy.fetch_sub(1, Ordering::SeqCst);
+            if i == 3 { Err("expected") } else { Ok(i) }
+        }));
+    }
+    let mut ok_count = 0usize;
+    let mut err_three = false;
+    for (i, h) in handles.into_iter().enumerate() {
+        match h.await.unwrap() {
+            Ok(_) => ok_count += 1,
+            Err(_) if i == 3 => err_three = true,
+            Err(e) => panic!("unexpected error on {i}: {e}"),
+        }
+    }
+    assert_eq!(peak.load(Ordering::SeqCst), 1, "metadata queue runs one at a time");
+    assert_eq!(ok_count, 17);
+    assert!(err_three);
+
+    // Real concurrent metadata git commands across main_repo and linked succeed without lock contention.
+    let mut git_handles = Vec::new();
+    for i in 0..6usize {
+        let cwd = if i % 2 == 0 { main_repo.clone() } else { linked.clone() };
+        let branch = format!("agentoffice/q-{i}");
+        git_handles.push(tokio::spawn(async move {
+            let created = git(&cwd, &["branch", &branch]).await;
+            assert!(created.ok, "{created:?}");
+            let deleted = delete_branch(&cwd, &branch, None, GIT_TIME_LIMIT).await;
+            assert!(deleted.ok, "{deleted:?}");
+        }));
+    }
+    for h in git_handles {
+        h.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn metadata_queue_does_not_block_other_repos_or_plain_commands() {
+    let (_root, main_repo, linked, other) = queue_fixture("queue-noblock").await;
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main lock");
+    let lock_other = metadata_lock(&other, GIT_TIME_LIMIT).await.expect("other lock");
+    assert!(!Arc::ptr_eq(&lock_main, &lock_other), "distinct repositories have distinct metadata locks");
+
+    // Hold main_repo's metadata lock while running metadata on `other` and plain `status` on `linked`.
+    let _held = lock_main.lock().await;
+    let other_branch = git(&other, &["branch", "agentoffice/other-ok"]).await;
+    assert!(other_branch.ok, "{other_branch:?}");
+    let linked_status = git(&linked, &["status", "--porcelain"]).await;
+    assert!(linked_status.ok, "{linked_status:?}");
+    drop(_held);
+
+    // Deleting a non-existent branch with an expected SHA fails (TS `worktree-queue.test.ts`).
+    let sha = git(&main_repo, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
+    let missing_with_sha = delete_branch(&main_repo, "agentoffice/never-existed", Some(&sha), GIT_TIME_LIMIT).await;
+    assert!(!missing_with_sha.ok, "expected SHA on missing branch must fail");
+    assert!(delete_branch(&other, "agentoffice/other-ok", None, GIT_TIME_LIMIT).await.ok);
+}
+
+#[tokio::test]
+async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids() {
+    let data = test_dir("wt-nongit-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wt-nongit-db");
+
+    // Existing non-git workspace: falls back to workspace itself without creating a worktree.
+    let plain = test_dir("wt-plain");
+    let ctx = worktrees.prepare(&db, &plain, "s1", "t1", None).await.unwrap();
+    assert!(!ctx.is_git_worktree);
+    assert_eq!(ctx.execution_path, plain.to_path_buf());
+    assert_eq!(ctx.branch_name, None);
+
+    // Non-existent workspace: creates a thread folder under worktrees base.
+    let missing = data.join("does-not-exist");
+    let created = worktrees.prepare(&db, &missing, "s1", "t_missing", None).await.unwrap();
+    assert!(!created.is_git_worktree);
+    assert_eq!(created.execution_path, worktrees.base().join("s1").join("t_missing"));
+    assert!(created.execution_path.is_dir());
+
+    // Explicit base ref on non-git workspace returns NotGit.
+    assert_eq!(worktrees.prepare(&db, &plain, "s1", "t2", Some("HEAD")).await, Err(WorktreeError::NotGit));
+
+    // Invalid session id and non-existent base ref on a real git repo.
+    let ws = repo("wt-explicit-base").await;
+    std::fs::write(ws.join(".agentoffice.json"), r#"{"worktree":{"setupCommands":["git status"]}}"#).unwrap();
+    assert_eq!(worktrees.prepare(&db, &ws, "../bad", "t1", None).await, Err(WorktreeError::InvalidId));
+    assert!(matches!(worktrees.prepare(&db, &ws, "s1", "t1", Some("refs/heads/no-such-ref")).await, Err(WorktreeError::BadBase(_))));
+
+    // Explicit base_ref (managed run) skips setupCommands consent and sharedDirs.
+    let managed_ctx = worktrees.prepare(&db, &ws, "s1", "t_base", Some("HEAD")).await.unwrap();
+    assert!(managed_ctx.is_git_worktree);
+    assert_eq!(managed_ctx.base_commit.as_deref().map(str::len), Some(40));
+    assert!(managed_ctx.setup_notes.is_empty());
+    assert!(managed_ctx.shared_links.is_empty());
+    worktrees.cleanup(&managed_ctx).await;
+
+    // list rejects invalid session ids.
+    assert!(worktrees.list("../s1").is_empty());
+    assert!(worktrees.list("").is_empty());
+    db.close();
+}
+
+#[tokio::test]
+async fn setup_commands_refusal_and_failure_notes() {
+    let ws = repo("wt-setup-fail").await;
+    std::fs::write(
+        ws.join(".agentoffice.json"),
+        r#"{"worktree":{"setupCommands":["git rev-parse --verify refs/heads/missing","echo a && echo b"]}}"#,
+    )
+    .unwrap();
+    let data = test_dir("wt-setup-fail-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wt-setup-fail-db");
+
+    // First call: pending approval -> cleaned up.
+    let Err(WorktreeError::NotApproved { request, refused: false }) = worktrees.prepare(&db, &ws, "s1", "t1", None).await else {
+        panic!("expected pending approval");
+    };
+    let (id, hash) = (request["id"].as_str().unwrap().to_string(), request["contentHash"].as_str().unwrap().to_string());
+    assert!(!worktrees.base().join("s1").join("t1").exists());
+    assert!(!branch_exists(&ws, "agentoffice/t1").await);
+
+    // Refuse -> returns NotApproved { refused: true } and cleans up again.
+    let (id_refuse, hash_refuse) = (id.clone(), hash.clone());
+    db.call(move |conn| consent::decide(conn, &id_refuse, false, &hash_refuse)).await.unwrap();
+    let Err(WorktreeError::NotApproved { refused: true, .. }) = worktrees.prepare(&db, &ws, "s1", "t1", None).await else {
+        panic!("expected refused approval");
+    };
+    assert!(!worktrees.base().join("s1").join("t1").exists());
+    assert!(!branch_exists(&ws, "agentoffice/t1").await);
+
+    // Approve -> failing command and shell-syntax command produce failure notes without failing prepare.
+    db.call(move |conn| consent::decide(conn, &id, true, &hash)).await.unwrap();
+    let ctx = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert_eq!(ctx.setup_notes.len(), 2, "{:?}", ctx.setup_notes);
+    assert!(ctx.setup_notes[0].starts_with("setup failed ("), "{:?}", ctx.setup_notes);
+    assert!(ctx.setup_notes[1].contains("needs a shell"), "{:?}", ctx.setup_notes);
+    worktrees.cleanup(&ctx).await;
+    db.close();
+}
+
+#[tokio::test]
+async fn prune_stale_without_active_list_keeps_fresh_sessions() {
+    let data = test_dir("wt-prune-age");
+    let worktrees = private(&data);
+    std::fs::create_dir_all(worktrees.base().join("fresh").join("t1")).unwrap();
+    std::fs::create_dir_all(worktrees.base().join("empty")).unwrap();
+    std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
+
+    let removed = worktrees.prune_stale(None).await;
+    assert_eq!(removed, 2, "empty folder and stray file removed; fresh non-empty session kept");
+    assert!(worktrees.base().join("fresh").join("t1").exists());
+    assert!(!worktrees.base().join("empty").exists());
+    assert!(!worktrees.base().join("stray.txt").exists());
+}
+
+#[tokio::test]
+async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_outsider_and_missing_reclaim() {
+    let ws = repo("wq-extra").await;
+    let data = test_dir("wq-extra-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wq-extra-db");
+
+    // Explicit base_ref skips a quarantined slot and moves to -r2.
+    let q_slot = worktrees.base().join("s1").join("t1");
+    let target = crate::worktree_quarantine::Target {
+        path: q_slot.clone(),
+        workspace_path: ws.to_path_buf(),
+        branch_name: Some("agentoffice/t1".into()),
+        thread_id: Some("t1".into()),
+    };
+    assert!(worktrees.quarantine(&target, Kind::Unconfirmed, "退出未确认", &[]).await);
+    let moved = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
+    assert_eq!(moved.execution_path, worktrees.base().join("s1").join("t1-r2"));
+    assert_eq!(moved.branch_name.as_deref(), Some("agentoffice/t1-r2"));
+    assert_eq!(moved.base_commit.as_deref().map(str::len), Some(40));
+    worktrees.cleanup(&moved).await;
+
+    // Reclaiming a quarantined folder that does not exist on disk drops it into `reclaimed`.
+    let reclaimed = worktrees.reclaim_quarantined().await;
+    assert_eq!(reclaimed.reclaimed.len(), 1, "{reclaimed:?}");
+    assert!(worktrees.quarantine_list().list().await.is_empty());
+
+    // cleanup on a non-git Context leaves the folder alone and does not quarantine it.
+    let plain_dir = worktrees.base().join("s_plain").join("t_plain");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    let non_git =
+        Context { is_git_worktree: false, workspace_path: ws.to_path_buf(), execution_path: plain_dir.clone(), ..Context::default() };
+    worktrees.cleanup(&non_git).await;
+    assert!(plain_dir.exists());
+    assert!(!worktrees.is_quarantined(&plain_dir).await);
+
+    // cleanup_session keeps an in-use folder (and quarantines it) while removing idle siblings.
+    let busy_dir = worktrees.base().join("s_mix").join("t_busy");
+    let idle_dir = worktrees.base().join("s_mix").join("t_idle");
+    std::fs::create_dir_all(&busy_dir).unwrap();
+    std::fs::create_dir_all(&idle_dir).unwrap();
+    let outsider = Outsider::start(&busy_dir);
+    worktrees.cleanup_session("s_mix").await;
+    assert!(busy_dir.exists(), "in-use folder stays");
+    assert!(!idle_dir.exists(), "idle sibling is removed");
+    assert!(worktrees.is_quarantined(&busy_dir).await);
+    drop(outsider);
+
+    let done = worktrees.reclaim_quarantined().await;
+    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    assert!(!busy_dir.exists());
+    db.close();
+}
