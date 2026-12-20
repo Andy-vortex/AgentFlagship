@@ -168,7 +168,7 @@ section 7.
 | P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
 | P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle, shutdown-idle-connection |
 | P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
-| P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`) | `db.rs` tests |
+| P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`); legacy plaintext provider keys in these backups are sealed at start once the database's own keys are (`repo/providers.rs` `seal_backups`); `history.db.pre-1.7.0.bak` is never touched and may hold plaintext keys | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 

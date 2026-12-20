@@ -205,6 +205,164 @@ pub fn seal_legacy_keys(conn: &Connection, secrets: &SecretBox) -> ApiResult<usi
     Ok(changed)
 }
 
+/// Seals legacy plaintext provider keys left inside pre-upgrade backups (`history.db.schema-v<N>.bak`).
+/// Returns the number of backup files sealed. Any failure leaves the original backup untouched,
+/// logs a warning without key material, and continues to the next file.
+pub fn seal_backups(data_dir: &std::path::Path, secrets: &SecretBox) -> usize {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return 0;
+    };
+    let mut sealed_files = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !is_schema_backup_name(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        match seal_one_backup(&path, secrets) {
+            Ok(true) => sealed_files += 1,
+            Ok(false) => {}
+            Err(error) => {
+                crate::logging::warn(
+                    "SECRETS",
+                    "升级前备份中的旧版明文 API Key 未能加密，下次启动重试",
+                    json!({ "file": name_str, "error": error }),
+                );
+            }
+        }
+    }
+    sealed_files
+}
+
+fn is_schema_backup_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
+    let Some(digits) = rest.strip_suffix(".bak") else { return false };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn table_row_counts(conn: &Connection) -> Result<Vec<(String, i64)>, String> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut counts = Vec::with_capacity(tables.len());
+    for table in tables {
+        let quoted = table.replace('"', "\"\"");
+        let count: i64 = conn.query_row(&format!(r#"SELECT COUNT(*) FROM "{quoted}""#), [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        counts.push((table, count));
+    }
+    Ok(counts)
+}
+
+fn seal_one_backup(backup: &std::path::Path, secrets: &SecretBox) -> Result<bool, String> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let source = Connection::open_with_flags(backup, flags).map_err(|e| e.to_string())?;
+    source.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let orig_version: i64 = source.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let has_providers: bool = source
+        .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'providers'", [], |_| Ok(()))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .is_some();
+    if !has_providers {
+        return Ok(false);
+    }
+    let orig_rows: Vec<(String, String)> = source
+        .prepare("SELECT id, api_key FROM providers ORDER BY id")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if !orig_rows.iter().any(|(_, key)| !key.is_empty() && !crate::secret::is_sealed(key)) {
+        return Ok(false);
+    }
+    let orig_counts = table_row_counts(&source)?;
+
+    let temp = crate::db::sibling(backup, &format!(".{}.tmp", util::uuid_prefix(8)));
+    let result = (|| -> Result<(), String> {
+        source.execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
+        drop(source);
+        crate::fsutil::make_file_private(&temp, &mut |m| crate::logging::warn("SECRETS", &m, json!({})));
+
+        let temp_conn = Connection::open(&temp).map_err(|e| e.to_string())?;
+        temp_conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        temp_conn.execute_batch("PRAGMA journal_mode = MEMORY;").map_err(|e| e.to_string())?;
+        seal_legacy_keys(&temp_conn, secrets).map_err(|e| e.message)?;
+        temp_conn.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
+
+        // Verify the sealed copy before replacing the original backup.
+        let check: String = temp_conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if check != "ok" {
+            return Err("quick_check 未通过".into());
+        }
+        let copied_version: i64 = temp_conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if copied_version != orig_version {
+            return Err(format!("user_version 不一致: 期望 {orig_version}，实际 {copied_version}"));
+        }
+        let new_counts = table_row_counts(&temp_conn)?;
+        if new_counts != orig_counts {
+            return Err("表行数与原备份不一致".into());
+        }
+        let new_rows: Vec<(String, String)> = temp_conn
+            .prepare("SELECT id, api_key FROM providers ORDER BY id")
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        if new_rows.len() != orig_rows.len() {
+            return Err("providers 行数不一致".into());
+        }
+        for ((orig_id, orig_key), (new_id, new_key)) in orig_rows.iter().zip(new_rows.iter()) {
+            if orig_id != new_id {
+                return Err("providers 主键顺序不一致".into());
+            }
+            if orig_key.is_empty() {
+                if !new_key.is_empty() {
+                    return Err("原本为空的 api_key 变为非空".into());
+                }
+            } else {
+                if !crate::secret::is_sealed(new_key) {
+                    return Err("非空 api_key 未完成加密".into());
+                }
+                if crate::secret::is_sealed(orig_key) {
+                    if new_key != orig_key {
+                        return Err("已加密的 api_key 发生意外变化".into());
+                    }
+                } else {
+                    match secrets.open(new_key) {
+                        crate::secret::Opened::Value(opened) if opened == *orig_key => {}
+                        crate::secret::Opened::Value(_) => return Err("加密后的 api_key 解密结果与原文不一致".into()),
+                        _ => return Err("加密后的 api_key 无法解密校验".into()),
+                    }
+                }
+            }
+        }
+        drop(temp_conn);
+
+        crate::db::sync_file(&temp).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, backup).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(dir) = backup.parent() {
+            std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(true)
+}
+
 /// Attempts of [`truncate_wal`] and the pause between two of them: at most 200 ms in all.
 const TRUNCATE_ATTEMPTS: u32 = 5;
 const TRUNCATE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);

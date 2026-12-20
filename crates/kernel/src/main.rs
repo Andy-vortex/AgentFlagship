@@ -379,10 +379,19 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let database = db::Db::start(opened.conn);
     let secrets = Arc::new(secret::SecretBox::new(data_dir.join("secret.key")));
     {
-        let secrets = secrets.clone();
-        match database.call(move |conn| repo::seal_legacy_keys(conn, &secrets)).await {
-            Ok(0) => {}
-            Ok(n) => logging::info("DB", "已加密旧版明文 API Key", json!({ "count": n })),
+        let secrets_for_db = secrets.clone();
+        match database.call(move |conn| repo::seal_legacy_keys(conn, &secrets_for_db)).await {
+            Ok(n) => {
+                if n > 0 {
+                    logging::info("DB", "已加密旧版明文 API Key", json!({ "count": n }));
+                }
+                let (dir, secrets) = (data_dir.clone(), secrets.clone());
+                if let Ok(files) = tokio::task::spawn_blocking(move || repo::seal_backups(&dir, &secrets)).await
+                    && files > 0
+                {
+                    logging::info("DB", "已加密升级前备份中的旧版明文 API Key", json!({ "files": files }));
+                }
+            }
             Err(_) => logging::warn("DB", "旧版明文 API Key 加密失败，下次启动重试", json!({})),
         }
     }

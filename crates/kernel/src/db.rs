@@ -205,7 +205,7 @@ pub fn backup_path(db_path: &Path, version: i64) -> PathBuf {
     db_path.with_file_name(name)
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
@@ -259,7 +259,7 @@ struct Publish {
 }
 
 /// Flushes a finished file to the disk (`FlushFileBuffers` needs write access on Windows).
-fn sync_file(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
     fs::OpenOptions::new().read(true).write(true).open(path)?.sync_all()
 }
 
@@ -1232,5 +1232,215 @@ mod tests {
         assert!(is_timeline_noise("触发第12次返工"));
         assert!(!is_timeline_noise("触发第次返工"));
         assert!(!is_timeline_noise("普通消息"));
+    }
+
+    const TEST_LEGACY_KEY: &str = "sk-test-0123456789abcdefPLAINTEXTMARKER";
+
+    fn legacy_database_with_key(name: &str, version: usize) -> (util::TestDir, PathBuf) {
+        let dir = util::test_dir(name);
+        let path = dir.join("history.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            run_migrations(&conn, &MIGRATIONS[..version]).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s1', '旧', '/w', 'claude', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers (id, name, type, base_url, api_key, models_json, is_verified, updated_at) VALUES ('prov_legacy', 'legacy', 'openai-compatible', 'https://api.example.invalid/v1', ?, '[]', 1, 1)",
+                [TEST_LEGACY_KEY],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers (id, name, type, base_url, api_key, models_json, is_verified, updated_at) VALUES ('prov_empty', 'empty', 'openai-compatible', 'https://api.example.invalid/v1', '', '[]', 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        (dir, path)
+    }
+
+    fn bytes_contain(path: &Path, needle: &[u8]) -> bool {
+        fs::read(path).map(|bytes| bytes.windows(needle.len()).any(|w| w == needle)).unwrap_or(false)
+    }
+
+    fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_files_recursive(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    fn assert_sealed_state(dir: &Path, db_path: &Path, backup: &Path, expected_backup_version: i64) {
+        let key_file = dir.join("secret.key");
+        let master_key = fs::read(&key_file).unwrap();
+        let mut all_files = Vec::new();
+        collect_files_recursive(dir, &mut all_files);
+        for file in &all_files {
+            if file == &key_file {
+                continue;
+            }
+            assert!(!bytes_contain(file, TEST_LEGACY_KEY.as_bytes()), "plaintext key found in {}", file.display());
+        }
+        assert!(bytes_contain(backup, crate::secret::PREFIX_V1.as_bytes()), "sealed prefix missing in {}", backup.display());
+        assert!(!bytes_contain(backup, &master_key), "master key bytes found in {}", backup.display());
+
+        let secrets = crate::secret::SecretBox::new(key_file);
+        for (label, target) in [("main", db_path), ("backup", backup)] {
+            let conn = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let raw_legacy: String = conn.query_row("SELECT api_key FROM providers WHERE id = 'prov_legacy'", [], |r| r.get(0)).unwrap();
+            let raw_empty: String = conn.query_row("SELECT api_key FROM providers WHERE id = 'prov_empty'", [], |r| r.get(0)).unwrap();
+            assert!(crate::secret::is_sealed(&raw_legacy), "{label} prov_legacy should be sealed");
+            assert_eq!(secrets.open_or_empty("prov_legacy", &raw_legacy), TEST_LEGACY_KEY, "{label} prov_legacy");
+            assert_eq!(raw_empty, "", "{label} prov_empty");
+            if label == "backup" {
+                assert_eq!(user_version(&conn).unwrap(), expected_backup_version);
+                let title: String = conn.query_row("SELECT title FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+                assert_eq!(title, "旧");
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "backup permissions should be 0600, got {:o}", mode);
+        }
+    }
+
+    // TS: secret-storage.test.ts — legacy plaintext rows are encrypted on start, idempotently, and leave no plaintext in the file or a later backup
+    #[test]
+    fn upgrade_from_v4_and_v5_leaves_no_plaintext_key_in_any_file() {
+        for version in [4usize, 5usize] {
+            let (dir, path) = legacy_database_with_key(&format!("seal-upgrade-v{version}"), version);
+            let backup = backup_path(&path, version as i64);
+            let secrets = crate::secret::SecretBox::new(dir.join("secret.key"));
+
+            // Start sequence matching main.rs: open_database -> seal_legacy_keys -> close -> seal_backups.
+            let opened = open_database(&dir).unwrap();
+            assert_eq!(opened.previous_version, Some(version as i64));
+            assert_eq!(opened.backup.as_deref(), Some(backup.as_path()));
+            assert_eq!(crate::repo::seal_legacy_keys(&opened.conn, &secrets).unwrap(), 1);
+            drop(opened);
+            assert_eq!(crate::repo::seal_backups(&dir, &secrets), 1, "v{version}");
+
+            assert_sealed_state(&dir, &path, &backup, version as i64);
+
+            // Idempotent: a second start does not rewrite the backup.
+            let backup_bytes = fs::read(&backup).unwrap();
+            let opened2 = open_database(&dir).unwrap();
+            assert_eq!(crate::repo::seal_legacy_keys(&opened2.conn, &secrets).unwrap(), 0);
+            drop(opened2);
+            assert_eq!(crate::repo::seal_backups(&dir, &secrets), 0, "v{version} second start");
+            assert_eq!(fs::read(&backup).unwrap(), backup_bytes, "v{version} backup bytes changed on second start");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    // PF1: 以前 Rust 升级留下的明文备份
+    #[test]
+    fn an_existing_plaintext_backup_is_sealed_on_the_next_start() {
+        let (dir, path) = legacy_database_with_key("seal-existing-bak", 4);
+        let backup = backup_path(&path, 4);
+        let secrets = crate::secret::SecretBox::new(dir.join("secret.key"));
+
+        // Simulate older Rust start: open_database + seal_legacy_keys, without seal_backups.
+        let opened = open_database(&dir).unwrap();
+        assert_eq!(crate::repo::seal_legacy_keys(&opened.conn, &secrets).unwrap(), 1);
+        drop(opened);
+        assert!(bytes_contain(&backup, TEST_LEGACY_KEY.as_bytes()), "older behavior leaves plaintext in backup");
+
+        // Empirical check: read-only open of VACUUM INTO backup creates no side files and is not WAL.
+        let before_names = names_in(&dir);
+        {
+            let ro = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).unwrap();
+            let mode: String = ro.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "delete", "VACUUM INTO backup should use delete journal mode, got {mode}");
+        }
+        assert_eq!(names_in(&dir), before_names, "read-only open of backup must not create side files");
+
+        // Empirical check: truncate_wal on a MEMORY journal-mode temp copy returns true without error.
+        {
+            let probe = dir.join("probe-memory.db");
+            let probe_conn = Connection::open(&probe).unwrap();
+            probe_conn.execute_batch("PRAGMA journal_mode = MEMORY; CREATE TABLE t (x);").unwrap();
+            assert!(crate::repo::truncate_wal(&probe_conn), "truncate_wal on MEMORY journal mode should be a harmless no-op");
+            drop(probe_conn);
+            fs::remove_file(&probe).unwrap();
+        }
+
+        // Next start seals the existing backup.
+        let opened2 = open_database(&dir).unwrap();
+        assert_eq!(crate::repo::seal_legacy_keys(&opened2.conn, &secrets).unwrap(), 0);
+        drop(opened2);
+        assert_eq!(crate::repo::seal_backups(&dir, &secrets), 1);
+
+        assert_sealed_state(&dir, &path, &backup, 4);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // PF1: 封存失败不丢数据
+    #[test]
+    fn a_seal_failure_leaves_database_and_backup_untouched() {
+        let (dir, path) = legacy_database_with_key("seal-failure", 4);
+        let backup = backup_path(&path, 4);
+        let key_path = dir.join("secret.key");
+        // Make secret.key unusable by placing a directory at its path.
+        fs::create_dir(&key_path).unwrap();
+
+        let opened = open_database(&dir).unwrap();
+        assert!(backup.exists());
+        let backup_before = fs::read(&backup).unwrap();
+        let bad_secrets = crate::secret::SecretBox::new(key_path.clone());
+        assert!(crate::repo::seal_legacy_keys(&opened.conn, &bad_secrets).is_err());
+        let stored_main: String =
+            opened.conn.query_row("SELECT api_key FROM providers WHERE id = 'prov_legacy'", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored_main, TEST_LEGACY_KEY);
+        drop(opened);
+
+        // Even if seal_backups is called with an unusable key, it leaves backup untouched and no temp/journal files.
+        assert_eq!(crate::repo::seal_backups(&dir, &bad_secrets), 0);
+        assert_eq!(fs::read(&backup).unwrap(), backup_before);
+        for name in names_in(&dir) {
+            assert!(!name.ends_with(".tmp") && !name.ends_with("-journal"), "unexpected leftover file: {name}");
+        }
+
+        // Restore normal key path and run the start sequence again.
+        fs::remove_dir(&key_path).unwrap();
+        let good_secrets = crate::secret::SecretBox::new(key_path);
+        let opened2 = open_database(&dir).unwrap();
+        assert_eq!(crate::repo::seal_legacy_keys(&opened2.conn, &good_secrets).unwrap(), 1);
+        drop(opened2);
+        assert_eq!(crate::repo::seal_backups(&dir, &good_secrets), 1);
+
+        assert_sealed_state(&dir, &path, &backup, 4);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // PF1: TS 的回退备份不动
+    #[test]
+    fn the_typescript_pre_1_7_0_backup_is_never_touched() {
+        let (dir, path) = legacy_database_with_key("seal-pre-170", 4);
+        let pre_backup = dir.join("history.db.pre-1.7.0.bak");
+        {
+            let source = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            source.execute("VACUUM INTO ?", [pre_backup.to_string_lossy().as_ref()]).unwrap();
+        }
+        assert!(bytes_contain(&pre_backup, TEST_LEGACY_KEY.as_bytes()));
+        let pre_bytes = fs::read(&pre_backup).unwrap();
+
+        let secrets = crate::secret::SecretBox::new(dir.join("secret.key"));
+        let opened = open_database(&dir).unwrap();
+        assert_eq!(crate::repo::seal_legacy_keys(&opened.conn, &secrets).unwrap(), 1);
+        drop(opened);
+        assert_eq!(crate::repo::seal_backups(&dir, &secrets), 1);
+
+        assert_eq!(fs::read(&pre_backup).unwrap(), pre_bytes, "history.db.pre-1.7.0.bak must never be modified");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
