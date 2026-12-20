@@ -16,6 +16,7 @@
 //!   identity check (pidfd on Linux, start time on macOS). A process found only by its directory is
 //!   never signalled (design 6).
 
+#[cfg(windows)]
 use std::io;
 use std::time::Duration;
 
