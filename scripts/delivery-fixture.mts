@@ -196,7 +196,7 @@ if(scenario==='ADVICE'){
   })) : [];
   repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(scenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
     ...(scenario==='INCOMPLETE_DIFF' ? {
-      impact:[{sha:baseline,criterion:'api:1',label:'并发预约仅一次成功',direct:['api'],downstream:['ui'],threads:[th.id,extra[0].id]}],
+      impact:[{sha:baseline,criterion:'api:1',label:'并发预约仅一次成功',direct:['api'],downstream:['ui'],threads:[th.id,extra[1].id]}],
       coverage:{sha,files:[{name:'src/booking.ts',bytes:70000,binary:false,removed:false}],
         bytes:70100, inventoryComplete:true,readable:false,expected:3,blocks:[],constraints:['api → ui']},
     } : {}),
