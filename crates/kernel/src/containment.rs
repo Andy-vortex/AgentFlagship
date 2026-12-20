@@ -540,13 +540,8 @@ pub(crate) struct LeaderExit {
 }
 
 #[cfg(unix)]
-fn signal_name(signal: i32) -> String {
-    nix::sys::signal::Signal::try_from(signal).map(|s| s.as_str().to_string()).unwrap_or_else(|_| signal.to_string())
-}
-
-#[cfg(unix)]
 fn leader_exit(code: Option<i32>, signal: Option<i32>) -> LeaderExit {
-    LeaderExit { code: code.map(|c| c as u32), signal: signal.map(signal_name), setup_failed: None }
+    LeaderExit { code: code.map(|c| c as u32), signal: signal.map(contain::posix::signal_name), setup_failed: None }
 }
 
 /// The result of one confirmation check (design 3.2): `confirmed` when no member is left and the

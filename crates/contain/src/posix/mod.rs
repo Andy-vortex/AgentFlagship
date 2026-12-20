@@ -62,6 +62,11 @@ impl Signal {
     }
 }
 
+/// The POSIX name of a signal number (e.g. `"SIGKILL"`), or its decimal number if unknown.
+pub fn signal_name(signal: i32) -> String {
+    NixSignal::try_from(signal).map(|s| s.as_str().to_string()).unwrap_or_else(|_| signal.to_string())
+}
+
 impl From<Stop> for Signal {
     fn from(stop: Stop) -> Self {
         match stop {
