@@ -389,7 +389,7 @@ impl PtyManager {
                 let contained = contained.clone();
                 let _ = std::thread::Builder::new().name("af-pty-release".into()).spawn(move || {
                     contained.kill_tree();
-                    contained.release();
+                    let _ = contained.release();
                 });
                 return Err(PtyError::Spawn(format!("无法读取终端: {error}")));
             }
@@ -502,10 +502,11 @@ impl PtyManager {
                 }
             }
             let (abandoned, survivors) = confirm(&terminal, leader.is_some(), &confirm_sender, &mut abandon).await;
-            {
+            let release = {
                 let contained = terminal.contained.clone();
-                let _ = blocking(move || contained.release()).await;
-            }
+                blocking(move || contained.release()).await.unwrap_or_else(|| containment::ReleaseOutcome::unconfirmed(None))
+            };
+            let abandoned = finalize_confirmation(abandoned, &survivors, release, &confirm_sender);
             lock(&terminal.writer).take();
             // The tree is gone and released, so nothing writes any more: close the terminal, then
             // let the reader drain what is left. ConPTY keeps its output open until the
@@ -763,7 +764,8 @@ async fn stop_terminal(
 
 /// Exit confirmation (design 3.2): returns whether the terminal was abandoned and which members
 /// survived then. `leader_exited` is false when a stop gave up on the leader: one last kill and
-/// list decide.
+/// list decide. `Confirmation::Confirmed` is sent only after [`Contained::release`] also confirms
+/// (via [`finalize_confirmation`]).
 async fn confirm(
     terminal: &Terminal,
     leader_exited: bool,
@@ -775,7 +777,6 @@ async fn confirm(
         kill_tree(&contained).await;
         let last = check(&contained).await;
         if last.confirmed {
-            confirm.send_replace(Confirmation::Confirmed);
             return (false, Vec::new());
         }
         confirm.send_replace(Confirmation::Abandoned { reason: STOP_UNCONFIRMED.into(), pids: last.pids.clone() });
@@ -788,7 +789,6 @@ async fn confirm(
     loop {
         last = check(&contained).await;
         if last.confirmed {
-            confirm.send_replace(Confirmation::Confirmed);
             return (false, Vec::new());
         }
         if Instant::now() >= quick {
@@ -811,10 +811,30 @@ async fn confirm(
         kill_tree(&contained).await;
         last = check(&contained).await;
         if last.confirmed {
-            confirm.send_replace(Confirmation::Confirmed);
             return (false, Vec::new());
         }
         confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
+    }
+}
+
+/// Combines [`confirm`] with [`Contained::release`] (design 3.2): if the shim's `Bye` did not
+/// confirm a drained tree (or never arrived), the terminal enters `Abandoned` instead of
+/// `Confirmed`, taking the same reporting and worktree-quarantine path as surviving members.
+fn finalize_confirmation(
+    abandoned: bool,
+    survivors: &[u32],
+    release: containment::ReleaseOutcome,
+    confirm: &watch::Sender<Confirmation>,
+) -> bool {
+    if abandoned {
+        return true;
+    }
+    if release.confirmed {
+        confirm.send_replace(Confirmation::Confirmed);
+        false
+    } else {
+        confirm.send_replace(Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: survivors.to_vec() });
+        true
     }
 }
 
@@ -1367,5 +1387,26 @@ mod tests {
         for i in 0..spawned.writers.len() {
             assert!(stopped_growing(&dir.join(format!("probe.{i}"))).await, "probe {i} still grows");
         }
+    }
+
+    #[test]
+    fn undrained_release_marks_terminal_abandoned() {
+        let (tx, rx) = watch::channel(Confirmation::Confirming);
+        assert!(!finalize_confirmation(false, &[], containment::ReleaseOutcome::confirmed(), &tx));
+        assert_eq!(*rx.borrow(), Confirmation::Confirmed);
+
+        let (tx, rx) = watch::channel(Confirmation::Confirming);
+        assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(Some(2)), &tx));
+        assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: Vec::new() });
+
+        let (tx, rx) = watch::channel(Confirmation::Confirming);
+        assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(None), &tx));
+        assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: Vec::new() });
+
+        // Already abandoned with surviving pids: keep the existing abandoned state intact.
+        let existing = Confirmation::Abandoned { reason: STOP_UNCONFIRMED.into(), pids: vec![42] };
+        let (tx, rx) = watch::channel(existing.clone());
+        assert!(finalize_confirmation(true, &[42], containment::ReleaseOutcome::unconfirmed(Some(1)), &tx));
+        assert_eq!(*rx.borrow(), existing);
     }
 }

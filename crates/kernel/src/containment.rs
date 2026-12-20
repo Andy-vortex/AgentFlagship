@@ -588,6 +588,39 @@ pub(crate) struct Check {
     pub pids: Vec<Pid>,
 }
 
+/// Outcome of [`Contained::release`]: whether the shim (on Linux) confirmed its subtree was
+/// drained before leaving (design 3.2, K1a M1). On platforms without a control-linked shim
+/// (Windows, macOS) or when no shim ran, `confirmed` is `true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReleaseOutcome {
+    pub confirmed: bool,
+    pub remaining: Option<u32>,
+}
+
+impl ReleaseOutcome {
+    pub(crate) fn confirmed() -> Self {
+        Self { confirmed: true, remaining: None }
+    }
+
+    pub(crate) fn unconfirmed(remaining: Option<u32>) -> Self {
+        Self { confirmed: false, remaining }
+    }
+}
+
+/// Evaluates the shim's reply to `KernelMessage::Exit` (design 3.2, K1a M1): only
+/// `Bye { drained: true, .. }` counts as confirmed; `drained: false` or a missing/unexpected reply
+/// is unconfirmed.
+#[cfg(any(target_os = "linux", test))]
+fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
+    match answer {
+        Some(contain::common::protocol::ShimMessage::Bye { drained: true, .. }) => ReleaseOutcome::confirmed(),
+        Some(contain::common::protocol::ShimMessage::Bye { drained: false, remaining, .. }) => {
+            ReleaseOutcome::unconfirmed(Some(*remaining))
+        }
+        _ => ReleaseOutcome::unconfirmed(None),
+    }
+}
+
 #[cfg(target_os = "linux")]
 type Request = (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
 
@@ -597,7 +630,9 @@ enum LinkState {
     Pending,
     /// Requests go to the thread that owns the link.
     Up(std::sync::mpsc::Sender<Request>),
-    /// The link ended or never came up.
+    /// The shim failed to authenticate before starting any CLI (`setup_failed`).
+    NeverUp,
+    /// The link ended after having been up (or after `release`).
     Gone,
 }
 
@@ -689,7 +724,7 @@ impl Contained {
             logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
         }
         let Some(link) = link else {
-            *lock(&self.link) = LinkState::Gone;
+            *lock(&self.link) = LinkState::NeverUp;
             logging::warn("CONTAIN", "收容垫片未连上，执行器没有启动", json!({ "pid": self.pid }));
             let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             let _ = self.leader.wait_exit();
@@ -844,14 +879,25 @@ impl Contained {
             let mut pids: Vec<Pid> = Vec::new();
             let mut complete = true;
             #[cfg(target_os = "linux")]
-            if self.uses_shim() && matches!(*lock(&self.link), LinkState::Up(_)) {
-                use contain::common::protocol::{KernelMessage, ShimMessage};
-                match self.ask(KernelMessage::List) {
-                    Some(ShimMessage::Members { members, complete: whole }) => {
-                        pids.extend(members.iter().map(|m| m.pid));
-                        complete &= whole;
+            if self.uses_shim() {
+                let state = match &*lock(&self.link) {
+                    LinkState::Up(_) => 1u8,
+                    LinkState::Gone => 2u8,
+                    LinkState::Pending | LinkState::NeverUp => 0u8,
+                };
+                if state == 1 {
+                    use contain::common::protocol::{KernelMessage, ShimMessage};
+                    match self.ask(KernelMessage::List) {
+                        Some(ShimMessage::Members { members, complete: whole }) => {
+                            pids.extend(members.iter().map(|m| m.pid));
+                            complete &= whole;
+                        }
+                        _ => complete = false,
                     }
-                    _ => complete = false,
+                } else if state == 2 {
+                    // The shim's control link dropped after the CLI started; without the shim we
+                    // cannot confirm its subtree is empty (design 2.2.1, 3.2).
+                    complete = false;
                 }
             }
             match contain::posix::members(&self.claim()) {
@@ -872,18 +918,50 @@ impl Contained {
     /// Ends containment (design 2.0 `release()`): Windows closes the Job (kill-on-close ends
     /// whatever is left); Linux tells the shim `exit` (it kills its subtree, waits for it and
     /// leaves) and reaps it; POSIX reaps the pinned leader (a leader still alive gets `SIGKILL`
-    /// and is reaped by a thread of its own once it exits). The token's attempt is marked ended.
-    pub(crate) fn release(&self) {
+    /// and is reaped once it exits). The token's attempt is marked ended.
+    ///
+    /// On Linux with a shim, returns unconfirmed if `Bye` reports `drained == false` or never
+    /// arrives (design 3.2, K1a M1), and logs a warning with `remaining`.
+    pub(crate) fn release(&self) -> ReleaseOutcome {
         if self.released.swap(true, Ordering::SeqCst) {
-            return;
+            return ReleaseOutcome::confirmed();
         }
         #[cfg(windows)]
         {
             drop(lock(&self.job).take());
         }
-        #[cfg(target_os = "linux")]
-        if self.uses_shim() && self.ask(contain::common::protocol::KernelMessage::Exit).is_none() {
-            let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+        let outcome = {
+            #[cfg(target_os = "linux")]
+            {
+                let skip_bye = !self.uses_shim() || matches!(*lock(&self.link), LinkState::NeverUp);
+                if skip_bye {
+                    ReleaseOutcome::confirmed()
+                } else {
+                    let answer = self.ask(contain::common::protocol::KernelMessage::Exit);
+                    if answer.is_none() {
+                        let _ = self.leader.signal_group(contain::posix::Signal::Kill);
+                    }
+                    judge_bye(answer.as_ref())
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                ReleaseOutcome::confirmed()
+            }
+        };
+        if !outcome.confirmed {
+            match outcome.remaining {
+                Some(remaining) => {
+                    logging::warn(
+                        "CONTAIN",
+                        "收容垫片退出时子树未清空，视为退出未确认",
+                        json!({ "pid": self.pid, "remaining": remaining }),
+                    );
+                }
+                None => {
+                    logging::warn("CONTAIN", "收容垫片未返回退出确认（Bye），视为退出未确认", json!({ "pid": self.pid }));
+                }
+            }
         }
         #[cfg(target_os = "linux")]
         {
@@ -892,6 +970,7 @@ impl Contained {
         #[cfg(unix)]
         self.reap_leader();
         attempt_ended(&self.token);
+        outcome
     }
 
     #[cfg(unix)]
@@ -937,6 +1016,7 @@ fn link_loop(
             }
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => match link.recv(Some(std::time::Instant::now() + Duration::from_millis(20))) {
+                Ok(Some(contain::common::protocol::ShimMessage::Bye { .. })) => break,
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
@@ -1055,5 +1135,15 @@ mod tests {
             hardening_log(false, None),
             Some(HardeningLog::Warn { message: "内核进程加固尚未执行（init_process 未调用）", error: None })
         );
+    }
+
+    #[test]
+    fn bye_outcome_requires_drained_true() {
+        use contain::common::protocol::ShimMessage;
+
+        assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: true, remaining: 0 })), ReleaseOutcome::confirmed());
+        assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: false, remaining: 3 })), ReleaseOutcome::unconfirmed(Some(3)));
+        assert_eq!(judge_bye(None), ReleaseOutcome::unconfirmed(None));
+        assert_eq!(judge_bye(Some(&ShimMessage::Members { members: Vec::new(), complete: true })), ReleaseOutcome::unconfirmed(None));
     }
 }
