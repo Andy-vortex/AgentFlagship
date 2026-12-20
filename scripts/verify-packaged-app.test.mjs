@@ -636,6 +636,13 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
             totalTimeoutMs: 10_000,
             spawnPlan: harness.spawnPlan,
             listProcesses: harness.listProcesses,
+            // The platform is left to the host on purpose (the harness names the fake
+            // kernel after it), so on macOS the shutdown goes through SIGTERM instead of
+            // Target.closeTarget. Route that path to the same quit flag: a real signal
+            // would kill the fake app before the shutdown-log assertions are reached.
+            sendSignal: () => {
+              fs.writeFileSync(harness.quitFlagFile, '1');
+            },
             createCdp: createMockCdp(() => {
               fs.writeFileSync(harness.quitFlagFile, '1');
             }),
