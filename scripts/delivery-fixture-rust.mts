@@ -549,7 +549,7 @@ async function seedScenario(
   workspace: string,
   scenario: string,
 ): Promise<void> {
-  if (scenario === 'EMPTY' || scenario === 'CROWD') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC') return;
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -566,6 +566,85 @@ async function seedScenario(
     }),
   };
 
+  if (scenario === 'HISTORY') {
+    // SQLite write (table `messages`, DDL: crates/kernel/sql/001_core.sql:15-28):
+    // 1 PENDING plan card + 5000 USER_TEXT messages (`HISTORY-1`..`HISTORY-5000`).
+    // Unreachable via HTTP because POST /api/sessions/:id/messages triggers orchestration on every message
+    // and 5000 sequential HTTP calls would exceed browser test budgets.
+    const db = openFixtureDb(kernel.dbPath);
+    try {
+      const baseTs = Date.now() - 100_000;
+      db.exec('BEGIN');
+      const insertMsg = db.prepare(
+        `INSERT INTO messages (
+          id, session_id, sender_id, sender_name, type, content,
+          attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insertMsg.run(
+        'msg_fixture_pending_old',
+        sessionId,
+        session.supervisorAgentId,
+        '主控',
+        'PLAN_APPROVAL_CARD',
+        '待确认的早期任务',
+        '[]',
+        null,
+        JSON.stringify({
+          planId: 'pending-old',
+          status: 'PENDING',
+          revisionCount: 0,
+          planMarkdown: '待确认的早期任务',
+          proposedTasks: [],
+        }),
+        null,
+        baseTs,
+      );
+      for (let i = 1; i <= 5000; i++) {
+        insertMsg.run(
+          `msg_fixture_hist_${i}`,
+          sessionId,
+          'user',
+          '我',
+          'USER_TEXT',
+          `HISTORY-${i}`,
+          '[]',
+          null,
+          null,
+          null,
+          baseTs + i,
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      db.close();
+    }
+
+    // HTTP readback verification via GET /api/bootstrap?timeline=1.
+    const check = await kernel.api<{
+      activeSession: {
+        messages: Array<{ content: string; type: string; planPayload?: { planId: string } }>;
+        history?: { total: number; ids: string[] };
+      };
+    }>('GET', '/api/bootstrap?timeline=1');
+    if (check.status !== 200) throw new Error(`HISTORY readback failed (${check.status})`);
+    const active = check.body?.activeSession;
+    const hasPending = active?.messages?.some((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.planId === 'pending-old');
+    const last = active?.messages?.at(-1);
+    if (active?.history?.total !== 5001 || active?.messages?.length !== 101 || !hasPending || last?.content !== 'HISTORY-5000') {
+      throw new Error(
+        `HISTORY readback mismatch: total=${active?.history?.total}, len=${active?.messages?.length}, last=${last?.content}`,
+      );
+    }
+    return;
+  }
   if (scenario === 'INSIGHTS') {
     await seedHistoricalRuns(kernel, sessionId, workspaceKey);
     return;
@@ -1249,7 +1328,7 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const installedClis =
     scenario === 'CROWD'
       ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
-      : ['EMPTY', 'INSIGHTS'].includes(scenario)
+      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC'].includes(scenario)
         ? []
         : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
           ? ['claude', 'codex']
@@ -1281,16 +1360,81 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   try {
     await seedScenario(kernel, home, workspace, scenario);
     writeFileSync(path.join(home, 'fixture-session'), kernel.token, { mode: 0o600, flag: 'wx' });
-    if (scenario === 'CROWD') {
+    if (scenario === 'CROWD' || scenario === 'HISTORY' || scenario === 'RC') {
+      let cachedSessionId = '';
+      let seq = 0;
+      const getSessionId = async () => {
+        if (cachedSessionId) return cachedSessionId;
+        const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
+        cachedSessionId = boot.body.activeSession.session.id;
+        return cachedSessionId;
+      };
+      const insertSilentMessages = async (items: string[]) => {
+        const sid = await getSessionId();
+        const db = openFixtureDb(kernel.dbPath);
+        const ids: string[] = [];
+        try {
+          const baseTs = Date.now();
+          db.exec('BEGIN');
+          const stmt = db.prepare(
+            `INSERT INTO messages (
+              id, session_id, sender_id, sender_name, type, content,
+              attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (let i = 0; i < items.length; i++) {
+            const id = `msg_fixture_ctrl_${++seq}_${baseTs}`;
+            ids.push(id);
+            stmt.run(id, sid, 'user', '我', 'USER_TEXT', items[i], '[]', null, null, null, baseTs + i);
+          }
+          db.exec('COMMIT');
+        } finally {
+          db.close();
+        }
+        // HTTP readback verification for silent SQL inserts.
+        const rb = await kernel.api<{ activeSession: { messages: Array<{ id: string; content: string }> } }>(
+          'GET',
+          '/api/bootstrap?timeline=1',
+        );
+        const lastId = ids.at(-1);
+        const lastContent = items.at(-1);
+        if (rb.status !== 200 || !rb.body?.activeSession?.messages?.some((m) => m.id === lastId && m.content === lastContent)) {
+          throw new Error(`Control insert readback failed for ${lastContent}`);
+        }
+      };
+
       const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      let chain = Promise.resolve();
       rl.on('line', (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
-        const m = /^CROWD\s+(\d+)$/.exec(trimmed);
-        if (m) {
-          const n = syncCrowdStubs(path.join(home, 'bin'), Number(m[1]));
-          console.log(`CROWD_SYNCED ${n}`);
-        }
+        chain = chain
+          .then(async () => {
+            const crowdMatch = /^CROWD\s+(\d+)$/.exec(trimmed);
+            if (crowdMatch) {
+              const n = syncCrowdStubs(path.join(home, 'bin'), Number(crowdMatch[1]));
+              console.log(`CROWD_SYNCED ${n}`);
+              return;
+            }
+            const singleMatch = /^INSERT_MESSAGE\s+(.+)$/.exec(trimmed);
+            if (singleMatch) {
+              await insertSilentMessages([singleMatch[1]]);
+              console.log(`STORED ${singleMatch[1]}`);
+              return;
+            }
+            const batchMatch = /^INSERT_MESSAGES\s+(\d+)\s+(\S+)$/.exec(trimmed);
+            if (batchMatch) {
+              const count = Number(batchMatch[1]);
+              const prefix = batchMatch[2];
+              const items = Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
+              await insertSilentMessages(items);
+              console.log(`STORED_BATCH ${count}`);
+            }
+          })
+          .catch((err) => {
+            console.error(err);
+            void shutdown(1);
+          });
       });
     }
     console.log('AF_READY');

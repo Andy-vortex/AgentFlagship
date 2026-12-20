@@ -1,7 +1,9 @@
 """Chrome + Playwright, local test profile. Usage: python3 scripts/verify-history-browser.py OUT [seconds] [--baseline]"""
 import json
+import os
 from pathlib import Path
 from browser_session import connect
+import re
 import shutil
 import socket
 import statistics
@@ -16,28 +18,29 @@ out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 duration = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 baseline = '--baseline' in sys.argv
-seed = """
-repo.persistPlanMessage({sessionId:session.id, supervisorId:session.supervisorAgentId, supervisorName:'主控',
-  plan:{planId:'pending-old', status:'PENDING', revisionCount:0, planMarkdown:'待确认的早期任务', proposedTasks:[]}});
-const write = (content:string) => repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',
-  senderName:'我',content,attachments:[]});
-for(let i=1;i<=5000;i++) write('HISTORY-'+i);
-process.stdin.on('data', chunk=>{
-  const text=chunk.toString().trim(); write(text); console.log('STORED '+text);
-});
-console.log('AF_READY');
-"""
+
+def read_rss_kib(pid):
+    if os.name == 'nt':
+        out_csv = subprocess.check_output(
+            ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+        m = re.search(r'"([0-9,]+)\s*K"', out_csv)
+        return int(m.group(1).replace(',', '')) if m else 0
+    return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(pid)], text=True))
 
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
-    source = (root/'scripts/delivery-fixture.mts').read_text().replace("from '../packages/", "from '"+str(root)+"/packages/")
-    fixture = Path(tmp)/'history.mts'
-    fixture.write_text(source.replace("console.log('AF_READY');", seed))
+    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
-                             str(fixture), str(port), 'EMPTY'], cwd=root, env=env, stdin=subprocess.PIPE,
+                             'scripts/delivery-fixture.mts', str(port), 'HISTORY'], cwd=root, env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, text=True)
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout)
@@ -64,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
               });watcher.observe(document,{subtree:true,childList:true,characterData:true})''')
             page.goto(url, wait_until='domcontentloaded')
             connect(page, tmp)
-            page.wait_for_function('window.lastAt>0')
+            page.wait_for_function('() => window.lastAt>0')
             ms = page.evaluate('window.lastAt')
             if i:
                 samples.append(ms)
@@ -74,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def metrics():
             cdp.send('HeapProfiler.collectGarbage')
             heap = next(e['value'] for e in cdp.send('Performance.getMetrics')['metrics'] if e['name']=='JSHeapUsedSize')
-            rss = int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(proc.pid)], text=True))
+            rss = read_rss_kib(proc.pid)
             return dict(elements=page.locator('*').count(), heap=heap, kernelKiB=rss)
         def unique(text, count=1):
             expect(page.get_by_text(text, exact=True)).to_have_count(count)
@@ -126,10 +129,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 unique(anchor)
                 text = 'REJOIN-'+str(n)
                 page.evaluate('window.links.at(-1).close()')
-                page.wait_for_function('window.links.at(-1).readyState===3')
-                print(text, file=proc.stdin, flush=True)
+                page.wait_for_function('() => window.links.at(-1).readyState===3')
+                print('INSERT_MESSAGE ' + text, file=proc.stdin, flush=True)
                 assert any('STORED '+text in line for line in proc.stdout)
-                page.wait_for_function('window.links.at(-1).readyState===1')
+                page.wait_for_function('() => window.links.at(-1).readyState===1')
                 page.get_by_test_id('history-latest').get_by_text('101 条', exact=True).wait_for()
                 unique(anchor)
                 unique(text, 0)

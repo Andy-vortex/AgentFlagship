@@ -2,6 +2,7 @@
 import { resolve, join } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { startKernelServer } from '../packages/kernel/src/server.ts';
 import { CliScanner } from '../packages/kernel/src/scanner/cli-scanner.ts';
 import { homedir } from 'node:os';
@@ -19,7 +20,7 @@ mkdirSync(workspace);
 // 挂在未安装成员上的线程只会显示为不在场，桌面核对就找不到名牌。只改目录里的安装标记，不启动任何 CLI。
 // EMPTY / INSIGHTS 没有线程，保持“没有成员”；QUALITY / QUALITY_PASS / RELAY 自带成员（见下方 getAgents）。
 const installed=['claude','codex','gemini'];
-if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY'].includes(scenario)){
+if(!['EMPTY','INSIGHTS','QUALITY','QUALITY_PASS','RELAY','HISTORY','RC'].includes(scenario)){
   const cached=CliScanner.prototype.getCachedCliStore;
   CliScanner.prototype.getCachedCliStore=function(){return cached.call(this).map(tool=>
     installed.includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
@@ -161,6 +162,12 @@ if(scenario==='ADVICE' || scenario==='TEAM'){
   thread('cursor','Cursor CLI','同步按钮状态','REWORKING',20,'按验收意见修改',2);
   thread('copilot','GitHub Copilot CLI','整理登录页','DONE',100,'已回传');
   thread('opencode','OpenCode','补充接口测试','DONE',100,'已回传');
+} else if (scenario === 'HISTORY') {
+  repo.persistPlanMessage({sessionId:session.id, supervisorId:session.supervisorAgentId, supervisorName:'主控',
+    plan:{planId:'pending-old', status:'PENDING', revisionCount:0, planMarkdown:'待确认的早期任务', proposedTasks:[]}});
+  for(let i=1;i<=5000;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:'HISTORY-'+i,attachments:[]});
+} else if (scenario === 'RC') {
+  // Empty session with stdin control channel below.
 } else if (scenario !== 'EMPTY' && scenario !== 'INSIGHTS') {
   const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');
@@ -211,6 +218,24 @@ if(scenario==='ADVICE' || scenario==='TEAM'){
     attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'codex',input:baseline,before:baseline,after:sha,
       dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
     ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
+}
+if(scenario==='HISTORY' || scenario==='RC'){
+  const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
+  rl.on('line',(line)=>{
+    const trimmed=line.trim();
+    const single=/^INSERT_MESSAGE\s+(.+)$/.exec(trimmed);
+    if(single){
+      repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:single[1],attachments:[]});
+      console.log('STORED '+single[1]);
+      return;
+    }
+    const batch=/^INSERT_MESSAGES\s+(\d+)\s+(\S+)$/.exec(trimmed);
+    if(batch){
+      const count=Number(batch[1]), prefix=batch[2];
+      for(let i=1;i<=count;i++) repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:prefix+i,attachments:[]});
+      console.log('STORED_BATCH '+count);
+    }
+  });
 }
 writeFileSync(join(homedir(), 'fixture-session'), kernel.sessionToken, { mode: 0o600, flag: 'wx' });
 console.log('AF_READY');
