@@ -526,7 +526,7 @@ impl Fixture {
             st.orchestrator.shut_down();
             let lifecycles = crate::orchestrator::control::shut_down(&st).await;
             st.pty.stop_all(Duration::from_secs(3)).await;
-            crate::orchestrator::control::settle(lifecycles).await;
+            crate::orchestrator::control::settle(&st, lifecycles).await;
             let closing = st.clone();
             let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
             drop(st);

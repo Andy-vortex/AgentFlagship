@@ -131,13 +131,19 @@ pub async fn stop_session(state: &Shared, session_id: &str) {
 /// their exits. The worker lifecycles still running then are returned: the caller hands them to
 /// `settle` once every terminal has stopped, before the database closes.
 #[cfg(test)]
-pub async fn shut_down(state: &Shared) -> Vec<JoinHandle<()>> {
-    let lifecycles = shut_down_with_budget(state, crate::shutdown::ShutdownBudget::start()).await;
-    lifecycles.0.into_iter().map(|(_, h)| h).collect()
+pub async fn shut_down(state: &Shared) -> Lifecycles {
+    shut_down_with_budget(state, crate::shutdown::ShutdownBudget::start()).await
 }
 
 /// Remaining worker lifecycles between `shut_down_with_budget` and `settle_with_budget`.
 pub struct Lifecycles(Vec<(Option<String>, JoinHandle<()>)>);
+
+#[cfg(test)]
+impl Lifecycles {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
 
 /// Budgeted `shut_down`: skips waiting for workers already known to be `Unconfirmed`, and bounds
 /// the wait by `budget.for_wait(SHUTDOWN_LIFECYCLE_WAIT)`.
@@ -166,8 +172,8 @@ const SETTLE: Duration = crate::shutdown::SETTLE_WAIT;
 /// attempt's `exitedAt`, which recovery needs before it offers a resume) before the database
 /// closes. A worker whose exit is still not confirmed after `SETTLE` stays unknown, as before.
 #[cfg(test)]
-pub async fn settle(mut lifecycles: Vec<JoinHandle<()>>) {
-    wait_for(&mut lifecycles, SETTLE).await;
+pub async fn settle(state: &Shared, lifecycles: Lifecycles) {
+    settle_with_budget(state, lifecycles, crate::shutdown::ShutdownBudget::start()).await;
 }
 
 /// Budgeted `settle`: skips workers already known to be `Unconfirmed`, and bounds the wait by
@@ -203,21 +209,6 @@ async fn wait_for_tracked(state: &Shared, handles: &mut Vec<(Option<String>, Joi
     handles.extend(skipped);
 }
 
-/// Waits up to `limit` for `handles`; keeps those still running.
-#[cfg(test)]
-async fn wait_for(handles: &mut Vec<JoinHandle<()>>, limit: Duration) {
-    if handles.is_empty() {
-        return;
-    }
-    let _ = tokio::time::timeout(limit, async {
-        for handle in handles.iter_mut() {
-            let _ = handle.await;
-        }
-    })
-    .await;
-    handles.retain(|handle| !handle.is_finished());
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -228,27 +219,34 @@ mod tests {
     // The shutdown's two waits, scaled down: an exit recorded after the first wait is still awaited by the second.
     #[tokio::test]
     async fn an_exit_recorded_after_the_first_wait_is_still_awaited_by_the_second() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-wait-two");
         let recorded = Arc::new(AtomicBool::new(false));
         let mark = recorded.clone();
-        let mut lifecycles = vec![tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            mark.store(true, Ordering::SeqCst);
-        })];
-        wait_for(&mut lifecycles, Duration::from_millis(50)).await;
+        let mut lifecycles = vec![(
+            None,
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                mark.store(true, Ordering::SeqCst);
+            }),
+        )];
+        wait_for_tracked(&state, &mut lifecycles, Duration::from_millis(50)).await;
         assert!(!recorded.load(Ordering::SeqCst));
         assert_eq!(lifecycles.len(), 1);
-        wait_for(&mut lifecycles, Duration::from_secs(10)).await;
+        wait_for_tracked(&state, &mut lifecycles, Duration::from_secs(10)).await;
         assert!(recorded.load(Ordering::SeqCst));
         assert!(lifecycles.is_empty());
+        super::super::exit_confirm::clear_for_test(&state);
     }
 
     #[tokio::test]
     async fn a_worker_that_never_records_its_exit_is_given_up_after_the_limit() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-wait-limit");
         let started = std::time::Instant::now();
-        let mut lifecycles = vec![tokio::spawn(std::future::pending::<()>())];
-        wait_for(&mut lifecycles, Duration::from_millis(100)).await;
+        let mut lifecycles = vec![(None, tokio::spawn(std::future::pending::<()>()))];
+        wait_for_tracked(&state, &mut lifecycles, Duration::from_millis(100)).await;
         assert_eq!(lifecycles.len(), 1);
         assert!(started.elapsed() < Duration::from_secs(5));
+        super::super::exit_confirm::clear_for_test(&state);
     }
 
     // Ruling (4): a worker that takes more than 2 s to stop still records `exitedAt` in SQLite
@@ -322,7 +320,7 @@ mod tests {
         assert_eq!(lifecycles.len(), 1, "worker taking >2s is handed back to caller");
         let _ = state.pty.stop_all(Duration::from_secs(3)).await;
         release.notify_one();
-        settle(lifecycles).await;
+        settle(&state, lifecycles).await;
         crate::orchestrator::exit_confirm::abandon_all(&state).await;
 
         let rid = run_id.clone();

@@ -141,6 +141,8 @@ struct Client {
 pub struct Hub {
     clients: Mutex<HashMap<u64, Client>>,
     next: AtomicU64,
+    #[cfg(test)]
+    taps: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
 }
 
 /// Forwards terminal output to sockets as `PTY_DATA` (ws.md); a terminal's exit has no event.
@@ -170,6 +172,10 @@ impl Hub {
     /// Sends one server event to every connected socket; `PTY_DATA` and `MESSAGE_STREAM_DELTA`
     /// skip sockets subscribed to another session.
     pub fn broadcast(&self, event: &Value) {
+        #[cfg(test)]
+        {
+            self.taps.lock().unwrap_or_else(|p| p.into_inner()).retain(|tx| tx.send(event.clone()).is_ok());
+        }
         let text: Arc<str> = Arc::from(event.to_string());
         let only = session_filtered(event);
         for client in self.clients.lock().unwrap_or_else(|p| p.into_inner()).values() {
@@ -203,6 +209,14 @@ impl Hub {
         for (_, client) in self.clients.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             let _ = client.sender.send(Outgoing::Close);
         }
+    }
+
+    /// Captures all broadcast events (survives `close_all`) for unit tests.
+    #[cfg(test)]
+    pub fn tap_for_test(&self) -> mpsc::UnboundedReceiver<Value> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.taps.lock().unwrap_or_else(|p| p.into_inner()).push(tx);
+        rx
     }
 }
 

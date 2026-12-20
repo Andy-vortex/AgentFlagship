@@ -463,7 +463,7 @@ async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, 
     if let Some(call) = call {
         let source = if agg.input.is_some() && agg.output.is_some() { "cli" } else { "mixed" };
         accounting::measure(call, &Counts { prompt_tokens: agg.input, completion_tokens: agg.output, measurement: None }, source);
-        if !run.feedback_emitted && !run.finalizing {
+        if !run.feedback_emitted && !run.finalizing && !super::exit_confirm::is_shutdown_abandoned(state) {
             super::managed::persist_logged(state, &run, "RUNNING").await;
         }
     }
@@ -472,7 +472,13 @@ async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, 
 /// One attempt ended: the telemetry row of phase `worker` or `rework` (not for an attempt that was
 /// stopped, timed out or never started, as in the TypeScript kernel).
 pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt_no: i64, exit: &Exit, aborted: bool) {
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
     end_of_stream(state, job, attempt_no, exit, aborted).await;
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
     let Some(attempt) = attempts().remove(&job.thread_id) else { return };
     // An API worker's row is written when its provider answers (`onTelemetry`), never at exit.
     if aborted || exit.timed_out || !exit.started || !attempt.prompt_recorded || attempt.api {
@@ -496,8 +502,14 @@ pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt
         prefix_hash: attempt.prefix_hash.clone(),
         ..TelemetryRow::default()
     };
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
     if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
+    }
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
     }
     agents_updated(state, &attempt.session_id).await;
 }

@@ -894,6 +894,19 @@ async fn dropping_spawn_in_async_mid_flight_ends_child_and_clears_known() {
     assert!(!crate::containment::is_known_child(pid), "cancelled spawn child {pid} leaked in KNOWN");
 }
 
+#[tokio::test]
+async fn stop_all_with_zero_deadline_still_sends_stop_signal() {
+    let reg = registry();
+    let running = spawn_in(node("setInterval(() => {}, 60_000)", &[]), &reg).unwrap();
+    let started = Instant::now();
+    let _ = reg.stop_all(Duration::ZERO).await;
+    assert!(started.elapsed() < Duration::from_secs(2), "zero-deadline stop_all must not wait");
+    let finished = tokio::time::timeout(Duration::from_secs(10), running.wait())
+        .await
+        .expect("child must receive stop signal and exit even when stop_all deadline is zero");
+    assert!(finished.stopped, "child should report stopped=true after zero-deadline stop_all");
+}
+
 async fn run_in(spec: Spec, registry: &Arc<Registry>) -> Arc<Finished> {
     spawn_in(spec, registry).unwrap().wait().await
 }

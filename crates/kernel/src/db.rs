@@ -414,6 +414,8 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 pub struct Db {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(test)]
+    closed_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl Db {
@@ -431,7 +433,12 @@ impl Db {
                 }
             })
             .expect("cannot start the database thread");
-        Db { sender: Mutex::new(Some(sender)), thread: Mutex::new(Some(thread)) }
+        Db {
+            sender: Mutex::new(Some(sender)),
+            thread: Mutex::new(Some(thread)),
+            #[cfg(test)]
+            closed_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     /// Runs `job` on the connection thread and waits for its result without blocking the runtime.
@@ -443,13 +450,19 @@ impl Db {
         let (reply, answer) = tokio::sync::oneshot::channel();
         let sender = self.sender.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(sender) = sender else {
+            #[cfg(test)]
+            self.closed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return Err(ApiError::unavailable());
         };
         sender
             .send(Box::new(move |conn| {
                 let _ = reply.send(job(conn));
             }))
-            .map_err(|_| ApiError::unavailable())?;
+            .map_err(|_| {
+                #[cfg(test)]
+                self.closed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ApiError::unavailable()
+            })?;
         answer.await.map_err(|_| ApiError::unavailable())?
     }
 
@@ -459,6 +472,12 @@ impl Db {
         if let Some(thread) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = thread.join();
         }
+    }
+
+    /// Number of `Db::call` invocations attempted after `close()` (for shutdown tests).
+    #[cfg(test)]
+    pub fn closed_call_count(&self) -> usize {
+        self.closed_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

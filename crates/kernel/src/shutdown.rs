@@ -55,8 +55,10 @@ pub const ABANDON_WAIT: Duration = Duration::from_secs(2);
 /// begins (their trees were already repeatedly killed without draining).
 pub const ABANDON_UNCONFIRMED_WAIT: Duration = Duration::from_millis(250);
 
-/// Per-step cap for `containment::finish` waiting for remaining terminals to release.
-pub const FINISH_ABANDON_WAIT: Duration = Duration::from_secs(1);
+/// Per-step cap for `containment::finish` waiting for remaining non-unconfirmed terminals to
+/// release (matches the pre-budget 3 s limit for normal killable terminals; still bounded by
+/// `budget.for_finish(...)` so worst-case never exceeds [`TOTAL_SHUTDOWN_BUDGET`]).
+pub const FINISH_ABANDON_WAIT: Duration = Duration::from_secs(3);
 
 /// Per-step cap for draining the MCP stdio stdout writer on shutdown.
 pub const MCP_WRITER_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
@@ -67,6 +69,15 @@ pub struct ShutdownBudget {
     #[cfg(test)]
     started: tokio::time::Instant,
     deadline: tokio::time::Instant,
+    mandatory_tail_reserve: Duration,
+    post_abandon_reserve: Duration,
+    finish_cleanup_reserve: Duration,
+}
+
+fn scale_reserve(reserve: Duration, total: Duration) -> Duration {
+    let base = TOTAL_SHUTDOWN_BUDGET.as_nanos();
+    let scaled = reserve.as_nanos().saturating_mul(total.as_nanos()) / base;
+    Duration::from_nanos(scaled.min(u64::MAX as u128) as u64)
 }
 
 impl ShutdownBudget {
@@ -75,13 +86,17 @@ impl ShutdownBudget {
         Self::with_total(TOTAL_SHUTDOWN_BUDGET)
     }
 
-    /// Starts a new budget with a custom total duration.
+    /// Starts a new budget with a custom total duration, scaling the tail reserves proportionally
+    /// to `total / TOTAL_SHUTDOWN_BUDGET`.
     pub fn with_total(total: Duration) -> Self {
         let now = tokio::time::Instant::now();
         Self {
             #[cfg(test)]
             started: now,
             deadline: now + total,
+            mandatory_tail_reserve: scale_reserve(MANDATORY_TAIL_RESERVE, total),
+            post_abandon_reserve: scale_reserve(POST_ABANDON_RESERVE, total),
+            finish_cleanup_reserve: scale_reserve(FINISH_CLEANUP_RESERVE, total),
         }
     }
 
@@ -96,20 +111,24 @@ impl ShutdownBudget {
     }
 
     /// Wait allowance for pre-abandon steps (`control::shut_down`, `children`/`http`,
-    /// `control::settle`, MCP stdout writer). Never eats into [`MANDATORY_TAIL_RESERVE`].
+    /// `control::settle`, MCP stdout writer). Never eats into the mandatory tail reserve.
     pub fn for_wait(&self, step_cap: Duration) -> Duration {
-        self.remaining().saturating_sub(MANDATORY_TAIL_RESERVE).min(step_cap)
+        Self::allow(self.remaining(), self.mandatory_tail_reserve, step_cap)
     }
 
-    /// Wait allowance for `exit_confirm::abandon_all`. Never eats into [`POST_ABANDON_RESERVE`].
+    /// Wait allowance for `exit_confirm::abandon_all`. Never eats into the post-abandon reserve.
     pub fn for_abandon(&self, step_cap: Duration) -> Duration {
-        self.remaining().saturating_sub(POST_ABANDON_RESERVE).min(step_cap)
+        Self::allow(self.remaining(), self.post_abandon_reserve, step_cap)
     }
 
-    /// Wait allowance for `containment::finish`'s terminal-release wait. Never eats into
-    /// [`FINISH_CLEANUP_RESERVE`].
+    /// Wait allowance for `containment::finish`'s terminal-release wait. Never eats into the
+    /// finish cleanup reserve.
     pub fn for_finish(&self, step_cap: Duration) -> Duration {
-        self.remaining().saturating_sub(FINISH_CLEANUP_RESERVE).min(step_cap)
+        Self::allow(self.remaining(), self.finish_cleanup_reserve, step_cap)
+    }
+
+    fn allow(remaining: Duration, reserve: Duration, step_cap: Duration) -> Duration {
+        remaining.saturating_sub(reserve).min(step_cap)
     }
 }
 
@@ -220,10 +239,58 @@ mod tests {
         (dir, state)
     }
 
-    /// Worst-case test (real clock: `tokio/test-util` is not enabled in `Cargo.toml`): a
+    /// Pure arithmetic verification of all `for_*` budget slices across every combination of
+    /// earlier step durations: sum of waits never exceeds [`TOTAL_SHUTDOWN_BUDGET`] and every
+    /// mandatory tail reserve is preserved; normal fast runs retain full per-step caps.
+    #[test]
+    fn budget_arithmetic_never_exceeds_total_and_always_preserves_tail() {
+        let total = TOTAL_SHUTDOWN_BUDGET;
+        let step_ms = [0u64, 250, 500, 1000, 1500, 2000, 3000, 4000, 6000, 7000, 8000];
+        for &s1_want in &step_ms {
+            let mut used = Duration::ZERO;
+            let a1 = ShutdownBudget::allow(total.saturating_sub(used), MANDATORY_TAIL_RESERVE, SHUTDOWN_LIFECYCLE_WAIT);
+            let s1 = Duration::from_millis(s1_want).min(a1);
+            used += s1;
+            assert!(total.saturating_sub(used) >= MANDATORY_TAIL_RESERVE, "after shut_down: used={used:?}");
+
+            for &s2_want in &step_ms {
+                let a2 = ShutdownBudget::allow(total.saturating_sub(used), MANDATORY_TAIL_RESERVE, CHILD_STOP_DEADLINE);
+                let s2 = Duration::from_millis(s2_want).min(a2);
+                let used2 = used + s2;
+                assert!(total.saturating_sub(used2) >= MANDATORY_TAIL_RESERVE, "after children/http: used={used2:?}");
+
+                for &s3_want in &step_ms {
+                    let a3 = ShutdownBudget::allow(total.saturating_sub(used2), MANDATORY_TAIL_RESERVE, SETTLE_WAIT);
+                    let s3 = Duration::from_millis(s3_want).min(a3);
+                    let used3 = used2 + s3;
+                    assert!(total.saturating_sub(used3) >= MANDATORY_TAIL_RESERVE, "after settle: used={used3:?}");
+
+                    for &s4_want in &step_ms {
+                        let a4 = ShutdownBudget::allow(total.saturating_sub(used3), POST_ABANDON_RESERVE, ABANDON_WAIT);
+                        let s4 = Duration::from_millis(s4_want).min(a4);
+                        let used4 = used3 + s4;
+                        assert!(total.saturating_sub(used4) >= POST_ABANDON_RESERVE, "after abandon: used={used4:?}");
+
+                        let a5 = ShutdownBudget::allow(total.saturating_sub(used4), FINISH_CLEANUP_RESERVE, FINISH_ABANDON_WAIT);
+                        let used5 = used4 + a5;
+                        assert!(total.saturating_sub(used5) >= FINISH_CLEANUP_RESERVE, "after finish: used={used5:?}");
+                        assert!(used5 <= total - FINISH_CLEANUP_RESERVE, "total waits {used5:?} exceeded cap");
+                    }
+                }
+            }
+        }
+        // Normal case: fast earlier steps retain full per-step caps.
+        assert_eq!(ShutdownBudget::allow(total, MANDATORY_TAIL_RESERVE, SHUTDOWN_LIFECYCLE_WAIT), SHUTDOWN_LIFECYCLE_WAIT);
+        assert_eq!(ShutdownBudget::allow(total - Duration::from_secs(2), MANDATORY_TAIL_RESERVE, CHILD_STOP_DEADLINE), CHILD_STOP_DEADLINE);
+        assert_eq!(ShutdownBudget::allow(total - Duration::from_secs(4), MANDATORY_TAIL_RESERVE, SETTLE_WAIT), SETTLE_WAIT);
+        assert_eq!(ShutdownBudget::allow(total - Duration::from_secs(5), POST_ABANDON_RESERVE, ABANDON_WAIT), ABANDON_WAIT);
+        assert_eq!(ShutdownBudget::allow(total - Duration::from_secs(4), FINISH_CLEANUP_RESERVE, FINISH_ABANDON_WAIT), FINISH_ABANDON_WAIT);
+    }
+
+    /// Worst-case test with a scaled budget (`ShutdownBudget::with_total(800 ms)`): a
     /// still-running worker whose descendant never exits, a hung HTTP connection, and an
-    /// unresponsive containment shim. Must finish within `TOTAL_SHUTDOWN_BUDGET` (8 s, plus a
-    /// small scheduling/SQLite margin), trigger the last kill, quarantine the worktree with
+    /// unresponsive containment shim. Must finish proportionally within the scaled budget (with
+    /// generous scheduling/SQLite margin), trigger the last kill, quarantine the worktree with
     /// `kind = "shutdown"`, mark records finished, and execute `db.close()`.
     #[tokio::test]
     async fn worst_case_unkillable_descendant_and_unresponsive_shim_finishes_within_budget() {
@@ -246,7 +313,8 @@ mod tests {
 
         let finish_cleanup_ran = Arc::new(AtomicBool::new(false));
         let finish_flag = finish_cleanup_ran.clone();
-        let budget = ShutdownBudget::start();
+        let scaled_total = Duration::from_millis(800);
+        let budget = ShutdownBudget::with_total(scaled_total);
 
         run_http_shutdown_with(
             &state,
@@ -271,8 +339,12 @@ mod tests {
 
         let elapsed = budget.elapsed();
         assert!(
-            elapsed <= TOTAL_SHUTDOWN_BUDGET + Duration::from_millis(500),
-            "worst-case shutdown must stay within {TOTAL_SHUTDOWN_BUDGET:?} (+500 ms margin), took {elapsed:?}"
+            elapsed >= Duration::from_millis(650),
+            "scaled worst-case must still exercise all bounded waits (~775 ms), took {elapsed:?}"
+        );
+        assert!(
+            elapsed <= scaled_total + Duration::from_millis(1200),
+            "worst-case shutdown must stay within {scaled_total:?} (+1200 ms margin), took {elapsed:?}"
         );
         assert!(last_kill_sent.load(Ordering::SeqCst), "abandon_all must still trigger the last forced kill");
         assert!(finish_cleanup_ran.load(Ordering::SeqCst), "containment::finish mandatory cleanup must run");

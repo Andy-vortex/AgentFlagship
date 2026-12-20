@@ -285,10 +285,16 @@ async fn execute(
     let ticker = async {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
+            if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                break;
+            }
             if let Some(t) = get_thread(state, &rt.thread_id).await
                 && t["status"] == "RUNNING"
                 && t["progress"].as_i64().unwrap_or(0) < 82
             {
+                if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                    break;
+                }
                 update_thread(state, &rt.thread_id, json!({"progress": (t["progress"].as_i64().unwrap_or(0) + 3).min(82)})).await;
             }
         }
@@ -325,7 +331,9 @@ async fn execute(
         *log = js_tail(&format!("{head}{output}{tail}"), LOG_CHARS).to_string();
     }
     let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
-    rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
+    if !exit_confirm::is_shutdown_abandoned(state) {
+        rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
+    }
     RunOutcome {
         exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
         abandoned: abandoned_info,
@@ -385,7 +393,9 @@ async fn finish_exit_confirmation(
             (None, None)
         }
     } else {
-        exit_confirm::mark_confirmed(state, thread_id, confirm_gen);
+        if !exit_confirm::is_shutdown_abandoned(state) {
+            exit_confirm::mark_confirmed(state, thread_id, confirm_gen);
+        }
         (Some(pty_exit.code.map(i64::from).unwrap_or(1)), None)
     }
 }
@@ -431,6 +441,17 @@ async fn card(state: &Shared, thread: &Value, agent: &Value, text: &str) {
 
 /// `runThreadLifecycle`.
 pub async fn lifecycle(state: &Shared, run_ref: RunRef, job: Job) {
+    lifecycle_with(state, run_ref, job, |state, rt, job, thread, ctx, timeout_s, prompt_input| async move {
+        execute(&state, &rt, &job, &thread, &ctx, timeout_s, &prompt_input).await
+    })
+    .await;
+}
+
+async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
+where
+    F: FnMut(Shared, Arc<Runtime>, Job, Value, Context, i64, PromptInput) -> Fut,
+    Fut: std::future::Future<Output = RunOutcome>,
+{
     let tid = job.thread_id.clone();
     let Some(thread) = get_thread(state, &tid).await else { return };
     let (abort_tx, _) = watch::channel(false);
@@ -456,12 +477,14 @@ pub async fn lifecycle(state: &Shared, run_ref: RunRef, job: Job) {
     let agent_id = s(&job.agent, "id").to_string();
     let mut attempt_thread = thread.clone();
     loop {
-        match attempt(state, &run_ref, &rt, &job, &attempt_thread).await {
+        match attempt(state, &run_ref, &rt, &job, &attempt_thread, &mut exec).await {
             Ok(Some(retry)) => attempt_thread = retry,
             Ok(None) => break,
             Err(message) => {
-                rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {message}\r\n"));
-                update_thread(state, &tid, json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()})).await;
+                if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
+                    rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {message}\r\n"));
+                    update_thread(state, &tid, json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()})).await;
+                }
                 break;
             }
         }
@@ -474,13 +497,30 @@ pub async fn lifecycle(state: &Shared, run_ref: RunRef, job: Job) {
         }
     }
     state.orchestrator.set_overlay(&agent_id, None);
-    super::finish::recompute_completion(state, s(&thread, "sessionId")).await;
-    let supervisor = run_ref.lock().await.supervisor_id.clone();
-    super::plans::agents_updated(state, &supervisor).await;
+    if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
+        super::finish::recompute_completion(state, s(&thread, "sessionId")).await;
+        if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
+            let supervisor = run_ref.lock().await.supervisor_id.clone();
+            if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
+                super::plans::agents_updated(state, &supervisor).await;
+            }
+        }
+    }
 }
 
 /// One attempt; `Ok(Some(thread))` asks for another (`NEEDS_REWORK`).
-async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job, thread: &Value) -> Result<Option<Value>, String> {
+async fn attempt<F, Fut>(
+    state: &Shared,
+    run_ref: &RunRef,
+    rt: &Arc<Runtime>,
+    job: &Job,
+    thread: &Value,
+    exec: &mut F,
+) -> Result<Option<Value>, String>
+where
+    F: FnMut(Shared, Arc<Runtime>, Job, Value, Context, i64, PromptInput) -> Fut,
+    Fut: std::future::Future<Output = RunOutcome>,
+{
     let tid = &job.thread_id;
     let task_id = s(&job.task, "id").to_string();
     let (resumed, integration, workspace, session_id, supervisor) = {
@@ -575,13 +615,28 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     )
     .await;
     let prompt_input = PromptInput { blocks, revision, workspace: workspace.clone(), prerequisites_disabled };
-    let run_outcome = execute(state, rt, job, thread, &ctx, timeout_s, &prompt_input).await;
+    let job_clone = Job {
+        thread_id: job.thread_id.clone(),
+        task: job.task.clone(),
+        agent: job.agent.clone(),
+        route: job.route.clone(),
+        base: job.base.clone(),
+        level: job.level,
+    };
+    let run_outcome = exec(state.clone(), rt.clone(), job_clone, thread.clone(), ctx.clone(), timeout_s, prompt_input).await;
     let exit = run_outcome.exit;
     let aborted = rt.aborted_by_user.load(Ordering::SeqCst);
-    // onClosed: the attempt's exit is recorded even while the kernel shuts down (and ShutdownAbandoned
-    // never blocks writing exitedAt).
+    // Design 3.5 step 4: once `abandon_all` marks this kernel shutdown-abandoned, a late-waking
+    // worker must not touch the database, emit updates, or clean up its worktree. During `settle`
+    // (`shutting_down() && !is_shutdown_abandoned`), `exitedAt` is still persisted.
+    if exit_confirm::is_shutdown_abandoned(state) {
+        return Ok(None);
+    }
     {
         let mut run = run_ref.lock().await;
+        if exit_confirm::is_shutdown_abandoned(state) {
+            return Ok(None);
+        }
         let (feedback, finalizing) = (run.feedback_emitted, run.finalizing);
         let now = util::now_ms();
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str())
@@ -597,9 +652,12 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
             c["status"] = json!(call_status(aborted, &exit));
             super::usage::call_finished(c, state, job, &exit, aborted);
         }
-        if !feedback && !finalizing {
+        if !feedback && !finalizing && !exit_confirm::is_shutdown_abandoned(state) {
             persist_logged(state, &run, "RUNNING").await;
         }
+    }
+    if exit_confirm::is_shutdown_abandoned(state) {
+        return Ok(None);
     }
     super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
@@ -665,6 +723,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
     }
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
     if status == "NEEDS_REWORK" && !aborted && attempt_no < attempts_max {
+        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+            return Ok(None);
+        }
         let summary = rec["summary"].clone();
         let retry = update_thread(
             state,
@@ -672,6 +733,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
             json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
         )
         .await;
+        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+            return Ok(None);
+        }
         worktrees.cleanup(&ctx).await;
         *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
         return Ok(Some(retry.unwrap_or(current)));
@@ -681,8 +745,14 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
             job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
         let staged =
             integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await.map_err(|e| e.to_string())?;
+        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+            return Ok(None);
+        }
         {
             let mut run = run_ref.lock().await;
+            if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                return Ok(None);
+            }
             if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
                 a["fileCount"] = json!(staged.files.len());
                 a["files"] = json!(staged.files.iter().take(64).map(|f| super::text::js_head(f, 400).to_string()).collect::<Vec<_>>());
@@ -704,9 +774,15 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
                 })
                 .await;
         }
+        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+            return Ok(None);
+        }
         worktrees.cleanup(&ctx).await;
     } else {
         rec["status"] = json!("FAILED");
+    }
+    if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+        return Ok(None);
     }
     let done = rec["status"] == "PASSED";
     let final_thread = update_thread(
@@ -716,6 +792,9 @@ async fn attempt(state: &Shared, run_ref: &RunRef, rt: &Arc<Runtime>, job: &Job,
                "latestLine": rec["summary"], "logSnapshot": rt.log(), "receipt": rec}),
     )
     .await;
+    if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+        return Ok(None);
+    }
     let seconds = rec["durationMs"].as_f64().unwrap_or(0.0) / 1000.0;
     let text = format!(
         "{} · {} · {seconds:.1}s · [{}]",
@@ -816,6 +895,244 @@ mod tests {
         assert_eq!(after, before, "worker returning after abandon_all must not duplicate or overwrite quarantine");
 
         let _ = worktrees.quarantine_list().remove(&wt).await;
+        exit_confirm::clear_for_test(&state);
+    }
+
+    async fn init_test_repo(tag: &str) -> util::TestDir {
+        let dir = util::test_dir(tag);
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            let out = crate::worktree::git_limited(&dir, &args, Duration::from_secs(10)).await;
+            assert!(out.ok, "git {args:?} failed: {}", out.stderr);
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let out = crate::worktree::git_limited(&dir, &["add", "."], Duration::from_secs(10)).await;
+        assert!(out.ok, "git add failed: {}", out.stderr);
+        let out = crate::worktree::git_limited(&dir, &["commit", "-qm", "init"], Duration::from_secs(10)).await;
+        assert!(out.ok, "git commit failed: {}", out.stderr);
+        dir
+    }
+
+    async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
+        let ws = init_test_repo(&format!("{tag}-ws")).await;
+        let (data_dir, state) = exit_confirm::test_state(&format!("{tag}-data"));
+        worktree_quarantine::bind_database(&state);
+        let run_id = format!("run-{}", util::uuid_prefix(8));
+        let tid = format!("t-{}", util::uuid_prefix(8));
+        let integration = super::super::git_run::RunIntegration::open(&ws, &run_id).await.unwrap();
+        let base = integration.source_ref().await;
+        let ws_str = ws.to_string_lossy().into_owned();
+        let (tid_db, ws_db) = (tid.clone(), ws_str.clone());
+        let sid = state
+            .db
+            .call(move |conn| {
+                let session = repo::create_session(
+                    conn,
+                    repo::NewSession {
+                        title: Some("s".into()),
+                        workspace_path: Some(ws_db.clone()),
+                        supervisor_agent_id: Some("claude".into()),
+                        require_plan_approval: None,
+                    },
+                    &ws_db,
+                    "claude",
+                )?;
+                let sid = session["id"].as_str().unwrap().to_string();
+                super::super::runs::create_thread(
+                    conn,
+                    &json!({
+                        "id": tid_db,
+                        "sessionId": sid,
+                        "agentId": "codex",
+                        "agentName": "Codex CLI",
+                        "title": "task-1",
+                        "status": "DISPATCHING",
+                        "attempt": 1,
+                        "maxAttempts": 2,
+                    }),
+                )?;
+                Ok(sid)
+            })
+            .await
+            .unwrap();
+        let (_abort_tx, abort_rx) = watch::channel(false);
+        let run = super::super::managed::Run {
+            run_id: run_id.clone(),
+            session_id: sid.clone(),
+            user_goal: "goal".into(),
+            thread_ids: vec![tid.clone()],
+            feedback_emitted: false,
+            workspace: ws_str.clone(),
+            workspace_key: ws_str,
+            policy: json!({}),
+            supervisor_id: "claude".into(),
+            tasks: vec![json!({"id": "task1", "role": "implement", "title": "task-1", "writeScope": ["b.txt"]})],
+            threads: vec![("task1".into(), tid.clone())],
+            states: std::collections::HashMap::from([("task1".into(), super::super::managed::TaskState::Running)]),
+            commits: std::collections::HashMap::new(),
+            locks: serde_json::Map::new(),
+            levels: std::collections::HashMap::new(),
+            cancelled: false,
+            finalizing: false,
+            evidence: serde_json::Map::new(),
+            integration: Some(Arc::new(integration)),
+            allow_auto_publish: false,
+            abort: abort_rx,
+            candidate_sha: base.clone(),
+            disable_prerequisites: true,
+        };
+        {
+            let (rid, snap) = (run_id.clone(), run.snapshot("RUNNING", None));
+            state.db.call(move |conn| super::super::runs::save_run(conn, &rid, &snap).map(|_| ())).await.unwrap();
+        }
+        let run_ref = Arc::new(tokio::sync::Mutex::new(run));
+        let job = Job {
+            thread_id: tid.clone(),
+            task: json!({"id": "task1", "role": "implement", "title": "task-1", "writeScope": ["b.txt"]}),
+            agent: json!({"id": "codex", "kind": "cli", "displayName": "Codex CLI", "modelId": "gpt-5"}),
+            route: json!({"modelId": "gpt-5", "targetKind": "cli"}),
+            base,
+            level: Level::Low,
+        };
+        (ws, data_dir, state, run_ref, job, run_id, tid)
+    }
+
+    /// FX5-R #1: an already-`Unconfirmed` worker whose lifecycle is skipped by shutdown/settle and
+    /// wakes up AFTER `abandon_all` and `db.close()` must not make any DB calls, emit any thread
+    /// updates/events, or clean up its quarantined worktree.
+    #[tokio::test]
+    async fn abandoned_lifecycle_waking_after_db_close_does_not_touch_db_or_emit_updates() {
+        let (_ws, _data_dir, state, run_ref, job, _run_id, tid) = setup_lifecycle_fixture("worker-late-wake").await;
+        let (done_tx, done_rx) = watch::channel::<Option<Arc<crate::pty::PtyExit>>>(None);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<std::path::PathBuf>();
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel::<()>();
+        let last_kill_sent = Arc::new(AtomicBool::new(false));
+
+        let ready_tx = Arc::new(StdMutex::new(Some(ready_tx)));
+        let done_rx_slot = Arc::new(StdMutex::new(Some(done_rx)));
+        let last_kill_clone = last_kill_sent.clone();
+        let st_task = state.clone();
+        let run_task = run_ref.clone();
+        let handle = tokio::spawn(async move {
+            lifecycle_with(&st_task, run_task, job, move |state, _rt, job, thread, ctx, _timeout_s, _prompt| {
+                let ready_tx = ready_tx.clone();
+                let done_rx_slot = done_rx_slot.clone();
+                let last_kill_clone = last_kill_clone.clone();
+                async move {
+                    // Record prompt usage so `usage::attempt_finished` would write telemetry if not guarded.
+                    super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                    let target = Target {
+                        path: ctx.execution_path.clone(),
+                        workspace_path: ctx.workspace_path.clone(),
+                        branch_name: ctx.branch_name.clone(),
+                        thread_id: Some(job.thread_id.clone()),
+                    };
+                    let mut rx = done_rx_slot.lock().unwrap().take().unwrap();
+                    let confirm_gen =
+                        exit_confirm::register_pending_for_test(&state, &job.thread_id, target.clone(), rx.clone(), last_kill_clone);
+                    assert!(
+                        exit_confirm::mark_unconfirmed(
+                            &state,
+                            &job.thread_id,
+                            confirm_gen,
+                            1000,
+                            crate::pty::EXIT_UNCONFIRMED,
+                            &[33373],
+                            None
+                        )
+                        .is_some()
+                    );
+                    if let Some(tx) = ready_tx.lock().unwrap().take() {
+                        let _ = tx.send(ctx.execution_path.clone());
+                    }
+                    let pty_exit = loop {
+                        if let Some(exit) = rx.borrow().clone() {
+                            break exit;
+                        }
+                        if rx.changed().await.is_err() {
+                            break Arc::new(crate::pty::PtyExit { abandoned: true, survivors: vec![33373], ..Default::default() });
+                        }
+                    };
+                    let (code, abandoned) = finish_exit_confirmation(&state, &job.thread_id, confirm_gen, &target, &pty_exit).await;
+                    RunOutcome { exit: Exit { code, timed_out: false, started: true }, abandoned, setup_failed: None }
+                }
+            })
+            .await;
+            let _ = finished_tx.send(());
+        });
+        state.orchestrator.registry().track_thread(tid.clone(), handle);
+
+        let wt_path = ready_rx.await.unwrap();
+        assert!(wt_path.exists());
+
+        // Shutdown sequence: already-unconfirmed worker is skipped by shut_down & settle,
+        // abandoned by abandon_all, then DB closes before the lifecycle wakes up.
+        let budget = crate::shutdown::ShutdownBudget::start();
+        state.orchestrator.shut_down();
+        let lifecycles = super::super::control::shut_down_with_budget(&state, budget).await;
+        super::super::control::settle_with_budget(&state, lifecycles, budget).await;
+        exit_confirm::abandon_all_with_budget(&state, budget).await;
+        assert!(last_kill_sent.load(Ordering::SeqCst));
+        let closing = state.clone();
+        tokio::task::spawn_blocking(move || closing.db.close()).await.unwrap();
+
+        // Start tapping hub events and check DB closed-call count strictly AFTER db.close().
+        let mut hub_rx = state.hub.tap_for_test();
+        assert_eq!(state.db.closed_call_count(), 0);
+
+        // Now wake up the skipped lifecycle task AFTER db.close().
+        let _ = done_tx.send(Some(Arc::new(crate::pty::PtyExit {
+            code: Some(0),
+            abandoned: true,
+            survivors: vec![33373],
+            ..Default::default()
+        })));
+        tokio::time::timeout(Duration::from_secs(5), finished_rx).await.expect("lifecycle must exit promptly").unwrap();
+
+        assert_eq!(state.db.closed_call_count(), 0, "abandoned lifecycle waking after db.close() must not call Db::call");
+        let mut late_events = Vec::new();
+        while let Ok(ev) = hub_rx.try_recv() {
+            late_events.push(ev);
+        }
+        assert!(late_events.is_empty(), "abandoned lifecycle must not broadcast any events after wakeup: {late_events:?}");
+        assert!(wt_path.exists(), "abandoned lifecycle must not clean up its quarantined worktree");
+        exit_confirm::clear_for_test(&state);
+    }
+
+    /// Control test for FX5-R #1: without shutdown, normal lifecycle exit persists `exitedAt`,
+    /// writes usage telemetry, and broadcasts `THREAD_UPDATED`.
+    #[tokio::test]
+    async fn normal_lifecycle_exit_writes_db_telemetry_and_thread_updates() {
+        let (_ws, _data_dir, state, run_ref, job, run_id, _tid) = setup_lifecycle_fixture("worker-normal-exit").await;
+        let mut hub_rx = state.hub.tap_for_test();
+
+        lifecycle_with(&state, run_ref.clone(), job, |state, _rt, job, thread, ctx, _timeout_s, _prompt| async move {
+            super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+            std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
+            RunOutcome { exit: Exit { code: Some(0), timed_out: false, started: true }, abandoned: None, setup_failed: None }
+        })
+        .await;
+
+        let rid = run_id.clone();
+        let saved = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
+        let att = saved["attempts"].as_array().and_then(|a| a.first()).expect("attempt must be persisted");
+        assert!(att["exitedAt"].as_i64().is_some(), "normal exit must persist exitedAt: {saved}");
+
+        let telemetry_count: i64 =
+            state.db.call(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM task_token_telemetry", [], |r| r.get(0))?)).await.unwrap();
+        assert!(telemetry_count >= 1, "normal exit must record usage telemetry");
+
+        let mut saw_thread_updated = false;
+        while let Ok(ev) = hub_rx.try_recv() {
+            if ev["type"] == "THREAD_UPDATED" {
+                saw_thread_updated = true;
+            }
+        }
+        assert!(saw_thread_updated, "normal exit must emit THREAD_UPDATED");
         exit_confirm::clear_for_test(&state);
     }
 }

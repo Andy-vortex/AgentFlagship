@@ -385,9 +385,14 @@ pub(crate) fn emit_thread(state: &Shared, thread: Option<Value>) {
 
 /// `updateThread` + `THREAD_UPDATED`.
 pub(crate) async fn update_thread(state: &Shared, id: &str, patch: Value) -> Option<Value> {
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return None;
+    }
     let id = id.to_string();
     let thread = state.db.call(move |conn| runs::update_thread(conn, &id, &patch)).await.ok().flatten();
-    emit_thread(state, thread.clone());
+    if !super::exit_confirm::is_shutdown_abandoned(state) {
+        emit_thread(state, thread.clone());
+    }
     thread
 }
 
@@ -411,6 +416,9 @@ pub(crate) async fn persist(state: &Shared, run: &Run, phase: &str, summary: Opt
 }
 
 pub(crate) async fn persist_logged(state: &Shared, run: &Run, phase: &str) {
+    if super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
     if let Err(e) = persist(state, run, phase, None).await {
         logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
     }

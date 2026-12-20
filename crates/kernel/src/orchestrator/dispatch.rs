@@ -553,18 +553,26 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             worker::lifecycle(&state2, run2.clone(), job).await;
             super::worker_tap::unregister(&tid);
             drop(slot);
-            if state2.orchestrator.shutting_down() {
+            if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
                 return;
             }
             let done = get_thread(&state2, &tid).await.is_some_and(|t| t["status"] == "DONE");
+            if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
+                return;
+            }
             {
                 let mut run = run2.lock().await;
+                if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
+                    return;
+                }
                 run.states.insert(id, if done { TaskState::Done } else { TaskState::Failed });
                 if !run.feedback_emitted && !run.finalizing {
                     persist_logged(&state2, &run, "RUNNING").await;
                 }
             }
-            schedule(&state2);
+            if !state2.orchestrator.shutting_down() && !super::exit_confirm::is_shutdown_abandoned(&state2) {
+                schedule(&state2);
+            }
         });
         registry.track_thread(tracked_tid, handle);
     }
