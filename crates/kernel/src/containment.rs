@@ -1151,7 +1151,12 @@ impl Contained {
                         // In neither case can we confirm the subtree is empty (design 2.2.1, 3.2).
                         complete = false;
                     }
-                    LinkState::NeverUp => {}
+                    LinkState::NeverUp => {
+                        // The shim never authenticated and never spawned the CLI; when just sent
+                        // SIGKILL (e.g. on abandon), wait up to `REAP_WAIT_LIMIT` for it to exit so
+                        // the scan below does not catch the dying shim itself and falsely abandon.
+                        let _ = wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT);
+                    }
                 }
             }
             match contain::posix::members(&self.claim()) {
