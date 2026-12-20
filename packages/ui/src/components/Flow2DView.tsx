@@ -32,6 +32,8 @@ import { flowSummary } from '../utils/flowEvents';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
+import { flowPlanStatusLabel, UI_TERMS } from './uiNames';
+import { useMemberNames } from '../world/hooks';
 
 const SUPERVISOR_NODE_WIDTH = 196;
 const SUPERVISOR_NODE_HEIGHT = 76;
@@ -46,13 +48,14 @@ interface SupervisorNodeData {
   usedTokensText: string;
   usageColor: string;
   planStatusLabel: string;
+  planStatusShort: string;
   planStatusColor: string;
   [key: string]: unknown;
 }
 
 type SupervisorFlowNode = Node<SupervisorNodeData, 'supervisorNode'>;
 
-/** 极简主控枢纽节点（仅显示官方 Logo + 皇冠角标 + 消费模型 + Token 用量） */
+/** 极简主控枢纽节点（显示官方 Logo + 皇冠角标 + 成员显示名 + 两字中文状态 + Token 用量；模型名放进提示） */
 const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data }) => {
   const cliTheme = getCliTheme(data.agentId || data.displayName, data.agentKind);
 
@@ -83,15 +86,25 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
       </div>
 
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-ao-body font-semibold font-mono-tabular text-ao-primary truncate">
-            {data.modelName}
+        <div className="flex items-center justify-between gap-1.5">
+          <span
+            data-testid="supervisor-node-title"
+            className="text-ao-body font-semibold text-ao-primary truncate"
+          >
+            {data.displayName}
           </span>
           <span
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{ backgroundColor: data.planStatusColor }}
+            data-testid="supervisor-node-status"
+            className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
             title={data.planStatusLabel}
-          />
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: data.planStatusColor }}
+              aria-hidden="true"
+            />
+            <span>{data.planStatusShort}</span>
+          </span>
         </div>
         <div
           className="text-ao-body font-medium truncate"
@@ -379,6 +392,7 @@ const Flow2DInner: React.FC = () => {
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
   const setSelectedRunId = useOfficeStore((s) => s.setSelectedRunId);
+  const nameOf = useMemberNames();
   const { fitView } = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -425,11 +439,12 @@ const Flow2DInner: React.FC = () => {
   );
 
   const { nodes, edges } = useMemo(() => {
-    const planMeta = getPlanStatusMeta(activeSession?.planStatus ?? 'IDLE');
+    const planStatus = activeSession?.planStatus ?? 'IDLE';
+    const planMeta = getPlanStatusMeta(planStatus);
     const supUsedTokens = supervisorQuota?.usedTokens;
     const supIsBusy =
-      activeSession?.planStatus === 'PLANNING' ||
-      activeSession?.planStatus === 'EXECUTING';
+      planStatus === 'PLANNING' ||
+      planStatus === 'EXECUTING';
     const supTone = getUsageVisualTone(supUsedTokens, supIsBusy);
 
     const supNode: SupervisorFlowNode = {
@@ -441,11 +456,12 @@ const Flow2DInner: React.FC = () => {
       data: {
         agentId: supervisor?.id ?? '',
         agentKind: supervisor?.kind,
-        displayName: supervisor?.displayName ?? '主控',
+        displayName: supervisor?.id ? nameOf(supervisor.id).name : UI_TERMS.leaderRole,
         modelName: formatShortModelName(supervisorQuota?.modelId ?? supervisor?.modelId ?? 'default'),
         usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '已用' : '约'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
+        planStatusShort: flowPlanStatusLabel(planStatus),
         planStatusColor: planMeta.color,
       },
     };
@@ -459,6 +475,7 @@ const Flow2DInner: React.FC = () => {
         data: {
           thread,
           agentKind: agentObj?.kind,
+          displayName: nameOf(thread.agentId).name || thread.agentName,
           selected: thread.id === selectedThreadId,
         },
       };
@@ -501,11 +518,8 @@ const Flow2DInner: React.FC = () => {
     };
   }, [
     activeSession?.planStatus,
-    supervisor?.id,
-    supervisor?.kind,
-    supervisor?.displayName,
-    supervisor?.modelId,
-    supervisor?.quota,
+    supervisor,
+    nameOf,
     summary.handoffs,
     supervisorQuota?.modelId,
     supervisorQuota?.usedTokens,

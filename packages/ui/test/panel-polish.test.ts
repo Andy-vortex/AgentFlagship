@@ -38,8 +38,9 @@ test('roster card: uninstalled member @ mention button is disabled with aria-dis
   assert.equal(ROSTER_UNINSTALLED_MENTION_HINT, '还没安装，先到设置里安装');
   const view = src('components/OfficeDirectoryView.tsx');
   assert.match(view, /rosterMentionProps\(agent\.installed\)/);
-  assert.match(view, /disabled=\{mention\.disabled\}/);
   assert.match(view, /aria-disabled=\{mention\.ariaDisabled\}/);
+  assert.match(view, /aria-describedby=\{mention\.disabled \? ROSTER_UNINSTALLED_MENTION_HINT_ID : undefined\}/);
+  assert.match(view, /if \(!mention\.disabled\) handleMentionAndReturn/);
 });
 
 // ── 2. Roster card task line agrees with the state chip ─────────────────────────────────────────────

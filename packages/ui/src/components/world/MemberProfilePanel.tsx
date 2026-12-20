@@ -183,7 +183,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
           </div>
         ) : (
           <form onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
+            <div data-testid="member-profile-scroll" className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 space-y-4 ao-panel-scroll">
               {!base.known && (
                 <p data-testid="member-profile-uninstalled" className="px-3 py-2 rounded-md bg-ao-subtle border border-ao-hairline text-ao-caption text-ao-secondary">
                   这位成员已经卸载了。它的资料和钱包还留着，重新装上后会接着用；现在改的资料也会保存。

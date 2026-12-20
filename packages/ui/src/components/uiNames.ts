@@ -1,6 +1,7 @@
 // The words the whole app uses for the same things (block P3c), in one place so the conversation header,
 // the workspace window, the command palette and the screen-reader labels cannot drift apart again.
 // Pure, so the unit tests check it under node.
+import type { PlanStatus, ThreadStatus } from '@agent-office/shared';
 import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
 
 /** The four ways to look at a conversation. The conversation header's buttons set these names. */
@@ -46,7 +47,56 @@ export const UI_TERMS = Object.freeze({
   composerHintApprovalConfirm: '你点头再做',
   composerHintDirectLead: '动手前不出方案，',
   composerHintDirectAction: '直接分派',
+  /** Two-character Chinese status labels for flowchart nodes (supervisor & task nodes). */
+  flowStatusIdle: '就绪',
+  flowStatusPlanning: '规划',
+  flowStatusWaiting: '等你',
+  flowStatusWorking: '在做',
+  flowStatusDone: '完成',
+  flowStatusPending: '排队',
+  flowStatusDispatching: '派发',
+  flowStatusReviewing: '验收',
+  flowStatusReworking: '返工',
+  flowStatusFailed: '出错',
 });
+
+/** Two-character Chinese status label for a supervisor node in the 2D flowchart. */
+export function flowPlanStatusLabel(status: PlanStatus): string {
+  switch (status) {
+    case 'PLANNING':
+      return UI_TERMS.flowStatusPlanning;
+    case 'AWAITING_PLAN_APPROVAL':
+      return UI_TERMS.flowStatusWaiting;
+    case 'EXECUTING':
+      return UI_TERMS.flowStatusWorking;
+    case 'COMPLETED':
+      return UI_TERMS.flowStatusDone;
+    case 'IDLE':
+    default:
+      return UI_TERMS.flowStatusIdle;
+  }
+}
+
+/** Two-character Chinese status label for a task node in the 2D flowchart. */
+export function flowThreadStatusLabel(status: ThreadStatus): string {
+  switch (status) {
+    case 'DISPATCHING':
+      return UI_TERMS.flowStatusDispatching;
+    case 'RUNNING':
+      return UI_TERMS.flowStatusWorking;
+    case 'REVIEWING':
+      return UI_TERMS.flowStatusReviewing;
+    case 'REWORKING':
+      return UI_TERMS.flowStatusReworking;
+    case 'DONE':
+      return UI_TERMS.flowStatusDone;
+    case 'FAILED':
+      return UI_TERMS.flowStatusFailed;
+    case 'PENDING':
+    default:
+      return UI_TERMS.flowStatusPending;
+  }
+}
 
 /** Shared connection check for live indicators across the rail, header and workspace bar. */
 export function isWsConnected(wsStatus: WsConnectionStatus): boolean {
