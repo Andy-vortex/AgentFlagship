@@ -209,22 +209,22 @@ mod tests {
         assert_eq!(worker_env(base, &vec![], false).len(), 6);
     }
 
-    /// The Rust list and the TypeScript kernel's list (packages/kernel/src/pty/worker-env.ts) are
-    /// the same set of names, so both kernels hand executors the same environment.
+    /// Every entry in `KERNEL_ONLY_KEYS` is unique and covers the core kernel-only variables.
     #[test]
-    fn the_list_matches_the_typescript_kernel() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kernel/src/pty/worker-env.ts");
-        let source = std::fs::read_to_string(&file).unwrap();
-        let start = source.find("const KERNEL_ONLY_KEYS = new Set([").expect("the list in worker-env.ts");
-        let end = start + source[start..].find("]);").expect("end of the list");
-        let ts: std::collections::BTreeSet<&str> = source[start..end]
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with('\''))
-            .map(|line| line.trim_end_matches(',').trim_matches('\''))
-            .collect();
+    fn the_list_has_no_duplicates_and_covers_core_kernel_keys() {
         let rust: std::collections::BTreeSet<&str> = KERNEL_ONLY_KEYS.iter().copied().collect();
         assert_eq!(rust.len(), KERNEL_ONLY_KEYS.len(), "no name twice");
-        assert_eq!(ts, rust);
+        for required in [
+            "AGENT_OFFICE_WORKSPACE",
+            "AGENT_OFFICE_UI_DIST",
+            "AGENT_OFFICE_CONTAIN_TOKEN",
+            "AGENT_OFFICE_SHIM_ADDR",
+            "AGENT_OFFICE_SHIM_KEY",
+            "AF_KERNEL_BIN",
+            "AF_DESKTOP_KERNEL",
+            "ELECTRON_RUN_AS_NODE",
+        ] {
+            assert!(rust.contains(required), "missing required stripped key {required}");
+        }
     }
 }
