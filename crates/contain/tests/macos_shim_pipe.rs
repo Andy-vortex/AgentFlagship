@@ -3,18 +3,21 @@
 //! permissions, path-length limits and stale-socket cleanup.
 //!
 //! The shim, stand-in kernel and stand-in CLI run as separate processes: this test binary
-//! re-executed with `--exact role_entry`, where `role_entry` runs the role named in the
-//! environment. Without a role variable `role_entry` does nothing.
+//! re-executed with `--exact role_shim_entry`, `--exact role_kernel_entry`, or
+//! `--exact role_cli_entry`, so each role is selected by test name and never collides with
+//! inherited environment variables from a parent role. Without its role variable each entry test
+//! does nothing.
 #![cfg(target_os = "macos")]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +26,7 @@ use contain::common::{SHIM_AUTH_LIMIT, SHIM_SETUP_FAILED, ShimStdio, Token};
 use contain::posix::control::{
     Address, ControlServer, ControlSocket, Placement, ShimFinish, ShimLaunch, clean_stale_sockets, peer_credentials,
 };
-use contain::posix::{self, Pinned, Signal};
+use contain::posix::{self, ExitInfo, Pinned, Signal};
 
 const ROLE_SHIM: &str = "CONTAIN_MACOS_TEST_SHIM_ARGV";
 const ROLE_KERNEL: &str = "CONTAIN_MACOS_TEST_FAKE_KERNEL";
@@ -37,15 +40,20 @@ fn write_pid_atomic(dir: &Path, name: &str, pid: u32) {
     fs::rename(&tmp, &final_path).unwrap();
 }
 
-/// Role entry: the shim (`ROLE_SHIM`), a stand-in kernel (`ROLE_KERNEL`), or a stand-in CLI
-/// (`ROLE_CLI`) that spawns a `setsid` grandchild.
+/// Role entry: the containment shim (`ROLE_SHIM`).
 #[test]
-fn role_entry() {
+fn role_shim_entry() {
     if let Some(argv) = std::env::var_os(ROLE_SHIM) {
         let argv: Vec<String> = serde_json::from_str(argv.to_str().unwrap()).unwrap();
         let argv: Vec<OsString> = argv.into_iter().map(OsString::from).collect();
         std::process::exit(contain::shim_unix::divert(&argv).expect("a shim command line"));
     }
+}
+
+/// Role entry: a stand-in kernel (`ROLE_KERNEL`) that starts a pipe-mode shim and waits to be
+/// killed.
+#[test]
+fn role_kernel_entry() {
     if let Some(out) = std::env::var_os(ROLE_KERNEL) {
         let out = PathBuf::from(out);
         let cli_mode = std::env::var("FAKE_CLI_MODE").unwrap_or_else(|_| "hang".into());
@@ -53,7 +61,16 @@ fn role_entry() {
         // process, `TreeGuard` removes the socket directory together with `out` (no `/tmp/af-*`
         // leak).
         let server = ControlServer::start(ControlSocket::bind_with(&Placement::TempDir(out.clone())).unwrap()).unwrap();
-        let (shim, launch) = start_pipe_shim_cli(&server, &cli_mode, &out, true);
+        let (mut shim, launch) = start_pipe_shim_cli(&server, &cli_mode, &out, true);
+        // Forward shim/CLI stderr to this stand-in kernel's stderr so the parent test captures it
+        // in failure diagnostics.
+        if let Some(mut shim_err) = shim.stderr.take() {
+            thread::spawn(move || {
+                let mut stderr = io::stderr();
+                let _ = io::copy(&mut shim_err, &mut stderr);
+                let _ = stderr.flush();
+            });
+        }
         let _pinned = Pinned::group_leader(shim.id()).unwrap();
         server.gate().bind_pid(&launch.key, shim.id());
         let _link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).expect("the shim authenticates");
@@ -62,6 +79,11 @@ fn role_entry() {
             thread::sleep(Duration::from_secs(60)); // until the test kills this process
         }
     }
+}
+
+/// Role entry: a stand-in CLI (`ROLE_CLI`) that spawns a `setsid` grandchild.
+#[test]
+fn role_cli_entry() {
     if let Some(mode) = std::env::var_os(ROLE_CLI) {
         let out = PathBuf::from(std::env::var_os("OUT").unwrap());
         write_pid_atomic(&out, "cli", std::process::id());
@@ -82,6 +104,92 @@ fn role_entry() {
         }
         std::process::exit(0);
     }
+}
+
+/// Captures a child's stderr asynchronously so diagnostics can snapshot it at any time without
+/// blocking even while the child (or a descendant holding the pipe) is still running.
+struct StderrCapture {
+    buf: Arc<Mutex<Vec<u8>>>,
+}
+
+impl StderrCapture {
+    fn start(stderr: Option<ChildStderr>) -> Self {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut reader) = stderr {
+            let shared = Arc::clone(&buf);
+            thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.extend_from_slice(&chunk[..n]);
+                }
+            });
+        }
+        Self { buf }
+    }
+
+    fn snapshot(&self) -> String {
+        let guard = self.buf.lock().unwrap_or_else(|p| p.into_inner());
+        let text = String::from_utf8_lossy(&guard).into_owned();
+        if text.is_empty() { "<empty>".to_string() } else { text }
+    }
+}
+
+fn format_dir_listing(dir: &Path) -> String {
+    let entries = match fs::read_dir(dir) {
+        Ok(list) => list,
+        Err(e) => return format!("<read_dir({}) failed: {e}>", dir.display()),
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let preview = if meta.len() <= 256 {
+                    fs::read_to_string(&path).map(|s| format!(" content={s:?}")).unwrap_or_else(|e| format!(" read_err={e}"))
+                } else {
+                    String::new()
+                };
+                items.push(format!("{name} (file, {}B{preview})", meta.len()));
+            }
+            Ok(meta) if meta.is_dir() => items.push(format!("{name}/ (dir)")),
+            Ok(meta) => items.push(format!("{name} (mode={:#o})", meta.permissions().mode())),
+            Err(e) => items.push(format!("{name} (stat_err={e})")),
+        }
+    }
+    items.sort();
+    if items.is_empty() { format!("<empty dir {}>", dir.display()) } else { format!("{} => [{}]", dir.display(), items.join(", ")) }
+}
+
+fn format_proc_rows(watch_pids: &[u32]) -> String {
+    let me = std::process::id();
+    match posix::process_table() {
+        Ok(table) => {
+            let mut rows: Vec<String> = table
+                .entries
+                .iter()
+                .filter(|e| watch_pids.contains(&e.pid) || watch_pids.contains(&e.ppid) || watch_pids.contains(&e.pgid) || e.ppid == me)
+                .map(|e| {
+                    format!(
+                        "pid={} ppid={} pgid={} sid={:?} uid={} zombie={} start={}",
+                        e.pid, e.ppid, e.pgid, e.sid, e.uid, e.zombie, e.start.0
+                    )
+                })
+                .collect();
+            rows.sort();
+            format!("unreadable={} total={} relevant=[{}]", table.unreadable, table.entries.len(), rows.join("; "))
+        }
+        Err(e) => format!("<process_table failed: {e}>"),
+    }
+}
+
+fn format_diag(dir: &Path, stderr: Option<&StderrCapture>, watch_pids: &[u32]) -> String {
+    let err_text = stderr.map_or_else(|| "<not captured>".to_string(), StderrCapture::snapshot);
+    format!("\n  dir: {}\n  procs: {}\n  stderr: {}", format_dir_listing(dir), format_proc_rows(watch_pids), err_text)
 }
 
 fn server() -> ControlServer {
@@ -108,7 +216,7 @@ fn start_pipe_shim_program(
     let launch = server.prepare_shim(stdio, token, program, args).unwrap();
     let argv: Vec<String> = launch.args.iter().map(|a| a.to_str().unwrap().to_string()).collect();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"])
+    cmd.args(["--exact", "role_shim_entry", "--nocapture", "--test-threads=1", "--quiet"])
         .env(ROLE_SHIM, serde_json::to_string(&argv).unwrap())
         .env_remove(ROLE_KERNEL)
         .env_remove(ROLE_CLI)
@@ -132,17 +240,18 @@ fn start_pipe_shim_sh(server: &ControlServer, script: &str, out: &Path, group_le
 
 fn start_pipe_shim_cli(server: &ControlServer, mode: &str, out: &Path, group_leader: bool) -> (Child, ShimLaunch) {
     let exe = std::env::current_exe().unwrap().into_os_string();
-    let args = ["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"].map(OsString::from).to_vec();
+    let args = ["--exact", "role_cli_entry", "--nocapture", "--test-threads=1", "--quiet"].map(OsString::from).to_vec();
     start_pipe_shim_program(server, ShimStdio::Pipes, exe, args, out, group_leader, &[(ROLE_CLI, mode)])
 }
 
-fn wait_with_limit(child: &mut Child, limit: Duration) -> ExitStatus {
+fn wait_with_limit(child: &mut Child, limit: Duration, dir: &Path) -> ExitStatus {
+    let pid = child.id();
     let deadline = Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
         }
-        assert!(Instant::now() < deadline, "process {} did not exit within {limit:?}", child.id());
+        assert!(Instant::now() < deadline, "process {pid} did not exit within {limit:?}{}", format_diag(dir, None, &[pid]));
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -165,8 +274,13 @@ fn dead(pid: u32) -> bool {
     }
 }
 
-fn read_pid(file: &Path) -> u32 {
-    assert!(until(Duration::from_secs(20), || fs::read_to_string(file).is_ok_and(|t| t.ends_with('\n'))), "{} written", file.display());
+fn read_pid(file: &Path, stderr: &StderrCapture, watch_pids: &[u32]) -> u32 {
+    assert!(
+        until(Duration::from_secs(20), || fs::read_to_string(file).is_ok_and(|t| t.ends_with('\n'))),
+        "{} written{}",
+        file.display(),
+        format_diag(file.parent().unwrap_or_else(|| Path::new("/tmp")), Some(stderr), watch_pids)
+    );
     fs::read_to_string(file).unwrap().trim().parse().unwrap()
 }
 
@@ -208,9 +322,11 @@ fn with_pipes_the_output_ends_when_the_cli_ends_and_bye_reports_a_drained_tree()
     let out = DirGuard(scratch("eof"));
     let server = server();
     let (mut shim, launch) = start_pipe_shim_sh(&server, "echo from-the-cli; exit 4", out.path(), true);
-    let pinned = Pinned::group_leader(shim.id()).unwrap();
-    server.gate().bind_pid(&launch.key, shim.id());
-    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
 
     let mut stdout = shim.stdout.take().unwrap();
     let reader = thread::spawn(move || {
@@ -218,7 +334,11 @@ fn with_pipes_the_output_ends_when_the_cli_ends_and_bye_reports_a_drained_tree()
         stdout.read_to_string(&mut text).unwrap();
         text
     });
-    assert!(until(LIMIT, || reader.is_finished()), "stdout reached end of file before the shim was told to exit");
+    assert!(
+        until(LIMIT, || reader.is_finished()),
+        "stdout reached end of file before the shim was told to exit{}",
+        format_diag(out.path(), Some(&shim_err), &[shim_pid])
+    );
     assert!(reader.join().unwrap().contains("from-the-cli"));
     assert!(shim.try_wait().unwrap().is_none(), "the shim is still there");
     assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(4), None)));
@@ -236,20 +356,27 @@ fn setsid_grandchild_is_killed_by_token_after_cli_exits() {
     let mut guard = TreeGuard { kernel: None, identities: Vec::new(), out: out.clone() };
     let server = server();
     let (mut shim, launch) = start_pipe_shim_cli(&server, "exit", &out, true);
-    let pinned = Pinned::group_leader(shim.id()).unwrap();
-    server.gate().bind_pid(&launch.key, shim.id());
-    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
 
-    let gc = read_pid(&out.join("gc"));
+    let gc = read_pid(&out.join("gc"), &shim_err, &[shim_pid]);
     if let Ok(Some(id)) = posix::identity_of(gc) {
         guard.identities.push(id);
     }
     assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
-    assert!(!dead(gc), "setsid grandchild {gc} is still running after CLI exited");
+    assert!(!dead(gc), "setsid grandchild {gc} is still running after CLI exited{}", format_diag(&out, Some(&shim_err), &[shim_pid, gc]));
 
     let end = link.finish(LIMIT).unwrap();
-    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) });
-    assert!(until(LIMIT, || dead(gc)), "setsid grandchild {gc} was killed by token");
+    assert_eq!(
+        end,
+        ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) },
+        "unexpected ShimFinish{}",
+        format_diag(&out, Some(&shim_err), &[shim_pid, gc])
+    );
+    assert!(until(LIMIT, || dead(gc)), "setsid grandchild {gc} was killed by token{}", format_diag(&out, Some(&shim_err), &[shim_pid, gc]));
     assert_eq!(pinned.reap().unwrap().code, Some(0));
     server.gate().revoke(&launch.key);
     let _ = shim.wait();
@@ -258,29 +385,49 @@ fn setsid_grandchild_is_killed_by_token_after_cli_exits() {
 #[test]
 fn when_the_kernel_is_killed_the_pipe_shim_ends_its_whole_tree() {
     let out = scratch("kernel-death");
-    let kernel = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"])
+    let mut kernel = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "role_kernel_entry", "--nocapture", "--test-threads=1", "--quiet"])
         .env(ROLE_KERNEL, &out)
+        .env_remove(ROLE_SHIM)
+        .env_remove(ROLE_CLI)
         .env("FAKE_CLI_MODE", "hang")
         .env("OUT", &out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let kernel_pid = kernel.id();
+    let kernel_err = StderrCapture::start(kernel.stderr.take());
     let mut guard = TreeGuard { kernel: Some(kernel), identities: Vec::new(), out: out.clone() };
-    let (cli, gc) = (read_pid(&out.join("cli")), read_pid(&out.join("gc")));
-    let shim = posix::process_table().unwrap().entries.iter().find(|e| e.pid == cli).expect("CLI row in process table").ppid;
+    let cli = read_pid(&out.join("cli"), &kernel_err, &[kernel_pid]);
+    let gc = read_pid(&out.join("gc"), &kernel_err, &[kernel_pid, cli]);
+    let shim = posix::process_table()
+        .unwrap()
+        .entries
+        .iter()
+        .find(|e| e.pid == cli)
+        .unwrap_or_else(|| panic!("CLI row {cli} in process table{}", format_diag(&out, Some(&kernel_err), &[kernel_pid, cli, gc])))
+        .ppid;
     for pid in [shim, cli, gc] {
         if let Ok(Some(id)) = posix::identity_of(pid) {
             guard.identities.push(id);
         }
     }
-    assert!(!dead(cli) && !dead(gc) && !dead(shim));
+    assert!(
+        !dead(cli) && !dead(gc) && !dead(shim),
+        "expected shim {shim}, CLI {cli} and gc {gc} alive before kernel SIGKILL{}",
+        format_diag(&out, Some(&kernel_err), &[kernel_pid, shim, cli, gc])
+    );
 
     let mut kernel = guard.kernel.take().unwrap();
     kernel.kill().unwrap(); // SIGKILL: no clean-up in the kernel
     kernel.wait().unwrap();
-    assert!(until(LIMIT, || dead(shim) && dead(cli) && dead(gc)), "shim {shim}, CLI {cli} and setsid grandchild {gc} are gone");
+    assert!(
+        until(LIMIT, || dead(shim) && dead(cli) && dead(gc)),
+        "shim {shim}, CLI {cli} and setsid grandchild {gc} are gone{}",
+        format_diag(&out, Some(&kernel_err), &[kernel_pid, shim, cli, gc])
+    );
 }
 
 #[test]
@@ -292,7 +439,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
     // 1. Not a process group leader.
     let (mut shim, launch) = start_pipe_shim_sh(&server, r#"touch "$OUT/nogroup""#, out, false);
     server.gate().bind_pid(&launch.key, shim.id());
-    let status = wait_with_limit(&mut shim, LIMIT);
+    let status = wait_with_limit(&mut shim, LIMIT, out);
     let mut err = String::new();
     shim.stderr.take().unwrap().read_to_string(&mut err).unwrap();
     assert_eq!(status.code(), Some(SHIM_SETUP_FAILED), "{err}");
@@ -311,7 +458,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
         &[],
     );
     server.gate().bind_pid(&launch.key, shim.id());
-    let status = wait_with_limit(&mut shim, LIMIT);
+    let status = wait_with_limit(&mut shim, LIMIT, out);
     let mut err = String::new();
     shim.stderr.take().unwrap().read_to_string(&mut err).unwrap();
     assert_eq!(status.code(), Some(SHIM_SETUP_FAILED), "{err}");
@@ -330,7 +477,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
     let argv: Vec<String> = line.to_args().iter().map(|a| a.to_str().unwrap().to_string()).collect();
     let mut no_addr_cmd = Command::new(std::env::current_exe().unwrap());
     no_addr_cmd
-        .args(["--exact", "role_entry", "--nocapture", "--test-threads=1", "--quiet"])
+        .args(["--exact", "role_shim_entry", "--nocapture", "--test-threads=1", "--quiet"])
         .env(ROLE_SHIM, serde_json::to_string(&argv).unwrap())
         .env_remove(ROLE_KERNEL)
         .env_remove(ROLE_CLI)
@@ -342,7 +489,7 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut no_addr_shim = no_addr_cmd.spawn().unwrap();
-    let status = wait_with_limit(&mut no_addr_shim, LIMIT);
+    let status = wait_with_limit(&mut no_addr_shim, LIMIT, out);
     let mut err = String::new();
     no_addr_shim.stderr.take().unwrap().read_to_string(&mut err).unwrap();
     assert_eq!(status.code(), Some(SHIM_SETUP_FAILED), "{err}");
@@ -352,9 +499,10 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
     // 4. Missing CLI program closes stdio and reports 127.
     let missing = out.join("no-such-program");
     let (mut shim, launch) = start_pipe_shim_program(&server, ShimStdio::Pipes, missing.into_os_string(), Vec::new(), out, true, &[]);
-    let pinned = Pinned::group_leader(shim.id()).unwrap();
-    server.gate().bind_pid(&launch.key, shim.id());
-    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+    let shim_pid = shim.id();
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
 
     let mut stdout = shim.stdout.take().unwrap();
     let mut stderr = shim.stderr.take().unwrap();
@@ -368,7 +516,13 @@ fn shim_setup_failures_report_errors_and_never_start_the_cli() {
         stderr.read_to_string(&mut text).unwrap();
         text
     });
-    assert!(until(LIMIT, || out_reader.is_finished() && err_reader.is_finished()), "stdout and stderr reached EOF after spawn failure");
+    assert!(
+        until(LIMIT, || out_reader.is_finished() && err_reader.is_finished()),
+        "stdout (finished={}) and stderr (finished={}) reached EOF after spawn failure{}",
+        out_reader.is_finished(),
+        err_reader.is_finished(),
+        format_diag(out, None, &[shim_pid])
+    );
     let stdout_text = out_reader.join().unwrap();
     assert!(
         stdout_text.lines().all(|line| line.is_empty() || line == "running 1 test"),
@@ -486,10 +640,18 @@ fn a_hello_of_another_protocol_version_is_refused() {
 /// platform-neutral unit tests in `contain::common::scan::tests`.
 #[test]
 fn same_user_zombie_does_not_block_drained_confirmation() {
-    struct ReapGuard(Option<Child>);
+    struct ReapGuard {
+        pinned: Option<Pinned>,
+        child: Option<Child>,
+    }
     impl Drop for ReapGuard {
         fn drop(&mut self) {
-            if let Some(mut c) = self.0.take() {
+            if let Some(pinned) = self.pinned.take() {
+                let _ = pinned.signal(Signal::Kill);
+                let _ = pinned.reap();
+                // Already reaped through `Pinned`; drop `Child` without calling `wait`.
+                let _ = self.child.take();
+            } else if let Some(mut c) = self.child.take() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
@@ -499,23 +661,53 @@ fn same_user_zombie_does_not_block_drained_confirmation() {
     let out = DirGuard(scratch("zombie"));
     let server = server();
     let (mut shim, launch) = start_pipe_shim_sh(&server, "exit 0", out.path(), true);
-    let pinned = Pinned::group_leader(shim.id()).unwrap();
-    server.gate().bind_pid(&launch.key, shim.id());
-    let mut link = server.wait_for(shim.id(), SHIM_AUTH_LIMIT).unwrap();
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
 
     // Spawn an unrelated same-user process AFTER the shim started and leave it unreaped so it
-    // sits in the process table as a zombie with `start >= not_before`.
+    // stays in the kernel as a zombie with `start >= not_before`. On macOS `proc_listallpids`
+    // only enumerates active processes (`PROC_ALLPROCLIST`), so zombies disappear from
+    // `process_table()` (or, if caught mid-transition, carry `pbi_status == SZOMB`). Use
+    // `Pinned::wait_exit` (`waitid(P_PID, ..., WEXITED | WNOWAIT)`) to confirm the child has
+    // exited without reaping it.
     let zombie = Command::new("/usr/bin/true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let zombie_pid = zombie.id();
-    let _reap_zombie = ReapGuard(Some(zombie));
-    assert!(
-        until(LIMIT, || posix::process_table().unwrap().entries.iter().any(|e| e.pid == zombie_pid && e.zombie)),
-        "child {zombie_pid} should become a zombie"
+    let zombie_pinned = Pinned::new(zombie_pid).unwrap();
+    let reap_zombie = ReapGuard { pinned: Some(zombie_pinned), child: Some(zombie) };
+    let zombie_exit = reap_zombie.pinned.as_ref().unwrap().wait_exit().unwrap();
+    assert_eq!(
+        zombie_exit,
+        ExitInfo::exited(0),
+        "child {zombie_pid} should exit cleanly before becoming a zombie{}",
+        format_diag(out.path(), Some(&shim_err), &[shim_pid, zombie_pid])
     );
+    let kill_zero = nix::sys::signal::kill(nix::unistd::Pid::from_raw(zombie_pid as i32), None);
+    assert!(
+        kill_zero.is_ok(),
+        "unreaped zombie {zombie_pid} should still exist in kernel (kill 0 -> {kill_zero:?}){}",
+        format_diag(out.path(), Some(&shim_err), &[shim_pid, zombie_pid])
+    );
+    let token_probe = posix::read_token(zombie_pid);
+    let table = posix::process_table().unwrap();
+    if let Some(row) = table.entries.iter().find(|e| e.pid == zombie_pid) {
+        assert!(
+            row.zombie,
+            "if listed in process_table, unreaped child {zombie_pid} must be marked zombie (row={row:?}, token_probe={token_probe:?}){}",
+            format_diag(out.path(), Some(&shim_err), &[shim_pid, zombie_pid])
+        );
+    }
 
     assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
     let end = link.finish(LIMIT).unwrap();
-    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) });
+    assert_eq!(
+        end,
+        ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) },
+        "same-user unreaped zombie {zombie_pid} (token_probe={token_probe:?}) must not block drained confirmation{}",
+        format_diag(out.path(), Some(&shim_err), &[shim_pid, zombie_pid])
+    );
     assert_eq!(pinned.reap().unwrap().code, Some(0));
     server.gate().revoke(&launch.key);
     let _ = shim.wait();
