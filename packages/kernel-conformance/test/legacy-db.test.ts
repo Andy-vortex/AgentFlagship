@@ -364,7 +364,11 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
         const raw = readFileSync(full, 'utf8');
         let next = rewritePathPrefix(raw, origHome, folders.home, true);
         next = rewritePathPrefix(next, origRoot, folders.root, true);
-        if (next !== raw) writeFileSync(full, next, 'utf8');
+        if (next !== raw) {
+          // On Windows, a copied .git pointer file may keep FILE_ATTRIBUTE_HIDDEN, causing EPERM on in-place overwrite.
+          rmSync(full, { force: true });
+          writeFileSync(full, next, 'utf8');
+        }
       }
     }
   };
