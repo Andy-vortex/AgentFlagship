@@ -5,7 +5,11 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
+import { confirmText, SHOP_TABS } from '../src/components/world/shopModel.ts';
+import { formatShortModelName, formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
+import { memberRoleWords } from '../src/utils/teamVoice.ts';
 import { shortcutLabel } from '../src/utils/shortcutLabel.ts';
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
@@ -103,4 +107,92 @@ test('command palette: Chinese labels, no all-caps English tags, a footer that s
   }
   assert.ok(!text.includes('全局指挥棒控制中心'));
   assert.match(text, /shortcutLabel\(/, 'shortcuts follow the platform');
+});
+
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+}
+
+test('copy (U-P4c1 #8): user-facing UI strings never mention 内核 or kernel', () => {
+  for (const file of sources(src)) {
+    const clean = stripComments(readFileSync(file, 'utf8'));
+    assert.doesNotMatch(clean, /内核/, path.relative(src, file));
+    assert.doesNotMatch(clean, /重启\s*kernel/i, path.relative(src, file));
+  }
+  assert.match(CONNECTION_TEXT.disconnected, /^和本地服务断开了/);
+  assert.match(
+    confirmText({ name: '小盆栽', price: 120 }, { kind: 'treasury' }, '公司金库', 2520, '金币'),
+    /（以实际结算为准）。$/,
+  );
+});
+
+test('copy (U-P4c1 #9): jargon, internal placeholders and token labels are plain Chinese', () => {
+  assert.equal(formatShortModelName('default-model'), UI_TERMS.defaultModel);
+  assert.equal(formatShortModelName('default'), UI_TERMS.defaultModel);
+  assert.equal(formatShortModelName(''), UI_TERMS.defaultModel);
+  assert.equal(formatShortModelName('claude-sonnet-4-20250514'), 'claude-sonnet-4');
+  assert.equal(formatUsedTokensLabel(0), `0 ${UI_TERMS.usageUnit}`);
+  assert.equal(formatUsedTokensLabel(12_400), `12.4k ${UI_TERMS.usageUnit}`);
+  assert.equal(formatUsedTokensLabel(undefined), `0 ${UI_TERMS.usageUnit}`);
+
+  const banned = /办公室全量智能体花名册|去安装 CLI|实时终端与代码工作树|执行终端流|外观还在做，先用占位图|先用占位图|仅执行子Agent/;
+  for (const file of sources(src)) {
+    const clean = stripComments(readFileSync(file, 'utf8'));
+    assert.doesNotMatch(clean, banned, path.relative(src, file));
+  }
+});
+
+test('copy (U-P4c1 #20): unified terms across left rail, roster, settings, inspector and wallet', () => {
+  assert.deepEqual(
+    memberRoleWords({ id: 'a', name: 'Claude', displayName: 'Claude', kind: 'cli', installed: true, status: 'IDLE' } as never, true),
+    [UI_TERMS.leaderRole],
+  );
+  const roster = stripComments(read('components/OfficeDirectoryView.tsx'));
+  assert.doesNotMatch(roster, /在岗/);
+  const settings = stripComments(read('components/SettingsModal.tsx'));
+  assert.doesNotMatch(settings, /已就绪/);
+  assert.match(settings, /UI_TERMS\.settingsCli/);
+  const inspector = stripComments(read('components/InspectorPane.tsx'));
+  assert.doesNotMatch(inspector, /主聊天窗/);
+  assert.match(inspector, /UI_TERMS\.processDrawerTitle/);
+  const wallet = stripComments(read('components/world/WalletChip.tsx'));
+  assert.match(wallet, /全部流水/);
+  assert.match(wallet, /金库收支/);
+  assert.doesNotMatch(wallet, /金库的进出/);
+});
+
+test('copy (U-P4c1 #21): unified 「」 quotes, full-width Chinese colons, and spaced number-units', () => {
+  for (const file of sources(src)) {
+    const clean = stripComments(readFileSync(file, 'utf8'));
+    assert.doesNotMatch(clean, /[『』]/, path.relative(src, file));
+  }
+  for (const file of ['components/AgentTaskNode.tsx', 'components/Flow2DView.tsx', 'components/InspectorPane.tsx', 'components/LocalRelaysTab.tsx', 'components/SettingsModal.tsx', 'components/ThinkingLevelBadge.tsx', 'store/useOfficeStore.ts']) {
+    const clean = stripComments(read(file));
+    assert.doesNotMatch(clean, /(模型|网关|大厂一键接入|链路|错误):/, file);
+  }
+  assert.match(read('components/Flow2DView.tsx'), /\{b\.threads\.length\} 项/);
+  assert.match(read('components/world/WalletChip.tsx'), /formatCoinAmount\(row\.balance,\s*currency\)/);
+});
+
+test('copy (U-P4c1 #19 & #22): tightened copy without awkward phrasing or single-char orphan endings', () => {
+  const settings = stripComments(read('components/SettingsModal.tsx'));
+  const worldSettings = stripComments(read('components/world/WorldSettingsTab.tsx'));
+  assert.doesNotMatch(settings, /空对话的欢迎语/);
+  assert.doesNotMatch(worldSettings, /空对话的欢迎语/);
+  assert.match(worldSettings, /新对话的欢迎语/);
+
+  const arrange = stripComments(read('office3d/ui/ArrangePanel.tsx'));
+  assert.doesNotMatch(arrange, /聚焦格子图/);
+  assert.match(arrange, /点一下格子图/);
+  assert.doesNotMatch(arrange, /买来就能摆。/);
+
+  const furnitureTab = SHOP_TABS.find((t) => t.id === 'furniture');
+  assert.ok(furnitureTab);
+  assert.doesNotMatch(furnitureTab.note, /按格子摆。$/);
+
+  const delivery = stripComments(read('components/DeliveryBoard.tsx'));
+  assert.doesNotMatch(delivery, /重新规划并验收。/);
 });

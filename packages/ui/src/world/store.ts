@@ -193,7 +193,7 @@ function refusedLocally(code: 'INVALID_WORLD_PROFILE' | 'INVALID_MEMBER_PROFILE'
   return { kind: 'world', status: 400, code, message: problem ?? '内容不符合要求' };
 }
 
-const UNAVAILABLE: WorldApiError = { kind: 'unavailable', status: 404, message: '小世界功能在当前内核上不可用' };
+const UNAVAILABLE: WorldApiError = { kind: 'unavailable', status: 404, message: '小世界功能在当前本地服务上不可用' };
 
 export const useWorldStore = create<WorldStoreState>((set, get) => ({
   ...initialWorldData(),

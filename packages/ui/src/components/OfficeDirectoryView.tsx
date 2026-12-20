@@ -36,6 +36,7 @@ import { EditProfileButton } from './world/EditProfileButton';
 import { MemberNameLabel } from './world/MemberNameLabel';
 import { useMemberNames } from '../world/hooks';
 import { ROSTER_ACTION_BUTTON, ROSTER_ACTION_ROW, ROSTER_OFFLINE_NOTE, rosterTaskLine } from './rosterCard.ts';
+import { UI_TERMS } from './uiNames';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
@@ -48,8 +49,8 @@ type RosterFilter = 'all' | 'ready' | 'busy' | 'offline';
 
 /** What an empty roster means under each filter, instead of a blank area. */
 const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
-  all: '还没有成员。扫描一下本机装好的 CLI，或在设置里添加。',
-  ready: '没有在岗的成员。',
+  all: '还没有成员。扫描一下本机装好的工具，或在设置里添加。',
+  ready: `没有${UI_TERMS.memberReady}的成员。`,
   busy: '没有正在执行的成员。',
   offline: '没有未安装的成员。',
 };
@@ -218,10 +219,10 @@ export const OfficeDirectoryView: React.FC = () => {
           <div className="flex items-center gap-2">
             <Users className="w-3.5 h-3.5 text-ao-accent" />
             <h3 className="text-ao-body font-semibold text-ao-primary">
-              办公室全量智能体花名册
+              团队成员花名册
             </h3>
             <span className="text-ao-caption text-ao-muted">
-              在岗 {rosterCounts.ready} / 共 {rosterCounts.all}
+              {UI_TERMS.memberReady} {rosterCounts.ready} / 共 {rosterCounts.all}
             </span>
           </div>
 
@@ -230,7 +231,7 @@ export const OfficeDirectoryView: React.FC = () => {
             {(
               [
                 { id: 'all', label: `全部 (${rosterCounts.all})` },
-                { id: 'ready', label: `在岗 (${rosterCounts.ready})` },
+                { id: 'ready', label: `${UI_TERMS.memberReady} (${rosterCounts.ready})` },
                 { id: 'busy', label: `执行中 (${rosterCounts.busy})` },
                 { id: 'offline', label: `未安装 (${rosterCounts.offline})` },
               ] as const
@@ -295,7 +296,7 @@ export const OfficeDirectoryView: React.FC = () => {
                 disabled={scanningAgents}
                 className="h-7 px-2.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
               >
-                扫描本机 CLI
+                扫描本地工具
               </button>
             ) : (
               <button
@@ -356,7 +357,7 @@ export const OfficeDirectoryView: React.FC = () => {
                             )}
                           </div>
                           <div className="text-ao-caption text-ao-muted truncate">
-                            {agent.roleTag || (agent.kind === 'cli' ? 'CLI 智能体' : 'API 智能体')}
+                            {agent.roleTag || (agent.kind === 'cli' ? '本地编程工具' : '在线模型')}
                             {agent.version ? ` · v${agent.version}` : ''}
                           </div>
                         </div>
@@ -458,7 +459,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         onClick={() => openSettings('cli')}
                         className={`${ROSTER_ACTION_BUTTON} text-ao-primary`}
                       >
-                        去安装 CLI
+                        去安装
                       </button>
                     )}
                   </div>

@@ -39,7 +39,7 @@ async function start() {
   input.placeholder = '开发终端提示的会话凭据';
   input.setAttribute('aria-label', '本机开发会话凭据');
   const button = document.createElement('button');
-  button.textContent = '连接本机内核';
+  button.textContent = '连接本地服务';
   const status = document.createElement('p');
   status.setAttribute('role', 'alert');
   form.append(input, button, status);
@@ -55,10 +55,10 @@ async function start() {
       form.remove();
       mount();
     } catch {
-      status.textContent = '无法连接，请检查本机内核与开发凭据。';
+      status.textContent = '无法连接，请检查本地服务与开发凭据。';
       button.disabled = false;
     }
   };
   root.append(form);
 }
-void start().catch(() => { root.textContent = '本机内核连接失败，请重新启动 AgentFlagship。'; });
+void start().catch(() => { root.textContent = '本地服务连接失败，请重新启动 AgentFlagship。'; });

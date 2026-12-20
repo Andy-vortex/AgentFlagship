@@ -212,7 +212,7 @@ export const LocalRelaysTab: React.FC = () => {
                     )}
                   </div>
                   <div className="text-ao-caption font-mono-tabular text-ao-muted truncate">
-                    原生模型: {b.currentModel || '未配置'} · 网关: {b.baseUrl || '默认端点'}
+                    原生模型：{b.currentModel || '未配置'} · 网关：{b.baseUrl || '默认端点'}
                   </div>
                 </div>
 
@@ -297,7 +297,7 @@ export const LocalRelaysTab: React.FC = () => {
                   <div className="text-ao-caption text-ao-secondary">{relay.summary}</div>
 
                   <div className="flex flex-wrap items-center gap-2 text-ao-caption font-mono-tabular text-ao-muted">
-                    {relay.baseUrl && <span>网关: {relay.baseUrl}</span>}
+                    {relay.baseUrl && <span>网关：{relay.baseUrl}</span>}
                     {relay.boundClis.length > 0 && (
                       <span>已接管 CLI: {relay.boundClis.join(' / ')}</span>
                     )}
@@ -477,7 +477,7 @@ export const LocalRelaysTab: React.FC = () => {
                           </div>
                           <div className="text-ao-caption font-mono-tabular text-ao-muted truncate">
                             {ch.baseUrl || '官方直连（无自定义网关）'}
-                            {ch.modelId ? ` · 模型: ${ch.modelId}` : ''}
+                            {ch.modelId ? ` · 模型：${ch.modelId}` : ''}
                           </div>
                         </div>
 

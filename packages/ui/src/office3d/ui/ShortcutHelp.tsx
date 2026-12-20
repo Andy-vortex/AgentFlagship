@@ -3,7 +3,7 @@
 // outside close it, and the view puts focus back where it was.
 import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
-import { SHORTCUTS, SHORTCUT_GROUPS, ZONE_LABEL } from '../logic/shortcuts.ts';
+import { SHORTCUTS, SHORTCUT_GROUPS, zoneAreaLabel } from '../logic/shortcuts.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
 import { dialogStack, outsideKeyPlan } from '../../components/dialogLogic.ts';
 
@@ -120,7 +120,7 @@ export function ShortcutHelp({ onClose, lockedZones }: ShortcutHelpProps) {
             <dl className="o3d-help__list">
               {SHORTCUTS.filter(s => s.group === group.id).map(s => {
                 const locked = s.action?.kind === 'zone' && lockedZones.has(s.action.zone)
-                  ? `（${ZONE_LABEL[s.action.zone]}区还没解锁）` : '';
+                  ? `（${zoneAreaLabel(s.action.zone)}还没解锁）` : '';
                 return (
                   <div className="o3d-help__row" key={s.id} data-shortcut={s.id}>
                     <dt><kbd className="o3d-kbd">{s.label}</kbd></dt>

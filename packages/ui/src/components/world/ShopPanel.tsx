@@ -124,7 +124,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       // The answer was lost; the ledger shows this purchase's entry (review round 3, N3).
       return {
         itemId: item.id, stage: 'done', ownedId: outcome.response.owned.id, duplicate: false, equip: 'idle', balanceText: null,
-        note: '刚才没收到内核的回答；账本里已经有这一笔，确认买成了，只扣了一次。',
+        note: '刚才没收到本地服务的回答；账本里已经有这一笔，确认买成了，只扣了一次。',
       };
     }
     if (outcome.ok) {
@@ -240,7 +240,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
               {catalogOutdated(world) && <div className="o3d-panel__note" role="status" data-testid="shop-catalog-outdated">{CATALOG_OUTDATED_TEXT}</div>}
               {buying && (
                 <p className="o3d-panel__note" role="status" id={waitNoteId} data-testid="shop-buying-note">
-                  正在买『{buyingItem?.name ?? buying.itemId}』，等它有了结果再买别的。
+                  正在买「{buyingItem?.name ?? buying.itemId}」，等它有了结果再买别的。
                 </p>
               )}
               {items.length === 0 ? (
@@ -290,7 +290,7 @@ function withOwnership(flow: PurchaseFlow, status: ShopItemStatus, item: WorldCa
   if (flow.stage !== 'failed' || !flow.unknown || item.stackable || (status.kind !== 'owned' && status.kind !== 'equipped')) return flow;
   return {
     itemId: flow.itemId, stage: 'done', ownedId: '', duplicate: false, balanceText: null, equip: 'done',
-    note: '刚才没收到内核的回答；重新读取后看到这件已经是你的了。',
+    note: '刚才没收到本地服务的回答；重新读取后看到这件已经是你的了。',
   };
 }
 

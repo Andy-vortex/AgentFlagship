@@ -5,6 +5,7 @@ import type {
   ThreadNode,
   ThreadStatus,
 } from '@agent-office/shared';
+import { UI_TERMS } from '../components/uiNames.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
@@ -83,7 +84,7 @@ export function latestPlan(messages: ChatMessage[]): PlanPayload | undefined {
 
 /** 这位成员的分工词，按方案里出现的顺序 */
 export function memberRoleWords(agent: AgentInfo, isLeader: boolean, plan?: PlanPayload): string[] {
-  if (isLeader) return ['带队拆任务'];
+  if (isLeader) return [UI_TERMS.leaderRole];
   const words: string[] = [];
   for (const task of plan?.proposedTasks ?? []) {
     if (task.agentId !== agent.id || !task.role) continue;

@@ -123,9 +123,9 @@ test('world api: failures read with the office copy table (api/errors.ts)', () =
   assert.ok(funds.known && funds.hint.length > 0);
   const conflict = describeWorldFailure('updateMemberProfile', { kind: 'world', status: 409, code: 'REVISION_CONFLICT', message: 'x' });
   assert.equal(conflict.headline, '保存成员资料失败：资料刚被改过，已载入最新版本');
-  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: 'Failed to fetch' }).headline, '加载小世界失败：连不上本机内核');
-  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: '仅可访问已连接的本机内核' }).headline, '加载小世界失败：还没有连上本机内核');
-  assert.equal(describeWorldFailure('loadLedger', { kind: 'unavailable', status: 404, message: 'x' }).headline, '加载账本失败：当前内核没有小世界功能');
+  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: 'Failed to fetch' }).headline, '加载小世界失败：连不上本地服务');
+  assert.equal(describeWorldFailure('loadWorld', { kind: 'network', message: '仅可访问已连接的本地服务' }).headline, '加载小世界失败：还没有连上本地服务');
+  assert.equal(describeWorldFailure('loadLedger', { kind: 'unavailable', status: 404, message: 'x' }).headline, '加载账本失败：当前本地服务没有小世界功能');
   assert.equal(worldKernelError({ kind: 'http', status: 500, message: 'boom' }).status, 500);
   for (const code of WORLD_ERROR_CODES) {
     const ui = describeWorldFailure('equipItem', { kind: 'world', status: 409, code, message: 'x' });

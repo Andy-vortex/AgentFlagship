@@ -8,7 +8,7 @@ def connect(page, folder):
     assert origin.hostname == '127.0.0.1' and origin.scheme == 'http'
     token = (Path(folder) / 'fixture-session').read_text()
     page.get_by_label('本机开发会话凭据').fill(token)
-    page.get_by_role('button', name='连接本机内核').click()
+    page.get_by_role('button', name='连接本地服务').click()
     page.get_by_label('本机开发会话凭据').wait_for(state='detached')
 
     def read(url):

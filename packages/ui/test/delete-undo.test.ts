@@ -159,7 +159,7 @@ test('delete: the kernel refuses → the row comes back where it was and the err
   mock.timers.tick(UNDO_DELETE_MS);
   await settle();
   assert.deepEqual(ids(), ['a', 'b', 'c']);
-  assert.equal(state().errorBanner, '删除对话失败：内核处理时出错了');
+  assert.equal(state().errorBanner, '删除对话失败：本地服务处理时出错了');
   assert.match(state().errorDetail.hint, /^对话没有删除，已放回列表。/);
   assert.match(state().errorDetail.raw, /HTTP 500 · INTERNAL_ERROR · SQLITE_BUSY/);
   assert.equal(storage.getItem(PENDING_DELETES_KEY), null);
@@ -171,7 +171,7 @@ test('delete: kernel offline when the window ends → back in the list, 「连�
   mock.timers.tick(UNDO_DELETE_MS);
   await settle();
   assert.deepEqual(ids(), ['a', 'b', 'c']);
-  assert.equal(state().errorBanner, '删除对话失败：连不上本机内核');
+  assert.equal(state().errorBanner, '删除对话失败：连不上本地服务');
   assert.match(state().errorDetail.hint, /没能确认是否已经删除/);
   assert.equal(state().errorDetail.raw, 'TypeError · Failed to fetch');
   assert.deepEqual(requests.filter((r) => r.includes('/sessions/b')), ['DELETE /api/sessions/b', 'GET /api/sessions/b']);
@@ -278,8 +278,8 @@ test('delete: sessions reloaded from the kernel stay hidden while waiting', asyn
 
 test('errors: a failed action names itself in the error bar; write failures still reach the caller', async () => {
   serve(() => { throw new TypeError('Failed to fetch'); });
-  await assert.rejects(state().sendMessage({ content: 'hi' }), /连不上本机内核/);
-  assert.equal(state().errorBanner, '发送消息失败：连不上本机内核');
+  await assert.rejects(state().sendMessage({ content: 'hi' }), /连不上本地服务/);
+  assert.equal(state().errorBanner, '发送消息失败：连不上本地服务');
   assert.match(state().errorDetail.hint, /稍后再试/);
   state().clearError();
   assert.equal(state().errorBanner, null);

@@ -58,7 +58,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
   return (
     <div
-      title={`${data.displayName} · ${data.planStatusLabel}\n模型: ${data.modelName} · ${data.usedTokensText}`}
+      title={`${data.displayName} · ${data.planStatusLabel}\n模型：${data.modelName} · ${data.usedTokensText}`}
       className="w-[196px] min-h-[76px] bg-ao-surface border border-ao-hairline rounded-xl px-3 py-2 flex items-center gap-2 select-none shadow-ao-card"
     >
       <div
@@ -592,7 +592,7 @@ const Flow2DInner: React.FC = () => {
             </option>
             {runBatches.map((b) => (
               <option key={b.runId} value={b.runId}>
-                {b.label} · {b.threads.length}项
+                {b.label} · {b.threads.length} 项
               </option>
             ))}
           </select>

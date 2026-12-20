@@ -80,7 +80,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           ? '#10B981'
           : cliTheme.brandColor;
 
-  const hoverTitle = `${thread.agentName} · ${thread.title}\n模型: ${thread.modelId ?? quota.modelId} · ${usedTokensText}${
+  const hoverTitle = `${thread.agentName} · ${thread.title}\n模型：${thread.modelId ?? quota.modelId} · ${usedTokensText}${
     thread.promptTokens !== undefined
       ? ` (输入 ${formatTokenCount(thread.promptTokens)} / 输出 ${formatTokenCount(
           thread.completionTokens,

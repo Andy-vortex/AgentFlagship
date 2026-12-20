@@ -966,7 +966,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           ),
           cliInstallLogs: {
             ...state.cliInstallLogs,
-            [p.cliId]: p.error ? `错误: ${p.error}` : p.logLine,
+            [p.cliId]: p.error ? `错误：${p.error}` : p.logLine,
           },
         });
         break;

@@ -5,6 +5,7 @@ import { version as packageVersion } from '../../../../package.json';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Dialog } from './Dialog';
 import { tabList } from './tabList.ts';
+import { UI_TERMS } from './uiNames';
 import {
   Bot,
   FlaskConical,
@@ -392,7 +393,7 @@ const ProvidersTab: React.FC = () => {
 
         {/* 大厂模型一键预设条（DeepSeek / Kimi / 通义千问 / 智谱 / OpenRouter） */}
         <div className="flex flex-wrap items-center gap-1">
-          <span className="text-ao-body text-ao-muted mr-0.5">大厂一键接入:</span>
+          <span className="text-ao-body text-ao-muted mr-0.5">大厂一键接入：</span>
           {PROVIDER_PRESETS.map((preset) => {
             const theme = getCliTheme(preset.iconHint, 'api');
             return (
@@ -509,7 +510,7 @@ const ProvidersTab: React.FC = () => {
             <div className="p-4 rounded-xl bg-ao-canvas border border-dashed border-ao-hairline flex flex-col items-center justify-center text-center gap-2">
               <div className="text-ao-title font-medium text-ao-primary">尚未添加第三方 API 服务商</div>
               <p className="text-ao-body text-ao-muted max-w-[380px]">
-                如果仅使用本机已登录的 Claude / Codex / Antigravity 等 CLI 工具，无需额外配置这里
+                如果仅使用本机已登录的 Claude / Codex / Antigravity 等本地工具，无需额外配置这里
               </p>
               <button
                 type="button"
@@ -1241,7 +1242,7 @@ const SkillLibrary: React.FC = () => {
             >
               <option value="both">全链路（主控+执行）</option>
               <option value="supervisor">仅主控</option>
-              <option value="worker">仅执行子Agent</option>
+              <option value="worker">仅执行子任务</option>
             </select>
           )}
         </div>
@@ -1328,7 +1329,7 @@ const CliStoreTab: React.FC = () => {
             {(
               [
                 { key: 'all', label: `全部 (${cliStore.length})` },
-                { key: 'installed', label: `已就绪 (${installedCount})` },
+                { key: 'installed', label: `${UI_TERMS.memberReady} (${installedCount})` },
                 { key: 'uninstalled', label: `未安装 (${uninstalledCount})` },
               ] as const
             ).map((tab) => {
@@ -1407,7 +1408,7 @@ const CliStoreTab: React.FC = () => {
                   {item.installed ? (
                     <span className="h-5 px-2 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-ao-body font-medium inline-flex items-center gap-1">
                       <CheckCircle2 className="w-2.5 h-2.5" />
-                      <span>已就绪</span>
+                      <span>{UI_TERMS.memberReady}</span>
                     </span>
                   ) : (
                     <CliInstallButton item={item} onInstall={(id) => void installCli(id)} />
@@ -1462,15 +1463,15 @@ const NAV_GROUPS: NavGroup[] = [
   {
     groupLabel: '常用配置',
     items: [
-      { key: 'cli', label: 'CLI 工具', icon: <Download className="w-3 h-3" /> },
-      { key: 'providers', label: '模型与 API', icon: <Cpu className="w-3 h-3" /> },
+      { key: 'cli', label: UI_TERMS.settingsCli, icon: <Download className="w-3 h-3" /> },
+      { key: 'providers', label: UI_TERMS.settingsProviders, icon: <Cpu className="w-3 h-3" /> },
       { key: 'routing', label: '模型调度', icon: <Route className="w-3 h-3" /> },
     ],
   },
   {
     groupLabel: '扩展能力',
     items: [
-      { key: 'skills', label: 'Skill / MCP', icon: <Layers className="w-3 h-3" /> },
+      { key: 'skills', label: UI_TERMS.settingsSkills, icon: <Layers className="w-3 h-3" /> },
       { key: 'relays', label: '本地中转', icon: <Network className="w-3 h-3" /> },
     ],
   },
@@ -1494,20 +1495,20 @@ const NAV_GROUPS: NavGroup[] = [
 
 const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> = {
   cli: {
-    title: '本机 CLI 工具',
-    subtitle: '本机检测到的 AI 编程助手，装好后就能加入团队',
+    title: UI_TERMS.settingsCli,
+    subtitle: '本机检测到的 AI 编程工具（CLI），装好后就能加入团队',
   },
   providers: {
-    title: '模型与 API 服务商',
-    subtitle: '接入第三方模型接口，添加为可调度、可 @ 的成员',
+    title: '在线模型服务商',
+    subtitle: '接入第三方模型接口（API），添加为可调度、可 @ 的成员',
   },
   routing: {
     title: '模型调度',
     subtitle: '主控用最强的模型拆解任务，子任务优先用免费或便宜的模型',
   },
   skills: {
-    title: 'Skill / MCP 插件',
-    subtitle: '按项目启用插件、检查权限与回执；规范库中的文件开关不等于授权',
+    title: '技能与扩展插件',
+    subtitle: '按项目启用 Skill / MCP 插件、检查权限与回执；规范库中的文件开关不等于授权',
   },
   relays: {
     title: '本地中转网关',
@@ -1523,7 +1524,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   dispatch: {
     title: '派单与用量',
-    subtitle: '主控派过的任务、省下的 Token 和代码索引的效果',
+    subtitle: '主控派过的任务、省下的用量和代码索引的效果',
   },
   update: {
     title: '关于与更新',
@@ -1531,7 +1532,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   worldOffice: {
     title: '办公室',
-    subtitle: '给小世界起个名字，显示在顶栏和空对话的欢迎语里',
+    subtitle: '给小世界起个名字，显示在顶栏和新对话的欢迎语里',
   },
 };
 

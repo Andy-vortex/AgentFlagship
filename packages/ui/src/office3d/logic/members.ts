@@ -226,7 +226,7 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       continue;
     }
     if (!connected) {
-      members.push({ ...base, activity: 'offline', line: null, doing: '和内核的连接断了，这里是断开前的样子', detail: null, threadId: thread?.id });
+      members.push({ ...base, activity: 'offline', line: null, doing: '和本地服务的连接断了，这里是断开前的样子', detail: null, threadId: thread?.id });
       continue;
     }
 

@@ -8,14 +8,20 @@ import { ZONE_IDS, type ZoneId } from './officePlan.ts';
 
 /** Short names of the zones, in key order (1–5). */
 export const ZONE_LABEL: Readonly<Record<ZoneId, string>> = Object.freeze({
-  desks: '工位', board: '白板', meeting: '会议', lounge: '休息', shop: '商店',
+  desks: '工位', board: '白板', meeting: '会议', lounge: '休息', shop: '商店区',
 });
+
+/** Zone label guaranteed to end with 「区」 (avoids 「商店区区」). */
+export function zoneAreaLabel(zone: ZoneId): string {
+  const label = ZONE_LABEL[zone];
+  return label.endsWith('区') ? label : `${label}区`;
+}
 
 /** Said when a zone key is pressed for a zone this office does not have yet. */
 export function zoneLockedNote(zone: ZoneId): string {
   return zone === 'meeting'
     ? '会议区还没解锁：解锁「大开间」后才有会议桌，镜头先不动。'
-    : `${ZONE_LABEL[zone]}区还没解锁，镜头先不动。`;
+    : `${zoneAreaLabel(zone)}还没解锁，镜头先不动。`;
 }
 
 export type ShortcutAction =
@@ -53,7 +59,7 @@ const zoneKeys: Shortcut[] = ZONE_IDS.map((zone, i) => ({
   keys: [String(i + 1)],
   shift: false,
   label: String(i + 1),
-  description: `看${ZONE_LABEL[zone]}区`,
+  description: `看${zoneAreaLabel(zone)}`,
   group: 'view',
   action: { kind: 'zone', zone },
 }));

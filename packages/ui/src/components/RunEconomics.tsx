@@ -1,5 +1,6 @@
 import { usageBreakdown, usageStage, advisePlan, type CallSummary, type PlanPayload } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { UI_TERMS } from './uiNames';
 
 const status={completed:'返回',pending:'进行中',interrupted:'中断',failed:'失败'};
 const source={api:'API 回报',cli:'CLI 回报',mixed:'混合',unknown:'未知',estimated:'估算'};
@@ -8,7 +9,7 @@ const fmt=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:10});
 
 export function UsageCard({usage:u}:{usage:CallSummary}) {
   const {stages,sources,input,output}=usageBreakdown(u.rows);
-  const known=input===null && output===null ? 'Token 未知' : fmt((input??0)+(output??0))+' 已记录 Token';
+  const known=input===null && output===null ? '用量未知' : `${fmt((input??0)+(output??0))} 已记录${UI_TERMS.usageUnit}`;
   const amount=Object.entries(u.amounts).map(([c,v])=>c+' '+fmt(v)).join(' · ');
   return <details className="rounded-lg border border-ao-hairline px-2 py-1" data-testid="run-cost">
     <summary className="cursor-pointer text-ao-primary">本轮用量 · {u.rows.length} 次尝试 · {known}</summary>

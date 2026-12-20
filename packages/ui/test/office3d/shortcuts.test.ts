@@ -126,7 +126,13 @@ test('shortcuts: Esc description matches the top-layer-first rule', () => {
 });
 
 test('shortcuts: a locked zone says so in words', () => {
+  assert.equal(ZONE_LABEL.shop, '商店区');
+  assert.equal(SHORTCUTS.find(s => s.id === 'zone-shop')?.description, '看商店区');
+  assert.equal(zoneLockedNote('shop'), '商店区还没解锁，镜头先不动。');
   assert.match(zoneLockedNote('meeting'), /会议区还没解锁/);
   assert.match(zoneLockedNote('meeting'), /镜头先不动/);
-  for (const zone of ZONE_IDS) assert.ok(zoneLockedNote(zone).includes(ZONE_LABEL[zone]), zone);
+  for (const zone of ZONE_IDS) {
+    assert.ok(zoneLockedNote(zone).includes(ZONE_LABEL[zone]), zone);
+    assert.doesNotMatch(zoneLockedNote(zone), /区区/, zone);
+  }
 });

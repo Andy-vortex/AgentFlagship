@@ -37,6 +37,7 @@ import {
 import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore, type InspectorTab } from '../store/useOfficeStore';
 import { tabList, type TabList } from './tabList.ts';
+import { UI_TERMS } from './uiNames';
 import {
   formatDuration,
   getThreadStatusMeta,
@@ -388,7 +389,7 @@ const CodeWorktreeView: React.FC<{
     } catch {
       // 兼容旧版未重启内核：优雅降级到变更/目标文件树，不显示红色错误
       setFullTreeNodes(changedTreeNodes);
-      setTreeHint('当前后端进程未启用完整目录树接口（重启 kernel 后可浏览全仓库文件），已显示任务代码树。');
+      setTreeHint('当前本地服务未启用完整目录树接口（重启本地服务后可浏览全仓库文件），已显示任务代码树。');
     } finally {
       setLoadingTree(false);
     }
@@ -461,7 +462,7 @@ const CodeWorktreeView: React.FC<{
           <button
             type="button"
             onClick={() => void loadFullTree()}
-            title="刷新代码工作树"
+            title="刷新代码改动"
             className="h-6 w-6 rounded-md text-ao-muted hover:text-ao-primary flex items-center justify-center shrink-0 cursor-pointer ao-btn-quiet"
           >
             <RefreshCw className={`w-2.5 h-2.5 ${loadingTree ? 'animate-spin' : ''}`} />
@@ -670,7 +671,7 @@ const CodeWorktreeView: React.FC<{
             </div>
           ) : (
             <div className="py-5 text-center text-ao-caption text-ao-muted">
-              {fileHint || '点击上方代码工作树中的任意文件查看具体变更 Diff 或源码。'}
+              {fileHint || '点击上方代码改动中的任意文件，查看改动对比或源码。'}
             </div>
           )}
 
@@ -888,7 +889,7 @@ const LiveTerminalView: React.FC<{
       } else if (queuedTail) {
         queuedStream = queuedTail;
       } else {
-        term.writeln(`\x1b[90m[${agentName}] 等待实时终端流输出...\x1b[0m`);
+        term.writeln(`\x1b[90m[${agentName}] 等待实时输出…\x1b[0m`);
       }
 
       if (queuedStream.length > 0) {
@@ -966,7 +967,11 @@ const LiveTerminalView: React.FC<{
  * 右侧按需滑出监视抽屉：
  * 顶部线程控制栏 + 三段式 Tab（实时终端流 / 调用指令 / 落地回执）
  */
-const INSPECTOR_TAB_LABELS: Record<InspectorTab, string> = { terminal: '实时终端', receipt: '代码工作树', spec: '任务指令' };
+const INSPECTOR_TAB_LABELS: Record<InspectorTab, string> = {
+  terminal: UI_TERMS.processTabTerminal,
+  receipt: UI_TERMS.processTabFiles,
+  spec: UI_TERMS.processTabSpec,
+};
 const TWO_TABS: readonly InspectorTab[] = ['terminal', 'receipt'];
 const THREE_TABS: readonly InspectorTab[] = ['terminal', 'receipt', 'spec'];
 
@@ -1152,7 +1157,7 @@ export const InspectorPane: React.FC = () => {
     return (
       <div className="h-full flex flex-col select-none">
         <div className="h-[46px] px-4 border-b border-ao-hairline flex items-center justify-between">
-          <span className="text-ao-body font-medium text-ao-primary">实时终端与代码工作树</span>
+          <span className="text-ao-body font-medium text-ao-primary">{UI_TERMS.processDrawerTitle}</span>
           <button
             type="button"
             aria-label="折叠监视停靠栏"
@@ -1174,9 +1179,9 @@ export const InspectorPane: React.FC = () => {
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-5 text-center">
             <TerminalIcon className="w-5 h-5 text-ao-muted mb-2" />
-            <p className="text-ao-body text-ao-primary font-medium">暂无执行中的实时终端</p>
+            <p className="text-ao-body text-ao-primary font-medium">暂无正在运行的输出</p>
             <p className="text-ao-body text-ao-muted mt-1 max-w-[260px]">
-              在主聊天窗下达任务后，这里将实时呈现执行终端流；也可切换到上方「代码工作树」浏览当前项目代码。
+              在{UI_TERMS.conversationArea}下达任务后，这里会实时显示执行输出；也可切到上方「{UI_TERMS.processTabFiles}」浏览当前项目代码。
             </p>
           </div>
         )}
@@ -1292,7 +1297,7 @@ export const InspectorPane: React.FC = () => {
             </span>
             <span
               data-testid="inspector-model-quota"
-              title={`当前模型: ${activeQuota.modelId} · 已用 ${activeUsedText} · 输入 ${formatTokenCount(
+              title={`当前模型：${activeQuota.modelId} · 已用 ${activeUsedText} · 输入 ${formatTokenCount(
                 activeThread.promptTokens ?? activeQuota.promptTokens ?? 0,
               )} / 输出 ${formatTokenCount(
                 activeThread.completionTokens ?? activeQuota.completionTokens ?? 0,
@@ -1404,7 +1409,7 @@ export const InspectorPane: React.FC = () => {
                 type="text"
                 value={interveneText}
                 onChange={(e) => setInterveneText(e.target.value)}
-                placeholder="输入纠偏指令，直接注入该智能体终端上下文..."
+                placeholder="输入纠偏说明，直接发给这位成员…"
                 className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary"
                 autoFocus
               />
@@ -1460,7 +1465,7 @@ export const InspectorPane: React.FC = () => {
                   />
                   <span className={isRunning ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
                     {isRunning
-                      ? '实时终端流传输中'
+                      ? '实时输出传输中'
                       : activeThread.status === 'FAILED'
                         ? '执行异常结束'
                         : '执行完成'}
@@ -1476,7 +1481,7 @@ export const InspectorPane: React.FC = () => {
                     onClick={() => setInspectorTab('receipt')}
                     className="text-emerald-600 dark:text-emerald-400 hover:underline shrink-0 ml-2 cursor-pointer"
                   >
-                    查看代码工作树 →
+                    查看代码改动 →
                   </button>
                 )}
               </div>
