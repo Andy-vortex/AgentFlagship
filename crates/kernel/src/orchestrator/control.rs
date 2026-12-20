@@ -410,4 +410,23 @@ mod tests {
         assert_eq!(result["exitConfirmation"]["quarantinedPath"], json!("/tmp/q"));
         crate::orchestrator::exit_confirm::clear_for_test(&state);
     }
+
+    // TS: managed-run.test.ts — shutdown returns only after a delivery read-back already under way has stopped
+    #[tokio::test]
+    async fn shutdown_waits_for_in_flight_delivery_readback_before_returning() {
+        let (_dir, state) = super::super::exit_confirm::test_state("mt2a-shutdown-readback");
+        let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let recorded = events.clone();
+        state.orchestrator.registry().track(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            recorded.lock().unwrap().push("read-back stopped");
+        }));
+
+        let remaining = shut_down_with_budget(&state, crate::shutdown::ShutdownBudget::start()).await;
+        events.lock().unwrap().push("shutdown returned");
+
+        assert_eq!(remaining.len(), 0);
+        assert_eq!(*events.lock().unwrap(), vec!["read-back stopped", "shutdown returned"]);
+        super::super::exit_confirm::clear_for_test(&state);
+    }
 }
