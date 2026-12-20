@@ -1,0 +1,20 @@
+{
+  "claude": {
+    "modelId": "stub-model",
+    "usedTokens": 88,
+    "promptTokens": 12,
+    "completionTokens": 76,
+    "thinkingLevel": "medium",
+    "source": "session-budget",
+    "updatedAt": 1797792000425
+  },
+  "codex": {
+    "modelId": "stub-codex-7",
+    "usedTokens": 2468,
+    "promptTokens": 1102,
+    "completionTokens": 17,
+    "thinkingLevel": "low",
+    "source": "pty-parsed",
+    "updatedAt": 1797792001261
+  }
+}

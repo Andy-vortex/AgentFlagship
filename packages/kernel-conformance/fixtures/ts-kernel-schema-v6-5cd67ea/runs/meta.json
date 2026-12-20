@@ -1,0 +1,128 @@
+{
+  "origRoot": "D:\\af-fixture\\af-conformance-RnoDHp",
+  "origHome": "D:\\af-fixture\\af-conformance-RnoDHp\\home",
+  "driven": {
+    "merged": {
+      "sessionId": "sess_0ea1685d",
+      "planId": "plan_265803ca",
+      "runId": "run_plan_265803ca",
+      "messageId": "msg_e1d26b6b-0",
+      "gated": {
+        "sessionId": "sess_0ea1685d",
+        "planId": "plan_43fb5c46",
+        "runId": "run_plan_43fb5c46",
+        "messageId": "msg_ebed2dc8-0"
+      }
+    },
+    "rework": {
+      "sessionId": "sess_603ff35b",
+      "planId": "plan_4ba1f698",
+      "runId": "run_plan_4ba1f698",
+      "messageId": "msg_ae8c7bac-c"
+    },
+    "gate": {
+      "sessionId": "sess_012f0e64",
+      "planId": "plan_e449707d",
+      "runId": "run_plan_e449707d",
+      "messageId": "msg_98c9f4d2-4",
+      "request": {
+        "id": "a391c4ca-8fcc-4fc3-8ec1-5395689e3237",
+        "contentHash": "2b58a7bb764ffb3669a788cd47315746b10f94f93f354b2f4911bbc394884f71"
+      }
+    },
+    "pending": {
+      "sessionId": "sess_fd69203f",
+      "planId": "plan_10c73e21",
+      "runId": "run_plan_10c73e21",
+      "messageId": "msg_f0ebde84-3"
+    },
+    "reviewing": {
+      "sessionId": "sess_57acf514",
+      "planId": "plan_e2872056",
+      "runId": "run_plan_e2872056",
+      "messageId": "msg_c76dbe8f-9"
+    },
+    "second": {
+      "sessionId": "sess_7e701c98",
+      "planId": "plan_2acc1fb7",
+      "runId": "run_plan_2acc1fb7",
+      "messageId": "msg_8a3872e1-0"
+    },
+    "dirty": {
+      "sessionId": "sess_79e56d60",
+      "planId": "plan_8d475014",
+      "runId": "run_plan_8d475014",
+      "messageId": "msg_5835f08f-d"
+    },
+    "rested": {
+      "sess_0ea1685d": [],
+      "sess_603ff35b": [
+        {
+          "runId": "run_plan_4ba1f698",
+          "phase": "BLOCKED",
+          "actions": [
+            "dismiss"
+          ],
+          "tasks": [
+            [
+              "rework",
+              "pending"
+            ]
+          ]
+        }
+      ],
+      "sess_012f0e64": [],
+      "sess_fd69203f": [],
+      "sess_57acf514": [],
+      "sess_7e701c98": [],
+      "sess_79e56d60": []
+    },
+    "threads": {
+      "sess_0ea1685d": [
+        [
+          "thr_d466cf83-6800-4539-858c-23ff1c92ece6",
+          "DONE"
+        ],
+        [
+          "thr_ac9f527c-f590-4009-9adc-466528338629",
+          "DONE"
+        ]
+      ],
+      "sess_603ff35b": [
+        [
+          "thr_9ff1ab5d-38ae-4e5d-bd90-1757bd6e6b3a",
+          "FAILED"
+        ]
+      ],
+      "sess_012f0e64": [
+        [
+          "thr_3d3919ee-abb5-4202-88da-47bb2367cdc5",
+          "DONE"
+        ]
+      ],
+      "sess_fd69203f": [],
+      "sess_57acf514": [
+        [
+          "thr_3d35e5b8-9447-41e2-af96-2829af7b3b6d",
+          "DONE"
+        ]
+      ],
+      "sess_7e701c98": [
+        [
+          "thr_0997e643-50d5-4d47-b96d-bcc2adb3d0c5",
+          "DONE"
+        ],
+        [
+          "thr_4faf1247-270c-4128-aab2-37e42809f713",
+          "RUNNING"
+        ]
+      ],
+      "sess_79e56d60": [
+        [
+          "thr_b336ff7a-71fc-43b3-97cc-726503dee77a",
+          "RUNNING"
+        ]
+      ]
+    }
+  }
+}

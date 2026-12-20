@@ -110,7 +110,7 @@ test('fileTimeoutSeconds applies floor, multiplier, fallback, and ceiling', () =
   assert.equal(fileTimeoutSeconds('shutdown-idle-connection.test.ts'), MIN_FILE_TIMEOUT_SECONDS);
   assert.equal(fileTimeoutSeconds('flow-checkpoint.test.ts'), FILE_SECONDS['flow-checkpoint.test.ts'] * FILE_TIMEOUT_MULTIPLIER);
   assert.equal(fileTimeoutSeconds('unlisted-new.test.ts'), DEFAULT_FILE_SECONDS * FILE_TIMEOUT_MULTIPLIER);
-  assert.equal(fileTimeoutSeconds('cross-kernel-db.test.ts'), MAX_FILE_TIMEOUT_SECONDS);
+  assert.equal(fileTimeoutSeconds('huge.test.ts', { 'huge.test.ts': 600 }), MAX_FILE_TIMEOUT_SECONDS);
   for (const file of listed) {
     const limit = fileTimeoutSeconds(file);
     assert.ok(limit >= MIN_FILE_TIMEOUT_SECONDS && limit <= MAX_FILE_TIMEOUT_SECONDS, `${file}: ${limit}`);

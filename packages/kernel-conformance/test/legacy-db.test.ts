@@ -1,0 +1,653 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { packageDir, repoRoot } from '../src/contract.js';
+import { kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
+import { kernelFeatures, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
+import { dbPath, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
+
+// Frozen TypeScript-kernel (schema v6) fixtures generated at commit 5cd67ea before D1 removed
+// packages/kernel. Each test copies a fixture into a fresh temp directory (never mutating the
+// checked-in files) and verifies that the Rust kernel can open, upgrade, read, and carry on the
+// legacy user data.
+const FIXTURE_ROOT = path.join(packageDir, 'fixtures', 'ts-kernel-schema-v6-5cd67ea');
+const FIXTURE_NAMES = ['basic', 'more', 'runs', 'usage', 'v120'] as const;
+const features = kernelFeatures();
+
+assert.ok(
+  features.includes('world'),
+  'AO_KERNEL_FEATURES must include "world" (e.g. AO_KERNEL_FEATURES=exit-when-stdin-closes,world,process-containment; scripts/kernel-rs.mjs sets this automatically)',
+);
+for (const name of FIXTURE_NAMES) {
+  const fixtureDb = path.join(FIXTURE_ROOT, name, '.agenthub', 'history.db');
+  assert.ok(
+    existsSync(fixtureDb) && statSync(fixtureDb).size > 0,
+    `样本缺失，检查 .gitignore：${fixtureDb}`,
+  );
+}
+
+function stopOptions(): Pick<StartOptions, 'args' | 'stdinPipe'> {
+  if (process.platform === 'win32' && features.includes('exit-when-stdin-closes')) {
+    return { args: ['--exit-when-stdin-closes'], stdinPipe: true };
+  }
+  return {};
+}
+
+interface TempFolders {
+  root: string;
+  home: string;
+  workspace: string;
+}
+
+function copyFixture(t: { after(fn: () => unknown): void }, name: string): TempFolders {
+  const root = mkdtempSync(path.join(os.tmpdir(), `af-legacy-${name}-`));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  const srcHub = path.join(FIXTURE_ROOT, name, '.agenthub');
+  cpSync(srcHub, path.join(home, '.agenthub'), { recursive: true });
+  return { root, home, workspace };
+}
+
+function readMeta<T>(name: string): T {
+  return JSON.parse(readFileSync(path.join(FIXTURE_ROOT, name, 'meta.json'), 'utf8')) as T;
+}
+
+/**
+ * Every row of the given tables (all tables but SQLite's own when none are given), sorted by their
+ * text form (FTS5 shadow tables have no rowid to order by).
+ */
+function rows(home: string, tables?: string[]): Record<string, string[]> {
+  const db = new DatabaseSync(dbPath(home), { readOnly: true });
+  try {
+    const names = tables ?? (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map(r => r.name);
+    const text = (row: unknown) => JSON.stringify(row, (_, v) => (typeof v === 'bigint' ? v.toString() : v instanceof Uint8Array ? Buffer.from(v).toString('hex') : v));
+    return Object.fromEntries(names.map(name => [name, db.prepare(`SELECT * FROM "${name}"`).all().map(text).sort()]));
+  } finally { db.close(); }
+}
+
+/** Rows per table of the database (FTS shadow tables and the planner's statistics left out), read after the kernel stopped. */
+function rowCounts(home: string): Record<string, number> {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '*_fts_*' ORDER BY name").all() as { name: string }[]).map(r => r.name);
+    return Object.fromEntries(tables.map(name => [name, (db.prepare(`SELECT count(*) AS n FROM "${name}"`).get() as { n: number }).n]));
+  } finally { db.close(); }
+}
+
+/** The app_settings keys, each cut at its first ':' (so one entry per kind of setting). */
+function settingKinds(home: string): string[] {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    return [...new Set((db.prepare('SELECT key FROM app_settings').all() as { key: string }[]).map(r => r.key.split(':')[0]))].sort();
+  } finally { db.close(); }
+}
+
+async function checkBasic(kernel: Kernel, { id, masked }: { id: string; masked: string }, workspace: string): Promise<void> {
+  const found = await kernel.api<any>('GET /api/sessions/{id}', { params: { id } });
+  assert.equal(found.status, 200, kernel.output());
+  assert.equal(found.body.session.session.title, '跨内核会话');
+  assert.ok(found.body.session.messages.some((m: { content: string }) => m.content === '跨内核消息'));
+  const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: workspace } });
+  assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '跨内核记忆'));
+  const sources = await kernel.api<any>('GET /api/external-sources');
+  assert.equal(sources.body.sources.find((s: { id: string }) => s.id === 'codex').granted, true);
+  const providers = await kernel.api<any>('GET /api/providers');
+  const provider = providers.body.providers.find((p: { name: string }) => p.name === '跨内核服务商');
+  assert.ok(provider, 'the provider is listed');
+  assert.ok(masked.length > 0);
+  assert.equal(provider.maskedApiKey, masked, 'the sealed key opens with the same key file');
+}
+
+describe('legacy TS v6 database opened by Rust kernel', () => {
+  it('basic: Rust kernel reads everything the legacy TS kernel wrote and upgrades v6 to v7 without losing rows', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'basic');
+    const meta = readMeta<{ workspace: string; written: { id: string; masked: string } }>('basic');
+    const before = schema(folders.home);
+    const data = rows(folders.home);
+    assert.equal(userVersion(folders.home), 6);
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    await checkBasic(two, meta.written, meta.workspace);
+    await two.stop();
+    const after = schema(folders.home);
+    assert.equal(userVersion(folders.home), 7);
+    assert.deepEqual(splitV7(before).added, [], 'the TypeScript kernel wrote no version 7 object');
+    assert.deepEqual(splitV7(after).base, before, 'every version 6 object is unchanged');
+    assert.deepEqual(splitV7(after).added, V7_OBJECTS, 'exactly the version 7 objects were added');
+    const upgraded = rows(folders.home);
+    const step7 = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
+    assert.deepEqual(step7.map(({ version, name }) => ({ version, name })), [{ version: 7, name: 'world_profiles_and_ledger' }]);
+    data.schema_migrations.push(JSON.stringify(step7[0]));
+    for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], content.sort(), `rows of ${table} are unchanged`);
+    assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
+  });
+
+  it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
+    const basicCopy = copyFixture(t, 'basic');
+    const legacySchema = schema(basicCopy.home);
+    const other = await startKernel(t, { ...stopOptions() });
+    await other.stop();
+    assert.equal(userVersion(other.home), 7);
+    assert.deepEqual(splitV7(schema(other.home)).base, legacySchema, 'the same schema apart from version 7');
+    assert.deepEqual(splitV7(schema(other.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
+    assert.deepEqual(splitV7(legacySchema).added, []);
+  });
+});
+
+interface MoreData {
+  sessionId: string;
+  otherSessionId: string;
+  messageId: string;
+  attachment: { id: string; filename: string; originalName: string };
+  draftRevision: number;
+  skillId: string;
+  importedSkillId: string;
+  pluginId: string;
+  agentName: string;
+  contextPackId: string;
+  repo: { fileCount: number; symbolCount: number; edgeCount: number };
+  office: unknown;
+  tabs: string[];
+}
+
+async function checkMore(kernel: Kernel, w: MoreData, workspace: string): Promise<void> {
+  const out = kernel.output();
+  const session = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: w.sessionId } });
+  assert.equal(session.status, 200, out);
+  assert.equal(session.body.session.session.title, '跨内核草稿会话');
+  const search = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: w.sessionId }, query: { q: '琥珀色的灯塔', limit: '5' } });
+  assert.equal(search.status, 200);
+  assert.ok(search.body.results.some((r: { messageId: string }) => r.messageId === w.messageId), 'the full-text index finds the message');
+
+  const download = await kernel.api<any>('GET /api/uploads/{sessionId}/{filename}', { params: { sessionId: w.sessionId, filename: w.attachment.filename } });
+  assert.equal(download.status, 200);
+  assert.equal(Buffer.from(download.body as ArrayBuffer).toString('utf8'), '跨内核上传的内容\n');
+  const draft = await kernel.api<any>('GET /api/sessions/{id}/draft', { params: { id: w.sessionId } });
+  assert.equal(draft.status, 200);
+  assert.equal(draft.body.revision, w.draftRevision);
+  assert.equal(draft.body.text, '跨内核草稿正文');
+  assert.deepEqual(draft.body.attachments.map((a: { id: string; originalName: string }) => [a.id, a.originalName]), [[w.attachment.id, w.attachment.originalName]]);
+  const next = await kernel.api<any>('PUT /api/sessions/{id}/draft', { params: { id: w.sessionId }, body: { revision: w.draftRevision, text: '续写', attachmentIds: [] } });
+  assert.equal(next.status, 200, 'the stored draft revision is the current one');
+
+  const skills = (await kernel.api<any>('GET /api/skills')).body.skills as Array<Record<string, unknown>>;
+  const skill = skills.find(s => s.id === w.skillId);
+  assert.ok(skill, 'the skill is listed: ' + JSON.stringify(skills.map(s => s.id)));
+  assert.deepEqual([skill.name, skill.description, skill.triggers, skill.enabled, skill.isPrerequisite, skill.prerequisiteScope],
+    ['cross-kernel-skill', '跨内核技能', ['跨内核'], true, true, 'worker']);
+  assert.match(String(skill.content), /先读后写/);
+  assert.ok(skills.some(s => s.id === w.importedSkillId), 'the imported skill is listed');
+  const plugins = await kernel.api<any>('GET /api/sessions/{id}/plugins', { params: { id: w.sessionId } });
+  assert.equal(plugins.body.items.find((i: { id: string }) => i.id === w.pluginId)?.enabled, true, 'the project still grants the skill');
+  const enabled = await kernel.api<any>('GET /api/sessions/{id}/enabled-skills', { params: { id: w.sessionId } });
+  assert.ok(enabled.body.skills.some((s: { id: string }) => s.id === w.skillId), 'the granted skill is enabled for the session');
+
+  const agents = (await kernel.api<any>('GET /api/agents')).body.agents as Array<Record<string, unknown>>;
+  const agent = agents.find(a => a.name === w.agentName);
+  assert.ok(agent, 'the custom agent is listed');
+  assert.deepEqual([agent.displayName, agent.kind, agent.modelId, agent.roleTag], ['跨内核成员', 'api', 'm', '审阅']);
+
+  const policy = (await kernel.api<any>('GET /api/routing-policy')).body.policy;
+  assert.equal(policy.workerTimeoutSeconds, 777);
+  assert.equal(policy.supervisorSystemPrompt, '跨内核主控提示');
+  assert.deepEqual(policy.approvedVerificationChecksByWorkspace[workspace], ['test', 'build']);
+  assert.equal(policy.cliReviewByWorkspace[workspace], true);
+  assert.equal((await kernel.api<any>('GET /api/local-relays')).body.cliModelOverrides?.codex, 'cross-kernel-model');
+  const office = await kernel.api<any>('GET /api/office3d/diy-config');
+  assert.equal(office.body.config.lightingMode, 'off');
+  assert.deepEqual(office.body.config.items, w.office);
+  const workbench = await kernel.api<any>('GET /api/workbench');
+  assert.equal(workbench.body.activeSessionId, w.otherSessionId);
+  assert.deepEqual(workbench.body.tabs, w.tabs);
+
+  const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: workspace } });
+  assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '跨内核记忆二'));
+  const status = await kernel.api<any>('GET /api/repo/status', { query: { sessionId: w.sessionId } });
+  const { fileCount, symbolCount, edgeCount } = status.body.stats;
+  assert.deepEqual({ fileCount, symbolCount, edgeCount }, w.repo, 'the code index is read as stored');
+  const found = await kernel.api<any>('GET /api/repo/symbols/search', { query: { sessionId: w.sessionId, q: 'addNumbers' } });
+  assert.equal(found.status, 200);
+  assert.match(JSON.stringify(found.body), /addNumbers/);
+  assert.equal((await kernel.api<any>('GET /api/repo/blueprint', { query: { sessionId: w.sessionId } })).status, 200);
+  const packs = await kernel.api<any>('GET /api/sessions/{id}/context-packs', { params: { id: w.sessionId } });
+  const pack = packs.body.packs.find((p: { id: string }) => p.id === w.contextPackId);
+  assert.ok(pack, 'the context pack is listed');
+  assert.equal(pack.taskTitle, '跨内核加法');
+  assert.deepEqual(pack.targetFiles, ['src/math.ts']);
+  for (const key of ['GET /api/sessions/{id}/project-insights', 'GET /api/sessions/{id}/timeline', 'GET /api/sessions/{id}/recoveries']) {
+    assert.equal((await kernel.api<any>(key, { params: { id: w.sessionId } })).status, 200, key);
+  }
+  assert.equal((await kernel.api<any>('GET /api/telemetry/token-efficiency')).status, 200);
+  assert.equal((await kernel.api<any>('GET /api/routing-policy/dispatch-logs')).status, 200);
+}
+
+const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_agents', 'external_source_consents', 'messages', 'project_blueprints',
+  'project_memories', 'providers', 'repo_edges', 'repo_files', 'repo_symbols', 'repo_symbols_fts', 'messages_fts', 'schema_migrations', 'sessions'];
+
+function checkWorldUpgraded(home: string): void {
+  assert.equal(userVersion(home), 7);
+  const world = rows(home, V7_TABLES);
+  assert.ok(existsSync(dbPath(home) + '.schema-v6.bak'), 'the version 6 database was backed up');
+  assert.equal(world.world_profile.length, 1, 'the upgrade writes the office profile');
+  for (const table of V7_TABLES.filter(name => name !== 'world_profile')) assert.deepEqual(world[table], [], `${table} starts empty`);
+}
+
+describe('legacy TS v6 database: drafts, uploads, skills, settings, code index', () => {
+  it('everything the legacy TS kernel stored is listed and readable by the Rust kernel', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'more');
+    const meta = readMeta<{ workspace: string; basic: { id: string; masked: string }; more: MoreData; settingKinds: string[] }>('more');
+    const counts = rowCounts(folders.home);
+    for (const table of FILLED_TABLES) assert.ok(counts[table] > 0, `${table} holds rows: ${JSON.stringify(counts)}`);
+    assert.equal(userVersion(folders.home), 6);
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    await checkBasic(two, meta.basic, meta.workspace);
+    await checkMore(two, meta.more, meta.workspace);
+    await two.stop();
+    for (const kind of meta.settingKinds) assert.ok(settingKinds(folders.home).includes(kind), `the setting kind ${kind} is kept`);
+    checkWorldUpgraded(folders.home);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Supervised runs frozen mid-flight by the legacy TS kernel, then opened and carried on by Rust.
+// ---------------------------------------------------------------------------------------------
+
+const RUN_AGENTS = ['claude', 'codex', 'qwen'] as const;
+type RunAgent = typeof RUN_AGENTS[number];
+const WORKSPACES = ['main', 'gate', 'plan', 'second', 'dirty'] as const;
+type WorkspaceName = typeof WORKSPACES[number];
+const wsPath = (root: string, name: WorkspaceName) => path.join(root, 'ws-' + name);
+const scriptedStub = path.join(packageDir, 'stubs', 'scripted-cli.mjs');
+
+function pointStub(bin: string, name: string, target: string, scriptFile: string): void {
+  const env = `process.env.AF_SCRIPT = ${JSON.stringify(scriptFile)};\n`;
+  if (process.platform === 'win32') {
+    writeFileSync(path.join(bin, 'node_modules', 'af-stubs', name + '.mjs'),
+      `import { pathToFileURL } from 'node:url';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
+  } else {
+    writeFileSync(path.join(bin, name), `#!${process.execPath}\n${env}import(${JSON.stringify(pathToFileURL(target).href)});\n`);
+  }
+}
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim();
+}
+
+function restoreDotGit(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.name === '_git') {
+      renameSync(full, path.join(dir, '.git'));
+    } else if (entry.isDirectory()) {
+      restoreDotGit(full);
+    }
+  }
+}
+
+/** Replaces a frozen Windows/POSIX absolute prefix inside text or JSON strings with the current temp path. */
+function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForwardSlash = false): string {
+  const toNorm = useForwardSlash ? toDir.replace(/\\/g, '/') : toDir;
+  const fromSlash = fromDir.replace(/\\/g, '/');
+  const fromBack = fromDir.replace(/\//g, '\\');
+  const fromJsonBack = fromBack.replace(/\\/g, '\\\\');
+  const toJson = toNorm.replace(/\\/g, '\\\\');
+  const driveVariants = (p: string): string[] => {
+    if (!/^[A-Za-z]:/.test(p)) return [p];
+    const flipped = (p[0] === p[0].toUpperCase() ? p[0].toLowerCase() : p[0].toUpperCase()) + p.slice(1);
+    return [p, flipped];
+  };
+  const rewriteSubpath = (tail: string) => (useForwardSlash ? tail.replace(/\\/g, '/') : tail.replace(/[\\/]/g, path.sep));
+  const replaceRaw = (input: string, needle: string, target: string, jsonMode: boolean): string => {
+    if (!input.includes(needle)) return input;
+    const sepRe = jsonMode ? '(?:\\\\\\\\|/)' : '[\\\\/]';
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return input.replace(new RegExp(`${escaped}((?:${sepRe}[^"'\\r\\n\\0]*)*)`, 'g'), (_m, tail: string) => {
+      if (jsonMode) {
+        const cleanTail = tail.replace(/\\\\/g, '\\');
+        const mapped = rewriteSubpath(cleanTail);
+        return target + mapped.replace(/\\/g, '\\\\');
+      }
+      return target + rewriteSubpath(tail);
+    });
+  };
+  let out = text;
+  if (fromJsonBack !== fromBack) {
+    for (const v of driveVariants(fromJsonBack)) out = replaceRaw(out, v, toJson, true);
+  }
+  for (const v of driveVariants(fromBack)) out = replaceRaw(out, v, toNorm, false);
+  for (const v of driveVariants(fromSlash)) out = replaceRaw(out, v, toNorm, false);
+  return out;
+}
+
+/** Relocates frozen git worktree pointers and SQLite path strings in the temp copy (never in the repo). */
+function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): void {
+  for (const w of WORKSPACES) {
+    cpSync(path.join(FIXTURE_ROOT, 'runs', 'ws-' + w), wsPath(folders.root, w), { recursive: true });
+  }
+  restoreDotGit(folders.root);
+  // Rewrite gitdir files in ws-*/.git/worktrees/*/gitdir and .git pointer files in .agenthub/worktrees/*
+  const rewriteGitPointers = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        rewriteGitPointers(full);
+      } else if (entry.name === 'gitdir' || entry.name === '.git') {
+        const raw = readFileSync(full, 'utf8');
+        let next = rewritePathPrefix(raw, origHome, folders.home, true);
+        next = rewritePathPrefix(next, origRoot, folders.root, true);
+        if (next !== raw) writeFileSync(full, next, 'utf8');
+      }
+    }
+  };
+  rewriteGitPointers(folders.root);
+
+  const db = new DatabaseSync(dbPath(folders.home));
+  try {
+    const rewriteValue = (v: string) => {
+      let s = rewritePathPrefix(v, origHome, folders.home, false);
+      s = rewritePathPrefix(s, origRoot, folders.root, false);
+      return s;
+    };
+    for (const row of db.prepare('SELECT id, workspace_path FROM sessions WHERE workspace_path IS NOT NULL').all() as Array<{ id: string; workspace_path: string }>) {
+      const next = rewriteValue(row.workspace_path);
+      if (next !== row.workspace_path) db.prepare('UPDATE sessions SET workspace_path = ? WHERE id = ?').run(next, row.id);
+    }
+    for (const row of db.prepare('SELECT key, value_json FROM app_settings').all() as Array<{ key: string; value_json: string }>) {
+      const next = rewriteValue(row.value_json);
+      if (next !== row.value_json) db.prepare('UPDATE app_settings SET value_json = ? WHERE key = ?').run(next, row.key);
+    }
+    for (const row of db.prepare('SELECT id, worktree_path, receipt_json FROM thread_nodes').all() as Array<{ id: string; worktree_path: string | null; receipt_json: string | null }>) {
+      const wt = row.worktree_path ? rewriteValue(row.worktree_path) : null;
+      const rc = row.receipt_json ? rewriteValue(row.receipt_json) : null;
+      if (wt !== row.worktree_path || rc !== row.receipt_json) {
+        db.prepare('UPDATE thread_nodes SET worktree_path = ?, receipt_json = ? WHERE id = ?').run(wt, rc, row.id);
+      }
+    }
+    for (const row of db.prepare('SELECT id, workspace_key FROM workspace_command_approvals WHERE workspace_key IS NOT NULL').all() as Array<{ id: string; workspace_key: string }>) {
+      const next = rewriteValue(row.workspace_key);
+      if (next !== row.workspace_key) db.prepare('UPDATE workspace_command_approvals SET workspace_key = ? WHERE id = ?').run(next, row.id);
+    }
+  } finally { db.close(); }
+}
+
+interface RunKernel extends Kernel {
+  setScript(name: RunAgent, script: Script): void;
+  calls(): StubCall[];
+}
+
+async function startRunKernel(t: { after(fn: () => unknown): void }, folders: TempFolders): Promise<RunKernel> {
+  const kernel = await startKernel(t, {
+    scripted: RUN_AGENTS, ...stopOptions(), reuse: folders,
+    prepare(f) {
+      for (const name of RUN_AGENTS) {
+        writeFileSync(path.join(f.root, `script-${name}.json`), '{}');
+        pointStub(f.bin, name, scriptedStub, path.join(f.root, `script-${name}.json`));
+      }
+      const npm = [path.dirname(process.execPath), ...(process.env.PATH ?? '').split(path.delimiter)]
+        .map(dir => path.join(dir, 'npm')).find(file => existsSync(file));
+      if (npm && process.platform !== 'win32' && !existsSync(path.join(f.bin, 'npm'))) symlinkSync(npm, path.join(f.bin, 'npm'));
+    },
+  });
+  const log = path.join(folders.root, 'stub-calls.log');
+  return Object.assign(kernel, {
+    setScript(name: RunAgent, script: Script) { writeFileSync(path.join(folders.root, `script-${name}.json`), JSON.stringify(script)); },
+    calls() { return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StubCall) : []; },
+  });
+}
+
+type Preview = { runId: string; phase: string; revision: number; expectedSha: string; actions: string[]; reason?: string; tasks: Array<{ id: string; status: string }> };
+type Receipt = { runId: string; reason: string; integration: string; review: string; execution: string; revision: number; candidate?: string; verified: string[] };
+interface RunSession { sessionId: string; runId: string; planId: string; messageId: string }
+interface Driven {
+  merged: RunSession & { gated: RunSession };
+  rework: RunSession;
+  gate: RunSession & { request: { id: string; contentHash: string } };
+  pending: RunSession;
+  reviewing: RunSession;
+  second: RunSession;
+  dirty: RunSession;
+  rested: Record<string, Array<{ runId: string; phase: string; actions: string[]; tasks: Array<[string, string]> }>>;
+  threads: Record<string, Array<[string, string]>>;
+}
+
+async function previews(kernel: Kernel, sessionId: string): Promise<Preview[]> {
+  const r = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } });
+  assert.equal(r.status, 200, kernel.output());
+  return r.body as Preview[];
+}
+async function receipt(kernel: Kernel, sessionId: string, runId: string): Promise<Receipt | undefined> {
+  const r = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } });
+  assert.equal(r.status, 200, kernel.output());
+  return (r.body.deliveries as Receipt[]).find(d => d.runId === runId);
+}
+const shape = (p: Preview) => ({ runId: p.runId, phase: p.phase, actions: [...p.actions].sort(), tasks: p.tasks.map(t => [t.id, t.status]) });
+
+async function approve(kernel: Kernel, run: RunSession): Promise<void> {
+  const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: run.sessionId }, body: { planId: run.planId, messageId: run.messageId } });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+}
+
+async function threadsOf(kernel: Kernel, sessionId: string): Promise<Array<{ id: string; status: string; agentId: string; title: string }>> {
+  const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
+  assert.equal(detail.status, 200, kernel.output());
+  return detail.body.session.threads;
+}
+
+const doneThread = (kernel: Kernel, sessionId: string, title: string) =>
+  until(async () => (await threadsOf(kernel, sessionId)).find(th => th.title === title && th.status === 'DONE'), `thread ${title} DONE`, 120_000)
+    .catch(async error => { throw new Error((error as Error).message + JSON.stringify(await threadsOf(kernel, sessionId)) + kernelLogTail(kernel)); });
+
+type Outcome = { state: string; phase: string; actions: string[]; tasks: string; result: string };
+
+async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskIds: string[], beforeResume: () => void,
+  carriedOn: () => Promise<unknown>): Promise<Outcome> {
+  const preview = await until(async () => (await previews(kernel, run.sessionId)).find(p => p.runId === run.runId),
+    `${state}: a recovery entry`, 30_000).catch(async error => { throw new Error((error as Error).message + kernelLogTail(kernel)); });
+  assert.equal(preview.phase, 'INTERRUPTED', `${state}: ${JSON.stringify(preview)}`);
+  assert.deepEqual(preview.tasks.map(t => t.id), taskIds, state);
+  assert.ok(preview.actions.includes('end'), `${state}: an interrupted run can always be ended; ${JSON.stringify(preview)}`);
+  assert.match(preview.expectedSha, /^[0-9a-f]{40}$/);
+  const outcome: Outcome = { state, phase: preview.phase, actions: [...preview.actions].sort(), tasks: preview.tasks.map(t => `${t.id}=${t.status}`).join(' '), result: '' };
+  const action = preview.actions.includes('resume') ? 'resume' : 'end';
+  if (action === 'resume') beforeResume();
+  const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: `cross-${action}-${run.runId}` };
+  const done = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: run.sessionId, runId: run.runId }, body });
+  assert.equal(done.status, 200, `${state}: ${action} ${JSON.stringify(done.body)}` + kernelLogTail(kernel));
+  assert.deepEqual(done.body, { ok: true, duplicate: false });
+  if (action === 'resume') {
+    await carriedOn();
+    outcome.result = 'resumed and carried on';
+  } else {
+    await until(async () => !(await previews(kernel, run.sessionId)).some(p => p.runId === run.runId && p.actions.includes('end')), `${state}: the ended run closed`);
+    outcome.result = 'ended';
+  }
+  return outcome;
+}
+
+describe('legacy TS v6 database in the middle of supervised runs', () => {
+  it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
+    const folders = copyFixture(t, 'runs');
+    const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
+    relocateRunsCopy(folders, meta.origRoot, meta.origHome);
+    const d = meta.driven;
+    const two = await startRunKernel(t, folders);
+    t.after(() => killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root));
+    const events = await two.ws<any>();
+
+    for (const [sessionId, before] of Object.entries(d.threads)) {
+      const after = new Map((await threadsOf(two, sessionId)).map(th => [th.id, th.status]));
+      for (const [id, status] of before) {
+        assert.ok(after.has(id), `thread ${id} is listed`);
+        if (status === 'DONE') assert.equal(after.get(id), 'DONE', `thread ${id}`);
+      }
+    }
+    for (const [sessionId, before] of Object.entries(d.rested)) {
+      const rested = before.filter(p => p.phase !== 'RUNNING');
+      const after = (await previews(two, sessionId)).map(shape).filter(p => rested.some(r => r.runId === p.runId));
+      assert.deepEqual(after, rested, `recovery choices of session ${sessionId}`);
+    }
+    assert.ok(d.rested[d.rework.sessionId].some(p => p.runId === d.rework.runId), 'the reworked run offered a recovery choice before the switch');
+
+    const merged = await receipt(two, d.merged.sessionId, d.merged.runId);
+    assert.deepEqual([merged?.reason, merged?.integration, merged?.review, merged?.verified], ['MERGED', 'merged', 'passed', ['test']]);
+    const check = await two.api<any>('POST /api/sessions/{id}/deliveries/{runId}/check', {
+      params: { id: d.merged.sessionId, runId: d.merged.runId }, body: { revision: merged!.revision, candidate: merged!.candidate } });
+    assert.equal(check.status, 200, JSON.stringify(check.body));
+    assert.deepEqual(check.body, { ok: true, duplicate: true });
+    assert.equal(gitIn(wsPath(two.root, 'main'), 'show', 'HEAD:src/merged.ts'), 'export const merged = 1;');
+    assert.equal((await receipt(two, d.merged.sessionId, d.merged.gated.runId))?.reason, 'CHECK_PERMISSION');
+
+    assert.equal((await receipt(two, d.gate.sessionId, d.gate.runId))?.reason, 'CHECK_PERMISSION');
+    const requests = await two.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(two.root, 'gate') } });
+    const request = requests.body.requests.find((r: { id: string }) => r.id === d.gate.request.id);
+    assert.deepEqual([request?.status, request?.contentHash], ['pending', d.gate.request.contentHash]);
+    const decided = await two.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id: request.id }, body: { decision: 'approve', contentHash: request.contentHash } });
+    assert.equal(decided.status, 200);
+    assert.equal(decided.body.request?.status, 'approved');
+
+    const pendingSession = (await two.api<any>('GET /api/sessions/{id}', { params: { id: d.pending.sessionId } })).body.session;
+    assert.equal(pendingSession.session.planStatus, 'AWAITING_PLAN_APPROVAL');
+    const card = pendingSession.messages.find((m: { id: string }) => m.id === d.pending.messageId);
+    assert.deepEqual([card?.type, card?.planPayload?.planId, card?.planPayload?.status], ['PLAN_APPROVAL_CARD', d.pending.planId, 'PENDING']);
+    two.setScript('codex', { workers: [{ match: '[执行单] pending ', write: { 'src/pending.ts': 'export const pending = 1;\n' } }] });
+    await approve(two, d.pending);
+    await doneThread(two, d.pending.sessionId, '写入 src/pending.ts');
+
+    const outcomes: Outcome[] = [];
+    const reviews = () => two.calls().filter(c => c.event === 'review').length;
+    const reviewsBefore = reviews();
+    outcomes.push(await carryOn(two, 'reviewing', d.reviewing, ['reviewed'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
+      await until(async () => (await receipt(two, d.reviewing.sessionId, d.reviewing.runId))?.review === 'passed', 'the resumed review passing', 120_000);
+      assert.ok(reviews() > reviewsBefore, 'the review ran again');
+    }));
+    outcomes.push(await carryOn(two, 'second task running', d.second, ['first', 'later'],
+      () => two.setScript('codex', { workers: [{ match: '[执行单] later ', write: { 'src/later.ts': 'export const later = 1;\n' } }] }),
+      () => doneThread(two, d.second.sessionId, '写入 src/later.ts')));
+    outcomes.push(await carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'],
+      () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
+      () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts')));
+    for (const o of outcomes) t.diagnostic(`TS->Rust · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
+
+    await two.stop();
+    killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root);
+    assert.deepEqual(events.invalid.map(e => e.message), []);
+    checkWorldUpgraded(folders.home);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A v1.2.0 database (schema v4) upgraded by Rust matches the frozen TS v6 upgrade table by table.
+// ---------------------------------------------------------------------------------------------
+
+const V120 = path.join(repoRoot, 'packages', 'desktop', 'test', 'history-v1.2.0.sql');
+const V120_WORKSPACE = '/fixture/v1.2.0';
+
+function writeV120(home: string): void {
+  mkdirSync(path.join(home, '.agenthub'), { recursive: true });
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'));
+  try {
+    db.exec(readFileSync(V120, 'utf8'));
+    db.prepare(`INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at, rolling_summary, summarized_count)
+      VALUES ('old', '旧版会话', ?, 'claude', 1, 2, '旧摘要', 1)`).run(V120_WORKSPACE);
+    db.exec(`INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, timestamp) VALUES
+        ('m1', 'old', 'user', '我', 'USER_TEXT', '旧版历史消息：青铜色的风铃', 10),
+        ('m2', 'old', 'system', '系统', 'SYSTEM_EVENT', '旧版系统消息', 11);
+      INSERT INTO thread_nodes (id, session_id, agent_id, agent_name, title, status, progress, created_at, updated_at)
+        VALUES ('th1', 'old', 'codex', 'Codex', '旧版任务', 'DONE', 100, 12, 13);`);
+    db.prepare(`INSERT INTO project_memories (id, workspace_path, rule_summary, updated_at, category, pinned) VALUES ('mem1', ?, '旧版记忆', 14, 'experience', 1)`).run(V120_WORKSPACE);
+    db.exec(`INSERT INTO app_settings (key, value_json, updated_at) VALUES ('office3d_diy_config', '{"lightingMode":"on","items":[]}', 15)`);
+  } finally { db.close(); }
+}
+
+function contents(home: string): Record<string, unknown[]> {
+  const db = new DatabaseSync(path.join(home, '.agenthub', 'history.db'), { readOnly: true });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '*_fts_*' ORDER BY name").all() as { name: string }[]).map(r => r.name);
+    return Object.fromEntries(tables.map(name => {
+      const rows = db.prepare(`SELECT * FROM "${name}"`).all() as Record<string, unknown>[];
+      const cleaned = rows.map(row => name === 'schema_migrations' ? { ...row, applied_at: undefined } : row).map(row => JSON.stringify(row));
+      return [name, cleaned.sort()];
+    }));
+  } finally { db.close(); }
+}
+
+describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', () => {
+  it('Rust upgrades v1.2.0 to the same version 6 schema and rows (plus version 7) and keeps its history readable', { timeout: 120_000 }, async t => {
+    const frozenTsCopy = copyFixture(t, 'v120');
+    const frozenTsHome = frozenTsCopy.home;
+    const kernel = await startKernel(t, { ...stopOptions(), prepare: ({ home }) => writeV120(home) });
+    const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
+    assert.equal(old.status, 200, kernel.output());
+    assert.deepEqual(old.body.session.messages.filter((m: { id: string }) => ['m1', 'm2'].includes(m.id)).map((m: { content: string }) => m.content),
+      ['旧版历史消息：青铜色的风铃', '旧版系统消息']);
+    const found = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: 'old' }, query: { q: '青铜色的风铃' } });
+    assert.ok(found.body.results.some((r: { messageId: string }) => r.messageId === 'm1'), 'the upgraded full-text index finds the old message');
+    const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: V120_WORKSPACE } });
+    assert.ok(memories.body.memories.some((m: { id: string }) => m.id === 'mem1'), JSON.stringify(memories.body));
+    await kernel.stop();
+
+    assert.equal(userVersion(frozenTsHome), 6);
+    assert.equal(userVersion(kernel.home), 7);
+    assert.deepEqual(splitV7(schema(frozenTsHome)).added, []);
+    assert.deepEqual(splitV7(schema(kernel.home)).base, schema(frozenTsHome), 'the same schema apart from version 7');
+    assert.deepEqual(splitV7(schema(kernel.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
+    assert.ok(existsSync(dbPath(kernel.home) + '.schema-v4.bak'), 'the Rust kernel backed up the version 4 database');
+    const ca = contents(frozenTsHome);
+    const cb = contents(kernel.home);
+    const world = V7_TABLES.filter(name => !name.startsWith('sqlite_'));
+    assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world].sort(), 'the only extra tables are the world tables');
+    const step7 = cb.schema_migrations.filter(row => !ca.schema_migrations.includes(row)).map(row => JSON.parse(String(row)));
+    assert.deepEqual(step7, [{ version: 7, name: 'world_profiles_and_ledger' }]);
+    for (const table of Object.keys(ca)) {
+      const expected: unknown[] = table === 'schema_migrations' ? [...ca[table], JSON.stringify(step7[0])].sort() : ca[table];
+      assert.deepEqual(cb[table], expected, `rows of ${table}`);
+    }
+    const profile = cb.world_profile.map(row => JSON.parse(String(row)));
+    assert.equal(profile.length, 1);
+    assert.deepEqual([profile[0].id, profile[0].display_name, profile[0].revision], [1, '我的办公室', 1]);
+    assert.ok(profile[0].economy_started_at > 0 && profile[0].economy_started_at === profile[0].updated_at);
+    for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(cb[table], [], `${table} starts empty`);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Usage written by the legacy TS kernel and read by Rust: telemetry, dispatch transcripts, quota-usage.json.
+// ---------------------------------------------------------------------------------------------
+
+describe('legacy TS v6 database: usage recorded by the legacy TS kernel', () => {
+  it('telemetry, dispatch transcripts and quota usage are read by the Rust kernel', { timeout: 240_000 }, async t => {
+    const folders = copyFixture(t, 'usage');
+    const meta = readMeta<{
+      sessionId: string;
+      written: { recent: Array<Record<string, unknown>>; workerTokens: number; planningTokens: number };
+      transcript: Record<string, unknown> & { id: string };
+      codex: { usedTokens: number };
+    }>('usage');
+    const usageFile = path.join(folders.home, '.agenthub', 'quota-usage.json');
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    const read = (await two.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId: meta.sessionId } })).body;
+    const ids = (list: Array<{ id: string }>) => list.map(r => r.id).sort();
+    for (const row of meta.written.recent as Array<{ id: string }>) {
+      assert.ok(ids(read.recent).includes(row.id), `telemetry row ${row.id} is read`);
+    }
+    const byId = new Map((read.recent as Array<Record<string, unknown>>).map(r => [r.id, r]));
+    for (const row of meta.written.recent) assert.deepEqual(byId.get(String(row.id)), row, 'the row reads the same');
+    assert.ok(read.workerTokens >= meta.written.workerTokens && read.planningTokens >= meta.written.planningTokens);
+    const readLogs = (await two.api<any>('GET /api/routing-policy/dispatch-logs', { query: { sessionId: meta.sessionId } })).body.logs as Array<{ id: string }>;
+    assert.deepEqual(readLogs.find(l => l.id === meta.transcript.id), meta.transcript, 'the dispatch transcript reads the same');
+    const quota = (await two.api<any>('GET /api/agents')).body.agents.find((a: { id: string }) => a.id === 'codex')?.quota;
+    const stored = JSON.parse(readFileSync(usageFile, 'utf8')).codex;
+    assert.ok(meta.codex.usedTokens >= 2468 && stored.usedTokens >= meta.codex.usedTokens, JSON.stringify(stored));
+    assert.equal(quota?.usedTokens, stored.usedTokens, 'quota-usage.json is read as written');
+    assert.equal(quota?.modelId, 'stub-codex-7');
+    assert.equal(quota?.source, 'pty-parsed');
+    await two.stop();
+  });
+});
