@@ -1,6 +1,6 @@
 {
   "description": "Conformance files and the Rust kernel (crates/kernel). pnpm test:kernel-rs runs every file against the release build: a file marked pass must pass in full, a file marked not-yet must not pass in full (move it to pass when it does).",
-  "features": ["exit-when-stdin-closes", "world"],
+  "features": ["exit-when-stdin-closes", "world", "process-containment"],
   "files": {
     "access.test.ts": { "status": "pass" },
     "lifecycle.test.ts": { "status": "pass" },
@@ -10,6 +10,7 @@
     "cross-kernel-db.test.ts": { "status": "pass", "pair": "typescript", "note": "runs with the TypeScript kernel as AO_KERNEL_CMD (A) and the Rust kernel as AO_KERNEL_CMD_B (B). On Windows, with the TypeScript kernel as A, the supervised-run cases are not registered: on this line the TypeScript kernel cannot start an npm cmd-shim CLI there; register them once main is merged in. stage_offers is not covered (writing it over HTTP needs a plan of more than 12 tasks to finish its first stage)." },
     "independence.test.ts": { "status": "pass", "note": "checks the suite's own sources; starts no kernel" },
     "bench.test.ts": { "status": "pass", "note": "checks the benchmark helpers; starts no kernel" },
+    "process.test.ts": { "status": "pass", "note": "checks process identity and wait helpers; starts no kernel" },
     "settings.test.ts": { "status": "pass" },
     "uploads.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "workbench.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
@@ -23,6 +24,9 @@
     "flow-api-worker.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-approval.test.ts": { "status": "pass", "note": "new black-box case, required of the Rust kernel only; skipped when the suite runs the TypeScript kernel" },
     "flow-checkpoint.test.ts": { "status": "pass" },
+    "flow-containment-posix.test.ts": { "status": "pass", "platforms": ["linux", "darwin"], "note": "POSIX-only process containment cases (P1-P3, E1); skipped on Windows and on kernels without process-containment" },
+    "flow-containment-windows.test.ts": { "status": "pass", "platforms": ["win32"], "note": "Windows-only process containment cases (W1-W3, E1); skipped on non-Windows and on kernels without process-containment" },
+    "flow-containment.test.ts": { "status": "pass", "allowSkippedByPlatform": { "darwin": 1 }, "note": "cross-platform process containment cases (X1-X2, S1-S3, Q1-Q3, D1-D2, E1); D2 skipped on macOS; skipped on kernels without process-containment" },
     "flow-delivery.test.ts": { "status": "pass" },
     "flow-insights.test.ts": { "status": "pass" },
     "flow-plan.test.ts": { "status": "pass" },
