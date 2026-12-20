@@ -111,6 +111,10 @@ test('desktop packaging guard rejects package and release-note drift', t => {
     mkdirSync(join(root, 'packages', name), { recursive: true });
     write('packages/' + name + '/package.json', pkg);
   }
+  mkdirSync(join(root, 'crates/kernel'), { recursive: true });
+  write('crates/kernel/Cargo.toml', '[package]\nname = "agentflagship-kernel"\nversion = "0.1.0"\n');
+  assert.throws(() => verifyVersion(root), /Cargo\.toml.*版本/);
+  write('crates/kernel/Cargo.toml', '[package]\nname = "agentflagship-kernel"\nversion = "1.5.0"\n');
   write('packages/ui/package.json', '{"version":"1.4.0"}');
   assert.throws(() => verifyVersion(root), /ui.*版本/);
   write('packages/ui/package.json', pkg);
@@ -123,5 +127,8 @@ test('desktop packaging guard rejects package and release-note drift', t => {
   write('docs/releases/v1.5.0.md', '# AgentFlagship v1.5.0-rc.1 build');
   assert.throws(() => verifyVersion(root), /版本说明标题/);
   write('docs/releases/v1.5.0.md', '# AgentFlagship v1.5.0 stable');
+  assert.deepEqual(verifyVersion(root), { version: '1.5.0', channel: 'stable' });
+  // After D1 removes packages/kernel, version verification still passes against desktop/shared/ui + Cargo.toml.
+  rmSync(join(root, 'packages/kernel'), { recursive: true, force: true });
   assert.deepEqual(verifyVersion(root), { version: '1.5.0', channel: 'stable' });
 });

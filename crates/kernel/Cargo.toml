@@ -1,6 +1,6 @@
 [package]
 name = "agentflagship-kernel"
-version = "0.1.0"
+version = "2.0.0"
 description = "Rust kernel for AgentFlagship (stage 4): local HTTP and WebSocket server over the same SQLite database as the TypeScript kernel, with its process layer and plan approval gate."
 edition.workspace = true
 license.workspace = true

@@ -109,6 +109,7 @@ static FATAL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
+    version: bool,
     ready_file: Option<PathBuf>,
     dev_ui: bool,
     mcp_stdio: bool,
@@ -121,7 +122,9 @@ fn parse_args(argv: &[String]) -> Args {
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
-        if let Some(value) = arg.strip_prefix("--ready-file=") {
+        if arg == "--version" {
+            args.version = true;
+        } else if let Some(value) = arg.strip_prefix("--ready-file=") {
             if args.ready_file.is_none() && !value.is_empty() {
                 args.ready_file = Some(PathBuf::from(value));
             }
@@ -317,6 +320,10 @@ fn main() {
     containment::init_process();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
+    if args.version {
+        println!("agentflagship-kernel {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     install_panic_hook();
 
     let home = fsutil::home_dir();
@@ -554,6 +561,7 @@ mod tests {
         assert_eq!(parse_args(&argv(&["--ready-file", "--dev-ui"])), Args { ready_file: None, dev_ui: true, ..Default::default() });
         assert!(parse_args(&argv(&["--exit-when-stdin-closes", "--unknown"])).exit_when_stdin_closes);
         assert!(parse_args(&argv(&["--mcp-stdio"])).mcp_stdio);
+        assert!(parse_args(&argv(&["--version"])).version);
     }
 
     #[test]
