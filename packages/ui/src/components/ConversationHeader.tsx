@@ -10,7 +10,7 @@ import { headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
-import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER } from './uiNames.ts';
+import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, showInspectorLiveDot } from './uiNames.ts';
 import { shortcutLabel } from '../utils/shortcutLabel.ts';
 import { isMacPlatform } from '../utils/desktop';
 
@@ -136,7 +136,7 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
         id={hintId}
         data-testid={`session-title-hint-${surface}`}
         title={error ?? undefined}
-        className={`block truncate text-ao-caption ${error ? 'text-red-600 dark:text-red-400' : 'text-ao-muted'} ${hintClassName}`}
+        className={`block truncate text-ao-caption ${error ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'} ${hintClassName}`}
       >
         {error ?? '回车保存 · Esc 取消'}
       </span>
@@ -157,8 +157,9 @@ export const ConversationHeader: React.FC = () => {
   const toggleStageFloat = useOfficeStore((s) => s.toggleStageFloat);
   const toggleInspector = useOfficeStore((s) => s.toggleInspector);
   const { members, latestThreads } = useTeam();
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
   const present = members.filter((m) => m.presence.tone !== 'absent');
-  const busy = latestThreads.some(isLiveThread);
+  const busy = showInspectorLiveDot(latestThreads.some(isLiveThread), wsStatus);
   const segments = formatWorkspaceSegments(session?.workspacePath || '');
   const project = segments[segments.length - 1];
   const renaming = useOfficeStore((s) => s.renaming);
@@ -175,7 +176,7 @@ export const ConversationHeader: React.FC = () => {
       ref={headerRef}
       data-testid="conversation-header"
       data-layout={layout.labels ? 'full' : layout.avatars ? 'icons' : 'tight'}
-      className={`h-12 shrink-0 flex items-center border-b border-ao-hairline ${layout.tight ? 'px-3 gap-2' : 'px-6 gap-4'}`}
+      className={`min-h-12 shrink-0 flex items-center border-b border-ao-hairline ${layout.tight ? 'px-3 gap-2' : 'px-6 gap-4'}`}
     >
       <div className={`min-w-0 flex-1 flex items-center ${layout.tight ? 'gap-2' : 'gap-3'}`}>
         {layout.avatars && present.length > 0 && (
@@ -186,8 +187,8 @@ export const ConversationHeader: React.FC = () => {
           </span>
         )}
         {session && editing ? (
-          <div className="min-w-0 flex-1">
-            <SessionTitleEditor session={session} surface="header" inputClassName="h-6 px-1.5 text-ao-title font-semibold" />
+          <div className="min-w-0 flex-1 py-1.5 flex flex-col justify-center gap-1">
+            <SessionTitleEditor session={session} surface="header" inputClassName="h-6 px-1.5 text-ao-title font-semibold" hintClassName="leading-tight" />
           </div>
         ) : (
           <div className="min-w-0 group">

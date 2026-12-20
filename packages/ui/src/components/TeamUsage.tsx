@@ -16,6 +16,7 @@ import { MOTION_FAST } from '../utils/motion';
 import { MemberAvatar } from './MemberAvatar';
 import { ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { usePopover } from './usePopover';
+import { teamUsageSummary } from './uiNames.ts';
 
 interface UsageItem {
   agent: AgentInfo;
@@ -38,6 +39,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const refreshing = useOfficeStore((s) => s.refreshingQuotas);
   const refresh = useOfficeStore((s) => s.refreshAgentQuotas);
   const selectThread = useOfficeStore((s) => s.selectThread);
+  const wsStatus = useOfficeStore((s) => s.wsStatus);
   const { open, setOpen, triggerRef, panelRef, style } = usePopover({ width: 360, placement: compact ? 'right' : 'below' });
 
   const items = useMemo<UsageItem[]>(() => {
@@ -64,7 +66,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const ready = items.filter((i) => i.agent.installed && i.agent.status !== 'OFFLINE');
   const busy = ready.filter((i) => i.isBusy).length;
   const total = items.reduce((sum, i) => sum + (i.quota.usedTokens ?? 0), 0);
-  const summary = busy > 0 ? `${busy} 人在忙 · ${ready.length} 人可用` : `${ready.length} 人可用`;
+  const summary = teamUsageSummary(busy, ready.length, wsStatus);
 
   const pick = (item: UsageItem) => {
     setOpen(false);
@@ -84,16 +86,17 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         data-testid="footer-agents-popover-trigger"
         data-ready={ready.length}
         data-busy={busy}
+        data-live={summary.live ? 'true' : 'false'}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={compact ? `${summary}，点开看每位成员用了多少` : '看看每位成员用了多少'}
-        aria-label={compact ? `${summary}，看用量` : undefined}
+        title={compact ? `${summary.text}，点开看每位成员用了多少` : '看看每位成员用了多少'}
+        aria-label={compact ? `${summary.text}，看用量` : undefined}
         onClick={() => setOpen((v) => !v)}
         className={`h-6 px-2 rounded-md text-ao-caption ao-btn-quiet cursor-pointer whitespace-nowrap ${
-          open ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
+          open ? 'bg-ao-active text-ao-primary' : summary.live ? 'text-ao-muted hover:text-ao-primary' : 'text-ao-muted'
         }`}
       >
-        {compact ? `${ready.length} 人` : summary}
+        {compact ? `${ready.length} 人` : summary.text}
       </button>
       <AnimatePresence>
         {open && (

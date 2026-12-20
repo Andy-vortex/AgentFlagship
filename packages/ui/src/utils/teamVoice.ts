@@ -6,6 +6,7 @@ import type {
   ThreadStatus,
 } from '@agent-office/shared';
 import { UI_TERMS } from '../components/uiNames.ts';
+import type { OfficeMember } from '../office3d/logic/members.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
@@ -147,27 +148,41 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
 /**
  * 一位成员此刻的状态句。
  * latestThreads 只传当前会话最新一轮的线程，旧轮次的结果不再代表「现在」。
+ * 传入 officeMember（由 office3d/logic/members.ts deriveMembers 算出）时，状态判断与 3D / 花名册统一。
  */
 export function memberPresence(params: {
   agent: AgentInfo;
   isLeader: boolean;
   latestThreads: ThreadNode[];
   plan?: PlanPayload;
+  officeMember?: Pick<OfficeMember, 'activity' | 'phase' | 'line' | 'doing' | 'threadId' | 'action'>;
 }): MemberPresence {
-  const { agent, isLeader, latestThreads, plan } = params;
+  const { agent, isLeader, latestThreads, plan, officeMember } = params;
   const words = memberRoleWords(agent, isLeader, plan);
   const base = { role: memberRole(agent, isLeader, plan), roleFull: words.join('、') };
   const say = (tone: MemberTone, sentence: string, brief: string = sentence): MemberPresence => ({ ...base, tone, sentence, brief });
   if (!agent.installed) {
     return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
   }
+  if (officeMember?.activity === 'waitingUser') {
+    if (officeMember.action?.type === 'approval') return say('waiting', '方案写好了，等你点头');
+    if (officeMember.action?.type === 'receipt') {
+      const sentence = officeMember.doing || `${officeMember.action.label}，需要你处理`;
+      return {
+        ...say('waiting', sentence, clipText(sentence, BRIEF_REASON_WIDTH)),
+        threadId: officeMember.threadId,
+      };
+    }
+  }
   if (isLeader) {
-    if (agent.status === 'PLANNING') return say('working', '我在想怎么拆这件事');
+    if (agent.status === 'PLANNING' || (officeMember?.activity === 'working' && officeMember.line === '在想方案')) {
+      return say('working', '我在想怎么拆这件事');
+    }
     if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
     if (leaderAwaitsTeam(agent.id, latestThreads)) return say('working', '活分下去了，我在等大家交差');
   }
   const own = latestThreads.filter((t) => t.agentId === agent.id);
-  const picked = pickThread(own);
+  const picked = (officeMember?.threadId ? own.find((t) => t.id === officeMember.threadId) : undefined) ?? pickThread(own);
   if (picked) {
     const queued = picked.status === 'PENDING' ? 0 : own.filter((t) => t.id !== picked.id && t.status === 'PENDING').length;
     const full = threadSentence(picked, queued, picked.title);

@@ -188,7 +188,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
     <div className="flex items-center gap-1 text-ao-body text-ao-secondary">
       <Inbox size={14}/>交付回执
       <button type="button" onClick={()=>openHistory(true)} className="ml-auto rounded-md px-2 py-0.5 hover:bg-ao-hover hover:underline">
-        等你处理 · {waiting.length} ↗
+        这一轮待你处理 · {waiting.length} ↗
       </button>
     </div>
     <DeliveryCard key={first.runId} item={first}/>

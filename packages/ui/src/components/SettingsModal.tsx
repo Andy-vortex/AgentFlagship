@@ -1730,7 +1730,7 @@ export const SettingsModal: React.FC = () => {
     >
             {/* 左侧分组导航栏 */}
             <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
-              <div className="space-y-3 overflow-x-auto sm:overflow-y-auto flex sm:block gap-3">
+              <div className="space-y-3 overflow-x-auto sm:overflow-y-auto flex sm:block gap-3 px-0.5 py-0.5 sm:pr-1.5">
                 <div className="hidden sm:flex items-center justify-between px-2 pt-0.5">
                   <span className="text-ao-title font-semibold tracking-tight text-ao-primary">
                     设置中心

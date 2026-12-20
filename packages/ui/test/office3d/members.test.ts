@@ -344,3 +344,56 @@ test('the supervisor waits for the team whenever others still have work and it h
   assert.equal(free.activity, 'resting');
   assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done }).sentence, '活分下去了，我在等大家交差');
 });
+
+test('left rail memberPresence follows deriveMembers for pending approval, attention receipt and planning', () => {
+  const agents = [agent('claude'), agent('codex')];
+  const approvalAction = {
+    type: 'approval' as const,
+    sessionId: 's1',
+    messageId: 'm1',
+    key: 'plan:m1:0',
+    label: '待审批',
+    detail: '实现预约接口',
+  };
+  const [lead] = deriveMembers(input({
+    agents,
+    supervisorAgentId: 'claude',
+    planStatus: 'IDLE',
+    signals: { actions: [approvalAction], byThread: new Map() },
+  }));
+  assert.equal(lead.activity, 'waitingUser');
+  const leadPresence = memberPresence({ agent: agents[0], isLeader: true, latestThreads: [], officeMember: lead });
+  assert.equal(leadPresence.tone, 'waiting');
+  assert.equal(leadPresence.sentence, '方案写好了，等你点头');
+
+  const doneThread = thread('t1', 'codex', 'DONE');
+  const receiptAction = {
+    type: 'receipt' as const,
+    sessionId: 's1',
+    runId: 'r1',
+    key: 'run:r1:1',
+    label: '待合入',
+    detail: '批次 r1',
+  };
+  const [, worker] = deriveMembers(input({
+    agents,
+    supervisorAgentId: 'claude',
+    threads: [doneThread],
+    signals: { actions: [receiptAction], byThread: new Map([['t1', { label: '待合入', action: receiptAction }]]) },
+  }));
+  assert.equal(worker.activity, 'waitingUser');
+  const workerPresence = memberPresence({ agent: agents[1], isLeader: false, latestThreads: [doneThread], officeMember: worker });
+  assert.equal(workerPresence.tone, 'waiting');
+  assert.match(workerPresence.sentence, /待合入/);
+  assert.equal(workerPresence.threadId, 't1');
+
+  const [planningLead] = deriveMembers(input({
+    agents,
+    supervisorAgentId: 'claude',
+    planStatus: 'PLANNING',
+  }));
+  assert.equal(planningLead.activity, 'working');
+  const planningPresence = memberPresence({ agent: agents[0], isLeader: true, latestThreads: [], officeMember: planningLead });
+  assert.equal(planningPresence.tone, 'working');
+  assert.equal(planningPresence.sentence, '我在想怎么拆这件事');
+});

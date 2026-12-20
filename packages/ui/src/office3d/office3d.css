@@ -66,7 +66,21 @@
 .o3d-btn:disabled { opacity: 0.5; cursor: default; }
 .o3d-btn[aria-pressed='true'],
 .o3d-btn[aria-checked='true'] { background: var(--ao-accent-soft); border-color: var(--ao-border-accent); font-weight: 600; }
-.o3d-btn--primary { border-color: var(--ao-border-accent); color: var(--ao-accent); font-weight: 600; }
+.o3d-btn--primary {
+  background: var(--ao-btn-bg);
+  color: var(--ao-btn-text);
+  border-color: var(--ao-btn-primary-edge);
+  font-weight: 600;
+}
+.o3d-btn--primary:hover:not(:disabled) {
+  background: var(--ao-btn-bg-hover);
+  border-color: var(--ao-btn-primary-edge);
+}
+.o3d-shop-buy:disabled {
+  opacity: 1;
+  color: var(--ao-text-secondary);
+  border-color: var(--ao-border-strong);
+}
 .o3d :focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 2px; }
 /* The card itself takes focus only to receive keys; its buttons show the ring. */
 .o3d .o3d-card:focus-visible,

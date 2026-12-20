@@ -35,14 +35,14 @@ import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
 import { MemberNameLabel } from './world/MemberNameLabel';
 import { useMemberNames } from '../world/hooks';
-import { ROSTER_ACTION_BUTTON, ROSTER_ACTION_ROW, ROSTER_OFFLINE_NOTE, rosterTaskLine } from './rosterCard.ts';
+import { ROSTER_ACTION_BUTTON, ROSTER_ACTION_ROW, ROSTER_OFFLINE_NOTE, rosterMentionProps, rosterTaskLine } from './rosterCard.ts';
 import { UI_TERMS } from './uiNames';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
   working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
-  waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: SIGNAL_COLORS.idle,
-  resting: SIGNAL_COLORS.idle, absent: SIGNAL_COLORS.idle, offline: SIGNAL_COLORS.idle,
+  waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
+  resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
 };
 
 type RosterFilter = 'all' | 'ready' | 'busy' | 'offline';
@@ -321,6 +321,7 @@ export const OfficeDirectoryView: React.FC = () => {
             // The thread the state chip is about (the office view's pick), so the line and the chip agree.
             const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
             const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
+            const mention = rosterMentionProps(agent.installed);
 
             return (
               <div
@@ -365,7 +366,7 @@ export const OfficeDirectoryView: React.FC = () => {
 
                       <span
                         className="inline-flex items-center gap-1 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline text-ao-caption font-medium shrink-0"
-                        style={{ color: status ? STATUS_COLOR[status.key] : SIGNAL_COLORS.idle }}
+                        style={{ color: status ? STATUS_COLOR[status.key] : 'var(--ao-text-secondary)' }}
                         data-testid={`directory-agent-status-${agent.id}`}
                         data-status={status?.key ?? 'uninstalled'}
                       >
@@ -374,7 +375,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         ) : (
                           <span
                             className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: SIGNAL_COLORS.idle }}
+                            style={{ backgroundColor: 'var(--ao-text-secondary)' }}
                           />
                         )}
                         <span>{status ? status.label : '未安装'}</span>
@@ -427,14 +428,25 @@ export const OfficeDirectoryView: React.FC = () => {
                 {/* 操作脚部 */}
                 <div className={`px-3 py-2 bg-ao-rail border-t border-ao-hairline justify-between text-ao-caption ${ROSTER_ACTION_ROW}`}>
                   <div className={ROSTER_ACTION_ROW}>
-                    <button
-                      type="button"
-                      onClick={() => handleMentionAndReturn(agent.name)}
-                      className={`${ROSTER_ACTION_BUTTON} text-ao-primary`}
+                    <span
+                      className={mention.disabled ? 'inline-flex relative ao-disabled-tip' : 'inline-flex'}
+                      title={mention.hint}
+                      data-disabled-tip={mention.hint}
                     >
-                      <AtSign className="w-2.5 h-2.5 text-ao-accent" />
-                      <span>点名调用</span>
-                    </button>
+                      <button
+                        type="button"
+                        disabled={mention.disabled}
+                        aria-disabled={mention.ariaDisabled}
+                        aria-label={mention.disabled ? `点名调用：${mention.hint}` : undefined}
+                        title={mention.hint}
+                        data-disabled-tip={mention.hint}
+                        onClick={() => { if (!mention.disabled) handleMentionAndReturn(agent.name); }}
+                        className={`${ROSTER_ACTION_BUTTON} ${mention.disabled ? 'text-ao-muted ao-disabled-tip' : 'text-ao-primary'}`}
+                      >
+                        <AtSign className={`w-2.5 h-2.5 ${mention.disabled ? 'text-ao-muted' : 'text-ao-accent'}`} />
+                        <span>点名调用</span>
+                      </button>
+                    </span>
 
                     {!isSupervisor && agent.installed && (
                       <button

@@ -121,7 +121,7 @@ const WalletPopover: React.FC<{
       <div className="px-3 pt-3 pb-2 border-b border-ao-hairline">
         <h2 id={titleId} className="text-ao-caption font-medium text-ao-muted">公司金库</h2>
         <div className="mt-1 text-ao-heading font-medium text-ao-primary font-mono-tabular" data-testid="wallet-treasury">
-          {ready ? `${formatCoins(world.balances.treasury)} ${currency}` : '—'}
+          {ready ? formatCoinAmount(world.balances.treasury, currency) : '—'}
         </div>
         {ready && world.error && (
           <p className="mt-1 text-ao-caption text-ao-muted">最近一次刷新没成功，显示的是上次读到的数。</p>
@@ -169,7 +169,7 @@ const WalletPopover: React.FC<{
                       className="w-full h-7 px-2 rounded-md flex items-center gap-2 text-ao-body hover:bg-ao-hover cursor-pointer"
                     >
                       <span className={`min-w-0 flex-1 truncate text-left ${row.uninstalled ? 'text-ao-secondary' : 'text-ao-primary'}`}>{name}</span>
-                      <span className="font-mono-tabular text-ao-secondary">{formatCoinAmount(row.balance, currency)}</span>
+                      <span className="font-mono-tabular text-ao-secondary shrink-0">{formatCoinAmount(row.balance, currency)}</span>
                     </button>
                   </li>
                 );

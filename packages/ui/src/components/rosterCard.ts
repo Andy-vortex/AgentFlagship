@@ -33,3 +33,17 @@ export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'title'> | un
 
 /** Shown over the roster while the kernel connection is down. */
 export const ROSTER_OFFLINE_NOTE = '已和本地服务断开：下面是断开前的状态，不是现在的。';
+
+/** Tooltip / accessible hint for the disabled @ mention button on an uninstalled member card. */
+export const ROSTER_UNINSTALLED_MENTION_HINT = '还没安装，先到设置里安装';
+
+/** Disabled and hint attributes for the roster card's 「@ 点名调用」 button. */
+export function rosterMentionProps(installed: boolean): {
+  disabled: boolean;
+  ariaDisabled: 'true' | undefined;
+  hint: string | undefined;
+} {
+  return installed
+    ? { disabled: false, ariaDisabled: undefined, hint: undefined }
+    : { disabled: true, ariaDisabled: 'true', hint: ROSTER_UNINSTALLED_MENTION_HINT };
+}

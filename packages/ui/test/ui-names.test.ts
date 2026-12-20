@@ -5,7 +5,7 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
 import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
 import { confirmText, SHOP_TABS } from '../src/components/world/shopModel.ts';
 import { formatShortModelName, formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
@@ -68,6 +68,36 @@ test('workspace active badge: live green when connected, muted before-disconnect
   const win = read('components/FloatingWorkspaceWindow.tsx');
   assert.match(win, /workspaceActiveBadge\(/);
   assert.match(win, /s\.wsStatus/);
+});
+
+test('team usage summary and inspector live dot: connected, disconnected, and 0 busy', () => {
+  assert.deepEqual(teamUsageSummary(3, 7, 'connected'), { text: '3 人在忙 · 7 人可用', live: true });
+  assert.deepEqual(teamUsageSummary(0, 7, 'connected'), { text: '7 人可用', live: true });
+  assert.deepEqual(teamUsageSummary(3, 7, 'disconnected'), { text: '断开前：3 人在忙', live: false });
+  assert.deepEqual(teamUsageSummary(2, 5, 'connecting'), { text: '断开前：2 人在忙', live: false });
+  assert.deepEqual(teamUsageSummary(0, 7, 'disconnected'), { text: '断开前：7 人可用', live: false });
+  assert.deepEqual(teamUsageSummary(0, 0, 'disconnected'), { text: '断开前：0 人可用', live: false });
+
+  assert.equal(showInspectorLiveDot(true, 'connected'), true);
+  assert.equal(showInspectorLiveDot(false, 'connected'), false);
+  assert.equal(showInspectorLiveDot(true, 'disconnected'), false);
+  assert.equal(showInspectorLiveDot(true, 'connecting'), false);
+
+  const usage = read('components/TeamUsage.tsx');
+  assert.match(usage, /teamUsageSummary\(/);
+  assert.match(usage, /s\.wsStatus/);
+  const header = read('components/ConversationHeader.tsx');
+  assert.match(header, /showInspectorLiveDot\(/);
+  assert.match(header, /s\.wsStatus/);
+});
+
+test('pending count labels distinguish receipt batch vs whole session inbox, and left rail shares deriveMembers', () => {
+  const board = read('components/DeliveryBoard.tsx');
+  assert.match(board, /这一轮待你处理 · \{waiting\.length\}/);
+  const inbox = read('office3d/ui/DeskInbox.tsx');
+  assert.match(inbox, /等你处理 · \$\{actions\.length\}/);
+  const team = read('components/useTeam.ts');
+  assert.match(team, /deriveMembers\(/);
 });
 
 test('names in sentences: a space where Chinese meets a Latin letter or a digit, nowhere else', () => {

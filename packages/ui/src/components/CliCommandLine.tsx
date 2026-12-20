@@ -24,7 +24,7 @@ export const CliCommandLine: React.FC<{ text: string; toolName: string; kind: 'c
   };
   return (
     <div className="pt-2 border-t border-ao-hairline flex items-start gap-2">
-      <code className="flex-1 min-w-0 text-ao-body text-ao-muted font-mono-tabular break-all whitespace-pre-wrap">{text}</code>
+      <code className="flex-1 min-w-0 text-ao-body text-ao-muted font-mono-tabular whitespace-nowrap overflow-x-auto pb-0.5">{text}</code>
       <button
         type="button"
         onClick={copy}
