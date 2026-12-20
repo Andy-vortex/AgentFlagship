@@ -952,6 +952,67 @@ async function seedScenario(
     return;
   }
 
+  if (scenario === 'STATES') {
+    // SQLite write (table `thread_nodes`, DDL: crates/kernel/sql/001_core.sql:33-54):
+    // 7 threads across all 3D office member states (RUNNING/PENDING/FAILED/REVIEWING/REWORKING/DONE + absent opencode).
+    const rows = [
+      { id: 'thr_state_codex', agentId: 'codex', agentName: 'Codex CLI', title: '实现预约接口', status: 'RUNNING', progress: 40, latestLine: '正在写并发锁', attempt: 1 },
+      { id: 'thr_state_gemini', agentId: 'gemini', agentName: 'Gemini CLI', title: '编写帮助文档', status: 'PENDING', progress: 0, latestLine: '排队中', attempt: 1 },
+      { id: 'thr_state_qwen', agentId: 'qwen', agentName: 'Qwen Code', title: '复核预约接口', status: 'FAILED', progress: 30, latestLine: '未成功退出', attempt: 1 },
+      { id: 'thr_state_kimi', agentId: 'kimi', agentName: 'Kimi Code CLI', title: '检查重复预约', status: 'REVIEWING', progress: 88, latestLine: '正在抓取 Diff 并进行质量验收...', attempt: 1 },
+      { id: 'thr_state_cursor', agentId: 'cursor', agentName: 'Cursor CLI', title: '同步按钮状态', status: 'REWORKING', progress: 20, latestLine: '按验收意见修改', attempt: 2 },
+      { id: 'thr_state_copilot', agentId: 'copilot', agentName: 'GitHub Copilot CLI', title: '整理登录页', status: 'DONE', progress: 100, latestLine: '已回传', attempt: 1 },
+      { id: 'thr_state_opencode', agentId: 'opencode', agentName: 'OpenCode', title: '补充接口测试', status: 'DONE', progress: 100, latestLine: '已回传', attempt: 1 },
+    ] as const;
+    const db = openFixtureDb(kernel.dbPath);
+    try {
+      const baseTs = Date.now() - 10_000;
+      const stmt = db.prepare(
+        `INSERT INTO thread_nodes (
+          id, session_id, agent_id, agent_name, title, status, progress,
+          execution_spec, target_files_json, attachments_json, latest_line,
+          log_snapshot, receipt_json, attempt, max_attempts, rework_reason,
+          worktree_path, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        stmt.run(
+          r.id,
+          sessionId,
+          r.agentId,
+          r.agentName,
+          r.title,
+          r.status,
+          r.progress,
+          '截图场景',
+          '[]',
+          '[]',
+          r.latestLine,
+          'fixture-only',
+          null,
+          r.attempt,
+          3,
+          null,
+          null,
+          baseTs + i * 100,
+          baseTs + i * 100,
+        );
+      }
+    } finally {
+      db.close();
+    }
+    // HTTP readback verification via GET /api/sessions/:id.
+    const rb = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+    if (rb.status !== 200) throw new Error(`STATES readback failed (${rb.status})`);
+    const thrs = rb.body?.session?.threads ?? [];
+    for (const r of rows) {
+      const found = thrs.find((t) => t.id === r.id && t.agentId === r.agentId && t.status === r.status);
+      if (!found) throw new Error(`STATES readback missing thread ${r.id} (${r.status})`);
+    }
+    return;
+  }
+
   if (scenario === 'REVIEWING' || scenario === 'REWORKING') {
     // SQLite write #1 (table `thread_nodes`, DDL: crates/kernel/sql/001_core.sql:33-54):
     // Unreachable stably via HTTP + CLI stub because in `crates/kernel/src/orchestrator/worker.rs`:
@@ -1407,12 +1468,14 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
   const installedClis =
     scenario === 'CROWD'
       ? CROWD_CLI_BINARIES.slice(0, Math.min(CROWD_CLI_BINARIES.length, readCrowdSize(home)))
-      : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART', 'PLUGINS'].includes(scenario)
-        ? []
-        : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
-          ? ['claude', 'codex']
-          : ['claude', 'codex', 'gemini'];
-  const scriptedClis = scenario === 'CROWD' ? [] : installedClis;
+      : scenario === 'STATES'
+        ? ['claude', 'codex', 'gemini', 'qwen', 'kimi', 'cursor-agent', 'copilot']
+        : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART', 'PLUGINS'].includes(scenario)
+          ? []
+          : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
+            ? ['claude', 'codex']
+            : ['claude', 'codex', 'gemini'];
+  const scriptedClis = scenario === 'CROWD' || scenario === 'STATES' ? [] : installedClis;
 
   const kernel = await startRustFixtureKernel({
     homeDir: home,

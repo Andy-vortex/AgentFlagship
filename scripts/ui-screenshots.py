@@ -24,7 +24,7 @@ leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside
 also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
 subtitle never cut mid-segment.
 """
-import json, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
+import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import connect
@@ -137,7 +137,11 @@ def drain(stream):
 
 
 def node_env(home):
-    return dict(HOME=home, TMPDIR=home, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+    env = dict(HOME=home, TMPDIR=home, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
 
 
 class Kernel:
@@ -255,6 +259,8 @@ class Shots:
 
     def pump(self):
         """Hand the world events emitted since the last call to the page's WebSocket, in order."""
+        if not self.world:
+            return
         events = self.world.call('GET', '/__fixture/events')['events']
         for event in events[self.world.delivered:]:
             assert self.page.evaluate('e => window.__AO_SHOT_WS__(e)', event), 'no open office WebSocket to hand the event to'
@@ -898,15 +904,39 @@ with sync_playwright() as api:
     report['browser_version'] = browser.version
     try:
         advice = Kernel('ADVICE'); kernels.append(advice)
-        world = World()
+        is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
         clock = f'window.__AO_OFFICE3D_CLOCK__ = {CLOCK};'
-        main = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'world-20')
-        pages.append(main)
-        for scene in (scene_matrix, scene_wallet, scene_ledger, scene_profile, scene_rename, scene_palette, scene_settings,
-                      scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone,
-                      scene_exit_confirmation):
-            scene(main)
-        main.close()
+        # On the Rust kernel, prefer its real `/api/world` routes for all scenes that do not require
+        # synthetic treasury funding or on-demand payroll injection; keep `ui-screenshots-world.mts`
+        # only for the 5 funded/payroll scenes (ledger, shop, arrange-panel, payroll-toast, milestone-banner).
+        real_world_scenes = (
+            scene_matrix, scene_wallet, scene_profile, scene_rename, scene_palette, scene_settings,
+            scene_roster, scene_floating, scene_wardrobe, scene_exit_confirmation,
+        )
+        funded_world_scenes = (scene_ledger, scene_shop, scene_arrange, scene_payroll, scene_milestone)
+        funded_scene_names = {'ledger', 'shop', 'arrange-panel', 'payroll-toast', 'milestone-banner'}
+        if is_ts:
+            world = World()
+            main = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'world-20')
+            pages.append(main)
+            for scene in (scene_matrix, scene_wallet, scene_ledger, scene_profile, scene_rename, scene_palette, scene_settings,
+                          scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone,
+                          scene_exit_confirmation):
+                scene(main)
+            main.close()
+        else:
+            main = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'real-world-20')
+            pages.append(main)
+            for scene in real_world_scenes:
+                scene(main)
+            main.close()
+            if not only or (only & funded_scene_names):
+                world = World()
+                funded = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'funded-world-20')
+                pages.append(funded)
+                for scene in funded_world_scenes:
+                    scene(funded)
+                funded.close()
 
         if not only or 'office3d-empty' in only:
             empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)
@@ -943,7 +973,7 @@ for p in pages:
 failed = failed or any(not s['ok'] for s in report['scenes'])
 report['ok'] = not failed
 report['seconds'] = round(time.monotonic() - started, 1)
-(out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
-(out / 'console.log').write_text('\n'.join(log_lines) + '\n')
+(out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+(out / 'console.log').write_text('\n'.join(log_lines) + '\n', encoding='utf-8')
 note(f"{len(report['shots'])} pictures, {sum(1 for s in report['scenes'] if s['ok'])}/{len(report['scenes'])} scenes passed")
 sys.exit(1 if failed else 0)

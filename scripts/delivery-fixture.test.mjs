@@ -4,16 +4,31 @@
 //   when the Rust release binary is present (explicitly skipped in jobs without a Rust build and
 //   covered by the verify-desk-browser CI job).
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import {
   buildIsolatedEnv,
   prepareIsolatedBin,
   resolveRustKernelBin,
   startRustFixtureKernel,
+  syncCrowdStubs,
 } from './delivery-fixture-rust.mts';
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+  });
+}
 
 function isPidAlive(pid) {
   try {
@@ -150,4 +165,118 @@ test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover proces
     rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   assert.equal(existsSync(homeDir), false, 'temporary home directory must be removable after stop()');
+});
+
+test('syncCrowdStubs grows and shrinks isolated CLI stubs cleanly', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'af-browser-crowd-'));
+  try {
+    const binDir = path.join(dir, 'bin');
+    const ext = process.platform === 'win32' ? '.cmd' : '';
+    assert.equal(syncCrowdStubs(binDir, 20), 20);
+    assert.ok(existsSync(path.join(binDir, 'claude' + ext)));
+    assert.ok(existsSync(path.join(binDir, 'auggie' + ext)));
+    assert.equal(syncCrowdStubs(binDir, 5), 5);
+    assert.ok(existsSync(path.join(binDir, 'agy' + ext)));
+    assert.equal(existsSync(path.join(binDir, 'grok' + ext)), false);
+    assert.equal(existsSync(path.join(binDir, 'auggie' + ext)), false);
+    assert.equal(syncCrowdStubs(binDir, 20), 20);
+    assert.ok(existsSync(path.join(binDir, 'grok' + ext)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Rust fixture RC control channel and STATES scenario self-test', async (t) => {
+  try {
+    resolveRustKernelBin();
+  } catch {
+    t.skip('Rust release binary not built; covered by verify-desk-browser CI job');
+    return;
+  }
+
+  const runFixture = async (scenario, fn) => {
+    const homeDir = mkdtempSync(path.join(tmpdir(), 'af-browser-ctrl-'));
+    const port = await freePort();
+    const homeArg = homeDir.split(path.sep).join('/');
+    const env = {
+      ...process.env,
+      HOME: homeArg,
+      USERPROFILE: homeArg,
+      TEMP: homeDir,
+      TMP: homeDir,
+      TMPDIR: homeDir,
+      AF_FIXTURE_KERNEL: 'rust',
+    };
+    const proc = spawn(
+      process.execPath,
+      ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs', 'scripts/delivery-fixture.mts', String(port), scenario],
+      { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    );
+    const waiters = [];
+    const rl = createInterface({ input: proc.stdout });
+    rl.on('line', (line) => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i].match(line)) {
+          const [w] = waiters.splice(i, 1);
+          w.resolve(line);
+        }
+      }
+    });
+    const waitLine = (prefix) =>
+      new Promise((resolve, reject) => {
+        const w = { match: (l) => l.startsWith(prefix), resolve, reject };
+        waiters.push(w);
+        proc.once('exit', (code) => {
+          const idx = waiters.indexOf(w);
+          if (idx !== -1) {
+            waiters.splice(idx, 1);
+            reject(new Error(`fixture (${scenario}) exited with ${code} waiting for ${prefix}`));
+          }
+        });
+      });
+    try {
+      await waitLine('AF_READY');
+      const token = readFileSync(path.join(homeDir, 'fixture-session'), 'utf8').trim();
+      const getJson = async (apiPath) => {
+        const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 200);
+        return res.json();
+      };
+      await fn({ proc, waitLine, getJson });
+    } finally {
+      if (proc.exitCode === null) {
+        const exited = new Promise((resolve) => proc.once('exit', resolve));
+        proc.kill('SIGTERM');
+        await exited;
+      }
+      rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+    assert.equal(existsSync(homeDir), false);
+  };
+
+  await runFixture('RC', async ({ proc, waitLine, getJson }) => {
+    const p1 = waitLine('STORED hello-ctrl');
+    proc.stdin.write('INSERT_MESSAGE hello-ctrl\n');
+    await p1;
+    const p2 = waitLine('STORED_BATCH 3');
+    proc.stdin.write('INSERT_MESSAGES 3 BATCH-\n');
+    await p2;
+    const boot = await getJson('/api/bootstrap?timeline=1');
+    const contents = boot.activeSession.messages.map((m) => m.content);
+    for (const expected of ['hello-ctrl', 'BATCH-1', 'BATCH-2', 'BATCH-3']) {
+      assert.ok(contents.includes(expected), `missing ${expected} in ${JSON.stringify(contents)}`);
+    }
+  });
+
+  await runFixture('STATES', async ({ getJson }) => {
+    const boot = await getJson('/api/bootstrap');
+    const threads = boot.activeSession.threads;
+    assert.equal(threads.length, 7);
+    const statuses = new Set(threads.map((th) => th.status));
+    for (const s of ['RUNNING', 'PENDING', 'FAILED', 'REVIEWING', 'REWORKING', 'DONE']) {
+      assert.ok(statuses.has(s), `missing status ${s}`);
+    }
+  });
 });
