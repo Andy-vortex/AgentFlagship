@@ -20,7 +20,7 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 
 9. **`ok: true` is typed as the literal `true`.** Success bodies such as `{ok: true}` are generated as `const: true`. That matches the code today; if a route is ever meant to answer `ok: false` with 200 (as `POST /api/providers/test` does through `TestProviderResult`), its type must say `boolean`. Recorded so nobody reads the literal as a deliberate rule.
 
-10. **`changedFiles` of `GET /api/workspace/tree` is typed `unknown[]`.** `server.ts:1255` (`resolveWorkspaceRootForQuery`) returns `thr.receipt?.files ?? []` as `unknown[]`, so the contract cannot describe the items. It is the only member without a type (checked by the drift guard); probably `FileDiffEntry[]`.
+10. **`changedFiles` of `GET /api/workspace/tree` is typed `unknown[]`.** `server.ts:1255` (`resolveWorkspaceRootForQuery`) returns `thr.receipt?.files ?? []` as `unknown[]`, so the contract cannot describe the items. It is the only member without a type (checked by `scripts/contract/drift.test.mjs` via `findOpaqueOpenApiMembers` in `scripts/contract/checks.mts`); probably `FileDiffEntry[]`.
 
 11. **Settled: the consent routes are in the contract.** The generator now follows route helper modules, so `GET /api/workspace-commands`, `POST /api/workspace-commands/{id}/decision`, `DELETE /api/workspace-commands/{id}`, `GET /api/external-sources` and `PUT /api/external-sources/{id}` are in `openapi.yaml`, and `flow-run.test.ts` and `consent.test.ts` check their answers against it.
 

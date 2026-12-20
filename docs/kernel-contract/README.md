@@ -102,7 +102,7 @@ The generator reports properties whose TypeScript type is `any`/`unknown`. There
 
 Stages 2 and 3 add world and member profiles, a ledger with salaries and purchases, a catalog and equipment. Only the Rust kernel serves them; the TypeScript kernel never will.
 
-- Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (the generator checks).
+- Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (checked by `scripts/contract/drift.test.mjs` via `checkWorldOperations` in `scripts/contract/checks.mts`).
 - Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` by the generator with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends).
 - Events: `WORLD_PROFILE_UPDATED`, `MEMBER_PROFILE_UPDATED`, `LEDGER_APPENDED` (see `ws.md`).
 - Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of leading and trailing whitespace; length limits apply to the trimmed value. Zero-width joiner (`U+200D`) is allowed only between emoji; when sanitising (`crates/kernel/src/world/validate.rs`), disallowed characters are stripped first (evaluating `U+200D` in context), then trimmed and truncated to the code-point limit, then stripped and trimmed once more so a trailing `U+200D` orphaned by truncation is removed. A member `revision` rises on every real change, equipment included. `WorldSnapshot.ledgerHead` is the highest ledger id in the snapshot (0 when empty). A purchase answered with `duplicate: true` repeats the stored first response, whose `balances` a client must not use.

@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
 import { contractDir, generate } from './generate.mts';
 
-// Guards docs/kernel-contract/ws/*.schema.json against drift from packages/shared/src/protocol.ts.
-// HTTP openapi.yaml is hand-maintained since D1 and guarded by crates/kernel/src/server.rs
-// (contract_operation_list_matches_openapi) plus packages/kernel-conformance/test/contract-coverage.test.ts.
+// Guards docs/kernel-contract against drift:
+// - ws/*.schema.json vs packages/shared/src/protocol.ts (generated)
+// - world-operations.json vs packages/shared/src/world.ts (WORLD_ROUTES / WORLD_ERROR_CODES) and self-consistency
+// - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
+//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts).
 
 const generated = generate();
 
@@ -25,4 +28,29 @@ test('WebSocket contract schemas are up to date with packages/shared/src/protoco
 
 test('WebSocket contract schemas have no opaque members', () => {
   assert.deepEqual(generated.opaque, []);
+});
+
+test('openapi.yaml has no member whose type gives no information, except the listed ones', () => {
+  const text = readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8');
+  assert.deepEqual(findOpaqueOpenApiMembers(text), ['GET /api/workspace/tree 200.changedFiles[]']);
+});
+
+test('world-operations.json is refused when it disagrees with world.ts or with itself', () => {
+  const doc = JSON.parse(readFileSync(path.join(contractDir, 'world-operations.json'), 'utf8'));
+  assert.equal(checkWorldOperations(doc).length, doc.operations.length);
+  const broken = change => {
+    const copy = structuredClone(doc);
+    change(copy.operations);
+    return () => checkWorldOperations(copy);
+  };
+  assert.throws(broken(ops => { ops.pop(); }), /WORLD_ROUTES/);
+  assert.throws(broken(ops => { ops.push({ ...ops[0], path: '/api/world/extra' }); }), /WORLD_ROUTES/);
+  assert.throws(broken(ops => { ops.push({ ...ops[0] }); }), /duplicate/);
+  assert.throws(broken(ops => { ops[0].errors = { '503': ['NOT_A_WORLD_CODE'] }; }), /WORLD_ERROR_CODES/);
+  assert.throws(broken(ops => { ops[0].path = '/world'; }), /outside \/api/);
+  assert.throws(broken(ops => { ops[3].pathParameters = []; }), /path parameters/);
+  assert.throws(broken(ops => { ops[0].responses = { '404': 'WorldSnapshot' }; }), /2xx/);
+  assert.throws(broken(ops => { ops[0].errors = { '401': ['WORLD_LEDGER_CORRUPT'] }; }), /error status 401/);
+  assert.throws(broken(ops => { ops[0].responses = { '200': 'import("x")' }; }), /type/);
+  assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
 });
