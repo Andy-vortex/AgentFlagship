@@ -21,7 +21,8 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
         ("pause", _) => {
             if let Some(rt) = rt {
                 rt.paused.store(true, Ordering::SeqCst);
-                state.pty.pause(thread_id);
+                let (pty, id) = (state.pty.clone(), thread_id.to_string());
+                let _ = tokio::task::spawn_blocking(move || pty.pause(&id)).await;
                 rt.append(state, "\r\n[指挥官干预] 线程已暂停\r\n");
             }
             Ok(current(thread).await)
@@ -32,7 +33,8 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             }
             if let Some(rt) = rt {
                 rt.paused.store(false, Ordering::SeqCst);
-                state.pty.resume(thread_id);
+                let (pty, id) = (state.pty.clone(), thread_id.to_string());
+                let _ = tokio::task::spawn_blocking(move || pty.resume(&id)).await;
                 rt.append(state, "\r\n[指挥官干预] 线程已恢复运行\r\n");
             }
             Ok(current(thread).await)

@@ -395,17 +395,24 @@ impl Drop for KillOnDrop {
 }
 
 /// Polite step, grace, forced step; returns the child's exit once it is gone. Windows has no
-/// polite step, so the forced step comes at once.
-async fn terminate(tree: &Tree, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
+/// polite step, so the forced step comes at once. Tree operations run on tokio's blocking pool so
+/// Linux shim control requests never block an async worker thread.
+async fn terminate(tree: &Arc<Tree>, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
     if paused {
-        tree.pause(false);
+        let resume_tree = tree.clone();
+        if tokio::task::spawn_blocking(move || resume_tree.pause(false)).await.is_err() {
+            tree.pause(false);
+        }
     }
-    if tree.polite()
-        && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await
-    {
+    let polite_tree = tree.clone();
+    let polite = tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
+    if polite && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await {
         return exit.unwrap_or_default();
     }
-    tree.kill_all();
+    let kill_tree = tree.clone();
+    if tokio::task::spawn_blocking(move || kill_tree.kill_all()).await.is_err() {
+        tree.kill_all();
+    }
     exited.await.unwrap_or_default()
 }
 
@@ -796,37 +803,43 @@ fn abandon(tree: Arc<Tree>) {
     }
 }
 
-/// Starts a child in the kernel's registry.
+fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
+    let child_env = child_env(&spec.env);
+    let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
+    #[cfg(target_os = "linux")]
+    if spec.contain_subtree {
+        let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
+        let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
+        return start_pipe_shim_or_degrade(spec, launch, &child_env, prepared);
+    }
+    let mut command = command_for(launch, &spec.args, &child_env)?;
+    configure_command(&mut command, spec, &child_env);
+    start_contained(command)
+}
+
+/// Starts a child in the kernel's registry (synchronous; prefer [`spawn_async`] from async tasks
+/// when `spec.contain_subtree` is set so Linux shim authentication runs off tokio workers).
 pub fn spawn(spec: Spec) -> Result<Running, SpawnError> {
     spawn_in(spec, Registry::global())
 }
 
 pub fn spawn_in(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
-    let child_env = child_env(&spec.env);
-    let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
-    #[cfg(target_os = "linux")]
-    let (child, tree) = if spec.contain_subtree {
-        let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
-        let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
-        start_pipe_shim_or_degrade(&spec, launch, &child_env, prepared)?
-    } else {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
-    #[cfg(all(unix, not(target_os = "linux")))]
-    let (child, tree) = {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
-    #[cfg(windows)]
-    let (child, tree) = {
-        let mut command = command_for(launch, &spec.args, &child_env)?;
-        configure_command(&mut command, &spec, &child_env);
-        start_contained(command)?
-    };
+    let (child, tree) = start_child(&spec)?;
     spawn_from_started(child, tree, spec, registry)
+}
+
+/// Starts a child in the kernel's registry, running blocking spawn and Linux pipe-shim
+/// authentication on tokio's blocking pool so async worker threads are never stalled.
+pub async fn spawn_async(spec: Spec) -> Result<Running, SpawnError> {
+    spawn_in_async(spec, Registry::global()).await
+}
+
+pub async fn spawn_in_async(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
+    let spec_for_start = spec.clone();
+    let started = tokio::task::spawn_blocking(move || start_child(&spec_for_start))
+        .await
+        .map_err(|error| SpawnError::Start(std::io::Error::other(error.to_string())))??;
+    spawn_from_started(started.0, started.1, spec, registry)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -936,7 +949,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
 
 /// Starts a child and waits for it.
 pub async fn run(spec: Spec) -> Result<Arc<Finished>, SpawnError> {
-    Ok(spawn(spec)?.wait().await)
+    Ok(spawn_async(spec).await?.wait().await)
 }
 
 #[cfg(test)]
