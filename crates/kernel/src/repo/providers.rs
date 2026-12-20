@@ -962,4 +962,39 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must not be removed");
         assert_eq!(fs::read(&target).unwrap(), payload, "symlink target must not be modified");
     }
+
+    // PF1-R2: 反例 — 只差长度或数字段的十六进制名字
+    #[test]
+    fn hex_lookalikes_that_differ_only_in_length_or_digits_are_kept() {
+        let dir = util::test_dir("providers-hex-lookalike-backup-temp");
+        let kept_names = [
+            "history.db.schema-v6.bak.0123abc.tmp",
+            "history.db.schema-v6.bak.0123abcde.tmp",
+            "history.db.schema-v6.bak..tmp",
+            "history.db.schema-v.bak.0123abcd.tmp",
+            "history.db.schema-v6x.bak.0123abcd.tmp",
+            "history.db.schema-v-6.bak.0123abcd.tmp",
+            "history.db.schema-v6.bak.0123abcd.tmp.tmp",
+            "history.db.schema-v6.bak.bak.0123abcd.tmp",
+        ];
+        for name in kept_names {
+            let p = dir.join(name);
+            fs::write(&p, format!("keep:{name}")).unwrap();
+            set_modified_ago(&p, Duration::from_secs(3600));
+        }
+        let valid = dir.join("history.db.schema-v6.bak.0123abcd.tmp");
+        fs::write(&valid, b"stale valid temp").unwrap();
+        set_modified_ago(&valid, Duration::from_secs(3600));
+
+        let secrets = SecretBox::new(dir.join("secret.key"));
+        seal_backups(&dir, &secrets);
+
+        assert!(!valid.exists(), "valid stale backup temp must be removed in the same seal_backups call");
+        for name in kept_names {
+            let p = dir.join(name);
+            assert!(p.exists(), "hex lookalike file must remain: {name}");
+            assert_eq!(fs::read(&p).unwrap(), format!("keep:{name}").into_bytes(), "hex lookalike file bytes changed: {name}");
+            assert!(!is_stale_backup_temp_name(name), "must not match hex lookalike: {name}");
+        }
+    }
 }
