@@ -764,11 +764,11 @@ async fn linux_pipe_shim_runs_command_preserves_output_and_clears_known_table() 
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(7));
     assert!(!finished.timed_out && !finished.stopped);
-    // In `cargo test`, the test binary itself acts as the shim and libtest prints only a blank
-    // line and `running 1 test` before `shim_entry` runs; tolerate only those two header lines.
-    let lines: Vec<&str> = finished.stdout.lines().filter(|l| !l.is_empty() && *l != "running 1 test").collect();
-    assert_eq!(lines.len(), 1, "unexpected stdout: {:?}", finished.stdout);
-    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    // `StripTestShimHeader` removes libtest's `\nrunning 1 test\n` banner from the test shim's
+    // stdout so unit tests observe the same clean child output as production binaries.
+    assert!(!finished.stdout.contains("running 1 test"), "libtest header leaked: {:?}", finished.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(finished.stdout.trim())
+        .unwrap_or_else(|e| panic!("expected clean JSON stdout, got {:?}: {e}", finished.stdout));
     assert_eq!(parsed["marker"], "PIPE_SHIM_MARKER");
     assert!(parsed["addr"].is_null(), "SHIM_ADDR_ENV leaked to CLI");
     assert!(parsed["key"].is_null(), "SHIM_KEY_ENV leaked to CLI");
@@ -804,6 +804,45 @@ async fn linux_pipe_shim_degrades_when_control_server_unavailable() {
     assert!(finished.success());
     assert_eq!(finished.stdout, "DEGRADED_OK");
     assert!(!crate::containment::is_known_child(pid));
+}
+
+#[tokio::test]
+async fn strip_test_shim_header_removes_only_exact_libtest_banner() {
+    use tokio::io::AsyncReadExt;
+
+    async fn read_all(input: &[u8], chunk_limit: usize) -> String {
+        struct Chunked<'a> {
+            rest: &'a [u8],
+            limit: usize,
+        }
+        impl tokio::io::AsyncRead for Chunked<'_> {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                let n = self.rest.len().min(self.limit).min(buf.remaining());
+                buf.put_slice(&self.rest[..n]);
+                self.rest = &self.rest[n..];
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let mut reader = StripTestShimHeader::new(Chunked { rest: input, limit: chunk_limit });
+        let mut out = String::new();
+        reader.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    let payload = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
+    let with_banner = format!("\nrunning 1 test\n{payload}");
+    for chunk in [1, 3, 16, 1024] {
+        assert_eq!(read_all(with_banner.as_bytes(), chunk).await, payload, "chunk={chunk}");
+    }
+    assert_eq!(read_all(b"\nrunning 1 test\n", 1).await, "");
+    assert_eq!(read_all(b"\nrunning 1 test\n\nrunning 1 test\n", 4).await, "\nrunning 1 test\n");
+    assert_eq!(read_all(payload.as_bytes(), 1).await, payload);
+    assert_eq!(read_all(b"\nrunning ", 2).await, "\nrunning ");
+    assert_eq!(read_all(b"", 1).await, "");
 }
 
 #[tokio::test]
