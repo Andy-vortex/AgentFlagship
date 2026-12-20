@@ -24,6 +24,7 @@ test (`crates/kernel/…`), or `none`.
 | process containment batch, contract first (D45–D49 added, not implemented yet) | 146 | 45 | 15 | 206 |
 | small world W9 review (R51 same → differs) | 145 | 46 | 15 | 206 |
 | stage 6 GZ parity close-out (gaps, containment, RF1, SP1, S4; D50 added) | 158 | 49 | 0 | 207 |
+| PF1 (D33 checked; R8 amended; P20, P21, D51 added) | 158 | 52 | 0 | 210 |
 
 Rows of a batch that is under way are counted `missing` until the Rust kernel does them; their
 Rust column names the target status the batch aims for.
@@ -45,7 +46,7 @@ section 7.
 | R5 | `POST /api/agents/scan` | server.ts:401 | same | settings |
 | R6 | `POST /api/agents/quota/refresh` | server.ts:416 | same | settings, flow-usage |
 | R7 | `GET /api/cli-store` | server.ts:424 | same | settings |
-| R8 | `POST /api/cli-store/{id}/install` | server.ts:428 | differs: output read from pipes, not a terminal | settings, `install.rs` tests |
+| R8 | `POST /api/cli-store/{id}/install` | server.ts:428 | differs: output read from pipes, not a terminal; `winget install …` is classified as manual-install-only (`crates/kernel/src/cli.rs:355-359`) because winget may raise a UAC prompt or ask to accept source and package agreements and cannot guarantee unattended completion (TS treats it as in-app install) | settings, `install.rs` tests, `cli.rs` tests |
 | R9 | `GET /api/workbench` | server.ts:459 | same | workspace |
 | R10 | `PATCH /api/workbench` | server.ts:463 | same | workspace |
 | R11 | `GET /api/sessions/{id}/draft` | server.ts:469 | same | sessions |
@@ -171,6 +172,8 @@ section 7.
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`); legacy plaintext provider keys in these backups are sealed at start once the database's own keys are (`repo/providers.rs` `seal_backups`); `history.db.pre-1.7.0.bak` is never touched and may hold plaintext keys | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
+| P20 | shutdown: wait for in-flight delivery read-back | ops-lifecycle.ts | differs: each step waits at most `SHUTDOWN_LIFECYCLE_WAIT` = 2 s (`crates/kernel/src/shutdown.rs:39`, used by `orchestrator/control.rs` `shut_down`) before continuing shutdown to stay within the shutdown budget; TS waits without a cap until read-back stops | `control.rs` tests |
+| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:670-683`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
 
 ## 4. Chat directives and orchestration
 
@@ -226,6 +229,7 @@ section 7.
 | D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | differs: the Rust kernel contains every worker and one-shot child in a kill-on-close job object (no breakaway) and hardens its own process DACL/privileges; the TypeScript kernel does not | flow-containment-windows, `crates/contain/tests/` |
 | D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | differs: the Rust kernel contains them via the subreaper shim on Linux (terminals and process-layer AI CLIs), via the pipe-mode shim (process-layer AI CLIs) and process-group/session/token scanning (terminals) on macOS, and via job objects on Windows; the TypeScript kernel does not | flow-containment-posix, `crates/contain/tests/` |
 | D50 | API worker execution (`executeApiWorker`) | ops-workers.ts:45 | differs: reads the whole answer in one piece without streaming, omits attachments and extended-thinking options, fails on output-limit truncation, enforces `workerTimeoutSeconds`, and truncates/redacts provider error text to 300 chars | flow-api-worker, `api_worker.rs` tests |
+| D51 | compare Git-printed directory against known checkout path | git-run.ts (`sameGitPath`) | differs: compares filesystem identity by resolving the Git-printed path with realpath against the known realpath (`crates/kernel/src/orchestrator/git_run.rs:84` `same_path`), so Windows 8.3 short names and long names match; TS uses string normalization (drive case and separators), where short and long names do not match | `git_run_tests.rs` |
 
 ## 5. MCP tools (`--mcp-stdio`)
 
