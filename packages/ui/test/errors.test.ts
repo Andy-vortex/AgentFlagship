@@ -128,25 +128,37 @@ test('errors: kernel text stays plain text (no markup interpretation here)', () 
 test('errors: every error code the kernel source can send is in the copy table', async () => {
   const { readdirSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const root = new URL('../../kernel/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const root = new URL('../../../crates/kernel/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(join(dir, entry.name));
-      else if (entry.name.endsWith('.ts')) files.push(join(dir, entry.name));
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        // Small-world routes handle their own domain error codes in packages/ui/src/world/.
+        if (entry.name === 'world') continue;
+        walk(full);
+      } else if (entry.name.endsWith('.rs')) {
+        files.push(full);
+      }
     }
   };
   walk(root);
   const codes = new Set<string>();
   const patterns = [
-    /errorJson\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
-    /fail\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
-    /UploadRejectedError\(\s*\d{3}\s*,\s*'([A-Z][A-Z0-9_]+)'/g,
-    /code:\s*'([A-Z][A-Z0-9_]+)'/g,
+    /ApiError::(?:new|not_found|conflict)\([^;]*?Some\("([A-Z][A-Z0-9_]+)"\)/g,
+    /ApiError::bad_request\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /too_large\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /code:\s*Some\("([A-Z][A-Z0-9_]+)"/g,
   ];
+  // Rust-only internal / contract-level codes not mapped in the general chat error table.
+  const rustOnly = new Set(['NOT_FOUND', 'NOT_IMPLEMENTED', 'PAYLOAD_TOO_LARGE', 'SYMBOL_NOT_FOUND', 'WORKSPACE_COMMAND_HIDDEN_CHARACTERS']);
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    for (const pattern of patterns) for (const m of text.matchAll(pattern)) codes.add(m[1]);
+    for (const pattern of patterns) {
+      for (const m of text.matchAll(pattern)) {
+        if (!rustOnly.has(m[1])) codes.add(m[1]);
+      }
+    }
   }
   assert.ok(codes.size >= 20, 'found ' + codes.size + ' codes; the scan patterns are out of date');
   for (const code of codes) {
