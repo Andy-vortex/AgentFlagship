@@ -573,14 +573,23 @@ pub(crate) fn clear_for_test(state: &Shared) {
 
 #[cfg(test)]
 pub(crate) fn test_state(tag: &str) -> (crate::util::TestDir, Shared) {
+    test_state_with_pty(tag, crate::pty::PtyManager::new)
+}
+
+#[cfg(test)]
+pub(crate) fn test_state_with_pty(
+    tag: &str,
+    make: impl FnOnce(crate::pty::PtyEvents) -> crate::pty::PtyManager,
+) -> (crate::util::TestDir, Shared) {
     let dir = crate::util::test_dir(tag);
     let db = crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn);
     let hub = Arc::new(crate::server::Hub::default());
+    let pty = make(crate::server::pty_events(hub.clone()));
     let state = Arc::new(AppState {
         access: crate::access::Access::new(0, false),
         db,
         secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
-        pty: crate::pty::PtyManager::new(crate::server::pty_events(hub.clone())),
+        pty,
         hub,
         installs: crate::install::Installs::default(),
         home: dir.to_path_buf(),

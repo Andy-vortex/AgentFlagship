@@ -898,3 +898,224 @@ async fn pty_refuses_non_shim_batch_file() {
     let spec = PtySpec::new("t-bat", "session-a", bat.to_string_lossy().into_owned(), vec![], dir.to_path_buf());
     assert!(matches!(manager.create(spec), Err(PtyError::Spawn(_))));
 }
+
+struct TestSurvivor(std::process::Child);
+
+impl TestSurvivor {
+    fn spawn() -> TestSurvivor {
+        let mut cmd = std::process::Command::new("node");
+        cmd.args(["-e", "setInterval(()=>{},1e9)"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(contain::windows::CREATE_NO_WINDOW);
+        }
+        TestSurvivor(cmd.spawn().expect("spawn survivor node process"))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for TestSurvivor {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn tuned_manager(timing: ConfirmTiming, hooks: TestHooks) -> (PtyManager, Seen, Exits, Order) {
+    let data: Seen = Arc::default();
+    let exits: Exits = Arc::default();
+    let order: Order = Arc::default();
+    let (d, e, o) = (data.clone(), exits.clone(), order.clone());
+    let manager = PtyManager::with_test_tuning(
+        Arc::new(move |event| match event {
+            PtyEvent::Data { id, session_id, data } => lock(&d).push((id, session_id, data)),
+            PtyEvent::LeaderExited { id, .. } => lock(&o).push((id, "leader")),
+            PtyEvent::Exit { id, exit, .. } => {
+                lock(&o).push((id.clone(), "exit"));
+                lock(&e).push((id, exit));
+            }
+        }),
+        timing,
+        hooks,
+    );
+    (manager, data, exits, order)
+}
+
+#[test]
+fn default_confirm_timing_matches_constants() {
+    let (manager, _, _, _) = manager();
+    assert_eq!(manager.timing, ConfirmTiming::DEFAULT);
+    assert_eq!(ConfirmTiming::DEFAULT.quick, CONFIRM_QUICK);
+    assert_eq!(ConfirmTiming::DEFAULT.retry, contain::common::EXIT_CONFIRM_RETRY);
+    assert_eq!(ConfirmTiming::DEFAULT.limit, contain::common::EXIT_CONFIRM_LIMIT);
+}
+
+// TS: exit-confirm.test.ts — 超过确认时限仍有存活进程：放弃等待，只回调 onExit，不回调 onClosed
+#[tokio::test]
+async fn confirm_abandons_after_the_injected_limit_with_survivors() {
+    let mut survivor = TestSurvivor::spawn();
+    let spid = survivor.pid();
+    let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(30), limit: Duration::from_millis(300) };
+    let hooks = TestHooks { check: Some(Arc::new(move |_| containment::Check { confirmed: false, pids: vec![spid] })), skip_kill: None };
+    let (manager, _, exits, order) = tuned_manager(timing, hooks);
+
+    let started = Instant::now();
+    let (_, watched) = manager.create_watched(node("t-e7-abandon", "", &[])).unwrap();
+    let mut confirm_rx = watched.confirmation();
+    let states = Arc::new(Mutex::new(vec![confirm_rx.borrow().clone()]));
+    let states_bg = states.clone();
+    let collector = tokio::spawn(async move {
+        while confirm_rx.changed().await.is_ok() {
+            lock(&states_bg).push(confirm_rx.borrow().clone());
+        }
+    });
+
+    let (exit, _) =
+        tokio::time::timeout(Duration::from_secs(15), watched.wait()).await.expect("confirm_abandons should settle within 15 s");
+    let elapsed = started.elapsed();
+    let _ = tokio::time::timeout(Duration::from_secs(2), collector).await;
+
+    let seen_states = lock(&states).clone();
+    let unconf_pos = seen_states
+        .iter()
+        .position(|s| matches!(s, Confirmation::Unconfirmed { reason, pids, .. } if reason == EXIT_UNCONFIRMED && pids == &[spid]))
+        .unwrap_or_else(|| panic!("expected Unconfirmed with pid {spid}, saw: {seen_states:?}"));
+    let aband_pos = seen_states
+        .iter()
+        .position(|s| matches!(s, Confirmation::Abandoned { pids, .. } if pids == &[spid]))
+        .unwrap_or_else(|| panic!("expected Abandoned with pid {spid}, saw: {seen_states:?}"));
+    assert!(unconf_pos < aband_pos, "Unconfirmed must precede Abandoned: {seen_states:?}");
+
+    assert!(exit.abandoned, "expected abandoned=true, got {exit:?}");
+    assert_eq!(exit.survivors, vec![spid]);
+    assert_eq!(exit.code, Some(0));
+
+    let events: Vec<&'static str> = lock(&order).iter().filter(|(id, _)| id == "t-e7-abandon").map(|(_, kind)| *kind).collect();
+    assert_eq!(events, vec!["leader", "exit"], "LeaderExited must precede single Exit");
+    assert_eq!(lock(&exits).iter().filter(|(id, _)| id == "t-e7-abandon").count(), 1);
+
+    assert!(elapsed >= Duration::from_millis(300), "must wait full limit, elapsed={elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "took too long: {elapsed:?}");
+    assert!(survivor.is_alive(), "unrelated survivor process must remain alive");
+    assert!(!manager.has("t-e7-abandon"));
+}
+
+// TS: exit-confirm.test.ts — 超过确认时限仍有存活进程：放弃等待，只回调 onExit，不回调 onClosed
+#[tokio::test]
+async fn confirm_succeeds_once_members_are_gone_with_the_injected_timing() {
+    let mut survivor = TestSurvivor::spawn();
+    let spid = survivor.pid();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_hook = calls.clone();
+    let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(30), limit: Duration::from_secs(5) };
+    let hooks = TestHooks {
+        check: Some(Arc::new(move |real| {
+            let n = calls_hook.fetch_add(1, Ordering::SeqCst);
+            if n < 3 { containment::Check { confirmed: false, pids: vec![spid] } } else { real.clone() }
+        })),
+        skip_kill: None,
+    };
+    let (manager, _, _, _) = tuned_manager(timing, hooks);
+
+    let (_, watched) = manager.create_watched(node("t-e7-recover", "", &[])).unwrap();
+    let mut confirm_rx = watched.confirmation();
+    let states = Arc::new(Mutex::new(vec![confirm_rx.borrow().clone()]));
+    let states_bg = states.clone();
+    let collector = tokio::spawn(async move {
+        while confirm_rx.changed().await.is_ok() {
+            lock(&states_bg).push(confirm_rx.borrow().clone());
+        }
+    });
+
+    let (exit, _) =
+        tokio::time::timeout(Duration::from_secs(15), watched.wait()).await.expect("confirm_succeeds should settle within 15 s");
+    let _ = tokio::time::timeout(Duration::from_secs(2), collector).await;
+
+    let seen_states = lock(&states).clone();
+    assert!(
+        seen_states.iter().any(|s| matches!(s, Confirmation::Unconfirmed { pids, .. } if pids == &[spid])),
+        "expected intermediate Unconfirmed state, saw: {seen_states:?}"
+    );
+    assert_eq!(seen_states.last(), Some(&Confirmation::Confirmed), "expected final Confirmed, saw: {seen_states:?}");
+    assert!(!exit.abandoned, "expected abandoned=false, got {exit:?}");
+    assert!(survivor.is_alive(), "unrelated survivor must remain alive");
+    assert!(!manager.has("t-e7-recover"));
+}
+
+// TS: exit-confirm.test.ts — 停止请求未得到退出回报时进入退出未确认状态，重试结束进程组；确认后照常结算
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_enters_stop_unconfirmed_until_the_forced_kill_lands() {
+    let dir = crate::util::test_dir("pty-e6-stop-unconf");
+    let pid_file = dir.join("leader.pid");
+    let script = concat!(
+        "const fs=require('fs');",
+        "for(const s of ['SIGTERM','SIGHUP','SIGINT'])process.on(s,()=>{});",
+        "fs.writeFileSync(process.argv[1], String(process.pid));",
+        "setInterval(()=>{}, 60000);"
+    );
+
+    let skip_kill = Arc::new(AtomicBool::new(true));
+    let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(50), limit: Duration::from_secs(5) };
+    let hooks = TestHooks { check: None, skip_kill: Some(skip_kill.clone()) };
+    let (manager, _, _, _) = tuned_manager(timing, hooks);
+
+    let mut spec = node("t-e6-stop", script, &[&pid_file.to_string_lossy()]);
+    spec.grace = Duration::from_millis(100);
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    let mut confirm_rx = watched.confirmation();
+
+    assert!(
+        until(Duration::from_secs(10), || std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok()).is_some())
+            .await,
+        "stubborn leader did not write its pid"
+    );
+    let leader_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let tracked = Tracked::take(&[leader_pid]);
+
+    let mgr_stop = manager.clone();
+    let stop_handle = tokio::spawn(async move { mgr_stop.stop("t-e6-stop").await });
+
+    let saw_stop_unconfirmed = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let state = confirm_rx.borrow().clone();
+            if let Confirmation::Unconfirmed { reason, pids, .. } = state
+                && reason == STOP_UNCONFIRMED
+                && pids.contains(&leader_pid)
+            {
+                return true;
+            }
+            if confirm_rx.changed().await.is_err() {
+                return false;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for STOP_UNCONFIRMED");
+    assert!(saw_stop_unconfirmed, "expected Unconfirmed with STOP_UNCONFIRMED and leader pid {leader_pid}");
+
+    skip_kill.store(false, Ordering::SeqCst);
+    let exit = tokio::time::timeout(Duration::from_secs(15), stop_handle)
+        .await
+        .expect("stop did not finish within 15 s")
+        .unwrap()
+        .expect("terminal should exist");
+
+    let alive = survivors_at_exit(&tracked).await;
+    tracked.end();
+    assert!(exit.stopped, "expected stopped=true, got {exit:?}");
+    assert!(!exit.abandoned, "expected abandoned=false, got {exit:?}");
+    assert_eq!(*confirm_rx.borrow(), Confirmation::Confirmed);
+    assert!(alive.is_empty(), "leader {leader_pid} should no longer be alive: {alive:?}");
+}
