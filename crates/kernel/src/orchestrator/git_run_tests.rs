@@ -53,6 +53,8 @@ async fn a_task_is_staged_into_the_candidate_and_published() {
     assert_eq!(head(&ws).await.unwrap(), staged.sha);
     run.close(false).await.unwrap();
     assert!(!run.execution_path.exists());
+    // TS: exit-confirm.test.ts — 清理前发现进程停留在工作树内…（临时目录一并移除）
+    assert!(!run.execution_path.parent().unwrap().exists(), "临时目录一并移除");
     assert!(git(&ws, &["rev-parse", "--verify", &format!("refs/heads/{}", run.candidate_branch)]).await.is_err());
     db.close();
     let _ = std::fs::remove_dir_all(&ws);
