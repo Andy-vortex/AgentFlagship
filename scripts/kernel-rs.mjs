@@ -40,6 +40,9 @@ export const FILE_SECONDS = {
   'mcp-stdio.test.ts': 58,
   'flow-api-worker.test.ts': 29,
   'flow-approval.test.ts': 73,
+  'flow-containment-posix.test.ts': 1,
+  'flow-containment-windows.test.ts': 35,
+  'flow-containment.test.ts': 140,
   'flow-delivery.test.ts': 55,
   'flow-insights.test.ts': 39,
   'flow-plan.test.ts': 6,
@@ -176,8 +179,12 @@ function main() {
     const pass = count(output, 'pass') ?? 0;
     const fail = count(output, 'fail') ?? 0;
     const skipped = count(output, 'skipped') ?? 0;
-    const full = result.status === 0 && fail === 0 && skipped === 0 && pass > 0 && pass === tests;
-    return { full, tests, pass, fail, skipped, status: result.status, output };
+    const platformMismatch = Array.isArray(entry.platforms) && !entry.platforms.includes(process.platform);
+    const allowedSkipped = Number(entry.allowSkippedByPlatform?.[process.platform] ?? 0);
+    const full = platformMismatch
+      ? result.status === 0 && fail === 0 && pass === 0 && skipped === tests
+      : result.status === 0 && fail === 0 && skipped <= allowedSkipped && pass > 0 && pass + skipped === tests;
+    return { full, platformMismatch, tests, pass, fail, skipped, status: result.status, output };
   }
 
   let problems = 0;
@@ -200,7 +207,8 @@ function main() {
         problems++;
         console.log(`NOW PASS  ${file}${tag}: marked not-yet but passes in full; mark it pass (${counts})`);
       } else {
-        console.log(`${entry.status === 'pass' ? 'ok       ' : 'not yet  '} ${file}${tag} (${counts})`);
+        const label = r.platformMismatch ? 'skip-os  ' : entry.status === 'pass' ? 'ok       ' : 'not yet  ';
+        console.log(`${label} ${file}${tag} (${counts})`);
       }
     }
   }
