@@ -167,9 +167,7 @@ pub fn unregister_child(pid: Pid) {
 }
 
 /// RAII guard that registers a child PID in `KNOWN` on creation and unregisters it automatically
-/// on [`KnownChildGuard::unregister`] or [`Drop`], unless explicitly disarmed via
-/// [`KnownChildGuard::disarm`] (e.g. when a POSIX child could not be reaped and must stay in
-/// `KNOWN`).
+/// on [`KnownChildGuard::unregister`] or [`Drop`].
 pub(crate) struct KnownChildGuard {
     pid: Pid,
     active: AtomicBool,
@@ -185,11 +183,6 @@ impl KnownChildGuard {
         if self.active.swap(false, Ordering::SeqCst) {
             unregister_child(self.pid);
         }
-    }
-
-    #[cfg(any(unix, test))]
-    pub(crate) fn disarm(&self) {
-        self.active.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1262,6 +1255,10 @@ impl Contained {
             unregister_child(self.pid);
             return true;
         }
+        // We are giving up on `self.leader` (nothing will call `reap()` on it again). Unregister
+        // from `KNOWN` so `sweep_adopted` can reap the zombie once it eventually exits; the OS
+        // cannot reuse this PID until we reap it.
+        unregister_child(self.pid);
         logging::warn("CONTAIN", "发送 SIGKILL 后进程仍未在时限内退出，无法回收，视为退出未确认", json!({ "pid": self.pid }));
         false
     }
@@ -1366,7 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn known_child_guard_unregisters_on_drop_and_unwind_unless_disarmed() {
+    fn known_child_guard_unregisters_on_drop_and_unwind() {
         let pid_drop = 4_000_000_011;
         {
             let _guard = KnownChildGuard::register(pid_drop);
@@ -1381,16 +1378,6 @@ mod tests {
             panic!("simulated unwind");
         });
         assert!(!is_known_child(pid_unwind));
-
-        let pid_disarm = 4_000_000_013;
-        {
-            let guard = KnownChildGuard::register(pid_disarm);
-            assert!(is_known_child(pid_disarm));
-            guard.disarm();
-        }
-        assert!(is_known_child(pid_disarm));
-        unregister_child(pid_disarm);
-        assert!(!is_known_child(pid_disarm));
     }
 
     #[cfg(target_os = "linux")]

@@ -757,11 +757,10 @@ fn start_pipe_shim_or_degrade(
             let _ = pinned.signal_group(contain::posix::Signal::Kill);
             if crate::containment::wait_exit_bounded(&pinned, crate::containment::REAP_WAIT_LIMIT) {
                 let _ = pinned.reap();
-                drop(known_guard);
             } else {
                 logging::warn("PROC", "收容垫片认证失败，发送 SIGKILL 后仍未在时限内退出，无法回收", json!({ "pid": pid }));
-                known_guard.disarm();
             }
+            drop(known_guard);
             crate::containment::attempt_ended(&prepared.token);
             drop(child);
             fallback(PipeShimFallback::AuthFailed, Some(reason), launch)

@@ -367,9 +367,10 @@ impl Tree {
                 }
             }
             let reaped = self.reap_shim();
-            if reaped && self.pinned.is_reaped() {
-                self.known_guard.unregister();
-            }
+            // Always unregister from `KNOWN` once we stop waiting on `self.pinned`: if the shim
+            // timed out (e.g. stuck in D state), `sweep_adopted` will reap its zombie once it
+            // eventually exits (the OS cannot reuse the PID until it is reaped).
+            self.known_guard.unregister();
             crate::containment::attempt_ended(&shim.token);
             return crate::containment::apply_reap_outcome(outcome, reaped);
         }
@@ -411,12 +412,10 @@ impl Drop for Tree {
             crate::containment::attempt_ended(&shim.token);
         }
         // Reap an exited child that was never released; a running one is left alone (the caller
-        // ends it first, see `KillOnDrop` in mod.rs). Only unregister from `KNOWN` once reaped.
+        // ends it first, see `KillOnDrop` in mod.rs). `known_guard`'s Drop unregisters from
+        // `KNOWN` so `sweep_adopted` can reap the zombie if the child exits later.
         if !self.pinned.is_reaped() && matches!(self.pinned.try_exit(), Ok(Some(_))) {
             let _ = self.pinned.reap();
-        }
-        if !self.pinned.is_reaped() {
-            self.known_guard.disarm();
         }
     }
 }
