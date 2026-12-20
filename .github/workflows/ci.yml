@@ -182,7 +182,8 @@ jobs:
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
       CARGO_TERM_COLOR: never
-      AO_TEST_SUDO: ${{ runner.os != 'Windows' && '1' || '' }}
+      # `runner` is not available in a job's `env`; the matrix is.
+      AO_TEST_SUDO: ${{ !startsWith(matrix.os, 'windows') && '1' || '' }}
     steps:
       - name: Keep LF line endings in Git
         if: runner.os == 'Windows'
