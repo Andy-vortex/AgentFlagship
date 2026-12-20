@@ -25,7 +25,7 @@ LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏
 # The Rust kernel serves the eight `x-kernel: rust-only` /api/world routes (docs/kernel-contract/README.md,
 # world-operations.json), whereas the TS kernel returns 404. The *-hidden checks below verify how the UI
 # degrades when a kernel has no world routes, so on Rust they simulate that 404 at the browser route layer.
-SIMULATE_NO_WORLD = os.environ.get('AF_FIXTURE_KERNEL') != 'ts'
+SIMULATE_NO_WORLD = True
 
 
 def fulfill_no_world(route):
@@ -44,9 +44,8 @@ def route_without_world(url):
 
 def fixture_env(tmp):
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
-    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    if os.environ.get('AF_KERNEL_BIN'):
+        env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
     return env
 
 
@@ -867,7 +866,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}/'
-    proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+    proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, stdout=subprocess.PIPE, text=True,
                             env=fixture_env(tmp))
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])

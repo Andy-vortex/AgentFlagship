@@ -209,8 +209,7 @@ def verify_quality(page, case, width):
     print('PASS',case,width,'matrix, gaps, graph, file paths, redacted export',flush=True)
 
 def verify_relay(page, url, width):
-    is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
-    worker1, worker2 = ('worker1', 'worker2') if is_ts else ('codex', 'gemini')
+    worker1, worker2 = ('codex', 'gemini')
     card=page.locator('article:visible').filter(has=page.get_by_role('heading',name='断点接力'))
     expect(card).to_have_count(1)
     expect(card).to_contain_text('已核对 1 项 · 待执行 1 项')
@@ -248,15 +247,14 @@ def verify(browser, case):
             sock.bind(('127.0.0.1',0))
             port=sock.getsockname()[1]
         env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-        for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
-            if os.environ.get(key): env[key]=os.environ[key]
+        if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
         if case in ('QUALITY','QUALITY_PASS') and os.name!='nt':
             bindir=Path(temp)/'bin'
             bindir.mkdir()
             for tool in ['node','npm']:
                 (bindir/tool).symlink_to(shutil.which(tool))
             env['PATH']=str(bindir)+os.pathsep+env['PATH']
-        proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+        proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
             'scripts/delivery-fixture.mts',str(port),case],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
         url=f'http://127.0.0.1:{port}/'
         try:

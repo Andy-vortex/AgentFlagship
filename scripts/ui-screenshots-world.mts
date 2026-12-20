@@ -5,7 +5,7 @@
 // to this server: the screenshot script answers the page's /api/world requests to the fixture kernel from
 // here (Playwright route.fetch), so the page sees one kernel, as with the real one.
 //
-//   node --import ./packages/kernel/node_modules/tsx/dist/loader.mjs scripts/ui-screenshots-world.mts claude,codex,gemini
+//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run

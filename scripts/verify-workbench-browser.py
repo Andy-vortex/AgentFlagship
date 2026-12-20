@@ -14,16 +14,14 @@ out = Path(sys.argv[1]).resolve()
 out.mkdir(exist_ok=True, parents=True)
 with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_playwright() as api:
     env = dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
-        if os.environ.get(key): env[key] = os.environ[key]
-    is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
+    if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
     browser = api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     errors = []
     for turn in range(2):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
             port = sock.getsockname()[1]
-        proc = subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+        proc = subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
             'scripts/delivery-fixture.mts',str(port),'WORKBENCH_RESTART' if turn else 'WORKBENCH'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout)
@@ -73,11 +71,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
                 expect(tabs.nth(1)).to_have_attribute('aria-pressed','true')
                 print('PASS: same-name paths, scoped drafts and upload, approval focus, pending merge, close and reopen')
             else:
-                if is_ts:
-                    assert (Path(tmp)/'lab.db.pre-1.7.0.bak').stat().st_size > 0
-                else:
-                    # docs/kernel-contract/parity.md P17: Rust kernel takes a checked copy before every schema upgrade (`schema-v<N>.bak`).
-                    assert (Path(tmp)/'.agenthub'/'history.db.schema-v0.bak').stat().st_size > 0
+                # docs/kernel-contract/parity.md P17: Rust kernel takes a checked copy before every schema upgrade (`schema-v<N>.bak`).
+                assert (Path(tmp)/'.agenthub'/'history.db.schema-v0.bak').stat().st_size > 0
                 expect(tabs).to_have_count(2)
                 expect(tabs.nth(1)).to_have_attribute('aria-pressed','true')
                 expect(text).to_have_value('A 的草稿')

@@ -6,8 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
     env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
-    for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
-        if os.environ.get(key): env[key]=os.environ[key]
+    if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN']=os.environ['AF_KERNEL_BIN']
     return env
 
 def open_from_tag(page,tag):
@@ -51,7 +50,7 @@ def check_camera_keys(page):
     # Tab reaches the new toolbar buttons right after the existing ones.
     # On the Rust kernel, the `x-kernel: rust-only` /api/world routes (docs/kernel-contract/README.md,
     # world-operations.json) are active, so the 商店 and 换装 buttons sit between 布置 and the zone buttons.
-    world_btns=['office3d-shop-btn','office3d-wardrobe-btn'] if os.environ.get('AF_FIXTURE_KERNEL')!='ts' else []
+    world_btns=['office3d-shop-btn','office3d-wardrobe-btn']
     page.get_by_test_id('office3d-arrange-btn').focus()
     for name in world_btns+[f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
         page.keyboard.press('Tab'); expect(page.get_by_test_id(name)).to_be_focused()
@@ -107,7 +106,7 @@ def check_idle_motion(browser,root,out):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
         url=f'http://127.0.0.1:{port}/'
-        proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+        proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
             'scripts/delivery-fixture.mts',str(port),'EMPTY'],cwd=root,stdout=subprocess.PIPE,text=True,
             env=fixture_env(tmp))
         try:
@@ -181,7 +180,7 @@ with sync_playwright() as api:
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
             url=f'http://127.0.0.1:{port}/'
-            proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+            proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
                 'scripts/delivery-fixture.mts',str(port),'AWAITING_MERGE' if case=='TARGET_CHANGED' else case],cwd=root,stdout=subprocess.PIPE,text=True,
                 env=fixture_env(tmp))
             page=browser.new_page(viewport={'width':1440,'height':960},locale='zh-CN')

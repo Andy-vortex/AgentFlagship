@@ -114,14 +114,8 @@ test('prepareIsolatedBin installs only requested CLI stubs first on PATH', () =>
   }
 });
 
-test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover process or ready dir', async (t) => {
-  let binPath;
-  try {
-    binPath = resolveRustKernelBin();
-  } catch {
-    t.skip('Rust release binary not built; covered by verify-desk-browser CI job');
-    return;
-  }
+test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover process or ready dir', async () => {
+  const binPath = resolveRustKernelBin();
 
   const homeDir = mkdtempSync(path.join(tmpdir(), 'af-browser-selftest-'));
   const workspace = path.join(homeDir, 'last-seat');
@@ -186,13 +180,8 @@ test('syncCrowdStubs grows and shrinks isolated CLI stubs cleanly', () => {
   }
 });
 
-test('Rust fixture RC control channel and STATES scenario self-test', async (t) => {
-  try {
-    resolveRustKernelBin();
-  } catch {
-    t.skip('Rust release binary not built; covered by verify-desk-browser CI job');
-    return;
-  }
+test('Rust fixture RC control channel and STATES scenario self-test', async () => {
+  resolveRustKernelBin();
 
   const runFixture = async (scenario, fn) => {
     const homeDir = mkdtempSync(path.join(tmpdir(), 'af-browser-ctrl-'));
@@ -205,11 +194,10 @@ test('Rust fixture RC control channel and STATES scenario self-test', async (t) 
       TEMP: homeDir,
       TMP: homeDir,
       TMPDIR: homeDir,
-      AF_FIXTURE_KERNEL: 'rust',
     };
     const proc = spawn(
       process.execPath,
-      ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs', 'scripts/delivery-fixture.mts', String(port), scenario],
+      ['--experimental-strip-types', 'scripts/delivery-fixture.mts', String(port), scenario],
       { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
     );
     const waiters = [];
