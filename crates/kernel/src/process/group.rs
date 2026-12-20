@@ -37,7 +37,7 @@ pub struct Exit {
 
 /// Maps a [`ReleaseOutcome`] to the warning message (and optional remaining count) logged when
 /// the shim did not confirm an empty subtree (design 3.2, K1a M1).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn release_warning(outcome: ReleaseOutcome) -> Option<(&'static str, Option<u32>)> {
     if outcome.confirmed {
         return None;
@@ -48,9 +48,9 @@ pub(crate) fn release_warning(outcome: ReleaseOutcome) -> Option<(&'static str, 
     }
 }
 
-/// Pure decision for [`Tree::is_empty`] when backed by a Linux pipe shim: once the control link
+/// Pure decision for [`Tree::is_empty`] when backed by a Unix pipe shim: once the control link
 /// is broken (or `List` fails / is incomplete), the tree cannot be confirmed empty (design 3.2).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn shim_list_is_empty(link_broken: bool, reply: Option<&contain::common::protocol::ShimMessage>) -> bool {
     if link_broken {
         return false;
@@ -58,7 +58,7 @@ pub(crate) fn shim_list_is_empty(link_broken: bool, reply: Option<&contain::comm
     matches!(reply, Some(contain::common::protocol::ShimMessage::Members { members, complete: true }) if members.is_empty())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[derive(Clone)]
 enum PipeLinkState {
     Up(std::sync::mpsc::Sender<crate::containment::Request>),
@@ -66,10 +66,10 @@ enum PipeLinkState {
 }
 
 /// What the link thread hands over when the CLI ends: the exit code and signal the shim reported, if any.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 type PipeExit = Option<(Option<i32>, Option<i32>)>;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 struct PipeShim {
     token: contain::common::Token,
     not_before: Option<contain::common::StartTime>,
@@ -79,9 +79,9 @@ struct PipeShim {
     released: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl PipeShim {
-    fn new(link: contain::linux::control::ShimLink, token: contain::common::Token, not_before: Option<contain::common::StartTime>) -> Self {
+    fn new(link: contain::posix::control::ShimLink, token: contain::common::Token, not_before: Option<contain::common::StartTime>) -> Self {
         let (requests, inbox) = std::sync::mpsc::channel::<crate::containment::Request>();
         let (report, reported) = std::sync::mpsc::channel();
         let started =
@@ -121,7 +121,7 @@ pub struct Tree {
     /// the child is gone (they keep their identity; a reused pid fails the check).
     #[cfg(unix)]
     known: std::sync::Mutex<Vec<Identity>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     shim: Option<PipeShim>,
     #[cfg(windows)]
     process: contain::windows::Process,
@@ -140,33 +140,23 @@ impl std::fmt::Debug for Tree {
 impl Tree {
     /// Wraps a child already pinned as the leader of its own process group (`process_group(0)`).
     pub(crate) fn from_pinned(pinned: contain::posix::Pinned, containment: Containment, known_guard: KnownChildGuard) -> Tree {
-        Tree {
-            pinned,
-            containment,
-            known: std::sync::Mutex::default(),
-            #[cfg(target_os = "linux")]
-            shim: None,
-            known_guard,
-        }
+        Tree { pinned, containment, known: std::sync::Mutex::default(), shim: None, known_guard }
     }
 
-    /// Wraps an authenticated Linux pipe-mode containment shim whose process is already pinned as
-    /// a group leader (design 2.2, ruling M2).
-    #[cfg(target_os = "linux")]
+    /// Wraps an authenticated Unix pipe-mode containment shim whose process is already pinned as
+    /// a group leader (design 2.2, ruling M2, MSH).
     pub(crate) fn with_pipe_shim(
         pinned: contain::posix::Pinned,
-        link: contain::linux::control::ShimLink,
+        link: contain::posix::control::ShimLink,
         token: contain::common::Token,
         known_guard: KnownChildGuard,
     ) -> Tree {
         let not_before = contain::posix::start_time(pinned.pid()).ok().flatten();
-        Tree {
-            pinned,
-            containment: Containment::Subreaper,
-            known: std::sync::Mutex::default(),
-            shim: Some(PipeShim::new(link, token, not_before)),
-            known_guard,
-        }
+        #[cfg(target_os = "linux")]
+        let containment = Containment::Subreaper;
+        #[cfg(not(target_os = "linux"))]
+        let containment = Containment::Group;
+        Tree { pinned, containment, known: std::sync::Mutex::default(), shim: Some(PipeShim::new(link, token, not_before)), known_guard }
     }
 
     pub fn pid(&self) -> u32 {
@@ -175,6 +165,12 @@ impl Tree {
 
     pub fn containment(&self) -> Containment {
         self.containment
+    }
+
+    /// Whether this tree was launched through a Unix pipe-mode containment shim.
+    #[cfg(test)]
+    pub(crate) fn is_pipe_shim(&self) -> bool {
+        self.shim.is_some()
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, Vec<Identity>> {
@@ -203,7 +199,6 @@ impl Tree {
 
     /// Blocks until the child exits, without reaping it.
     pub fn wait_exit(&self) -> Exit {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             let rx = shim.exit_rx.lock().unwrap_or_else(|p| p.into_inner()).take();
             match rx.and_then(|rx| rx.recv().ok()).flatten() {
@@ -241,9 +236,8 @@ impl Tree {
     }
 
     /// The polite step: `SIGTERM` to the group and to the remembered descendants (or via the
-    /// Linux pipe shim's control link).
+    /// Unix pipe shim's control link).
     pub fn polite(&self) -> bool {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             use contain::common::protocol::{KernelMessage, ShimMessage, TreeSignal};
             if let Some(ShimMessage::Signalled { signalled, .. }) = shim.ask(KernelMessage::Signal { signal: TreeSignal::Polite }) {
@@ -255,17 +249,20 @@ impl Tree {
         self.send(contain::posix::Signal::Term)
     }
 
-    /// Fallback kill when the Linux pipe shim's control link is broken or unreachable: kills the
+    /// Fallback kill when the Unix pipe shim's control link is broken or unreachable: kills the
     /// pinned process group and every live member claimed by the shim's token (matching
     /// `Contained::kill_tree` in `containment.rs`, design 2.2.1).
-    #[cfg(target_os = "linux")]
     fn kill_shim_fallback(&self, shim: &PipeShim) {
         let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
         let me = contain::posix::own_pid();
+        #[cfg(target_os = "linux")]
+        let adopted_by = Some(me);
+        #[cfg(not(target_os = "linux"))]
+        let adopted_by = None;
         let claim = contain::posix::Claim {
             subtree: None,
             group: (!self.pinned.is_reaped()).then_some(self.pinned.pid()),
-            adopted_by: Some(me),
+            adopted_by,
             tokens: vec![shim.token],
             not_before: shim.not_before,
             uid: Some(contain::posix::own_uid()),
@@ -278,9 +275,8 @@ impl Tree {
     }
 
     /// The forced step: `SIGKILL` to the group and to every remembered descendant (or `KillTree`
-    /// via the Linux pipe shim, with group + token-claim fallback if the link dropped).
+    /// via the Unix pipe shim, with group + token-claim fallback if the link dropped).
     pub fn kill_all(&self) {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             if !shim.link_broken.load(std::sync::atomic::Ordering::SeqCst)
                 && shim.ask(contain::common::protocol::KernelMessage::KillTree).is_some()
@@ -299,7 +295,6 @@ impl Tree {
 
     /// `SIGSTOP`/`SIGCONT` to the tree; nothing once the child has been reaped.
     pub fn pause(&self, pause: bool) -> bool {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             use contain::common::protocol::{KernelMessage, ShimMessage, TreeSignal};
             let signal = if pause { TreeSignal::Pause } else { TreeSignal::Resume };
@@ -312,12 +307,11 @@ impl Tree {
         self.send(signal)
     }
 
-    /// Whether nothing of the tree is left: via the Linux pipe shim's `List` when connected (a
+    /// Whether nothing of the tree is left: via the Unix pipe shim's `List` when connected (a
     /// broken link or failed/incomplete `List` is never reported empty); otherwise no live process
     /// in the child's group but the child itself, and no remembered descendant still running as the
     /// same process.
     pub fn is_empty(&self) -> bool {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             if shim.link_broken.load(std::sync::atomic::Ordering::SeqCst) {
                 return false;
@@ -338,11 +332,10 @@ impl Tree {
             .any(|e| !e.zombie && e.pid != leader && (e.pgid == leader || known.iter().any(|id| id.pid == e.pid && id.start == e.start)))
     }
 
-    /// Ends the pin: on Linux with a pipe shim, sends `Exit` and judges `Bye` with
+    /// Ends the pin: with a Unix pipe shim, sends `Exit` and judges `Bye` with
     /// [`crate::containment::judge_bye`], logging a warning if undrained or missing, then reaps
     /// the shim; otherwise reaps the child directly.
     pub fn release(&self) -> ReleaseOutcome {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
             if shim.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return ReleaseOutcome::confirmed();
@@ -400,7 +393,6 @@ impl Tree {
 #[cfg(unix)]
 impl Drop for Tree {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim
             && !shim.released.swap(true, std::sync::atomic::Ordering::SeqCst)
         {

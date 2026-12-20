@@ -16,6 +16,8 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+pub mod control;
+
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};

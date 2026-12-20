@@ -99,9 +99,10 @@ pub struct Spec {
     pub time_limit: Option<Duration>,
     pub grace: Duration,
     pub output: Output,
-    /// Whether this child is an AI CLI whose whole subtree must be contained on Linux through the
-    /// pipe-mode containment shim (design `stage1-process-containment.md` 2.2, ruling M2).
-    /// Defaults to `false` (git, checks, setup and probes stay on process-group containment).
+    /// Whether this child is an AI CLI whose whole subtree must be contained on Unix (Linux and
+    /// macOS) through the pipe-mode containment shim (design `stage1-process-containment.md` 2.2,
+    /// ruling M2, MSH). Defaults to `false` (git, checks, setup and probes stay on process-group
+    /// containment).
     pub contain_subtree: bool,
 }
 
@@ -150,37 +151,37 @@ impl Spec {
         self
     }
 
-    /// Requests full-subtree containment via the Linux pipe-mode shim (no-op on macOS/Windows).
+    /// Requests full-subtree containment via the Unix pipe-mode shim (no-op on Windows).
     pub fn contain_subtree(mut self) -> Spec {
         self.contain_subtree = true;
         self
     }
 }
 
-/// Whether a process-layer spawn should use the Linux pipe-mode containment shim.
-#[cfg(any(target_os = "linux", test))]
+/// Whether a process-layer spawn should use the Unix pipe-mode containment shim.
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShimDecision {
-    /// Start directly (not requested, or non-Linux platform).
+    /// Start directly (not requested, or non-Unix platform).
     Direct,
-    /// Start through the Linux pipe-mode containment shim.
+    /// Start through the Unix pipe-mode containment shim.
     PipeShim,
-    /// Requested on Linux, but the control server is unavailable: degrade to process-group
+    /// Requested on Unix, but the control server is unavailable: degrade to process-group
     /// containment with a warning.
     DegradedNoControl,
 }
 
-/// Pure decision for whether a process-layer call uses the Linux pipe-mode shim.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn pipe_shim_decision(is_linux: bool, contain_subtree: bool, control_available: bool) -> ShimDecision {
-    if !is_linux || !contain_subtree {
+/// Pure decision for whether a process-layer call uses the Unix pipe-mode shim.
+#[cfg(any(unix, test))]
+pub(crate) fn pipe_shim_decision(is_unix: bool, contain_subtree: bool, control_available: bool) -> ShimDecision {
+    if !is_unix || !contain_subtree {
         return ShimDecision::Direct;
     }
     if control_available { ShimDecision::PipeShim } else { ShimDecision::DegradedNoControl }
 }
 
-/// Why a Linux pipe-mode shim start fell back to process-group containment.
-#[cfg(any(target_os = "linux", test))]
+/// Why a Unix pipe-mode shim start fell back to process-group containment.
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipeShimFallback {
     NoControlServer,
@@ -188,7 +189,7 @@ pub(crate) enum PipeShimFallback {
     AuthFailed,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 impl PipeShimFallback {
     pub(crate) fn warn_message(self) -> &'static str {
         match self {
@@ -709,7 +710,7 @@ fn start_contained_direct(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn launch_target_argv(launch: &Launch, args: &[String]) -> Result<(std::ffi::OsString, Vec<std::ffi::OsString>), SpawnError> {
     match launch {
         Launch::Direct(path) => Ok((path.as_os_str().to_os_string(), args.iter().map(Into::into).collect())),
@@ -723,12 +724,12 @@ fn launch_target_argv(launch: &Launch, args: &[String]) -> Result<(std::ffi::OsS
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn wait_pipe_shim_auth(
-    server: &contain::linux::control::ControlServer,
+    server: &contain::posix::control::ControlServer,
     pinned: &contain::posix::Pinned,
     pid: u32,
-) -> Result<contain::linux::control::ShimLink, String> {
+) -> Result<contain::posix::control::ShimLink, String> {
     let deadline = std::time::Instant::now() + contain::common::SHIM_AUTH_LIMIT;
     loop {
         match server.wait_for(pid, Duration::from_millis(50)) {
@@ -745,10 +746,10 @@ fn wait_pipe_shim_auth(
     }
 }
 
-/// Starts a process-layer AI CLI on Linux through the pipe-mode containment shim, degrading to
-/// process-group containment with a warning if the control service is unavailable or the shim
-/// cannot authenticate (design 2.2, ruling M2).
-#[cfg(target_os = "linux")]
+/// Starts a process-layer AI CLI on Unix (Linux and macOS) through the pipe-mode containment shim,
+/// degrading to process-group containment with a warning if the control service is unavailable or
+/// the shim cannot authenticate (design 2.2, ruling M2, MSH).
+#[cfg(unix)]
 fn start_pipe_shim_or_degrade(
     spec: &Spec,
     launch: Launch,
@@ -884,7 +885,7 @@ fn abandon(tree: Arc<Tree>) {
 fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
     let child_env = child_env(&spec.env);
     let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if spec.contain_subtree {
         let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
         let prepared = crate::containment::prepare_pipe_shim(target_program, target_args);
@@ -985,7 +986,7 @@ pub async fn spawn_in_async(spec: Spec, registry: &Arc<Registry>) -> Result<Runn
     spawn_in_async_with(spec, registry, start_child).await
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 pub(crate) fn spawn_in_with_pipe_shim(
     spec: Spec,
     registry: &Arc<Registry>,
@@ -1024,13 +1025,13 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
     // `std`'s child value neither waits for nor ends the process when dropped; the tree owns it now.
     drop(child);
 
-    #[cfg(all(test, target_os = "linux"))]
-    let stdout = if tree.containment() == contain::common::Containment::Subreaper {
+    #[cfg(all(test, unix))]
+    let stdout = if tree.is_pipe_shim() {
         read_pipe(stdout.map(StripTestShimHeader::new), &spec.output, false)
     } else {
         read_pipe(stdout, &spec.output, false)
     };
-    #[cfg(not(all(test, target_os = "linux")))]
+    #[cfg(not(all(test, unix)))]
     let stdout = read_pipe(stdout, &spec.output, false);
     let stderr = read_pipe(stderr, &spec.output, true);
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();

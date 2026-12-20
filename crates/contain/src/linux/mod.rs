@@ -2,7 +2,7 @@
 //! detection, and the kernel side of the shim's control connection ([`control`]). Owned by K1a
 //! (design `stage1-process-containment.md` 2.2, 2.2.1, 8.2).
 
-pub mod control;
+pub use crate::posix::control;
 
 use std::collections::HashSet;
 use std::fs;

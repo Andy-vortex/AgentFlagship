@@ -753,13 +753,17 @@ fn pipe_shim_decision_only_enables_subtree_specs_on_linux() {
     assert_ne!(messages[0], messages[2]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
-async fn linux_pipe_shim_runs_command_preserves_output_and_clears_known_table() {
+async fn unix_pipe_shim_runs_command_preserves_output_and_clears_known_table() {
     let reg = registry();
     let script = "process.stdout.write(JSON.stringify({marker:'PIPE_SHIM_MARKER',addr:process.env.AGENT_OFFICE_SHIM_ADDR??null,key:process.env.AGENT_OFFICE_SHIM_KEY??null})+'\\n');process.exit(7);";
     let running = spawn_in(node(script, &[]).contain_subtree(), &reg).unwrap();
-    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    #[cfg(target_os = "linux")]
+    let expected_containment = contain::common::Containment::Subreaper;
+    #[cfg(not(target_os = "linux"))]
+    let expected_containment = contain::common::Containment::Group;
+    assert_eq!(running.containment(), expected_containment);
     let pid = running.pid().unwrap();
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(7));
@@ -775,14 +779,18 @@ async fn linux_pipe_shim_runs_command_preserves_output_and_clears_known_table() 
     assert!(!crate::containment::is_known_child(pid));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
-async fn linux_pipe_shim_kills_setsid_grandchild_on_release() {
+async fn unix_pipe_shim_kills_setsid_grandchild_on_release() {
     let dir = crate::util::test_dir("pipe-shim-setsid");
     let pid_file = dir.join("grandchild.pid");
     let script = "const fs=require('fs'),cp=require('child_process');const c=cp.spawn('sleep',['60'],{detached:true,stdio:'ignore'});c.unref();fs.writeFileSync(process.argv[1],String(c.pid));process.exit(0);";
     let running = spawn_in(node(script, &[pid_file.to_str().unwrap()]).contain_subtree(), &registry()).unwrap();
-    assert_eq!(running.containment(), contain::common::Containment::Subreaper);
+    #[cfg(target_os = "linux")]
+    let expected_containment = contain::common::Containment::Subreaper;
+    #[cfg(not(target_os = "linux"))]
+    let expected_containment = contain::common::Containment::Group;
+    assert_eq!(running.containment(), expected_containment);
     let pid = running.pid().unwrap();
     let finished = running.wait().await;
     assert_eq!(finished.code, Some(0));
@@ -793,9 +801,9 @@ async fn linux_pipe_shim_kills_setsid_grandchild_on_release() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
-async fn linux_pipe_shim_degrades_when_control_server_unavailable() {
+async fn unix_pipe_shim_degrades_when_control_server_unavailable() {
     let reg = registry();
     let running = spawn_in_with_pipe_shim(node("process.stdout.write('DEGRADED_OK')", &[]).contain_subtree(), &reg, Ok(None)).unwrap();
     assert_eq!(running.containment(), contain::common::Containment::Degraded);

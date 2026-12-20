@@ -1,15 +1,18 @@
-//! The Linux containment shim (`--contain-shim`, design `stage1-process-containment.md` 2.2,
-//! 2.2.1). Owned by K1a (8.2).
+//! The Unix containment shim (`--contain-shim`, design `stage1-process-containment.md` 2.2,
+//! 2.2.1, MSH). Owned by K1a (8.2).
 //!
-//! Two ways to stand in front of a CLI ([`crate::common::ShimStdio`]): on a pseudoterminal for executor
-//! terminals (the kernel starts it through portable-pty, so it is the session leader), or with
-//! plain pipes for the process layer (the caller starts it as the leader of a new process group).
-//! In order it:
+//! Two ways to stand in front of a CLI ([`crate::common::ShimStdio`]): on Linux, either on a
+//! pseudoterminal for executor terminals (the kernel starts it through portable-pty, so it is the
+//! session leader), or with plain pipes for the process layer (the caller starts it as the leader
+//! of a new process group); on macOS, plain pipes only (executor terminals start directly without
+//! a shim). In order it:
 //!
 //! 1. reads [`SHIM_ADDR_ENV`] and [`SHIM_KEY_ENV`] (both are kept out of the CLI's environment);
 //! 2. ignores `SIGHUP`, `SIGTERM`, `SIGINT` and `SIGQUIT` for itself (K1v V12: a Ctrl+C on the
 //!    terminal reaches the whole foreground group, and the shim must survive it);
-//! 3. becomes a child subreaper, so every orphaned descendant of the CLI is re-parented to it;
+//! 3. on Linux becomes a child subreaper, so every orphaned descendant of the CLI is re-parented
+//!    to it (macOS has no subreaper; there the shim finds members by subtree, process group,
+//!    session and environment token);
 //! 4. connects to the kernel (5 s, every 50 ms), sends `hello` with
 //!    [`crate::common::protocol::PROTOCOL_VERSION`], waits
 //!    for `go` (5 s); any failure ends it with exit code 125 and one line on standard error, and
@@ -26,12 +29,10 @@
 //!    whether the subtree was seen empty and how many members were left;
 //! 8. on end of file or an error on the connection (the kernel died) empties its subtree the same
 //!    way and exits with 137.
-//!
-//! macOS has no shim (design 2.3); there [`run`] reports that and exits with 125.
 
 use std::ffi::OsString;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::common::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV};
 use crate::common::{SHIM_SETUP_FAILED, ShimLine};
 
@@ -53,21 +54,21 @@ pub fn divert(argv: &[OsString]) -> Option<i32> {
 }
 
 /// Runs the shim for `args` and returns the exit code to leave with.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn run(args: ShimLine) -> i32 {
-    linux::run(args)
+    unix::run(args)
 }
 
-/// No shim on macOS (design 2.3): the kernel starts the CLI directly.
-#[cfg(not(target_os = "linux"))]
+/// Other Unix targets have no shim.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn run(args: ShimLine) -> i32 {
     let _ = args;
-    say("the containment shim only exists on Linux");
+    say("the containment shim only exists on Linux and macOS");
     SHIM_SETUP_FAILED
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
     use std::io::{self, Read};
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -79,13 +80,23 @@ mod linux {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
     use super::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV, say};
+    #[cfg(target_os = "linux")]
+    use crate::common::descendants;
     use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, TreeSignal, decode_line, write_message};
+    use crate::common::scan::DrainConfirm;
+    #[cfg(target_os = "macos")]
+    use crate::common::scan::{ScanEntry, TokenRead, scan_macos_subtree};
     use crate::common::{
         Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
-        ShimKey, ShimLine, ShimStdio, descendants,
+        ShimKey, ShimLine, ShimStdio,
     };
-    use crate::linux::control::Address;
-    use crate::posix::{ExitInfo, Signal, process_table, signal_all};
+    #[cfg(target_os = "macos")]
+    use crate::common::{StartTime, Token};
+    use crate::posix::control::Address;
+    use crate::posix::process_table;
+    use crate::posix::{ExitInfo, Signal, signal_all};
+    #[cfg(target_os = "macos")]
+    use crate::posix::{own_pid, own_uid, read_token, start_time};
 
     /// The four signals the shim ignores for itself and resets for the CLI (2.2, K1v V12).
     const SHIELDED: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
@@ -134,12 +145,17 @@ mod linux {
         let Some(key) = std::env::var(SHIM_KEY_ENV).ok().as_deref().and_then(ShimKey::parse) else {
             return fail("no shim key; not starting the program");
         };
+        #[cfg(target_os = "macos")]
+        if args.stdio != ShimStdio::Pipes {
+            return fail("only pipe-mode containment shim is supported on macOS");
+        }
         // With pipes the caller pins this process as a group leader and signals the group; refuse
         // to run any other way (on a terminal portable-pty made it a session leader).
         if args.stdio == ShimStdio::Pipes && nix::unistd::getpgrp() != nix::unistd::getpid() {
             return fail("not the leader of its own process group (start it with process_group(0)); not starting the program");
         }
         ignore_shielded();
+        #[cfg(target_os = "linux")]
         if let Err(e) = crate::linux::set_child_subreaper() {
             return fail(&format!("cannot become a child subreaper ({e}); not starting the program"));
         }
@@ -164,7 +180,17 @@ mod linux {
                 Ok(())
             });
         }
-        let mut shim = Shim { link, cli: None, cli_exit: None };
+        #[cfg(target_os = "macos")]
+        let not_before = start_time(own_pid()).ok().flatten();
+        let mut shim = Shim {
+            link,
+            cli: None,
+            cli_exit: None,
+            #[cfg(target_os = "macos")]
+            token: args.token,
+            #[cfg(target_os = "macos")]
+            not_before,
+        };
         match cmd.spawn() {
             Ok(child) => {
                 // Reaped below with waitpid(-1); std's `Child` never reaps on drop.
@@ -299,11 +325,16 @@ mod linux {
         link: Link,
         cli: Option<Pid>,
         cli_exit: Option<ExitInfo>,
+        #[cfg(target_os = "macos")]
+        token: Token,
+        #[cfg(target_os = "macos")]
+        not_before: Option<StartTime>,
     }
 
     impl Shim {
         /// The live members of the subtree (the shim itself excluded) and whether the table was
         /// read completely.
+        #[cfg(target_os = "linux")]
         fn subtree(&self) -> (Vec<Identity>, bool) {
             match process_table() {
                 Ok(table) => {
@@ -311,6 +342,47 @@ mod linux {
                     let tree: std::collections::HashSet<Pid> = descendants(std::process::id(), &records).iter().map(|r| r.pid).collect();
                     let live = table.entries.iter().filter(|e| tree.contains(&e.pid) && !e.zombie).map(|e| e.identity()).collect();
                     (live, table.unreadable == 0)
+                }
+                Err(_) => (Vec::new(), false),
+            }
+        }
+
+        /// The live members belonging to this shim on macOS (the shim itself excluded): live
+        /// descendants, same process group, same session, and any same-user process carrying this
+        /// shim's token that started no earlier than the shim (catches `setsid` / double-forked
+        /// descendants reparented to PID 1).
+        ///
+        /// If a same-user non-zombie process starting at or after `not_before` outside the
+        /// already-claimed subtree/group/session fails `KERN_PROCARGS2` reading (for example during
+        /// an `execve` transition), the scan is marked incomplete so `drain()` keeps polling and
+        /// never falsely reports `drained: true`.
+        #[cfg(target_os = "macos")]
+        fn subtree(&self) -> (Vec<Identity>, bool) {
+            let me = own_pid();
+            let uid = own_uid();
+            match process_table() {
+                Ok(table) => {
+                    let entries: Vec<ScanEntry> = table
+                        .entries
+                        .iter()
+                        .map(|e| ScanEntry {
+                            pid: e.pid,
+                            ppid: e.ppid,
+                            pgid: e.pgid,
+                            sid: e.sid,
+                            uid: e.uid,
+                            start: e.start,
+                            zombie: e.zombie,
+                        })
+                        .collect();
+                    let scan =
+                        scan_macos_subtree(&entries, table.unreadable, me, uid, self.token, self.not_before, |pid| match read_token(pid) {
+                            Ok(Some(t)) => TokenRead::Token(t),
+                            Ok(None) => TokenRead::NoToken,
+                            Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => TokenRead::Gone,
+                            Err(_) => TokenRead::Error,
+                        });
+                    (scan.members, scan.complete)
                 }
                 Err(_) => (Vec::new(), false),
             }
@@ -347,22 +419,20 @@ mod linux {
         /// the subtree was seen empty in a whole process table on two consecutive scans (M1).
         fn drain(&mut self) -> (bool, u32) {
             let deadline = Instant::now() + SHIM_DRAIN_LIMIT;
-            let mut empty_scans = 0u8;
+            let mut confirm = DrainConfirm::default();
             loop {
                 self.reap();
                 let (left, complete) = self.subtree();
+                if confirm.record(left.is_empty(), complete) {
+                    return (true, 0);
+                }
                 if left.is_empty() && complete {
-                    empty_scans += 1;
-                    if empty_scans >= 2 {
-                        return (true, 0);
-                    }
                     if Instant::now() >= deadline {
                         return (false, 1);
                     }
                     thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                empty_scans = 0;
                 if Instant::now() >= deadline {
                     return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
                 }
