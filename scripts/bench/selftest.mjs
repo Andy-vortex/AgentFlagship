@@ -1,6 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,17 +61,9 @@ export function checkedLines(text,total){
   return output;
 }
 
+export const RETIRED_MESSAGE='test:self 已退役：原 TS 内核演练与压力题已迁移至 Rust 恢复矩阵与一致性测试，离线合约校验请运行 node --test scripts/bench/offline.mjs';
+
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  const lines=[];
-  for(const [cwd,args,total] of [
-    [root,['scripts/bench/offline.mjs'],20],
-    [resolve(root,'packages/kernel'),['--import','tsx','test/delivery-drills.test.ts','test/delivery-stress.test.ts'],33],
-  ]) {
-    const child=spawnSync(process.execPath,['--test','--test-reporter=spec',...args],{
-      cwd,encoding:'utf8',timeout:1200000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,CI:'true',GIT_CONFIG_NOSYSTEM:'1',NO_COLOR:'1'}});
-    process.stderr.write((child.stdout??'')+(child.stderr??''));
-    assert.ifError(child.error); assert.equal(child.status,0);
-    lines.push(...checkedLines(child.stdout,total));
-  }
-  console.log(JSON.stringify(evaluate(lines),null,2));
+  process.stderr.write(RETIRED_MESSAGE+'\n');
+  process.exitCode=1;
 }

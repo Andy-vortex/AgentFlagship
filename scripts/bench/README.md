@@ -2,9 +2,10 @@
 
 这里提供离线判定器与记录模板，**不调用模型、不接收 API Key、不代替付费授权**。从仓库根目录执行，使用 Node 24、Git、npm、已安装的项目依赖。不要让工作成员看到题库、评审脚本或对照解法；只提供独立题目目录、公开输入和允许范围。检查会执行候选 JS，临时目录不是沙箱，外部提交必须另行隔离。
 
-## v1.6.6 离线自测
+## 离线自测与 `test:self` 退役
 
-从仓库根目录执行 `node scripts/bench/selftest.mjs > selftest-local.json`，或执行 `pnpm test:self`。使用 Node 24.18.0。仅在隔离目录运行随仓库提供的本地样例。每题先拒绝错误实现，再执行独立判定器核对参考实现。D 组每项须精确命中一条宿主回归；不计模型成绩。压力题、接续率的计算及限制见[自测说明](../../docs/selftest/v1.6.6.md)。
+- 原 `pnpm test:self`（`node scripts/bench/selftest.mjs`）已退役：TS 内核的演练与压力题已迁移至 Rust 内核恢复矩阵与一致性测试套件；`selftest.mjs` 仅保留 `evaluate`/`checkedLines` 供历史证据归档回放（见[自测说明](../../docs/selftest/v1.6.6.md)），直接调用会返回非零退出码。
+- 离线合约校验请运行 `node --test --test-reporter=spec scripts/bench/offline.mjs`（默认校验 A1–C5 对照题与 D 组 Rust 引用；设置 `AF_BENCH_RUN_RUST=1` 时会调用 `cargo test` 实际执行已就位的 D 组 Rust 单测）。
 
 ## 命令
 
@@ -21,8 +22,12 @@ node scripts/bench/run.mjs summary full.json
 ```
 
 - A1–C5 是 15 个最小 JS 合约题；入口、参数、输入、检查条件和允许文件见 cases.json。A5 只改 README，C5 初始化相邻两次提交。每题新建目录；检查前后核对文件清单及范围外内容，独立判定进程限时 5 秒。模型正式试验需将每个基线冻结为 Git 提交并从该提交复制同一输入。A–C 是合约测试，不是完整浏览器或多进程业务应用。
-- D1–D5 直接调用宿主回归：草稿保留、缺包重验、缺块拒绝、重启补记、目标漂移。每项另起进程，限时 30 秒。测试使用合成仓库，涉及模型处均为替身；D3 仅查证据完整性。不得把这些断言计为付费试验成绩。
-- smoke 校验 A1/B1/C1 的弱实现与参考实现。模板绑定 cases.json、独立判定器、协议、运行器及 D 组测试文件的 SHA256；题目、顺序或哈希变化需重开一批。保留旧模板，勿覆盖实测文件。
+- D1–D5 对应 Rust 内核宿主回归（协议版本 v3，`run.mjs verify <ID>` 调用 `cargo test --locked -p agentflagship-kernel -- --exact <rustTest>`）：
+  - D3 指向 `crates/kernel/src/orchestrator/coverage.rs`；
+  - D4、D5 指向 `crates/kernel/src/orchestrator/recovery_matrix_tests.rs`（待 ST2 分支并入后自动生效）；
+  - D1、D2 暂无等价 Rust 单测，保留为 `null`（不拿不等价测试凑数；等价黑盒测试位于 `packages/kernel-conformance`）。
+  不得把这些断言计为付费试验成绩。
+- smoke 校验 A1/B1/C1 的弱实现与参考实现。模板绑定协议版本（v3）、cases.json、独立判定器、协议、运行器及 D 组 Rust 测试文件的 SHA256；题目、顺序、版本或哈希变化需重开一批。保留旧模板，勿覆盖实测文件。
 
 ## Beta 2：用桌面核对同一份记录
 
@@ -42,12 +47,4 @@ summary 按 A/B/C/D 分组，A–C 每臂合计 45 次，D 单列。人工分钟
 
 ## 调度器压测（与模型试验分开）
 
-在 packages/kernel 中依次执行以下命令，汇总 AF15_SCHEDULER 行：
-
-```sh
-for i in 0 1 2; do
-  AF_LOAD_ROTATION=$i pnpm exec tsx --test --test-name-pattern="AF15 scheduler" test/managed-run.test.ts
-done
-```
-
-每档 12 个独立任务、6 个可选测试成员，轮换并发档位 1/3/6。确定性 Node 子进程等待 300 ms 后写文件，Git 工作树、调度器与 SQLite 实跑。计时从批准到执行反馈；核对每个候选文件，不自动合入。CPU 只计测试宿主进程；RSS 每 25 ms 采样，包含同进程测试框架的既有内存，不含子进程。不是机器总占用、真实模型吞吐或节费证据。
+调度器压测与并发基线采集已迁移至 `packages/kernel-conformance`（`pnpm --filter @agent-office/kernel-conformance bench`）与 Rust 内核测试，不再直接调用 TS 内核测试文件。

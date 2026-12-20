@@ -14,7 +14,6 @@
     "build": "pnpm -r build",
     "build:desktop": "pnpm --filter @agent-office/desktop package:dir",
     "package:mac": "pnpm --filter @agent-office/desktop package:mac",
-    "test:self": "node scripts/bench/selftest.mjs",
     "test:kernel-rs": "node scripts/kernel-rs.mjs",
     "verify:version": "node scripts/release.mjs check",
     "release:check": "node scripts/release.mjs check",
