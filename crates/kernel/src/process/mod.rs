@@ -838,12 +838,77 @@ pub async fn spawn_async(spec: Spec) -> Result<Running, SpawnError> {
     spawn_in_async(spec, Registry::global()).await
 }
 
-pub async fn spawn_in_async(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
+struct CancelOnDrop {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl CancelOnDrop {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        Self { flag, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Ensures a child started inside `spawn_blocking` is abandoned (killed, reaped, and unregistered
+/// from `KNOWN`) if `spawn_in_async` is cancelled before `spawn_from_started` takes ownership.
+struct StartedChild(Option<(std::process::Child, Tree)>);
+
+impl StartedChild {
+    fn new(child: std::process::Child, tree: Tree) -> Self {
+        Self(Some((child, tree)))
+    }
+
+    fn take(&mut self) -> (std::process::Child, Tree) {
+        self.0.take().expect("StartedChild taken once")
+    }
+}
+
+impl Drop for StartedChild {
+    fn drop(&mut self) {
+        if let Some((child, tree)) = self.0.take() {
+            abandon(Arc::new(tree));
+            drop(child);
+        }
+    }
+}
+
+async fn spawn_in_async_with<F>(spec: Spec, registry: &Arc<Registry>, starter: F) -> Result<Running, SpawnError>
+where
+    F: FnOnce(&Spec) -> Result<(std::process::Child, Tree), SpawnError> + Send + 'static,
+{
     let spec_for_start = spec.clone();
-    let started = tokio::task::spawn_blocking(move || start_child(&spec_for_start))
-        .await
-        .map_err(|error| SpawnError::Start(std::io::Error::other(error.to_string())))??;
-    spawn_from_started(started.0, started.1, spec, registry)
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut cancel_guard = CancelOnDrop::new(cancelled.clone());
+    let mut started = tokio::task::spawn_blocking(move || {
+        let (child, tree) = starter(&spec_for_start)?;
+        let started = StartedChild::new(child, tree);
+        if cancelled.load(Ordering::SeqCst) {
+            drop(started);
+            return Err(SpawnError::Start(std::io::Error::new(std::io::ErrorKind::Interrupted, "spawn cancelled")));
+        }
+        Ok(started)
+    })
+    .await
+    .map_err(|error| SpawnError::Start(std::io::Error::other(error.to_string())))??;
+    cancel_guard.disarm();
+    let (child, tree) = started.take();
+    spawn_from_started(child, tree, spec, registry)
+}
+
+pub async fn spawn_in_async(spec: Spec, registry: &Arc<Registry>) -> Result<Running, SpawnError> {
+    spawn_in_async_with(spec, registry, start_child).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

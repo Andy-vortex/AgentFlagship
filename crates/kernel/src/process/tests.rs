@@ -806,6 +806,49 @@ async fn linux_pipe_shim_degrades_when_control_server_unavailable() {
     assert!(!crate::containment::is_known_child(pid));
 }
 
+#[tokio::test]
+async fn dropping_spawn_in_async_mid_flight_ends_child_and_clears_known() {
+    let reg = registry();
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<(u32, Watched)>();
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel::<()>();
+
+    let spec = node("setInterval(() => {}, 60_000)", &[]);
+    let reg_for_task = reg.clone();
+    let mut spawn_fut = Box::pin(spawn_in_async_with(spec, &reg_for_task, move |spec| {
+        let (child, tree) = start_child(spec)?;
+        let pid = tree.pid();
+        let watched = Watched::new(pid);
+        let _ = started_tx.send((pid, watched));
+        let _ = proceed_rx.recv();
+        Ok((child, tree))
+    }));
+
+    // Poll once so `spawn_blocking` starts running `starter`.
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(spawn_fut.as_mut().poll(&mut cx).is_pending());
+
+    let (pid, watched) = tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("child should start");
+    assert!(watched.alive());
+    assert!(crate::containment::is_known_child(pid));
+
+    // Drop the future while `starter` is still blocked, then unblock `starter`.
+    drop(spawn_fut);
+    let _ = proceed_tx.send(());
+
+    assert!(watched.gone().await, "cancelled spawn child {pid} should be terminated");
+    for _ in 0..80 {
+        if !crate::containment::is_known_child(pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!crate::containment::is_known_child(pid), "cancelled spawn child {pid} leaked in KNOWN");
+}
+
 async fn run_in(spec: Spec, registry: &Arc<Registry>) -> Arc<Finished> {
     spawn_in(spec, registry).unwrap().wait().await
 }
