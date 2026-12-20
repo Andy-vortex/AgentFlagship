@@ -1,16 +1,18 @@
-import { useEffect, type RefObject } from 'react';
+import { useLayoutEffect, type RefObject } from 'react';
 import { dialogStack } from '../dialogLogic.ts';
 import { dialogKeyPlan, escapeFocusPlace, escapeReachesPanel, sidePanelYields, type FocusPlace } from './dialogKeys.ts';
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 /**
- * Another modal layer is open: an aria-modal element that is neither this panel nor around or inside it. The
- * shared Dialog's panels are left out: the stack already says whether one is open, and a closing one stays in
- * the page (marked inert) while it fades out.
+ * Another modal layer is open: a non-inert aria-modal element that is neither this panel nor around or
+ * inside it. A closing shared Dialog stays in the DOM while fading out and is marked `inert` synchronously
+ * in its layout cleanup, so it stops blocking the side panel immediately while any open modal always yields.
  */
 function otherModalOpen(root: HTMLElement): boolean {
-  return [...document.querySelectorAll('[aria-modal="true"]:not([data-dialog-panel])')].some((el) => el !== root && !el.contains(root) && !root.contains(el));
+  return [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].some(
+    (el) => !el.inert && el !== root && !el.contains(root) && !root.contains(el),
+  );
 }
 
 /** Elements that handle Esc themselves: dialogs, menus, open lists and comboboxes, the title being edited. */
@@ -53,7 +55,7 @@ export function useDialogFocus(
    */
   escapeScope?: string,
 ): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const root = container.current;
     if (!root) return;

@@ -770,11 +770,16 @@ def check_p3c_polish(browser, url, tmp, out):
             expect(window).to_be_visible()
             assert [page.get_by_test_id(f'float-tab-{k}').inner_text().strip() for k in ('2d', '3d', 'list', 'split')] == names
             expect(window).to_have_attribute('aria-label', '工作台小窗：名单')
+            # Wait for the left rail's width transition (docked->floating at 1440 re-expands it) before measuring.
+            expected_rail_w = 260 if width >= 1280 else 52
+            page.wait_for_function('w => Math.abs(document.querySelector("[data-testid=left-space-rail]").getBoundingClientRect().width - w) < 1', arg=expected_rail_w)
             rail = rect('[data-testid=left-space-rail]'); main = rect('main')
             box = rect('[data-testid=floating-workspace-window]')
             assert box[0] >= rail[2] and box[1] >= main[1], (box, rail, main)  # not over the rail, not over the top bar
             page.get_by_test_id('float-maximize-btn').click()
             expect(window).to_have_attribute('data-maximized', 'true')
+            expect(window).to_have_attribute('aria-label', '工作台（铺满）：名单')
+            rail = rect('[data-testid=left-space-rail]'); main = rect('main')
             box = rect('[data-testid=floating-workspace-window]')
             assert [round(v) for v in box] == [round(rail[2]), round(main[1]), round(main[2]), round(main[3])], (box, rail, main)
             page.screenshot(path=str(out/f'p3c-float-max-{width}.png'))
@@ -1105,6 +1110,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.keyboard.press('Control+Shift+N')
         expect(title).not_to_have_text(LONG)
         expect(page.get_by_test_id('session-title-input-header')).to_have_count(0)
+        # U-P4b auto-collapses the left rail in 1440 split view; expand it explicitly to pick the previous session.
+        rail = page.get_by_test_id('left-space-rail')
+        expect(rail).to_have_attribute('data-expanded', 'false')
+        page.get_by_test_id('rail-expand-toggle').click()
+        expect(rail).to_have_attribute('data-expanded', 'true')
         rail_row(active).get_by_role('button').first.click()
         expect(title).to_have_text(LONG)
         page.wait_for_timeout(300)

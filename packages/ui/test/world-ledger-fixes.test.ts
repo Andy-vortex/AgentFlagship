@@ -56,6 +56,18 @@ test('dialog keys: the wallet popover, the ledger drawer and the profile panel a
   assert.match(hook, /dialogStack\.open\(stackId\)/, 'the panel is on the stack, so App leaves Esc to it');
 });
 
+test('dialog keys: Dialog and useDialogFocus register on dialogStack before paint, and side panels yield to any non-inert modal', () => {
+  const dialog = readFileSync(new URL('../src/components/Dialog.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /useLayoutEffect\(\(\) => \{\s*if \(!open\) return;[\s\S]*?dialogStack\.open\(id\)/,
+    'Dialog joins dialogStack in useLayoutEffect before paint so Esc cannot race first mount');
+  const hook = readFileSync(new URL('../src/components/world/useDialogFocus.ts', import.meta.url), 'utf8');
+  assert.match(hook, /useLayoutEffect\(\(\) => \{\s*if \(!open\) return;[\s\S]*?dialogStack\.open\(stackId\)/,
+    'side panel joins dialogStack in useLayoutEffect before paint');
+  assert.doesNotMatch(hook, /:not\(\[data-dialog-panel\]\)/,
+    'otherModalOpen must not ignore open shared Dialog panels');
+  assert.match(hook, /!el\.inert/, 'otherModalOpen skips only inert fading-out modals');
+});
+
 test('dialog keys: Tab cycles inside, and re-enters from the body when a button vanished', () => {
   const tab = (focus: 'inside' | 'nowhere' | 'elsewhere', index: number, shift = false, count = 3) => dialogKeyPlan({ key: 'Tab', shift, focus, index, count });
   assert.deepEqual(tab('inside', 0), { action: 'focus', index: 1 });

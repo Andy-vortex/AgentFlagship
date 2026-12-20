@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import React, { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, type MotionStyle } from 'framer-motion';
 import { MOTION_BASE } from '../utils/motion';
@@ -158,7 +158,10 @@ export const Dialog: React.FC<DialogProps> = ({
   });
   const reduced = useReducedMotionSetting();
 
-  useEffect(() => {
+  // Layout effect (before paint): the dialog joins dialogStack, takes focus and listens for Escape
+  // synchronously on commit, so a side panel underneath cannot steal an Escape pressed as soon as the
+  // modal appears (especially on first lazy mount of SettingsModal).
+  useLayoutEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
     // Reopened while the last close was still fading out: the same panel comes back, usable again.
