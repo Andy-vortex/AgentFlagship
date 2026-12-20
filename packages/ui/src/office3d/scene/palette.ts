@@ -11,6 +11,7 @@
 // nothing is uploaded per person except a few uniforms.
 import * as THREE from 'three';
 import type { CharacterModel } from '../logic/profile.ts';
+import type { ScreenLook, ScreenState } from './instancing.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
 export type BoneGroup = 'U' | 'T' | 'L';
@@ -233,7 +234,7 @@ export function dressBody(root: THREE.Object3D, model: CharacterModel, top: stri
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Room theme palette (light = pre-change values verbatim; dark = warm charcoal walls + dark wood floor)
+// Room theme palette (light = pre-change values verbatim; dark = cool slate walls + rich dark wood floor)
 
 export type RoomTheme = 'light' | 'dark';
 
@@ -245,10 +246,16 @@ export interface RoomPalette {
   /** Subtle per-board highlight / shadow overlays on the procedural floor canvas. */
   floorLightTint: string;
   floorDarkTint: string;
-  /** Wall surface colour (sRGB) used for contrast/luminance checks. */
+  /** Wall surface colour (sRGB) used for contrast/luminance checks (matches C.wall * shellTint). */
   wall: string;
-  /** Multiplicative tint applied to RoomShell materials ('#ffffff' leaves light theme untouched). */
+  /** Multiplicative tint applied to wall/sofa RoomShell group ('#ffffff' leaves light theme untouched). */
   shellTint: string;
+  /** Multiplicative tint applied to wall cap, skirting, door/window frames ('#ffffff' in light theme). */
+  trimTint: string;
+  /** Multiplicative tint applied to the whiteboard surface group ('#ffffff' in light theme). */
+  boardTint: string;
+  /** Subtle cool-white emissive glow for idle ('off') desk screens in dark theme; null in light theme. */
+  idleScreen: Readonly<ScreenLook> | null;
   /** Renderer toneMappingExposure. */
   exposure: number;
 }
@@ -260,19 +267,49 @@ export const LIGHT_ROOM_PALETTE: Readonly<RoomPalette> = Object.freeze({
   floorDarkTint: 'rgba(120,90,50,0.035)',
   wall: '#f5f2ed',
   shellTint: '#ffffff',
+  trimTint: '#ffffff',
+  boardTint: '#ffffff',
+  idleScreen: null,
   exposure: 1,
 });
 
 export const DARK_ROOM_PALETTE: Readonly<RoomPalette> = Object.freeze({
-  floor: '#2f261e',
-  floorSeam: '#221b15',
-  floorLightTint: 'rgba(255,230,195,0.05)',
-  floorDarkTint: 'rgba(0,0,0,0.12)',
-  wall: '#6c665f',
-  shellTint: '#706b64',
-  exposure: 0.7,
+  floor: '#31271e',
+  floorSeam: '#201812',
+  floorLightTint: 'rgba(255,224,185,0.14)',
+  floorDarkTint: 'rgba(18,12,8,0.16)',
+  wall: '#6f7b8b',
+  shellTint: '#748296',
+  trimTint: '#a4b2c4',
+  boardTint: '#c0cbd9',
+  idleScreen: Object.freeze({ color: '#c8dcf4', intensity: 0.22 }),
+  exposure: 0.82,
 });
 
 export function roomPalette(theme: RoomTheme = 'light'): Readonly<RoomPalette> {
   return theme === 'dark' ? DARK_ROOM_PALETTE : LIGHT_ROOM_PALETTE;
+}
+
+/**
+ * Picks the tint for one merged RoomShell mesh without adding draw calls or materials:
+ * - roughness 0.9 + cast + receive: walls, sofa, low table, stool seats -> shellTint
+ * - roughness 0.9 + !cast + !receive: whiteboard + sticky notes -> boardTint
+ * - other shell meshes (wall cap, skirting, door/window frames, machine) -> trimTint
+ */
+export function shellMeshTint(
+  palette: Readonly<RoomPalette>,
+  mesh: { roughness: number; castShadow: boolean; receiveShadow: boolean },
+): string {
+  if (Math.abs(mesh.roughness - 0.9) < 1e-4) {
+    if (mesh.castShadow && mesh.receiveShadow) return palette.shellTint;
+    if (!mesh.castShadow && !mesh.receiveShadow) return palette.boardTint;
+  }
+  return palette.trimTint;
+}
+
+/** Applies the subtle cool-white idle monitor glow in dark theme without changing light theme or active screens. */
+export function themedScreenLook(look: ScreenLook, screen: ScreenState, theme: RoomTheme = 'light'): ScreenLook {
+  const idle = roomPalette(theme).idleScreen;
+  if (screen === 'off' && idle) return { color: idle.color, intensity: idle.intensity };
+  return look;
 }
