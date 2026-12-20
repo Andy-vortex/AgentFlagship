@@ -607,19 +607,28 @@ impl RunIntegration {
         }
     }
 
-    /// `close`: remove the candidate work tree and, unless kept, its branch.
+    /// `close`: remove the candidate work tree and, unless kept, its branch. A candidate that is
+    /// quarantined, or that processes still use (they are only reported), is quarantined and kept
+    /// with its branch; the call then fails so the caller reports where it stays (TS
+    /// `close(keepCandidate, guard)`).
     pub async fn close(&self, keep_candidate: bool) -> R<()> {
         let mut state = self.state.lock().await;
         if state.closed {
             return Ok(());
         }
         if !state.removed {
-            let removed: R<()> = async {
-                self.assert_candidate(&state).await?;
-                git(&self.workspace, &["worktree", "remove", &text(&self.execution_path)]).await.map(|_| ())
+            if let Err(e) = self.assert_candidate(&state).await {
+                return fail(format!("Git candidate worktree not removed ({}): {e}", self.execution_path.display()));
             }
-            .await;
-            if let Err(e) = removed {
+            if crate::worktree_quarantine::guard_candidate(&self.execution_path, &self.workspace).await {
+                state.closed = true;
+                return fail(format!(
+                    "Git candidate worktree quarantined, not removed: processes remain inside ({}); branch {} kept",
+                    self.execution_path.display(),
+                    self.candidate_branch
+                ));
+            }
+            if let Err(e) = git(&self.workspace, &["worktree", "remove", &text(&self.execution_path)]).await {
                 return fail(format!("Git candidate worktree not removed ({}): {e}", self.execution_path.display()));
             }
             state.removed = true;
