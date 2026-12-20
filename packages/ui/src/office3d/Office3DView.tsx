@@ -93,6 +93,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const visible = useVisible(rootRef);
   const tagsRef = useRef<TagLayerHandle>(null);
+  const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
   const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -213,6 +214,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     tagsRef.current?.place(anchors, view, coinsRef.current?.members());
     coinsRef.current?.place(anchors);
   }, []);
+
+  const getRoomRect = useCallback((): Rect | null => roomBoundsReaderRef.current?.() ?? null, []);
 
   const getTagObstacles = useCallback((): Rect[] => {
     const root = rootRef.current;
@@ -381,6 +384,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               activityToken={activityToken}
               onPick={id => openCard(id)}
               onAnchors={onAnchors}
+              roomBoundsReaderRef={roomBoundsReaderRef}
               onContextLost={onContextLost}
               onRenderer={onRenderer}
               onFrameTiming={onFrameTiming}
@@ -396,6 +400,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             focusedId={focusedId}
             impacted={impacted}
             getObstacles={getTagObstacles}
+            getRoomRect={getRoomRect}
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />

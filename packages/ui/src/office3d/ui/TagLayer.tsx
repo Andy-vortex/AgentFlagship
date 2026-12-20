@@ -35,6 +35,8 @@ interface TagLayerProps {
   impacted: ReadonlySet<string>;
   /** Returns the control rects (toolbar band, pending strip) in view CSS pixels. */
   getObstacles?: () => Rect[];
+  /** Returns the projected 3D room bounding rect in view CSS pixels, or null when unavailable. */
+  getRoomRect?: () => Rect | null;
   onOpen: (id: string) => void;
 }
 
@@ -98,7 +100,7 @@ function accessibleTagLabel(m: OfficeMember, profile: MemberProfile): string {
 }
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, onOpen }, ref,
+  { members, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
   const layer = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLButtonElement>());
@@ -106,8 +108,8 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   const sizes = useRef(new Map<string, Size>());
   const previous = useRef(new Map<string, PreviousTag>());
   const hoveredIdRef = useRef<string | null>(null);
-  const stateRef = useRef({ members, selectedId, focusedId, getObstacles });
-  stateRef.current = { members, selectedId, focusedId, getObstacles };
+  const stateRef = useRef({ members, selectedId, focusedId, getObstacles, getRoomRect });
+  stateRef.current = { members, selectedId, focusedId, getObstacles, getRoomRect };
 
   const last = useRef('');
   const lastInput = useRef('');
@@ -115,7 +117,13 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
 
   const place = useCallback((anchors: TagInput[], view: { width: number; height: number }, reserved?: ReadonlySet<string>) => {
     lastCall.current = { anchors, view, reserved };
-    const { members: curMembers, selectedId: curSelected, focusedId: curFocused, getObstacles: readObstacles } = stateRef.current;
+    const {
+      members: curMembers,
+      selectedId: curSelected,
+      focusedId: curFocused,
+      getObstacles: readObstacles,
+      getRoomRect: readRoomRect,
+    } = stateRef.current;
     const curHovered = hoveredIdRef.current;
 
     let obstacles: Rect[] = [];
@@ -180,11 +188,12 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       });
     }
 
-    const roomRect = estimateRoomRect(view.width, view.height, obstacles);
+    const roomRect = readRoomRect?.() ?? estimateRoomRect(view.width, view.height, obstacles);
     const input = JSON.stringify([
       Math.round(view.width),
       Math.round(view.height),
       obstacles,
+      [roomRect.left, roomRect.top, roomRect.right, roomRect.bottom],
       curHovered,
       curFocused,
       curSelected,
