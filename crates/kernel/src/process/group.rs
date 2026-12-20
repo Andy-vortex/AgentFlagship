@@ -63,6 +63,16 @@ pub(crate) fn release_warning(outcome: ReleaseOutcome) -> Option<(&'static str, 
     }
 }
 
+/// Pure decision for [`Tree::is_empty`] when backed by a Linux pipe shim: once the control link
+/// is broken (or `List` fails / is incomplete), the tree cannot be confirmed empty (design 3.2).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn shim_list_is_empty(link_broken: bool, reply: Option<&contain::common::protocol::ShimMessage>) -> bool {
+    if link_broken {
+        return false;
+    }
+    matches!(reply, Some(contain::common::protocol::ShimMessage::Members { members, complete: true }) if members.is_empty())
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
 enum PipeLinkState {
@@ -77,6 +87,7 @@ type PipeExit = Option<(Option<i32>, Option<i32>)>;
 #[cfg(target_os = "linux")]
 struct PipeShim {
     token: contain::common::Token,
+    not_before: Option<contain::common::StartTime>,
     link: std::sync::Mutex<PipeLinkState>,
     exit_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<PipeExit>>>,
     link_broken: std::sync::atomic::AtomicBool,
@@ -85,7 +96,7 @@ struct PipeShim {
 
 #[cfg(target_os = "linux")]
 impl PipeShim {
-    fn new(link: contain::linux::control::ShimLink, token: contain::common::Token) -> Self {
+    fn new(link: contain::linux::control::ShimLink, token: contain::common::Token, not_before: Option<contain::common::StartTime>) -> Self {
         let (requests, inbox) = std::sync::mpsc::channel::<crate::containment::Request>();
         let (report, reported) = std::sync::mpsc::channel();
         let started =
@@ -93,6 +104,7 @@ impl PipeShim {
         let (state, broken) = if started.is_ok() { (PipeLinkState::Up(requests), false) } else { (PipeLinkState::Gone, true) };
         Self {
             token,
+            not_before,
             link: std::sync::Mutex::new(state),
             exit_rx: std::sync::Mutex::new(Some(reported)),
             link_broken: std::sync::atomic::AtomicBool::new(broken),
@@ -156,7 +168,13 @@ impl Tree {
     /// a group leader (design 2.2, ruling M2).
     #[cfg(target_os = "linux")]
     pub fn with_pipe_shim(pinned: contain::posix::Pinned, link: contain::linux::control::ShimLink, token: contain::common::Token) -> Tree {
-        Tree { pinned, containment: Containment::Subreaper, known: std::sync::Mutex::default(), shim: Some(PipeShim::new(link, token)) }
+        let not_before = contain::posix::start_time(pinned.pid()).ok().flatten();
+        Tree {
+            pinned,
+            containment: Containment::Subreaper,
+            known: std::sync::Mutex::default(),
+            shim: Some(PipeShim::new(link, token, not_before)),
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -204,10 +222,10 @@ impl Tree {
                     shim.mark_broken();
                     crate::logging::warn(
                         "PROC",
-                        "收容垫片控制连接中途断开，改用进程组补杀并记为退出未确认",
+                        "收容垫片控制连接中途断开，改用进程组与令牌补杀并记为退出未确认",
                         serde_json::json!({ "pid": self.pid() }),
                     );
-                    let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
+                    self.kill_shim_fallback(shim);
                     return match self.pinned.wait_exit() {
                         Ok(exit) => Exit { code: exit.code, signal: exit.signal },
                         Err(_) => Exit::default(),
@@ -243,15 +261,41 @@ impl Tree {
         self.send(contain::posix::Signal::Term)
     }
 
+    /// Fallback kill when the Linux pipe shim's control link is broken or unreachable: kills the
+    /// pinned process group and every live member claimed by the shim's token (matching
+    /// `Contained::kill_tree` in `containment.rs`, design 2.2.1).
+    #[cfg(target_os = "linux")]
+    fn kill_shim_fallback(&self, shim: &PipeShim) {
+        let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
+        let me = contain::posix::own_pid();
+        let claim = contain::posix::Claim {
+            subtree: None,
+            group: (!self.pinned.is_reaped()).then_some(self.pinned.pid()),
+            adopted_by: Some(me),
+            tokens: vec![shim.token],
+            not_before: shim.not_before,
+            uid: Some(contain::posix::own_uid()),
+            skip: vec![me],
+        };
+        if let Ok((members, _)) = contain::posix::members(&claim) {
+            let ids: Vec<_> = members.iter().map(|m| m.id).collect();
+            contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
+        }
+    }
+
     /// The forced step: `SIGKILL` to the group and to every remembered descendant (or `KillTree`
-    /// via the Linux pipe shim, with group-kill fallback if the link dropped).
+    /// via the Linux pipe shim, with group + token-claim fallback if the link dropped).
     pub fn kill_all(&self) {
         #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
-            if shim.ask(contain::common::protocol::KernelMessage::KillTree).is_some() {
+            if !shim.link_broken.load(std::sync::atomic::Ordering::SeqCst)
+                && shim.ask(contain::common::protocol::KernelMessage::KillTree).is_some()
+            {
                 return;
             }
             shim.mark_broken();
+            self.kill_shim_fallback(shim);
+            return;
         }
         if self.pinned.try_exit().is_ok_and(|exit| exit.is_none()) {
             self.remember_descendants();
@@ -274,19 +318,22 @@ impl Tree {
         self.send(signal)
     }
 
-    /// Whether nothing of the tree is left: via the Linux pipe shim's `List` when connected;
-    /// otherwise no live process in the child's group but the child itself, and no remembered
-    /// descendant still running as the same process.
+    /// Whether nothing of the tree is left: via the Linux pipe shim's `List` when connected (a
+    /// broken link or failed/incomplete `List` is never reported empty); otherwise no live process
+    /// in the child's group but the child itself, and no remembered descendant still running as the
+    /// same process.
     pub fn is_empty(&self) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(shim) = &self.shim {
-            use contain::common::protocol::{KernelMessage, ShimMessage};
-            if !shim.link_broken.load(std::sync::atomic::Ordering::SeqCst) {
-                match shim.ask(KernelMessage::List) {
-                    Some(ShimMessage::Members { members, complete }) => return complete && members.is_empty(),
-                    _ => shim.mark_broken(),
-                }
+            if shim.link_broken.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
             }
+            let reply = shim.ask(contain::common::protocol::KernelMessage::List);
+            if reply.is_none() {
+                shim.mark_broken();
+                return false;
+            }
+            return shim_list_is_empty(false, reply.as_ref());
         }
         let leader = self.pinned.pid();
         let Ok(table) = contain::posix::process_table() else { return false };
@@ -307,13 +354,13 @@ impl Tree {
                 return ReleaseOutcome::confirmed();
             }
             let outcome = if shim.link_broken.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
+                self.kill_shim_fallback(shim);
                 ReleaseOutcome::unconfirmed(None)
             } else {
                 let answer = shim.ask(contain::common::protocol::KernelMessage::Exit);
                 *shim.link.lock().unwrap_or_else(|p| p.into_inner()) = PipeLinkState::Gone;
                 if answer.is_none() {
-                    let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
+                    self.kill_shim_fallback(shim);
                 }
                 crate::containment::judge_bye(answer.as_ref())
             };
@@ -526,5 +573,24 @@ mod tests {
         assert_eq!(release_warning(ReleaseOutcome::confirmed()), None);
         assert_eq!(release_warning(ReleaseOutcome::unconfirmed(Some(2))), Some(("收容垫片退出时子树未清空，视为退出未确认", Some(2))));
         assert_eq!(release_warning(ReleaseOutcome::unconfirmed(None)), Some(("收容垫片未返回退出确认（Bye），视为退出未确认", None)));
+    }
+
+    #[test]
+    fn shim_list_is_empty_never_confirms_when_broken_or_incomplete() {
+        use contain::common::Identity;
+        use contain::common::protocol::ShimMessage;
+
+        let empty_complete = ShimMessage::Members { members: Vec::new(), complete: true };
+        let empty_incomplete = ShimMessage::Members { members: Vec::new(), complete: false };
+        let non_empty = ShimMessage::Members { members: vec![Identity { pid: 42, start: contain::common::StartTime(1) }], complete: true };
+        let wrong_reply = ShimMessage::Bye { code: 0, drained: true, remaining: 0 };
+
+        assert!(shim_list_is_empty(false, Some(&empty_complete)));
+        assert!(!shim_list_is_empty(true, Some(&empty_complete)));
+        assert!(!shim_list_is_empty(false, Some(&empty_incomplete)));
+        assert!(!shim_list_is_empty(false, Some(&non_empty)));
+        assert!(!shim_list_is_empty(false, Some(&wrong_reply)));
+        assert!(!shim_list_is_empty(false, None));
+        assert!(!shim_list_is_empty(true, None));
     }
 }
