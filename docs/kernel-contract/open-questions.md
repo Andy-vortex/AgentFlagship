@@ -60,6 +60,8 @@ Behaviour of the TypeScript kernel that looks like a bug or an accident. None of
 
 29. **macOS terminal workers have no shim on abrupt kernel death.** On macOS the pipe-mode shim (`--contain-shim pipe`) covers process-layer AI CLIs (planning and direct answers), but terminal workers (`pty.rs`) still start directly without a shim and rely on process-group/session/token scanning while the kernel is alive. If the kernel is killed with `SIGKILL` on macOS, running terminal worker trees are not ended automatically.
 
+30. **macOS cannot attribute a descendant that leaves the session and then changes user.** A process that calls `setsid()` and then runs as another user (for example through `sudo`) shares neither process group nor session with the worker, is not its child once the worker has exited (macOS has no subreaper), and its environment cannot be read by the kernel's user, so the containment token is invisible too: the kernel confirms the exit without seeing it. A root descendant that stays in the worker's process group or session is found and reported as unconfirmed (it cannot be killed), and so is any live descendant of a member already found. Linux finds both forms through the shim's subtree. The black-box cases P3 and D1 build the descendant in its own session on Linux and in the worker's session on macOS for this reason.
+
 ## Rust kernel differences
 
 Where the Rust kernel (`crates/kernel`) knowingly answers differently from the TypeScript kernel. None of these is pinned by the suite; each was chosen as the cleaner behaviour or follows from deliberate hardening.

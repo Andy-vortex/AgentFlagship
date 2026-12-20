@@ -175,7 +175,10 @@ jobs:
           - os: windows-2025
             shard: 7/7
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # On macos-15-intel a cold cache means a 12 minute release build before about 15 minutes of
+    # cases (run 50608032940 passed every step and was then cancelled at the 30 minute limit while
+    # saving its cache).
+    timeout-minutes: 45
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
