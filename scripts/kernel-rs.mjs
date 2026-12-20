@@ -27,7 +27,7 @@ export const FILE_SECONDS = {
   'lifecycle.test.ts': 28,
   'sessions.test.ts': 6,
   'stdin-exit.test.ts': 21,
-  'cross-kernel-db.test.ts': 56,
+  'cross-kernel-db.test.ts': 668,
   'independence.test.ts': 1,
   'bench.test.ts': 1,
   'settings.test.ts': 10,
