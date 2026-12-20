@@ -516,4 +516,22 @@ mod tests {
         assert!(!is_import_line("const importer = 1"));
         assert!(!is_import_line("exported()"));
     }
+
+    // TS: workspace-boundary.test.ts — file routes resolve real paths: a symlinked directory pointing outside the workspace is refused
+    #[cfg(unix)]
+    #[test]
+    fn body_source_refuses_symlinked_directory_pointing_outside_workspace() {
+        let dir = crate::util::test_dir("query-body-symlink");
+        let root_path = dir.join("workspace");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&root_path).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("private.ts"), "export const secret = 'TOP_SECRET';\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root_path.join("linked")).unwrap();
+
+        let root = root_path.to_string_lossy().into_owned();
+        let err = body_source(&root, "linked/private.ts").unwrap_err();
+        assert_eq!(err["error"], json!("禁止访问工作区目录之外的文件路径"));
+        assert!(!err.to_string().contains("TOP_SECRET"), "outside file content leaked: {err}");
+    }
 }

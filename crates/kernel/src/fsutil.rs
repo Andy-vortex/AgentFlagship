@@ -175,4 +175,23 @@ mod tests {
         assert!(write_new_private_file(&file, b"2").is_err(), "never overwrites");
         fs::remove_dir_all(&root).unwrap();
     }
+
+    // TS: secret-storage.test.ts — data directory, database, WAL, backup, key and log files are owner-only on POSIX
+    #[test]
+    fn tightens_quota_and_schema_backup_files_to_owner_only() {
+        let root = crate::util::test_dir("tighten-quota-bak");
+        let data = root.join(".agenthub");
+        fs::create_dir_all(&data).unwrap();
+        let quota = data.join("quota-usage.json");
+        let backup = data.join("history.db.schema-v4.bak");
+        fs::write(&quota, b"{}").unwrap();
+        fs::write(&backup, b"bak").unwrap();
+        fs::set_permissions(&quota, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o644)).unwrap();
+
+        tighten_data_dir(&data, &mut |m| panic!("{m}"));
+        assert_eq!(mode(&quota), 0o600);
+        assert_eq!(mode(&backup), 0o600);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

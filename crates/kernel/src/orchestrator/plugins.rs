@@ -414,4 +414,235 @@ mod tests {
         let body = json!({"id": "skill:global:skill_abc", "enabled": true, "revision": skill_revision("/w", &off), "confirmed": true});
         assert!(change(&mut conn, &sid, &body, &[off]).unwrap_err().message.starts_with("源文件已关闭"));
     }
+
+    fn sample_skill(id: &str, source: &'static str, content: &str) -> Skill {
+        Skill {
+            id: id.into(),
+            filename: format!("{id}.md"),
+            name: "Example".into(),
+            description: "desc".into(),
+            triggers: vec!["example".into()],
+            content: content.into(),
+            enabled: true,
+            is_prerequisite: false,
+            scope: Some("worker".into()),
+            source,
+            updated_at: 1797550078737.0,
+        }
+    }
+
+    // TS: plugins.test.ts — all MCP and global/workspace Skill capabilities start closed; approval binds exact project and content
+    #[test]
+    fn skill_grant_is_project_scoped_catalog_hides_body_and_usage_tracks_bytes() {
+        let mut conn = util::test_conn("plugins-scope-body");
+        let a = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("A".into()),
+                workspace_path: Some("/w-a".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-a",
+            "claude",
+        )
+        .unwrap();
+        let _b = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("B".into()),
+                workspace_path: Some("/w-b".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-b",
+            "claude",
+        )
+        .unwrap();
+        let sid_a = a["id"].as_str().unwrap();
+        let skill = sample_skill("s1", "global", "private body");
+
+        let cat_a = catalog(&conn, sid_a, std::slice::from_ref(&skill)).unwrap().unwrap();
+        assert!(!cat_a.to_string().contains("private body"), "catalog must not expose skill body");
+        let item = cat_a["items"].as_array().unwrap().iter().find(|i| i["id"] == "skill:global:s1").unwrap();
+        assert_eq!(item["enabled"], json!(false));
+
+        change(
+            &mut conn,
+            sid_a,
+            &json!({"id": "skill:global:s1", "enabled": true, "revision": item["revision"], "confirmed": true}),
+            std::slice::from_ref(&skill),
+        )
+        .unwrap();
+        assert!(granted_skills(&conn, "/w-a", vec![skill.clone()]).unwrap()[0].enabled);
+        assert!(!granted_skills(&conn, "/w-b", vec![skill.clone()]).unwrap()[0].enabled, "grant in A must not enable in B");
+
+        record(&mut conn, "/w-a", sid_a, "skill:global:s1", "ok", 5.0, 128).unwrap();
+        let u = usage(&conn, "/w-a").unwrap();
+        assert!(u["outputBytes"].as_i64().unwrap_or(0) > 0, "usage outputBytes must be > 0: {u}");
+    }
+
+    // TS: plugins.test.ts — project override cannot reuse a global grant and explicit calls cannot load disabled files
+    #[test]
+    fn workspace_skill_override_cannot_reuse_global_grant() {
+        let mut conn = util::test_conn("plugins-global-vs-ws");
+        let a = repo::ensure_default_session(&conn, "/w-a", "claude").unwrap();
+        let sid = a["id"].as_str().unwrap();
+        let global_s = sample_skill("same_id", "global", "global body");
+        let ws_s = sample_skill("same_id", "workspace", "workspace body");
+
+        let cat1 = catalog(&conn, sid, std::slice::from_ref(&global_s)).unwrap().unwrap();
+        let g_item = cat1["items"].as_array().unwrap().iter().find(|i| i["id"] == "skill:global:same_id").unwrap();
+        change(
+            &mut conn,
+            sid,
+            &json!({"id": "skill:global:same_id", "enabled": true, "revision": g_item["revision"], "confirmed": true}),
+            std::slice::from_ref(&global_s),
+        )
+        .unwrap();
+
+        let cat2 = catalog(&conn, sid, std::slice::from_ref(&ws_s)).unwrap().unwrap();
+        let ws_item = cat2["items"].as_array().unwrap().iter().find(|i| i["id"] == "skill:workspace:same_id").unwrap();
+        assert_eq!(ws_item["enabled"], json!(false), "workspace override must not inherit global grant");
+        assert!(!granted_skills(&conn, "/w-a", vec![ws_s]).unwrap()[0].enabled);
+    }
+
+    // TS: plugins.test.ts — real MCP SDK handshake: 11 tools, no call before consent, same connected client blocked after revocation
+    #[test]
+    fn mcp_grant_revoke_and_cross_workspace_denial_are_isolated() {
+        let mut conn = util::test_conn("plugins-revoke-isolate");
+        let a = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("A".into()),
+                workspace_path: Some("/w-a".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-a",
+            "claude",
+        )
+        .unwrap();
+        let b = repo::create_session(
+            &conn,
+            repo::NewSession {
+                title: Some("B".into()),
+                workspace_path: Some("/w-b".into()),
+                supervisor_agent_id: None,
+                require_plan_approval: None,
+            },
+            "/w-b",
+            "claude",
+        )
+        .unwrap();
+        let (sid_a, sid_b) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+        let call_a = Call { tool: "get_repo_map", session_id: sid_a, workspace_path: None, thread_id: None, message_id: None };
+        let call_b = Call { tool: "get_repo_map", session_id: sid_b, workspace_path: None, thread_id: None, message_id: None };
+
+        let rev = catalog(&conn, sid_a, &[]).unwrap().unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "mcp:get_repo_map")
+            .unwrap()["revision"]
+            .clone();
+        change(&mut conn, sid_a, &json!({"id": "mcp:get_repo_map", "enabled": true, "revision": rev, "confirmed": true}), &[]).unwrap();
+        assert_eq!(authorize(&mut conn, &call_a).unwrap(), "/w-a");
+        record(&mut conn, "/w-a", sid_a, "mcp:get_repo_map", "ok", 10.0, 64).unwrap();
+
+        // Revoking blocks further calls in workspace A.
+        change(&mut conn, sid_a, &json!({"id": "mcp:get_repo_map", "enabled": false, "revision": rev}), &[]).unwrap();
+        assert!(authorize(&mut conn, &call_a).is_err());
+
+        // Workspace B is never granted and records its denial separately.
+        assert!(authorize(&mut conn, &call_b).is_err());
+        let ua = usage(&conn, "/w-a").unwrap();
+        let ub = usage(&conn, "/w-b").unwrap();
+        assert_eq!(ua["calls"], json!(1));
+        assert_eq!(ua["denied"], json!(1));
+        assert_eq!(ub["calls"], json!(0));
+        assert_eq!(ub["denied"], json!(1));
+    }
+
+    // TS: plugins.test.ts — two database connections see grants and revocations immediately; receipts survive restart and stay bounded
+    #[test]
+    fn receipts_are_bounded_at_100_cross_session_message_denied_and_catalog_survives_reopen() {
+        let dir = crate::util::test_dir("plugins-reopen-bound");
+        let (sid_a, sid_b, msg_b, cat_before) = {
+            let mut conn = crate::db::open_database(&dir).unwrap().conn;
+            let a = repo::create_session(
+                &conn,
+                repo::NewSession {
+                    title: Some("A".into()),
+                    workspace_path: Some("/w-a".into()),
+                    supervisor_agent_id: None,
+                    require_plan_approval: None,
+                },
+                "/w-a",
+                "claude",
+            )
+            .unwrap();
+            let b = repo::create_session(
+                &conn,
+                repo::NewSession {
+                    title: Some("B".into()),
+                    workspace_path: Some("/w-b".into()),
+                    supervisor_agent_id: None,
+                    require_plan_approval: None,
+                },
+                "/w-b",
+                "claude",
+            )
+            .unwrap();
+            let (sid_a, sid_b) = (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
+            let msg_b = repo::add_message(
+                &conn,
+                repo::NewMessage {
+                    session_id: sid_b.clone(),
+                    sender_id: "user".into(),
+                    sender_name: None,
+                    kind: "CHAT",
+                    content: "secret in B".into(),
+                    attachments: Vec::new(),
+                    skill_used: None,
+                },
+            )
+            .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            // Grant read_history_message in A, then attempt to read a message from session B.
+            let rev = catalog(&conn, &sid_a, &[]).unwrap().unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == "mcp:read_history_message")
+                .unwrap()["revision"]
+                .clone();
+            change(&mut conn, &sid_a, &json!({"id": "mcp:read_history_message", "enabled": true, "revision": rev, "confirmed": true}), &[])
+                .unwrap();
+
+            for _ in 0..101 {
+                record(&mut conn, "/w-a", &sid_a, "mcp:read_history_message", "ok", 1.0, 10).unwrap();
+            }
+            let cross =
+                Call { tool: "read_history_message", session_id: &sid_a, workspace_path: None, thread_id: None, message_id: Some(&msg_b) };
+            assert!(authorize(&mut conn, &cross).is_err(), "cross-session read_history_message must be denied");
+
+            let state = load(&conn, "/w-a").unwrap();
+            let rows = state["receipts"].as_array().unwrap();
+            assert_eq!(rows.len(), 100, "receipts must stay bounded at 100");
+            assert_eq!(rows[0]["status"], json!("denied"), "most recent receipt must be first");
+            let unique_ids: std::collections::HashSet<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+            assert_eq!(unique_ids.len(), 100, "all receipt ids must be unique");
+
+            let cat_before = catalog(&conn, &sid_a, &[]).unwrap().unwrap();
+            (sid_a, sid_b, msg_b, cat_before)
+        };
+        let _ = (sid_b, msg_b);
+        let conn2 = crate::db::open_database(&dir).unwrap().conn;
+        let cat_after = catalog(&conn2, &sid_a, &[]).unwrap().unwrap();
+        assert_eq!(cat_after, cat_before, "catalog must survive database reopen");
+    }
 }

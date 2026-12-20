@@ -1099,4 +1099,87 @@ mod tests {
         assert_eq!((row["truncated"].as_bool(), row["counts"].as_str()), (Some(false), Some("reported")));
         let _ = std::fs::remove_dir_all(&cwd);
     }
+
+    // TS: trusted-checks-line-endings.test.ts — the checks take only known line-ending values from the checkout
+    #[tokio::test]
+    async fn checkout_line_endings_normalizes_known_values_and_drops_invalid_ones() {
+        let dir = crate::util::test_dir("check-eol-cases");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).status().unwrap().success());
+        git(&["init", "-q"]);
+
+        git(&["config", "core.autocrlf", "Input"]);
+        git(&["config", "core.eol", "crlf"]);
+        assert_eq!(checkout_line_endings(&dir, Duration::from_secs(10)).await, ["-c", "core.autocrlf=input", "-c", "core.eol=crlf"]);
+
+        git(&["config", "core.autocrlf", "!calc"]);
+        git(&["config", "core.eol", "lf;x"]);
+        assert!(checkout_line_endings(&dir, Duration::from_secs(10)).await.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const EOL_HELPER_ENV: &str = "AF_KERNEL_TEST_CHECK_EOL_DIR";
+
+    /// Subprocess helper for `crlf_checkout_from_system_git_config_is_judged_clean_by_trusted_checks`.
+    /// Runs in a child test process whose `GIT_CONFIG_SYSTEM` / `GIT_CONFIG_GLOBAL` were set by the parent.
+    #[tokio::test]
+    async fn crlf_trusted_check_helper_entry() {
+        let Some(dir) = std::env::var_os(EOL_HELPER_ENV) else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("package.json"), "{\n  \"scripts\": {\n    \"test\": \"node -e 0\"\n  }\n}\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "base"]);
+        let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        let notes = dir.join("notes.txt");
+        std::fs::remove_file(&notes).unwrap();
+        git(&["checkout", "--", "notes.txt"]);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "one\r\ntwo\r\n");
+
+        // Bump mtime so git compares file contents instead of trusting the stat cache.
+        let future = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&notes).unwrap().set_modified(future).unwrap();
+
+        let checks = run_trusted_checks(&dir, &sha, &sha, &["test".into()], &["test".into()], |_| true, Duration::from_secs(30)).await;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].exit_code, Some(0), "check output: {}", checks[0].output);
+    }
+
+    // TS: trusted-checks-line-endings.test.ts — a CRLF checkout made with system settings is judged clean by the checks
+    #[test]
+    fn crlf_checkout_from_system_git_config_is_judged_clean_by_trusted_checks() {
+        let root = crate::util::test_dir("check-eol-system");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let system_cfg = root.join("system.gitconfig");
+        let global_cfg = root.join("global.gitconfig");
+        std::fs::write(&system_cfg, "[core]\n\tautocrlf = true\n").unwrap();
+        std::fs::write(&global_cfg, "").unwrap();
+
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["orchestrator::review::tests::crlf_trusted_check_helper_entry", "--exact", "--test-threads=1", "-q"])
+            .env(EOL_HELPER_ENV, &repo)
+            .env("GIT_CONFIG_SYSTEM", &system_cfg)
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(contain::windows::CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "helper failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

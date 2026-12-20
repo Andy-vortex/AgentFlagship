@@ -169,3 +169,42 @@ async fn n15_ccswitch_is_not_read_without_consent() {
     assert!(!serde_json::to_string(&raw.relays).unwrap().contains("SecretChannel"));
     assert!(!serde_json::to_string(&raw.relays).unwrap().contains("cc-secret"));
 }
+
+// TS: external-source-consent.test.ts — consent is per source: one granted source does not open the others
+#[test]
+fn consent_for_claude_does_not_open_opencode_or_ccswitch() {
+    let home = util::test_dir("relay-per-source");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude").join("settings.json"),
+        r#"{"model":"claude-model","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9/v1"}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".config").join("opencode")).unwrap();
+    std::fs::write(
+        home.join(".config").join("opencode").join("opencode.json"),
+        r#"{"model":"magpie/m1","provider":{"magpie":{"options":{"baseURL":"http://127.0.0.1:3425/v1","apiKey":"magpie-secret-key"}}}}"#,
+    )
+    .unwrap();
+    let db_path = ccswitch::db_path(&home);
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, is_current INTEGER);
+         INSERT INTO providers VALUES ('ch1', 'claude', 'SecretChannel', '{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9/v1\",\"ANTHROPIC_AUTH_TOKEN\":\"cc-secret\"}}', 1);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let files = read_files(&home, &["claude".to_string()]);
+    let claude = files.bindings.iter().find(|b| b.agent_id == "claude").unwrap();
+    assert_eq!(claude.current_model.as_deref(), Some("claude-model"));
+    assert_eq!(claude.base_url.as_deref(), Some("http://127.0.0.1:9/v1"));
+
+    let opencode = files.bindings.iter().find(|b| b.agent_id == "opencode").unwrap();
+    assert!(opencode.base_url.is_none(), "opencode base_url must not be read without consent");
+    assert!(opencode.magpie_base_url.is_none(), "opencode magpie_base_url must not be read without consent");
+    assert!(opencode.magpie_api_key.is_none(), "opencode magpie_api_key must not be read without consent");
+    assert!(files.ccswitch.is_none(), "cc-switch db must not be read without consent");
+    assert!(!files.ccswitch_granted);
+}

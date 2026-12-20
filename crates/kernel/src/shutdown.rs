@@ -484,4 +484,147 @@ mod tests {
 
         exit_confirm::clear_for_test(&state);
     }
+
+    // TS: http-shutdown.test.ts — closeHttpServer lets a request being answered finish within the grace
+    #[tokio::test]
+    async fn http_shutdown_lets_in_flight_request_finish_within_grace() {
+        let (_dir, state) = make_state("shutdown-http-inflight");
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+
+        let app = axum::Router::new().route(
+            "/slow",
+            axum::routing::get(move || {
+                let entered_tx = entered_tx.clone();
+                let release_rx = release_rx.clone();
+                async move {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                    "finished"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let serve = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reply = tokio::spawn(async move { client.get(format!("http://{addr}/slow")).send().await.unwrap().text().await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx).await.expect("handler must be reached").unwrap();
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = release_tx.send(());
+        });
+
+        let budget = ShutdownBudget::start();
+        run_http_shutdown_with(
+            &state,
+            budget,
+            move || {
+                let _ = shutdown_tx.send(());
+            },
+            |_stop_limit| async move {},
+            |_http_limit| async move {
+                let res = tokio::time::timeout(Duration::from_secs(2), serve).await;
+                assert!(res.is_ok(), "graceful HTTP shutdown must complete within grace");
+            },
+            |_finish_budget| async move {},
+        )
+        .await;
+
+        let body = tokio::time::timeout(Duration::from_secs(5), reply).await.unwrap().unwrap();
+        assert_eq!(body, "finished", "in-flight answer must not be cut off");
+        exit_confirm::clear_for_test(&state);
+    }
+
+    // TS: http-shutdown.test.ts — closeHttpServer ends a request that is still unanswered when the grace is over
+    #[tokio::test]
+    async fn http_shutdown_cuts_unanswered_request_when_grace_expires() {
+        let (_dir, state) = make_state("shutdown-http-cut");
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+
+        // Run the HTTP server on its own thread + runtime so tearing it down after the grace
+        // expires cancels detached per-connection tasks just as process exit does.
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel();
+        let (rt_stop_tx, rt_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let rt_thread = std::thread::spawn(move || {
+            let server_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            server_rt.block_on(async {
+                let app = axum::Router::new().route(
+                    "/hang",
+                    axum::routing::get(move || {
+                        let entered_tx = entered_tx.clone();
+                        async move {
+                            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            std::future::pending::<&'static str>().await
+                        }
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+                let serve = tokio::spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(async {
+                            let _ = shutdown_rx.await;
+                        })
+                        .await
+                });
+                let _ = init_tx.send((addr, shutdown_tx, serve));
+                let _ = rt_stop_rx.await;
+            });
+            server_rt.shutdown_timeout(Duration::from_millis(50));
+        });
+        let (addr, shutdown_tx, serve) = init_rx.await.unwrap();
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reply = tokio::spawn(async move { client.get(format!("http://{addr}/hang")).send().await });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx).await.expect("handler must be reached").unwrap();
+
+        let started = std::time::Instant::now();
+        let budget = ShutdownBudget::start();
+        let mut serve_opt = Some(serve);
+        run_http_shutdown_with(
+            &state,
+            budget,
+            move || {
+                let _ = shutdown_tx.send(());
+            },
+            |_stop_limit| async move {},
+            |_http_limit| async move {
+                let handle = serve_opt.take().unwrap();
+                let timed_out = tokio::time::timeout(Duration::from_millis(300), handle).await.is_err();
+                assert!(timed_out, "unanswered request must hit the HTTP grace deadline");
+            },
+            |_finish_budget| async move {},
+        )
+        .await;
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "unexpected shutdown duration: {took:?}");
+
+        let _ = rt_stop_tx.send(());
+        let _ = tokio::task::spawn_blocking(move || rt_thread.join()).await;
+
+        let client_res =
+            tokio::time::timeout(Duration::from_secs(5), reply).await.expect("client must unblock after server teardown").unwrap();
+        assert!(client_res.is_err(), "unanswered client connection must be cut off");
+        exit_confirm::clear_for_test(&state);
+    }
 }
