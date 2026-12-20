@@ -210,13 +210,6 @@ async function checkMore(kernel: Kernel, w: MoreData, workspace: string): Promis
 
   const memories = await kernel.api<any>('GET /api/memories', { query: { workspacePath: workspace } });
   assert.ok(memories.body.memories.some((m: { ruleSummary: string }) => m.ruleSummary === '跨内核记忆二'));
-  const status = await kernel.api<any>('GET /api/repo/status', { query: { sessionId: w.sessionId } });
-  const { fileCount, symbolCount, edgeCount } = status.body.stats;
-  assert.deepEqual({ fileCount, symbolCount, edgeCount }, w.repo, 'the code index is read as stored');
-  const found = await kernel.api<any>('GET /api/repo/symbols/search', { query: { sessionId: w.sessionId, q: 'addNumbers' } });
-  assert.equal(found.status, 200);
-  assert.match(JSON.stringify(found.body), /addNumbers/);
-  assert.equal((await kernel.api<any>('GET /api/repo/blueprint', { query: { sessionId: w.sessionId } })).status, 200);
   const packs = await kernel.api<any>('GET /api/sessions/{id}/context-packs', { params: { id: w.sessionId } });
   const pack = packs.body.packs.find((p: { id: string }) => p.id === w.contextPackId);
   assert.ok(pack, 'the context pack is listed');
@@ -227,6 +220,54 @@ async function checkMore(kernel: Kernel, w: MoreData, workspace: string): Promis
   }
   assert.equal((await kernel.api<any>('GET /api/telemetry/token-efficiency')).status, 200);
   assert.equal((await kernel.api<any>('GET /api/routing-policy/dispatch-logs')).status, 200);
+}
+
+async function checkMoreCodeIndex(kernel: Kernel, w: MoreData, expectedWorkspace: string): Promise<void> {
+  const status = await kernel.api<any>('GET /api/repo/status', { query: { sessionId: w.sessionId } });
+  const { fileCount, symbolCount, edgeCount } = status.body.stats;
+  assert.deepEqual({ fileCount, symbolCount, edgeCount }, w.repo, 'the code index is read as stored');
+  const found = await kernel.api<any>('GET /api/repo/symbols/search', { query: { sessionId: w.sessionId, q: 'addNumbers' } });
+  assert.equal(found.status, 200);
+  assert.equal(found.body.workspacePath, expectedWorkspace, 'code index resolves the relocated workspace path');
+  assert.match(JSON.stringify(found.body), /addNumbers/);
+  assert.equal((await kernel.api<any>('GET /api/repo/blueprint', { query: { sessionId: w.sessionId } })).status, 200);
+}
+
+/**
+ * Rewrites the frozen workspace prefix in the code-index copy so `code_index::normalize_root`
+ * resolves the session's workspace to the exact same native absolute path on Windows, Linux, and
+ * macOS. Plugin grants are intentionally not verified on this copy because rewriting workspace_path
+ * invalidates the workspace-bound grant hash.
+ */
+function relocateMoreCodeIndexCopy(folders: TempFolders, origWorkspace: string): string {
+  const targetWorkspace = path.resolve(folders.root, 'indexed-project');
+  const db = new DatabaseSync(dbPath(folders.home));
+  try {
+    const rewrite = (value: string) => rewritePathPrefix(value, origWorkspace, targetWorkspace, false);
+    db.exec('PRAGMA foreign_keys = OFF; BEGIN;');
+    try {
+      for (const row of db.prepare('SELECT id, workspace_path FROM sessions WHERE workspace_path IS NOT NULL').all() as Array<{ id: string; workspace_path: string }>) {
+        const next = rewrite(row.workspace_path);
+        if (next !== row.workspace_path) db.prepare('UPDATE sessions SET workspace_path = ? WHERE id = ?').run(next, row.id);
+      }
+      for (const table of ['repo_files', 'repo_symbols', 'repo_edges', 'project_blueprints'] as const) {
+        for (const row of db.prepare(`SELECT DISTINCT workspace_path FROM ${table}`).all() as Array<{ workspace_path: string }>) {
+          const next = rewrite(row.workspace_path);
+          if (next !== row.workspace_path) {
+            db.prepare(`UPDATE ${table} SET workspace_path = ? WHERE workspace_path = ?`).run(next, row.workspace_path);
+          }
+        }
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [], 'relocated code-index copy preserves foreign key integrity');
+  } finally { db.close(); }
+  return targetWorkspace;
 }
 
 const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_agents', 'external_source_consents', 'messages', 'project_blueprints',
@@ -272,6 +313,17 @@ describe('legacy TS v6 database: drafts, uploads, skills, settings, code index',
     await checkMore(two, meta.more, meta.workspace);
     await two.stop();
     for (const kind of meta.settingKinds) assert.ok(settingKinds(folders.home).includes(kind), `the setting kind ${kind} is kept`);
+    checkWorldUpgraded(folders.home);
+  });
+
+  it('code index stored by the legacy TS kernel is readable after relocating the workspace path', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'more');
+    const meta = readMeta<{ workspace: string; more: MoreData }>('more');
+    const targetWorkspace = relocateMoreCodeIndexCopy(folders, meta.workspace);
+    assert.equal(userVersion(folders.home), 6);
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders });
+    await checkMoreCodeIndex(two, meta.more, targetWorkspace);
+    await two.stop();
     checkWorldUpgraded(folders.home);
   });
 });
