@@ -793,16 +793,18 @@ fn async_pipes(
 }
 
 /// Ends a tree whose run could not be set up (or whose task was cancelled), and releases it once
-/// the child is gone. `Tree`'s `KnownChildGuard` guarantees unregistration from `KNOWN` even if
-/// spawning the reaper thread fails.
+/// the child is gone. Runs on a dedicated reaper thread so `KillOnDrop::drop` never blocks a tokio
+/// worker on Linux shim control requests; falls back to the current thread only if spawning fails.
+/// `Tree`'s `KnownChildGuard` guarantees unregistration from `KNOWN` even on fallback.
 fn abandon(tree: Arc<Tree>) {
-    tree.kill_all();
     let fallback = tree.clone();
     let spawned = std::thread::Builder::new().name("af-process-reap".into()).spawn(move || {
+        tree.kill_all();
         tree.wait_exit();
         let _ = tree.release();
     });
     if spawned.is_err() {
+        fallback.kill_all();
         let _ = fallback.release();
     }
 }
