@@ -105,6 +105,70 @@ export function deskInboxBounds(
   return { rightInset, availableWidth };
 }
 
+export const INBOX_COMPACT_MAX_WIDTH = 240;
+
+/**
+ * Whether the 3D office's 「等你处理」 strip should switch to compact styling so 「等你处理 · N」
+ * never truncates to 「等你处…」 when a wide side panel (shop / wardrobe) or inspector drawer is open.
+ */
+export function deskInboxLayoutMode(availableWidth: number): 'full' | 'compact' {
+  return availableWidth <= INBOX_COMPACT_MAX_WIDTH ? 'compact' : 'full';
+}
+
+export const TOP_BAR_HEIGHT = 40;
+export const DOCKED_STAGE_HEADER_HEIGHT = 42;
+export const INSPECTOR_DRAWER_MIN_WIDTH = 320;
+export const INSPECTOR_STAGE_MIN_VISIBLE_WIDTH = 220;
+
+export interface InspectorDrawerLayout {
+  /** Top offset in px: below TopBar (40px), or below TopBar + docked workspace header (82px). */
+  topOffset: number;
+  /** Drawer width in px. */
+  drawerWidth: number;
+  /** Right-side width in px reserved inside DockedWorkspacePanel body so 3D toolbar, canvas and DeskInbox yield. */
+  stageYieldWidth: number;
+}
+
+/** Docked workspace panel width in px (mirrors `width: pct%; min-w-[340px]; max-w-[74%]`). */
+export function dockedStageWidthPx(viewportWidth: number, dockedWidthPercent: number): number {
+  const maxW = Math.round(viewportWidth * 0.74);
+  const rawW = Math.round((viewportWidth * dockedWidthPercent) / 100);
+  return Math.max(DOCKED_STAGE_MIN_WIDTH, Math.min(maxW, rawW));
+}
+
+/**
+ * Layout for the right-hand 「执行过程与代码改动」 drawer when it cannot dock as a third column:
+ * - When the workspace stage is docked, anchors below the docked workspace header (82px) so
+ *   「小窗 / 关闭」 are never covered, and yields horizontal space inside the stage body so the
+ *   3D toolbar and bottom 「等你处理」 strip stay uncovered.
+ * - Otherwise anchors below TopBar (40px) with no stage yield.
+ */
+export function inspectorDrawerLayout(opts: {
+  viewportWidth: number;
+  inspectorWidthPx: number;
+  stageDocked: boolean;
+  stageWidthPx?: number | null;
+}): InspectorDrawerLayout {
+  const { viewportWidth, inspectorWidthPx, stageDocked, stageWidthPx } = opts;
+  const maxForViewport = Math.max(INSPECTOR_DRAWER_MIN_WIDTH, viewportWidth - 48);
+  if (!stageDocked) {
+    return {
+      topOffset: TOP_BAR_HEIGHT,
+      drawerWidth: Math.min(inspectorWidthPx, maxForViewport),
+      stageYieldWidth: 0,
+    };
+  }
+  const topOffset = TOP_BAR_HEIGHT + DOCKED_STAGE_HEADER_HEIGHT;
+  if (stageWidthPx != null && Number.isFinite(stageWidthPx) && stageWidthPx > 0) {
+    const maxForStage = Math.max(INSPECTOR_DRAWER_MIN_WIDTH, Math.floor(stageWidthPx - INSPECTOR_STAGE_MIN_VISIBLE_WIDTH));
+    const drawerWidth = Math.min(inspectorWidthPx, maxForViewport, maxForStage);
+    const stageYieldWidth = Math.max(0, Math.min(drawerWidth, Math.floor(stageWidthPx - INSPECTOR_STAGE_MIN_VISIBLE_WIDTH)));
+    return { topOffset, drawerWidth, stageYieldWidth };
+  }
+  const drawerWidth = Math.min(inspectorWidthPx, maxForViewport);
+  return { topOffset, drawerWidth, stageYieldWidth: drawerWidth };
+}
+
 export const LEFT_RAIL_AUTO_COLLAPSE_WIDTH = 1280;
 export const LEFT_RAIL_EXPANDED_WIDTH = 260;
 export const DOCKED_STAGE_MIN_WIDTH = 340;

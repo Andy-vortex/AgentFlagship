@@ -17,7 +17,11 @@
 // spacing tightens, so the four tabs and 「过程」 still fit in full down to about 220px.
 
 export const HEADER_LABELS_MIN_WIDTH = 580;
+/** Extra width needed when >3 members add a +N badge beside the stacked avatars so the title never clips. */
+export const HEADER_LABELS_MIN_WIDTH_CROWDED = 640;
 export const HEADER_AVATARS_MIN_WIDTH = 420;
+/** Maximum stacked avatars shown in the conversation header before folding the rest into `+N`. */
+export const HEADER_MAX_AVATARS = 3;
 
 export interface HeaderLayout {
   /** Text labels next to the view tab and 「过程」 icons. Without them each button keeps its aria-label and title. */
@@ -28,10 +32,18 @@ export interface HeaderLayout {
   tight: boolean;
 }
 
+/** How many avatars to show in the conversation header and how many remain in the `+N` pill. */
+export function headerAvatarSlice(memberCount: number): { shown: number; overflow: number } {
+  const count = Math.max(0, Math.floor(memberCount));
+  if (count <= HEADER_MAX_AVATARS) return { shown: count, overflow: 0 };
+  return { shown: HEADER_MAX_AVATARS, overflow: count - HEADER_MAX_AVATARS };
+}
+
 /** `width` is the header's measured width in CSS pixels; null before the first measurement. */
-export function headerLayout(width: number | null): HeaderLayout {
+export function headerLayout(width: number | null, memberCount = 0): HeaderLayout {
   if (width === null || !Number.isFinite(width)) return { labels: true, avatars: true, tight: false };
-  if (width >= HEADER_LABELS_MIN_WIDTH) return { labels: true, avatars: true, tight: false };
+  const labelsMin = memberCount > HEADER_MAX_AVATARS ? HEADER_LABELS_MIN_WIDTH_CROWDED : HEADER_LABELS_MIN_WIDTH;
+  if (width >= labelsMin) return { labels: true, avatars: true, tight: false };
   if (width >= HEADER_AVATARS_MIN_WIDTH) return { labels: false, avatars: true, tight: false };
   return { labels: false, avatars: false, tight: true };
 }
