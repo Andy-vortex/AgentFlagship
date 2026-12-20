@@ -28,7 +28,7 @@
 
 ## 入口与现有保护
 
-表中路径相对 `packages/`；以 `supervisor/`、`db/`、`pty/` 等开头的在 `packages/kernel/src/` 下；不带目录的测试文件在 `packages/kernel/test/` 下。
+表中路径相对 `packages/`；以 `supervisor/`、`db/`、`pty/` 等开头的在 `packages/kernel/src/` 下；不带目录的测试文件在 `packages/kernel/test/` 下（历史记录：`packages/kernel` 的 TypeScript 内核及其单测已于阶段 1 移除，现行边界由 Rust 内核 `crates/kernel` 与黑盒套件 `packages/kernel-conformance` 守住）。
 
 | 入口 | 保护 | 代码 | 固定它的测试 |
 | --- | --- | --- | --- |
