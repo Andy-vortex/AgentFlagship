@@ -448,7 +448,43 @@ mod tests {
         assert!(!role_matches(&write, "goose"));
         assert!(role_matches(&json!({"role": "design"}), "goose"));
         assert!(role_matches(&write, "my-custom-agent"));
-        assert_eq!((attempt_limit(None), attempt_limit(Some(3)), attempt_limit(Some(9)), attempt_limit(Some(0))), (6, 3, 6, 6));
+        assert_eq!(
+            (attempt_limit(None), attempt_limit(Some(3)), attempt_limit(Some(9)), attempt_limit(Some(0)), attempt_limit(Some(-2))),
+            (6, 3, 6, 6, 6)
+        );
+    }
+
+    #[test]
+    fn workspace_role_matching_covers_roles_scopes_and_builtin_clis() {
+        for role in ["verify", "implement", "docs"] {
+            let task = json!({"role": role});
+            assert!(needs_workspace(&task), "role {role} needs workspace");
+            for capable in
+                ["claude", "codex", "opencode", "aider", "antigravity", "grok", "cursor", "codebuddy", "gemini", "qwen", "kimi", "copilot"]
+            {
+                assert!(supports_workspace_role(capable), "{capable}");
+                assert!(role_matches(&task, capable), "{role}/{capable}");
+            }
+            for non_workspace in ["goose", "crush", "amp", "iflow"] {
+                assert!(!supports_workspace_role(non_workspace), "{non_workspace}");
+                assert!(!role_matches(&task, non_workspace), "{role}/{non_workspace}");
+            }
+            assert!(role_matches(&task, "custom-cli"));
+        }
+
+        let readonly_design = json!({"role": "design", "writeScope": [], "targetFiles": []});
+        assert!(!needs_workspace(&readonly_design));
+        assert!(role_matches(&readonly_design, "goose"));
+        assert!(role_matches(&readonly_design, "iflow"));
+
+        let scoped_design = json!({"role": "design", "writeScope": ["src/a.rs"]});
+        assert!(needs_workspace(&scoped_design));
+        assert!(!role_matches(&scoped_design, "goose"));
+        assert!(role_matches(&scoped_design, "claude"));
+
+        let targeted_research = json!({"role": "research", "targetFiles": ["README.md"]});
+        assert!(needs_workspace(&targeted_research));
+        assert!(!role_matches(&targeted_research, "crush"));
     }
 
     #[tokio::test]
@@ -465,6 +501,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slots_enforce_global_cap_of_six_and_clamp_workspace_limits() {
+        let r = Arc::new(Registry::default());
+        let mut first = vec![
+            r.try_acquire("/one", "a", 3, None).unwrap(),
+            r.try_acquire("/one", "b", 3, None).unwrap(),
+            r.try_acquire("/one", "c", 3, None).unwrap(),
+        ];
+        assert!(r.try_acquire("/one", "d", 3, None).is_none(), "workspace limit of 3");
+        assert!(r.try_acquire("/two", "a", 3, None).is_none(), "member already busy in another workspace");
+        let second = vec![
+            r.try_acquire("/two", "d", 3, None).unwrap(),
+            r.try_acquire("/two", "e", 3, None).unwrap(),
+            r.try_acquire("/two", "f", 3, None).unwrap(),
+        ];
+        assert!(r.try_acquire("/three", "g", 6, None).is_none(), "global cap of 6 across workspaces");
+        first.remove(0);
+        let g = r.try_acquire("/three", "g", 6, None).expect("slot freed globally");
+        assert!(r.try_acquire("/four", "h", 3, None).is_none(), "global cap of 6 restored");
+        drop(g);
+        drop(second);
+        drop(first);
+
+        // limit <= 0 clamps to 1; limit > 6 clamps to 6.
+        let one = r.try_acquire("/clamp-low", "m1", 0, None).unwrap();
+        assert!(r.try_acquire("/clamp-low", "m2", -5, None).is_none(), "non-positive limit clamps to 1");
+        drop(one);
+
+        let six: Vec<_> = (0..6).map(|i| r.try_acquire("/clamp-high", &format!("u{i}"), 99, None).unwrap()).collect();
+        assert!(r.try_acquire("/clamp-high", "u6", 99, None).is_none(), "limit > 6 clamps to 6");
+        drop(six);
+    }
+
+    #[tokio::test]
     async fn one_member_per_provider_runs_at_a_time() {
         let r = Arc::new(Registry::default());
         let a = r.try_acquire("/w", "api_a", 6, Some("prov_1")).unwrap();
@@ -472,11 +541,245 @@ mod tests {
         assert!(!r.busy_with("api_b", Some("prov_2")));
         assert!(!r.busy_with("codex", None) && !r.busy("api_b"));
         assert!(r.try_acquire("/w", "api_b", 6, Some("prov_1")).is_none());
+        assert!(r.try_acquire("/other", "api_b", 6, Some("prov_1")).is_none(), "same provider is exclusive across workspaces");
         let b = r.try_acquire("/w", "api_c", 6, Some("prov_2")).unwrap();
         assert!(r.try_acquire("/w", "codex", 6, Some("")).is_some(), "no provider, no provider lock");
         drop(a);
         assert!(!r.busy_with("api_b", Some("prov_1")));
-        assert!(r.try_acquire("/w", "api_b", 6, Some("prov_1")).is_some());
+        let next = r.try_acquire("/other", "api_b", 6, Some("prov_1")).expect("acquired across workspace after release");
+        assert!(r.busy_with("api_d", Some("prov_1")));
+        drop(next);
+        assert!(!r.busy_with("api_d", Some("prov_1")));
         drop(b);
+    }
+
+    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+        let (tx, rx) = watch::channel(false);
+        let run = Run {
+            run_id: run_id.into(),
+            session_id: session_id.into(),
+            user_goal: "deliver feature".into(),
+            thread_ids: vec!["th_1".into(), "th_2".into()],
+            feedback_emitted: false,
+            workspace: "/repo".into(),
+            workspace_key: "/repo".into(),
+            policy: json!({"workerConcurrency": 3}),
+            supervisor_id: "claude".into(),
+            tasks: vec![json!({"id": "t1"}), json!({"id": "t2"})],
+            threads: vec![("t1".into(), "th_1".into()), ("t2".into(), "th_2".into())],
+            states: HashMap::from([("t1".into(), TaskState::Pending), ("t2".into(), TaskState::Pending)]),
+            commits: HashMap::new(),
+            locks: Map::from_iter([("t1".into(), json!("codex"))]),
+            levels: HashMap::new(),
+            cancelled: false,
+            finalizing: false,
+            evidence: Map::from_iter([("round".into(), json!(1))]),
+            integration: None,
+            allow_auto_publish: true,
+            abort: rx,
+            candidate_sha: "a".repeat(40),
+            disable_prerequisites: false,
+        };
+        (run, tx)
+    }
+
+    #[test]
+    fn run_helpers_and_snapshot_cover_interrupted_abort_cancel_and_attempts() {
+        let (mut run, tx) = sample_run("run_1", "sess_1");
+        assert_eq!(run.thread_of("t1"), Some("th_1"));
+        assert_eq!(run.thread_of("missing"), None);
+        assert!(!run.aborted());
+        assert!(run.attempts().is_empty());
+
+        // Non-array evidence["attempts"] is normalized to [] on attempts_mut.
+        run.evidence.insert("attempts".into(), json!("corrupt"));
+        assert!(run.attempts().is_empty());
+        run.attempts_mut().push(json!({"taskId": "t1", "attempt": 1}));
+        assert_eq!(run.attempts().len(), 1);
+
+        // Normal INTERRUPTED without cancel/abort records interruptedPhase = "RUNNING".
+        let snap = run.snapshot("INTERRUPTED", Some("kernel stopped"));
+        assert_eq!(snap["sessionId"], "sess_1");
+        assert_eq!(snap["phase"], "INTERRUPTED");
+        assert_eq!(snap["interruptedPhase"], "RUNNING");
+        assert_eq!(snap["summary"], "kernel stopped");
+        assert_eq!(snap["qualityRequired"], true);
+        assert_eq!(snap["round"], 1);
+        assert_eq!(snap["taskThreads"]["t1"], "th_1");
+        assert_eq!(snap["lockedAgentIds"]["t1"], "codex");
+        assert!(snap.get("candidateBranch").is_none());
+
+        // Non-INTERRUPTED phase omits interruptedPhase and optional summary.
+        let running = run.snapshot("RUNNING", None);
+        assert!(running.get("interruptedPhase").is_none());
+        assert!(running.get("summary").is_none());
+
+        // Cancelled run omits interruptedPhase even when phase is INTERRUPTED.
+        run.cancelled = true;
+        assert!(run.snapshot("INTERRUPTED", None).get("interruptedPhase").is_none());
+
+        // Aborted run via watch channel also omits interruptedPhase.
+        run.cancelled = false;
+        tx.send(true).unwrap();
+        assert!(run.aborted());
+        assert!(run.snapshot("INTERRUPTED", None).get("interruptedPhase").is_none());
+    }
+
+    #[tokio::test]
+    async fn registry_tracks_order_threads_removal_lifecycles_and_pruning() {
+        let reg = Arc::new(Registry::default());
+
+        let (r1, tx1) = sample_run("run_1", "sess_a");
+        let ctl1 = reg.insert(Arc::new(Mutex::new(r1)), |o| RunCtl::new("run_1", "sess_a", tx1, o)).unwrap();
+        ctl1.add_thread("th_1");
+        ctl1.add_thread("th_2");
+        assert_eq!(ctl1.thread_ids(), ["th_1", "th_2"]);
+        reg.bind_thread("th_1", "run_1");
+
+        // Duplicate run_id is rejected without replacing the held run.
+        let (dup, tx_dup) = sample_run("run_1", "sess_b");
+        assert!(reg.insert(Arc::new(Mutex::new(dup)), |o| RunCtl::new("run_1", "sess_b", tx_dup, o)).is_none());
+        assert_eq!(reg.run("run_1").unwrap().1.session_id, "sess_a");
+
+        let (r2, tx2) = sample_run("run_2", "sess_b");
+        let _ = reg.insert(Arc::new(Mutex::new(r2)), |o| RunCtl::new("run_2", "sess_b", tx2, o)).unwrap();
+        reg.bind_thread("th_b", "run_2");
+
+        let (r3, tx3) = sample_run("run_3", "sess_a");
+        let _ = reg.insert(Arc::new(Mutex::new(r3)), |o| RunCtl::new("run_3", "sess_a", tx3, o)).unwrap();
+
+        let sess_a: Vec<String> = reg.runs_of_session("sess_a").into_iter().map(|(_, c)| c.run_id.clone()).collect();
+        assert_eq!(sess_a, ["run_1", "run_3"], "session runs are returned in insertion order");
+        assert_eq!(reg.run_of_thread("th_1").unwrap().1.run_id, "run_1");
+        assert!(reg.run_of_thread("unknown").is_none());
+
+        // Removing run_1 clears its thread binding while keeping run_2's binding.
+        reg.remove("run_1");
+        assert!(reg.run("run_1").is_none());
+        assert!(reg.run_of_thread("th_1").is_none());
+        assert_eq!(reg.run_of_thread("th_b").unwrap().1.run_id, "run_2");
+
+        // prune keeps <= 30 runs untouched, then evicts only finished runs down to 30.
+        let reg2 = Arc::new(Registry::default());
+        for i in 0..34 {
+            let id = format!("r_{i}");
+            let (mut r, tx) = sample_run(&id, "sess_p");
+            r.feedback_emitted = i < 2; // only 2 finished, 32 still active
+            let _ = reg2.insert(Arc::new(Mutex::new(r)), |o| RunCtl::new(&id, "sess_p", tx, o)).unwrap();
+            reg2.bind_thread(&format!("th_{i}"), &id);
+        }
+        reg2.prune();
+        assert_eq!(reg2.all().len(), 32, "only the 2 finished runs are pruned; active runs stay");
+        assert!(reg2.run("r_0").is_none() && reg2.run("r_1").is_none());
+        assert!(reg2.run_of_thread("th_0").is_none() && reg2.run_of_thread("th_1").is_none());
+        assert!(reg2.run("r_2").is_some() && reg2.run_of_thread("th_2").is_some());
+
+        // track drops finished handles on the next track and take_lifecycles drains the rest.
+        let finished = tokio::spawn(async {});
+        let _ = finished.await;
+        let done_handle = tokio::spawn(async {});
+        tokio::task::yield_now().await;
+        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+        let pending = tokio::spawn(async move {
+            let _ = gate_rx.await;
+        });
+        reg.track(done_handle);
+        reg.track(pending);
+        let taken = reg.take_lifecycles();
+        assert!(!taken.is_empty());
+        assert!(reg.take_lifecycles().is_empty());
+        let _ = gate_tx.send(());
+        for h in taken {
+            let _ = h.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn end_unstarted_persist_and_approval_workspace() {
+        let (_dir, state) = crate::orchestrator::exit_confirm::test_state("managed-ops");
+        state
+            .db
+            .call(|conn| {
+                let s = crate::repo::create_session(
+                    conn,
+                    crate::repo::NewSession {
+                        title: Some("t".into()),
+                        workspace_path: None,
+                        supervisor_agent_id: None,
+                        require_plan_approval: None,
+                    },
+                    "/repo",
+                    "claude",
+                )?;
+                let sid = s["id"].as_str().unwrap().to_string();
+                runs::create_thread(
+                    conn,
+                    &json!({
+                        "id": "th_1",
+                        "sessionId": sid,
+                        "agentId": "codex",
+                        "agentName": "Codex",
+                        "title": "task 1",
+                        "status": "PENDING",
+                    }),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let (mut run, _tx) = sample_run("run_db", "s1");
+        end_unstarted(&state, &mut run, "t1", "未满足前置条件").await;
+        assert_eq!(run.states.get("t1"), Some(&TaskState::Failed));
+        let th = get_thread(&state, "th_1").await.unwrap();
+        assert_eq!(th["status"], "FAILED");
+        assert_eq!(th["latestLine"], "未满足前置条件");
+
+        // Unknown task id is a no-op.
+        end_unstarted(&state, &mut run, "no_such_task", "ignored").await;
+
+        // persist saves the snapshot readable via runs::get_run.
+        persist(&state, &run, "INTERRUPTED", Some("saved")).await.unwrap();
+        let saved = state.db.call(|conn| runs::get_run(conn, "run_db")).await.unwrap().unwrap();
+        assert_eq!(saved["phase"], "INTERRUPTED");
+        assert_eq!(saved["summary"], "saved");
+        assert_eq!(saved["interruptedPhase"], "RUNNING");
+        assert_eq!(saved["qualityRequired"], true);
+
+        // approval_workspace: non-git folder has only workspace; git repo has repo/branch/sha; detached HEAD omits them.
+        let plain = crate::util::test_dir("managed-plain");
+        let plain_info = approval_workspace(&plain.to_string_lossy()).await;
+        assert!(plain_info.contains_key("workspace"));
+        assert!(!plain_info.contains_key("repository"));
+        assert!(!plain_info.contains_key("originalBranch"));
+        assert!(!plain_info.contains_key("originalSha"));
+
+        let git_dir = crate::util::test_dir("managed-git");
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            assert!(crate::worktree::git(&git_dir, &args).await.ok);
+        }
+        std::fs::write(git_dir.join("f.txt"), "hello\n").unwrap();
+        assert!(crate::worktree::git(&git_dir, &["add", "f.txt"]).await.ok);
+        assert!(crate::worktree::git(&git_dir, &["commit", "-q", "-m", "init"]).await.ok);
+        let head = crate::worktree::git(&git_dir, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
+
+        let git_info = approval_workspace(&git_dir.to_string_lossy()).await;
+        assert_eq!(git_info["originalBranch"], "refs/heads/main");
+        assert_eq!(git_info["originalSha"], head);
+        assert!(git_info["repository"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Detached HEAD does not start with refs/heads/, so branch/sha/repository are omitted.
+        assert!(crate::worktree::git(&git_dir, &["checkout", "-q", "--detach", "HEAD"]).await.ok);
+        let detached = approval_workspace(&git_dir.to_string_lossy()).await;
+        assert!(detached.contains_key("workspace"));
+        assert!(!detached.contains_key("originalBranch"));
+        assert!(!detached.contains_key("repository"));
+
+        state.db.close();
     }
 }

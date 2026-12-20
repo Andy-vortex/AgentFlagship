@@ -422,6 +422,79 @@ enum Reader {
     Stream(tokio::task::JoinHandle<()>),
 }
 
+#[cfg(test)]
+const TEST_SHIM_HEADER: &[u8] = b"\nrunning 1 test\n";
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum HeaderState {
+    Matching { filled: usize },
+    Draining { pos: usize, len: usize },
+    Passthrough,
+}
+
+/// Strips libtest's `\nrunning 1 test\n` banner from a Linux `#[cfg(test)]` pipe-mode containment
+/// shim's stdout so unit tests observe the same unpolluted child stdout as production binaries.
+#[cfg(test)]
+struct StripTestShimHeader<R> {
+    inner: R,
+    buf: [u8; TEST_SHIM_HEADER.len()],
+    state: HeaderState,
+}
+
+#[cfg(test)]
+impl<R> StripTestShimHeader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, buf: [0u8; TEST_SHIM_HEADER.len()], state: HeaderState::Matching { filled: 0 } }
+    }
+}
+
+#[cfg(test)]
+impl<R: AsyncRead + Unpin> AsyncRead for StripTestShimHeader<R> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            match this.state {
+                HeaderState::Matching { filled } => {
+                    let mut tmp = tokio::io::ReadBuf::new(&mut this.buf[filled..TEST_SHIM_HEADER.len()]);
+                    std::task::ready!(std::pin::Pin::new(&mut this.inner).poll_read(cx, &mut tmp))?;
+                    let n = tmp.filled().len();
+                    if n == 0 {
+                        if filled == 0 {
+                            this.state = HeaderState::Passthrough;
+                            return std::task::Poll::Ready(Ok(()));
+                        }
+                        this.state = HeaderState::Draining { pos: 0, len: filled };
+                        continue;
+                    }
+                    let next = filled + n;
+                    if !TEST_SHIM_HEADER.starts_with(&this.buf[..next]) {
+                        this.state = HeaderState::Draining { pos: 0, len: next };
+                    } else if next == TEST_SHIM_HEADER.len() {
+                        this.state = HeaderState::Passthrough;
+                    } else {
+                        this.state = HeaderState::Matching { filled: next };
+                    }
+                }
+                HeaderState::Draining { pos, len } => {
+                    let take = (len - pos).min(buf.remaining());
+                    buf.put_slice(&this.buf[pos..pos + take]);
+                    let next = pos + take;
+                    this.state = if next == len { HeaderState::Passthrough } else { HeaderState::Draining { pos: next, len } };
+                    return std::task::Poll::Ready(Ok(()));
+                }
+                HeaderState::Passthrough => {
+                    return std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+                }
+            }
+        }
+    }
+}
+
 fn read_pipe<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, output: &Output, is_stderr: bool) -> Option<Reader> {
     let mut pipe = pipe?;
     Some(match output {
@@ -952,6 +1025,13 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
     // `std`'s child value neither waits for nor ends the process when dropped; the tree owns it now.
     drop(child);
 
+    #[cfg(all(test, target_os = "linux"))]
+    let stdout = if tree.containment() == contain::common::Containment::Subreaper {
+        read_pipe(stdout.map(StripTestShimHeader::new), &spec.output, false)
+    } else {
+        read_pipe(stdout, &spec.output, false)
+    };
+    #[cfg(not(all(test, target_os = "linux")))]
     let stdout = read_pipe(stdout, &spec.output, false);
     let stderr = read_pipe(stderr, &spec.output, true);
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();
