@@ -15,26 +15,15 @@
 //!   finds descendants that left the group with `setsid`; those are signalled one by one after an
 //!   identity check (pidfd on Linux, start time on macOS). A process found only by its directory is
 //!   never signalled (design 6).
-//!
-//! [`signal`] keeps the old pid-based entry point for the terminal manager (`pty.rs`) until its
-//! own containment replaces it; it too only acts through `contain`'s identity-checked types.
 
 use std::io;
 use std::time::Duration;
 
+use contain::common::Containment;
 #[cfg(unix)]
 use contain::common::Identity;
-use contain::common::{Containment, Pid};
 
 use crate::containment::{KnownChildGuard, ReleaseOutcome};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sig {
-    Terminate,
-    Kill,
-    Pause,
-    Resume,
-}
 
 /// How the child itself ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,11 +32,6 @@ pub struct Exit {
     pub code: Option<i32>,
     /// POSIX signal that ended it.
     pub signal: Option<i32>,
-}
-
-/// A pid that may be signalled: never 0 or 1 (0 would be the kernel's own group, 1 init).
-fn usable(pid: u32) -> Option<Pid> {
-    i32::try_from(pid).ok().filter(|p| *p > 1).map(|p| p as Pid)
 }
 
 /// Maps a [`ReleaseOutcome`] to the warning message (and optional remaining count) logged when
@@ -552,55 +536,9 @@ pub async fn wait_empty(tree: &std::sync::Arc<Tree>, limit: Duration) -> bool {
     }
 }
 
-/// Signals the terminal child `pid` and its group (the old entry point, kept for `pty.rs` until the
-/// terminal manager has its own containment). The terminal manager keeps the child's handle (or,
-/// on POSIX, the child unreaped while it may call this), so `pid` still names its child.
-///
-/// - POSIX: every live member of the process group `pid` (with `fallback`, `pid` itself when the
-///   group is empty) is identity-checked and signalled one by one.
-/// - Windows: `Kill` ends `pid` and the descendants a pinned snapshot walk still connects to it;
-///   there is no polite step and no pause. Returns whether something was signalled.
-#[cfg(unix)]
-pub fn signal(pid: u32, sig: Sig, fallback: bool) -> bool {
-    use contain::posix::Signal;
-    let Some(pid) = usable(pid) else { return false };
-    let signal = match sig {
-        Sig::Terminate => Signal::Term,
-        Sig::Kill => Signal::Kill,
-        Sig::Pause => Signal::Stop,
-        Sig::Resume => Signal::Cont,
-    };
-    let Ok(table) = contain::posix::process_table() else { return false };
-    let mut targets: Vec<Identity> = table.entries.iter().filter(|e| e.pgid == pid && !e.zombie).map(|e| e.identity()).collect();
-    if targets.is_empty() && fallback {
-        targets.extend(table.entries.iter().filter(|e| e.pid == pid && !e.zombie).map(|e| e.identity()));
-    }
-    contain::posix::signal_all(&targets, signal).0 > 0
-}
-
-#[cfg(windows)]
-pub fn signal(pid: u32, sig: Sig, _fallback: bool) -> bool {
-    let Some(pid) = usable(pid) else { return false };
-    if sig != Sig::Kill {
-        return false;
-    }
-    let Ok(root) = contain::windows::Process::open(pid) else { return false };
-    contain::windows::degraded::kill_tree(&root).is_ok_and(|done| done.iter().any(|kill| kill.result.is_ok()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_kernels_own_group_and_init_are_never_signalled() {
-        assert_eq!(usable(0), None);
-        assert_eq!(usable(1), None);
-        assert_eq!(usable(u32::MAX), None);
-        assert_eq!(usable(1234), Some(1234));
-        assert!(!signal(0, Sig::Kill, true));
-        assert!(!signal(1, Sig::Terminate, true));
-    }
 
     #[test]
     fn release_outcome_maps_to_expected_warning() {
