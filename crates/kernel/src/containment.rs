@@ -767,6 +767,23 @@ pub(crate) fn pending_abandon_phase(key_was_unused: bool) -> LinkPhase {
     if key_was_unused { LinkPhase::NeverUp } else { LinkPhase::Gone }
 }
 
+/// Settles `Pending` into `NeverUp` or `Gone` via `revoke_unused`, leaving any non-`Pending`
+/// phase untouched (without calling `revoke_unused`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn settle_pending_phase(current: LinkPhase, revoke_unused: impl FnOnce() -> bool) -> LinkPhase {
+    if current != LinkPhase::Pending {
+        return current;
+    }
+    advance_link_phase(current, pending_abandon_phase(revoke_unused()))
+}
+
+/// Whether `wait_leader_inner` (when exiting without a `ShimLink`) should report `setup_failed`
+/// ("执行器没有启动"): only when settlement confirmed [`LinkPhase::NeverUp`].
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn should_report_setup_failed(settled: LinkPhase) -> bool {
+    settled == LinkPhase::NeverUp
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) type Request =
     (contain::common::protocol::KernelMessage, std::sync::mpsc::Sender<io::Result<contain::common::protocol::ShimMessage>>);
@@ -902,13 +919,13 @@ impl Contained {
 
     #[cfg(target_os = "linux")]
     fn settle_pending(&self, state: &mut LinkState) {
-        if !matches!(*state, LinkState::Pending) {
-            return;
-        }
-        let unused = self.key.as_ref().zip(control()).is_some_and(|(key, server)| server.gate().revoke_unused(key));
-        match pending_abandon_phase(unused) {
+        let settled = settle_pending_phase(state.phase(), || {
+            self.key.as_ref().zip(control()).is_some_and(|(key, server)| server.gate().revoke_unused(key))
+        });
+        match settled {
             LinkPhase::NeverUp => state.set_never_up(),
-            _ => state.set_gone(),
+            LinkPhase::Gone => state.set_gone(),
+            LinkPhase::Pending | LinkPhase::Up => {}
         }
     }
 
@@ -930,12 +947,22 @@ impl Contained {
                 break None;
             }
         };
-        server.gate().revoke(key);
         for line in server.take_log() {
             logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
         }
         let Some(link) = link else {
-            lock(&self.link).set_never_up();
+            let phase = {
+                let mut guard = lock(&self.link);
+                self.settle_pending(&mut guard);
+                guard.phase()
+            };
+            server.gate().revoke(key);
+            if !should_report_setup_failed(phase) {
+                return match self.leader.try_exit() {
+                    Ok(Some(exit)) => leader_exit(exit.code, exit.signal),
+                    _ => LeaderExit::default(),
+                };
+            }
             logging::warn("CONTAIN", "收容垫片未连上，执行器没有启动", json!({ "pid": self.pid }));
             let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             if !wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
@@ -943,6 +970,7 @@ impl Contained {
             }
             return LeaderExit { setup_failed: Some("收容垫片未连上".into()), ..LeaderExit::default() };
         };
+        server.gate().revoke(key);
         let (requests, inbox) = std::sync::mpsc::channel::<Request>();
         let (report, reported) = std::sync::mpsc::channel();
         let installed = lock(&self.link).try_set_up(requests);
@@ -1437,6 +1465,29 @@ mod tests {
         // Pending abandon/release decides NeverUp iff the one-time gate key was still unused.
         assert_eq!(pending_abandon_phase(true), LinkPhase::NeverUp);
         assert_eq!(pending_abandon_phase(false), LinkPhase::Gone);
+    }
+
+    #[test]
+    fn missing_link_only_reports_setup_failed_when_settled_never_up() {
+        // Pending + key still unused -> NeverUp, safe to report setup_failed.
+        let settled = settle_pending_phase(LinkPhase::Pending, || true);
+        assert_eq!(settled, LinkPhase::NeverUp);
+        assert!(should_report_setup_failed(settled));
+
+        // Pending + key already accepted by shim -> Gone, must not claim executor never started.
+        let settled = settle_pending_phase(LinkPhase::Pending, || false);
+        assert_eq!(settled, LinkPhase::Gone);
+        assert!(!should_report_setup_failed(settled));
+
+        // Already settled to Gone (e.g. by release()) -> never downgraded to NeverUp, never calls revoke_unused.
+        let settled = settle_pending_phase(LinkPhase::Gone, || panic!("must not re-check key once settled"));
+        assert_eq!(settled, LinkPhase::Gone);
+        assert!(!should_report_setup_failed(settled));
+
+        // Already settled to NeverUp -> keeps NeverUp without re-checking key.
+        let settled = settle_pending_phase(LinkPhase::NeverUp, || panic!("must not re-check key once settled"));
+        assert_eq!(settled, LinkPhase::NeverUp);
+        assert!(should_report_setup_failed(settled));
     }
 
     #[test]
