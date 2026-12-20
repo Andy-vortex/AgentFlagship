@@ -3,6 +3,7 @@
 //! prepare (the TypeScript kernel keeps it on the run's batch and never stores it either).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -166,8 +167,21 @@ fn field(entry: &Value, key: &str) -> String {
     entry.get(key).map_or_else(|| "undefined".into(), js_string)
 }
 
+/// npm's own default cache directory (`defaultNpmCache` of preflight.ts):
+/// `%LOCALAPPDATA%\npm-cache` on Windows (falling back to `<home>\npm-cache` when `LOCALAPPDATA`
+/// is unset or empty), and `<home>/.npm` elsewhere.
+fn default_npm_cache(windows: bool, local_app_data: Option<&OsStr>, home: &Path) -> PathBuf {
+    if windows {
+        let base = local_app_data.filter(|v| !v.is_empty()).map(Path::new).unwrap_or(home);
+        base.join("npm-cache")
+    } else {
+        home.join(".npm")
+    }
+}
+
 /// The environment of the prepared steps: nothing of the user's setup but `PATH`, and the
-/// kernel user's own npm cache (`<home>/.npm`), where the locked packages must already be.
+/// kernel user's own npm cache (`%LOCALAPPDATA%\npm-cache` on Windows, `<home>/.npm` elsewhere),
+/// where the locked packages must already be.
 fn prepare_env(home: &Path) -> Vec<(String, String)> {
     let windows = cfg!(windows);
     let base = process::env::from_kernel(&Vec::new());
@@ -195,7 +209,8 @@ fn prepare_env(home: &Path) -> Vec<(String, String)> {
         env.push(("TEMP".into(), text.clone()));
         env.push(("TMP".into(), text));
     }
-    env.push(("npm_config_cache".into(), crate::fsutil::home_dir().join(".npm").to_string_lossy().to_string()));
+    let cache = default_npm_cache(windows, process::env::lookup(&base, "LOCALAPPDATA", windows), &crate::fsutil::home_dir());
+    env.push(("npm_config_cache".into(), cache.to_string_lossy().to_string()));
     env
 }
 
@@ -453,6 +468,19 @@ mod tests {
             ("3".into(), "[object Object]".into(), "true".into())
         );
         assert!(js_truthy(&json!([])) && js_truthy(&json!({})) && !js_truthy(&json!("")) && !js_truthy(&json!(0)));
+    }
+
+    #[test]
+    fn default_npm_cache_matches_platform_and_local_app_data() {
+        let home = Path::new("/users/alice");
+        assert_eq!(
+            default_npm_cache(true, Some(OsStr::new("C:\\Users\\alice\\AppData\\Local")), home),
+            Path::new("C:\\Users\\alice\\AppData\\Local").join("npm-cache")
+        );
+        assert_eq!(default_npm_cache(true, None, home), home.join("npm-cache"));
+        assert_eq!(default_npm_cache(true, Some(OsStr::new("")), home), home.join("npm-cache"));
+        assert_eq!(default_npm_cache(false, Some(OsStr::new("/ignored")), home), home.join(".npm"));
+        assert_eq!(default_npm_cache(false, None, home), home.join(".npm"));
     }
 
     #[test]
