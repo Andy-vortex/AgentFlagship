@@ -21,6 +21,17 @@ pub struct ProcessRecord {
 /// rule keeps that process's "children" out (2.1); on POSIX parent links are always current and the
 /// rule never removes anything. Records repeating a pid keep the first.
 pub fn descendants(root: Pid, records: &[ProcessRecord]) -> Vec<ProcessRecord> {
+    descendants_of_any(&[root], records)
+}
+
+/// Every record that descends from any pid in `roots` through parent links, in breadth-first
+/// order; the `roots` themselves are not included.
+///
+/// Uses the same start-time ordering and deduplication rules as [`descendants`].
+pub fn descendants_of_any(roots: &[Pid], records: &[ProcessRecord]) -> Vec<ProcessRecord> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
     let mut by_pid: HashMap<Pid, ProcessRecord> = HashMap::new();
     for r in records {
         by_pid.entry(r.pid).or_insert(*r);
@@ -35,8 +46,13 @@ pub fn descendants(root: Pid, records: &[ProcessRecord]) -> Vec<ProcessRecord> {
         list.sort_by_key(|r| r.pid);
     }
     let mut out = Vec::new();
-    let mut seen: HashSet<Pid> = HashSet::from([root]);
-    let mut queue = vec![(root, by_pid.get(&root).and_then(|r| r.start))];
+    let mut seen: HashSet<Pid> = HashSet::new();
+    let mut queue = Vec::new();
+    for &root in roots {
+        if seen.insert(root) {
+            queue.push((root, by_pid.get(&root).and_then(|r| r.start)));
+        }
+    }
     while !queue.is_empty() {
         let mut next = Vec::new();
         for (parent, parent_start) in queue {
@@ -89,5 +105,23 @@ mod tests {
         ];
         let pids: Vec<Pid> = descendants(5, &table).iter().map(|r| r.pid).collect();
         assert_eq!(pids, [6]);
+    }
+
+    #[test]
+    fn descendants_of_any_expands_multiple_roots_including_unknown_start_times() {
+        // Models macOS shortinfo root processes (start: None): sudo (40) is in worker's pgid,
+        // its child node (41) moved to a new session (sudo use_pty), grandchild (42) under node.
+        let table = [
+            ProcessRecord { pid: 1, ppid: 0, start: None },
+            ProcessRecord { pid: 40, ppid: 1, start: None },
+            ProcessRecord { pid: 41, ppid: 40, start: None },
+            ProcessRecord { pid: 42, ppid: 41, start: None },
+            rec(50, 1, 100),
+            rec(51, 50, 105),
+            rec(99, 1, 200),
+        ];
+        let pids: Vec<Pid> = descendants_of_any(&[40, 50], &table).iter().map(|r| r.pid).collect();
+        assert_eq!(pids, [41, 51, 42]);
+        assert!(descendants_of_any(&[], &table).is_empty());
     }
 }

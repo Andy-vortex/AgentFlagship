@@ -561,14 +561,13 @@ fn is_gone(err: &io::Error) -> bool {
 /// [`collect_members`] that also reports the processes whose token could not be read
 /// (`token_of` returns an error for them) and adopted processes of another user.
 pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
+    let records: Vec<_> = entries.iter().map(ProcEntry::record).collect();
     let subtree: HashSet<Pid> = match claim.subtree {
-        Some(root) => {
-            let records: Vec<_> = entries.iter().map(ProcEntry::record).collect();
-            crate::common::descendants(root, &records).iter().map(|r| r.pid).collect()
-        }
+        Some(root) => crate::common::descendants(root, &records).iter().map(|r| r.pid).collect(),
         None => HashSet::new(),
     };
     let mut out = Claims::default();
+    let mut claimed: HashSet<Pid> = HashSet::new();
     for e in entries {
         if e.zombie || claim.skip.contains(&e.pid) {
             continue;
@@ -607,7 +606,23 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
             None
         };
         if let Some(how_found) = how {
+            claimed.insert(e.pid);
             out.members.push(Member { id: e.identity(), how_found });
+        }
+    }
+    // Any live non-zombie descendant of an already-claimed member is also a member (for example,
+    // a child spawned by `sudo` in a new session/pty while `sudo` itself stays in our process
+    // group on macOS).
+    if !claimed.is_empty() {
+        let roots: Vec<Pid> = out.members.iter().map(|m| m.id.pid).collect();
+        let derived: HashSet<Pid> = crate::common::descendants_of_any(&roots, &records).iter().map(|r| r.pid).collect();
+        if !derived.is_empty() {
+            for e in entries {
+                if !e.zombie && !claim.skip.contains(&e.pid) && derived.contains(&e.pid) && claimed.insert(e.pid) {
+                    out.members.push(Member { id: e.identity(), how_found: HowFound::Subtree });
+                }
+            }
+            out.unattributed.retain(|id| !claimed.contains(&id.pid));
         }
     }
     out
@@ -846,5 +861,35 @@ mod tests {
         assert_eq!(Signal::from(Stop::Forced), Signal::Kill);
         assert_eq!(Signal::from(TreeSignal::Pause), Signal::Stop);
         assert_eq!(Signal::Kill.raw(), libc::SIGKILL);
+    }
+
+    #[test]
+    fn descendants_of_group_claimed_root_process_are_also_claimed() {
+        // Models macOS shortinfo rows (start == 0, uid == 0): worker leader 200 exited (zombie),
+        // sudo (700) stayed in pgid 200 and was reparented to init (1), and sudo's child node (701)
+        // entered its own session (e.g. sudo use_pty) with ppid 700.
+        let token = Token::generate().unwrap();
+        let entries = [
+            ProcEntry { zombie: true, ..entry(200, 100, 200, 200, 10) },
+            ProcEntry { pid: 700, ppid: 1, pgid: 200, sid: Some(200), uid: 0, start: StartTime(0), zombie: false },
+            ProcEntry { pid: 701, ppid: 700, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: false },
+            ProcEntry { pid: 702, ppid: 701, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: true },
+            ProcEntry { pid: 800, ppid: 1, pgid: 800, sid: Some(800), uid: 0, start: StartTime(0), zombie: false },
+        ];
+        let claim = Claim {
+            subtree: None,
+            group: Some(200),
+            adopted_by: None,
+            tokens: vec![token],
+            not_before: Some(StartTime(10)),
+            uid: Some(501),
+            skip: vec![100],
+        };
+        let found = collect_claims(&entries, &claim, |pid| {
+            panic!("root process environment must not be read (pid {pid})");
+        });
+        let got: Vec<(Pid, HowFound)> = found.members.iter().map(|m| (m.id.pid, m.how_found)).collect();
+        assert_eq!(got, [(700, HowFound::ProcessGroup), (701, HowFound::Subtree)]);
+        assert!(found.unattributed.is_empty());
     }
 }

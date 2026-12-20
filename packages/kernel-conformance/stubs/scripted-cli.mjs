@@ -167,8 +167,11 @@ async function spawnDescendants(specs) {
       });
       child.unref();
     } else if (kind === 'sudo') {
+      // Keep sudo in the worker's process group and session (detached: false). Calling setsid()
+      // before elevating to root leaves macOS (no subreaper, root env/cwd unreadable via EPERM)
+      // with no OS-level link back to the worker; Linux's subreaper shim sees it either way.
       child = spawnChild('sudo', ['-n', process.execPath, probeChildScript, cfgFile], {
-        cwd: childCwd, detached: true, stdio: 'ignore',
+        cwd: childCwd, detached: false, stdio: 'ignore',
       });
       child.unref();
     } else {

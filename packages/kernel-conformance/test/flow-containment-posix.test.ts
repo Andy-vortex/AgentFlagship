@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
   assertDescendantDead,
+  flowDiagnostics,
   identityOf,
   kernelLogTail,
   killByIdentity,
@@ -14,6 +15,7 @@ import {
   startFlowKernel,
   task,
   waitForDelivery,
+  withFlowDiagnostics,
   type FlowKernel,
   type Script,
 } from '../src/flow.js';
@@ -97,20 +99,26 @@ describe('process containment (POSIX: P1, P2, P3, E1)', { skip: skipSuite }, () 
       exit: 0,
     }]);
 
-    const done = await events.waitFor(
-      'THREAD_UPDATED',
-      e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/p1.ts' && e.thread.status === 'DONE',
-      60_000,
+    const done = await withFlowDiagnostics(kernel, () =>
+      events.waitFor(
+        'THREAD_UPDATED',
+        e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/p1.ts' && e.thread.status === 'DONE',
+        60_000,
+      ),
     );
     const spawned = spawnedCalls(kernel, 'p1-setsid').at(-1);
-    assert.ok(spawned, 'expected p1-setsid spawned record' + kernelLogTail(kernel));
+    assert.ok(spawned, 'expected p1-setsid spawned record' + flowDiagnostics(kernel));
     // Verify it actually entered its own session (setsid via node detached:true).
-    assert.equal(spawned.sid, spawned.pid, `expected setsid child to lead its own session, got sid=${spawned.sid} pid=${spawned.pid}`);
-    assert.notEqual(spawned.sid, spawned.workerPid, 'setsid child must not share worker session');
+    assert.equal(
+      spawned.sid,
+      spawned.pid,
+      `expected setsid child to lead its own session, got sid=${spawned.sid} pid=${spawned.pid}${flowDiagnostics(kernel)}`,
+    );
+    assert.notEqual(spawned.sid, spawned.workerPid, 'setsid child must not share worker session' + flowDiagnostics(kernel));
 
-    await assertDescendantDead(identityOf(spawned), spawned.probeFile, 100, 'P1 at DONE' + kernelLogTail(kernel));
+    await assertDescendantDead(identityOf(spawned), spawned.probeFile, 100, 'P1 at DONE' + flowDiagnostics(kernel));
     assert.equal(done.thread.receipt?.status, 'PASSED');
-    await waitForDelivery(kernel, sessionId, runId, d => d.execution !== 'working', 60_000);
+    await withFlowDiagnostics(kernel, () => waitForDelivery(kernel, sessionId, runId, d => d.execution !== 'working', 60_000));
   });
 
   it('P2: double-forked orphan descendant is reparented to shim on Linux and killed when worker exits', { timeout: 90_000 }, async () => {
@@ -182,32 +190,41 @@ describe('process containment (POSIX: P1, P2, P3, E1)', { skip: skipSuite }, () 
         200,
       );
 
-      const running = await ev.waitFor(
-        'THREAD_UPDATED',
-        e => e.thread.sessionId === sid && e.thread.title === '写入 src/p3.ts' && e.thread.status === 'RUNNING' && e.thread.worktreePath,
-        45_000,
+      const running = await withFlowDiagnostics(k, () =>
+        ev.waitFor(
+          'THREAD_UPDATED',
+          e => e.thread.sessionId === sid && e.thread.title === '写入 src/p3.ts' && e.thread.status === 'RUNNING' && e.thread.worktreePath,
+          45_000,
+        ),
       );
       const wtPath = String(running.thread.worktreePath);
       const threadId = String(running.thread.id);
 
       // Must enter unconfirmed with the sudo descendant PID listed.
-      const unconfirmed = await ev.waitFor(
-        'THREAD_UPDATED',
-        e => e.thread.id === threadId && e.thread.exitConfirmation?.state === 'unconfirmed',
-        45_000,
+      const unconfirmed = await withFlowDiagnostics(k, () =>
+        ev.waitFor(
+          'THREAD_UPDATED',
+          e => e.thread.id === threadId && e.thread.exitConfirmation?.state === 'unconfirmed',
+          45_000,
+        ),
       );
       const sudoSpawned = spawnedCalls(k, 'p3-sudo').at(-1);
       cleanupState.sudoSpawned = sudoSpawned;
-      assert.ok(sudoSpawned, 'expected p3-sudo spawned record' + kernelLogTail(k));
+      assert.ok(sudoSpawned, 'expected p3-sudo spawned record' + flowDiagnostics(k));
       const ec = unconfirmed.thread.exitConfirmation;
-      assert.ok(Array.isArray(ec.pids) && ec.pids.includes(sudoSpawned.pid), `expected sudo pid ${sudoSpawned.pid} in exitConfirmation.pids: ${JSON.stringify(ec)}`);
+      assert.ok(
+        Array.isArray(ec.pids) && ec.pids.includes(sudoSpawned.pid),
+        `expected sudo pid ${sudoSpawned.pid} in exitConfirmation.pids: ${JSON.stringify(ec)}${flowDiagnostics(k)}`,
+      );
 
       // Wait for timeoutMs (60 s) + grace until thread abandons and becomes FAILED.
       const timeoutMs = typeof ec.timeoutMs === 'number' ? ec.timeoutMs : 60_000;
-      const failed = await ev.waitFor(
-        'THREAD_UPDATED',
-        e => e.thread.id === threadId && e.thread.status === 'FAILED' && !!e.thread.receipt,
-        timeoutMs + 30_000,
+      const failed = await withFlowDiagnostics(k, () =>
+        ev.waitFor(
+          'THREAD_UPDATED',
+          e => e.thread.id === threadId && e.thread.status === 'FAILED' && !!e.thread.receipt,
+          timeoutMs + 30_000,
+        ),
       );
       assert.ok(failed.thread.receipt?.quarantine, 'abandoned thread receipt must carry quarantine: ' + JSON.stringify(failed.thread.receipt));
       assert.equal(path.resolve(failed.thread.receipt.quarantine.path), path.resolve(wtPath));
