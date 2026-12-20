@@ -271,6 +271,35 @@ pub fn write_supervisor_config(data_dir: &std::path::Path) -> std::io::Result<Pa
 }
 
 pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
+    serve_inner(
+        home,
+        data_dir,
+        workspace,
+        |state| async move {
+            crate::containment::start(&state).await;
+        },
+        || {
+            let (line_sender, lines) = mpsc::unbounded_channel();
+            read_stdin(line_sender);
+            let (frames, frame_receiver) = mpsc::unbounded_channel::<Value>();
+            let writer = write_stdout(frame_receiver);
+            (lines, frames, Some(writer))
+        },
+    )
+    .await
+}
+
+async fn serve_inner<F, Fut>(
+    home: PathBuf,
+    data_dir: PathBuf,
+    workspace: String,
+    start_containment: F,
+    start_io: impl FnOnce() -> (mpsc::UnboundedReceiver<Input>, mpsc::UnboundedSender<Value>, Option<tokio::task::JoinHandle<()>>),
+) -> i32
+where
+    F: FnOnce(server::Shared) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let dir = data_dir.clone();
     let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {
         Ok(Ok(opened)) => opened,
@@ -306,12 +335,13 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
         code_index: code_index::Indexer::default(),
     });
     orchestrator::worker_tap::bind(&state);
+    // Start containment (degrades on failure, never blocks start) and bind the quarantine list to
+    // the shared database without running start-up reclaim or pruning (owned by the HTTP kernel).
+    start_containment(state.clone()).await;
+    crate::worktree_quarantine::bind_database(&state);
     logging::info("MCP", "MCP stdio 服务已启动", json!({}));
 
-    let (line_sender, mut lines) = mpsc::unbounded_channel();
-    read_stdin(line_sender);
-    let (frames, frame_receiver) = mpsc::unbounded_channel::<Value>();
-    let writer = write_stdout(frame_receiver);
+    let (mut lines, frames, writer) = start_io();
     let mut calls = tokio::task::JoinSet::new();
     let signal = crate::wait_for_signal();
     tokio::pin!(signal);
@@ -373,7 +403,9 @@ pub async fn serve(home: PathBuf, data_dir: PathBuf, workspace: String) -> i32 {
     state.code_index.cancel();
     calls.abort_all();
     drop(frames);
-    let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    if let Some(writer) = writer {
+        let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    }
     stop_runs(&state).await;
     let closing = state.clone();
     let _ = tokio::task::spawn_blocking(move || closing.db.close()).await;
@@ -404,5 +436,92 @@ mod tests {
         assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}))["protocolVersion"], json!("2025-06-18"));
         assert_eq!(initialize(&json!({"protocolVersion": "1999"}))["protocolVersion"], json!("2025-11-25"));
         assert_eq!(initialize(&json!({}))["serverInfo"], json!({"name": "agent-office-supervisor", "version": "0.4.0"}));
+    }
+
+    #[tokio::test]
+    async fn serve_starts_containment_and_binds_quarantine_database_without_cleanup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = crate::util::test_dir("mcp-serve-start");
+        let home = root.join("home");
+        let data_dir = root.join("data");
+        let workspace = root.join("workspace");
+        let existing_wt = data_dir.join("worktrees").join("sess_old").join("t_old");
+        let stale_wt = data_dir.join("worktrees").join("stale_sess").join("t_stale");
+        let new_wt = data_dir.join("worktrees").join("sess_mcp").join("t_new");
+        for dir in [&home, &data_dir, &workspace, &existing_wt, &stale_wt, &new_wt] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        // Seed an idle quarantined entry before serve starts to verify serve never reclaims it.
+        {
+            let conn = db::open_database(&data_dir).unwrap().conn;
+            let pre = json!([{
+                "path": crate::worktree_quarantine::resolve(&existing_wt).to_string_lossy(),
+                "workspacePath": crate::worktree_quarantine::resolve(&workspace).to_string_lossy(),
+                "branchName": "agentoffice/t_old",
+                "reason": "pre-existing idle entry",
+                "pids": [],
+                "at": 1766000000000i64,
+                "kind": "shutdown",
+                "kernel": "rust"
+            }])
+            .to_string();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                rusqlite::params![crate::worktree_quarantine::SETTINGS_KEY, pre, 1766000000000i64],
+            )
+            .unwrap();
+        }
+
+        let (line_sender, lines) = mpsc::unbounded_channel();
+        let (frames, mut frame_receiver) = mpsc::unbounded_channel::<Value>();
+        let started = Arc::new(AtomicBool::new(false));
+        let started_flag = started.clone();
+
+        let serve_task = tokio::spawn(serve_inner(
+            home,
+            data_dir.clone(),
+            workspace.to_string_lossy().into_owned(),
+            move |state| async move {
+                crate::containment::start(&state).await;
+                started_flag.store(true, Ordering::SeqCst);
+            },
+            move || (lines, frames, None),
+        ));
+
+        line_sender.send(Input::Line(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec())).unwrap();
+        let reply = frame_receiver.recv().await.expect("ping reply");
+        assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+        assert!(started.load(Ordering::SeqCst), "serve must invoke containment::start before handling requests");
+
+        // Quarantine a worktree while serve is running; it must persist to the shared database.
+        let target = crate::worktree_quarantine::Target {
+            path: new_wt.clone(),
+            workspace_path: workspace.clone(),
+            branch_name: Some("agentoffice/t_new".into()),
+            thread_id: Some("t_new".into()),
+        };
+        assert!(
+            crate::worktree::Worktrees::new(&data_dir)
+                .quarantine(&target, crate::worktree_quarantine::Kind::Unconfirmed, "mcp test", &[42])
+                .await
+        );
+
+        line_sender.send(Input::End).unwrap();
+        let exit_code = serve_task.await.unwrap();
+        assert_eq!(exit_code, 0);
+
+        // Pre-existing idle quarantined folder and stale folder were not removed.
+        assert!(existing_wt.is_dir());
+        assert!(stale_wt.is_dir());
+
+        // Reopen the database after serve exits: both entries are on disk.
+        let conn = db::open_database(&data_dir).unwrap().conn;
+        let stored: String = conn
+            .query_row("SELECT value_json FROM app_settings WHERE key = ?", [crate::worktree_quarantine::SETTINGS_KEY], |r| r.get(0))
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parsed.as_array().unwrap().len(), 2);
     }
 }

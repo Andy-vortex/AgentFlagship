@@ -21,7 +21,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
 use crate::error::ApiError;
@@ -229,8 +229,44 @@ impl Quarantine {
         }
     }
 
-    /// Reads the list, lets `change` edit it and writes it back when `change` says so, all in one
-    /// step (one database job), so concurrent changes never lose each other.
+    /// Reads the list without taking a SQLite write lock.
+    async fn read_only<T, F>(&self, inspect: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&[Entry]) -> T + Send + 'static,
+    {
+        let weak = match &*lock(&self.0.backend) {
+            Backend::Memory(text) => {
+                let (entries, problem) = parse_list(text.as_deref());
+                let out = inspect(&entries);
+                self.note(problem);
+                return Ok(out);
+            }
+            Backend::Database(weak) => weak.clone(),
+        };
+        let Some(state) = weak.upgrade() else { return Err("数据库不可用".into()) };
+        let done = state
+            .db
+            .call(move |conn| {
+                let text = read_row(conn)?;
+                let (entries, problem) = parse_list(text.as_deref());
+                let out = inspect(&entries);
+                Ok((out, problem))
+            })
+            .await;
+        match done {
+            Ok((out, problem)) => {
+                self.note(problem);
+                Ok(out)
+            }
+            Err(error) => Err(error.message),
+        }
+    }
+
+    /// Reads the list, lets `change` edit it and writes it back when `change` says so, all inside
+    /// a `BEGIN IMMEDIATE` SQLite transaction so concurrent writers in separate processes (e.g. the
+    /// HTTP kernel and an `--mcp-stdio` process) serialize on the database write lock and never
+    /// lose each other's updates.
     async fn transact<T, F>(&self, change: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -252,12 +288,14 @@ impl Quarantine {
         let done = state
             .db
             .call(move |conn| {
-                let text = read_row(conn)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let text = read_row(&tx)?;
                 let (mut entries, problem) = parse_list(text.as_deref());
                 let (out, changed) = change(&mut entries);
                 if changed {
-                    write_row(conn, &serialize(&entries))?;
+                    write_row(&tx, &serialize(&entries))?;
                 }
+                tx.commit()?;
                 Ok((out, problem))
             })
             .await;
@@ -272,7 +310,7 @@ impl Quarantine {
 
     /// The valid entries; an unreadable list is empty (and logged once).
     pub async fn list(&self) -> Vec<Entry> {
-        match self.transact(|entries| (entries.clone(), false)).await {
+        match self.read_only(|entries| entries.to_vec()).await {
             Ok(entries) => entries,
             Err(error) => {
                 self.note(Some(format!("读取失败，按空清单处理：{error}")));
@@ -654,13 +692,25 @@ impl Worktrees {
     }
 }
 
+/// Binds the quarantine list to `state`'s database without running any start-up reclaim or
+/// stale-worktree pruning. Used by `--mcp-stdio` so quarantined folders recorded by MCP worker
+/// runs persist in `app_settings` and are reclaimed by the HTTP kernel on its next start.
+/// Under `cfg(test)`, binds the per-`data_dir` list used by [`Worktrees::new`] so unit tests
+/// remain isolated from [`Quarantine::global`] and from each other.
+pub fn bind_database(state: &Shared) {
+    #[cfg(not(test))]
+    Quarantine::global().use_database(state);
+    #[cfg(test)]
+    Quarantine::for_data_dir_for_test(&state.data_dir).use_database(state);
+}
+
 /// Start-up clean-up of work trees, called once by `main` after the app state exists. The
 /// quarantine list is pointed at the database first (synchronously), then a background task
 /// reclaims quarantined work trees and afterwards prunes leftover work trees of sessions that no
 /// longer exist (quarantined folders are skipped there). `active_sessions` is `None` when the
 /// session list could not be read, and then nothing is pruned.
 pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees, active_sessions: Option<Vec<String>>) {
-    Quarantine::global().use_database(state);
+    bind_database(state);
     tokio::spawn(async move {
         let done = worktrees.reclaim_quarantined().await;
         if !done.reclaimed.is_empty() || !done.kept.is_empty() || !done.dropped.is_empty() {
@@ -917,5 +967,136 @@ pub(crate) mod tests {
         assert_eq!(trees_a.quarantine_list().list().await.len(), 1);
         assert_eq!(trees_b.quarantine_list().list().await.len(), 1);
         assert!(!trees_a.is_quarantined(&wt_b).await);
+    }
+
+    fn test_state(data: &Path) -> Shared {
+        use crate::{code_index, db, install, orchestrator, pty, quota, relays, secret, server};
+        let hub = Arc::new(server::Hub::default());
+        Arc::new(server::AppState {
+            access: crate::access::Access::new(0, false),
+            db: db::Db::start(db::open_database(data).unwrap().conn),
+            secrets: Arc::new(secret::SecretBox::new(data.join("secret.key"))),
+            pty: pty::PtyManager::new(server::pty_events(hub.clone())),
+            hub,
+            installs: install::Installs::default(),
+            home: data.to_path_buf(),
+            data_dir: data.to_path_buf(),
+            workspace: data.to_string_lossy().into_owned(),
+            ui: None,
+            cli_store: std::sync::RwLock::new(Vec::new()),
+            first_installed_cli: "claude".into(),
+            orchestrator: orchestrator::Orchestrator::default(),
+            quotas: quota::Tracker::read_only(data),
+            skills: crate::skills::Library::open(data),
+            relays: relays::Cache::default(),
+            code_index: code_index::Indexer::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn bind_database_persists_entries_reopens_and_does_not_clean_up() {
+        let data = crate::util::test_dir("wq-bind-db");
+        let other = crate::util::test_dir("wq-bind-other");
+        let existing_wt = data.join("worktrees").join("sess_old").join("t_old");
+        let stale_wt = data.join("worktrees").join("stale_sess").join("t_stale");
+        let new_wt = data.join("worktrees").join("sess_mcp").join("t_mcp");
+        std::fs::create_dir_all(&existing_wt).unwrap();
+        std::fs::create_dir_all(&stale_wt).unwrap();
+        std::fs::create_dir_all(&new_wt).unwrap();
+
+        let state = test_state(&data);
+        let pre = json!([{
+            "path": text(&resolve(&existing_wt)),
+            "workspacePath": text(&resolve(&data)),
+            "branchName": "agentoffice/t_old",
+            "reason": "预先存在的空闲隔离目录",
+            "pids": [],
+            "at": 1766000000000i64,
+            "kind": "shutdown",
+            "kernel": "rust"
+        }])
+        .to_string();
+        state.db.call(move |conn| write_row(conn, &pre)).await.unwrap();
+
+        bind_database(&state);
+
+        let target = Target {
+            path: new_wt.clone(),
+            workspace_path: data.to_path_buf(),
+            branch_name: Some("agentoffice/t_mcp".into()),
+            thread_id: Some("t_mcp".into()),
+        };
+        assert!(Worktrees::new(&data).quarantine(&target, Kind::Unconfirmed, "mcp 退出未确认", &[99]).await);
+
+        // Persisted to DB immediately and isolated from Quarantine::global() and other data_dirs.
+        let stored = state.db.call(|conn| read_row(conn)).await.unwrap().unwrap();
+        let (entries, problem) = parse_list(Some(&stored));
+        assert_eq!(problem, None);
+        assert_eq!(entries.len(), 2);
+        assert!(!Quarantine::global().contains(&new_wt).await);
+        assert!(!Worktrees::new(&other).is_quarantined(&new_wt).await);
+
+        // Idle quarantined folder and stale worktree folder are untouched (no reclaim/prune).
+        assert!(existing_wt.is_dir(), "bind_database must not reclaim quarantined folders");
+        assert!(stale_wt.is_dir(), "bind_database must not prune stale worktrees");
+
+        // Close and reopen the database: both entries remain readable.
+        state.db.close();
+        let reopened = test_state(&data);
+        bind_database(&reopened);
+        let trees_after = Worktrees::new(&data);
+        assert!(trees_after.is_quarantined(&existing_wt).await);
+        assert!(trees_after.is_quarantined(&new_wt).await);
+        assert_eq!(trees_after.quarantine_list().list().await.len(), 2);
+        reopened.db.close();
+    }
+
+    #[tokio::test]
+    async fn concurrent_database_connections_do_not_lose_quarantine_updates() {
+        let data = crate::util::test_dir("wq-concurrent-db");
+        let state_a = test_state(&data);
+        let state_b = test_state(&data);
+
+        let list_a = Quarantine::memory();
+        list_a.use_database(&state_a);
+        let list_b = Quarantine::memory();
+        list_b.use_database(&state_b);
+
+        let trees_a = Worktrees::with_quarantine(&data, list_a.clone());
+        let trees_b = Worktrees::with_quarantine(&data, list_b.clone());
+
+        let count = 12usize;
+        let write_a = async {
+            for i in 0..count {
+                let target = Target {
+                    path: data.join("worktrees").join("http_sess").join(format!("t_a_{i}")),
+                    workspace_path: data.to_path_buf(),
+                    branch_name: Some(format!("agentoffice/t_a_{i}")),
+                    thread_id: Some(format!("t_a_{i}")),
+                };
+                assert!(trees_a.quarantine(&target, Kind::Outsider, "http writer", &[]).await);
+            }
+        };
+        let write_b = async {
+            for i in 0..count {
+                let target = Target {
+                    path: data.join("worktrees").join("mcp_sess").join(format!("t_b_{i}")),
+                    workspace_path: data.to_path_buf(),
+                    branch_name: Some(format!("agentoffice/t_b_{i}")),
+                    thread_id: Some(format!("t_b_{i}")),
+                };
+                assert!(trees_b.quarantine(&target, Kind::Unconfirmed, "mcp writer", &[]).await);
+            }
+        };
+        tokio::join!(write_a, write_b);
+
+        let entries = list_a.list().await;
+        assert_eq!(entries.len(), count * 2, "concurrent writers on separate connections must not lose updates");
+        for i in 0..count {
+            assert!(list_a.contains(&data.join("worktrees").join("http_sess").join(format!("t_a_{i}"))).await);
+            assert!(list_b.contains(&data.join("worktrees").join("mcp_sess").join(format!("t_b_{i}"))).await);
+        }
+        state_a.db.close();
+        state_b.db.close();
     }
 }
