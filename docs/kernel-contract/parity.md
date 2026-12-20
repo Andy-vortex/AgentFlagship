@@ -1,5 +1,7 @@
 # Parity ledger: TypeScript kernel → Rust kernel
 
+> **Historical migration record:** The TypeScript kernel (`packages/kernel`) was removed in D1 (after commit `5cd67ea`). This ledger is frozen as a historical record of the TypeScript → Rust migration and is no longer updated.
+
 Every behaviour of the TypeScript kernel (`packages/kernel`) a user of the desktop app depends on,
 and whether the Rust kernel (`crates/kernel`) has it. It decides what the switch of the desktop
 app to the Rust kernel can lose. Built by walking the TypeScript sources, not from memory: every

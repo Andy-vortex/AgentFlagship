@@ -27,7 +27,7 @@ pnpm build
 ```
 
 - `pnpm test` 已包含内核契约漂移检查与各包单元测试（需要已编译的 Rust 内核 release 二进制 `cargo build --release -p agentflagship-kernel`）。完整的黑盒内核一致性测试默认针对 Rust 内核，通过 `pnpm test:kernel-rs` 或 `pnpm test:conformance` 单独运行（CI 由 `rust-kernel-conformance` job 覆盖）。默认测试不需要模型凭据，也不运行真实 CLI。
-- 改了内核路由、返回类型或协议后，按 [契约 README](./docs/kernel-contract/README.md#files) 重新生成契约文件，不要手改生成文件。
+- 改了内核路由或返回类型后，需同步更新手工维护的 `docs/kernel-contract/openapi.yaml`；改了 WebSocket 协议类型后，按 [契约 README](./docs/kernel-contract/README.md#files) 运行 `node --experimental-strip-types scripts/contract/generate.mts --write` 重新生成 WS schema，不要手改生成文件。
 - **需要时才运行**（不在 `pnpm test` 里）：
   - 内核基准测试：`pnpm --filter @agent-office/kernel-conformance bench --out <输出路径，不带扩展名>`。
   - 用一致性测试检查另一个内核程序：`AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conformance test`。
