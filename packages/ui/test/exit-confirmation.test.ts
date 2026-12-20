@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExecutionReceipt, ExitConfirmation, ThreadNode } from '@agent-office/shared';
+import type { ExecutionReceipt, ExitConfirmation, ThreadNode, ThreadStatus } from '@agent-office/shared';
+import { flowThreadStatusLabel } from '../src/components/uiNames.ts';
 import {
   applyThreadUpdated,
   computeExitConfirmRemainingSeconds,
@@ -381,4 +382,48 @@ test('wiring: live region excludes countdownText, card is compact, and layout sh
   assert.match(cardText, /getTaskNodeHeight/);
   assert.match(flowText, /from '\.\.\/utils\/flowLayout'/);
   assert.match(flowText, /computeFlow2DLayout/);
+});
+
+test('header status label never duplicates exit confirmation strip shortLabel', () => {
+  const allStatuses: readonly ThreadStatus[] = [
+    'PENDING',
+    'DISPATCHING',
+    'RUNNING',
+    'REVIEWING',
+    'REWORKING',
+    'DONE',
+    'FAILED',
+  ];
+  const exitCases: readonly ExitConfirmation[] = [
+    makeConfirmation({ state: 'unconfirmed' }),
+    makeConfirmation({ state: 'abandoned', quarantinedPath: 'D:\\Agent-Office\\quarantine\\wt-1' }),
+    makeConfirmation({ state: 'abandoned', quarantinedPath: undefined }),
+  ];
+
+  for (const status of allStatuses) {
+    const headerLabel = flowThreadStatusLabel(status);
+    assert.equal([...headerLabel].length, 2, `header status label "${headerLabel}" must stay 2 chars`);
+    for (const ec of exitCases) {
+      const exitView = describeExitConfirmation(ec, 130_000);
+      assert.ok(exitView);
+      assert.notEqual(
+        headerLabel,
+        exitView.shortLabel,
+        `header label "${headerLabel}" must not duplicate strip label "${exitView.shortLabel}"`,
+      );
+    }
+  }
+
+  // 接线核对：AgentTaskNode 头部只显示原有状态短标签，不重复 exitView.shortLabel，同时保留边框/进度条警告错误色调
+  const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
+  const cardText = readFileSync(path.join(srcRoot, 'components/AgentTaskNode.tsx'), 'utf8');
+  assert.match(cardText, /const statusShortLabel = flowThreadStatusLabel\(thread\.status\);/);
+  assert.doesNotMatch(cardText, /statusShortLabel\s*=\s*exitView\s*\?/);
+  assert.match(
+    cardText,
+    /data-testid=\{`node-status-\$\{thread\.id\}`\}[\s\S]{0,360}\{statusShortLabel\}/,
+  );
+  // 退出确认的警告/错误色调仍作用在边框与进度条上
+  assert.match(cardText, /progressBarColor\s*=\s*exitView\s*\?\s*exitView\.color/);
+  assert.match(cardText, /exitView\.tone === 'warning'\s*\?\s*'rgba\(245, 158, 11, 0\.65\)'/);
 });

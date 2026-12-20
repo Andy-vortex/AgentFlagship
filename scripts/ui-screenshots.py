@@ -712,6 +712,16 @@ def scene_exit_confirmation(s):
         assert top_box['y'] + top_box['height'] <= bottom_box['y'] + 0.5, (
             'stacked exit-confirmation cards overlap', top_box, bottom_box)
 
+    def assert_card_header_clean(thread_id, strip_label):
+        name_el = tid(s, 'node-member-name-' + thread_id)
+        metrics = name_el.evaluate(
+            'el => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, text: el.textContent })')
+        assert metrics['scrollWidth'] <= metrics['clientWidth'], (
+            'member name truncated on exit-confirmation card', thread_id, metrics)
+        header_status = (tid(s, 'node-status-' + thread_id).text_content() or '').strip()
+        assert header_status and header_status != strip_label, (
+            'header status duplicates exit-confirmation strip label', thread_id, header_status, strip_label)
+
     def body(scene):
         sessions = s.page.kernel_get(s.kernel.url + 'api/sessions').json().get('sessions', [])
         assert sessions, 'no active session for exit-confirmation scene'
@@ -763,6 +773,8 @@ def scene_exit_confirmation(s):
         expect(bottom_strip).to_contain_text('退出未确认')
         s.page.wait_for_timeout(500)
         assert_stacked_no_overlap(top_id, bottom_id)
+        assert_card_header_clean(top_id, '退出未确认')
+        assert_card_header_clean(bottom_id, '退出未确认')
         each_theme(s, lambda theme: s.shot(scene, f'exit-confirmation-unconfirmed-{theme}-1440'))
 
         # 2) Abandoned state: both stacked cards switch to isolated, and clicking the top strip opens the inspector
@@ -804,6 +816,8 @@ def scene_exit_confirmation(s):
         expect(bottom_strip).to_contain_text('工作区已隔离')
         s.page.wait_for_timeout(500)
         assert_stacked_no_overlap(top_id, bottom_id)
+        assert_card_header_clean(top_id, '工作区已隔离')
+        assert_card_header_clean(bottom_id, '工作区已隔离')
 
         top_strip.click()
         expect(tid(s, 'topbar-inspector-toggle')).to_have_attribute('aria-expanded', 'true')

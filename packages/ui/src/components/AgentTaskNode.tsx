@@ -46,7 +46,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const nowMs = useSharedSecondClock(isExitUnconfirmed);
   const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
   const nodeHeight = getTaskNodeHeight(thread);
-  const statusShortLabel = exitView ? exitView.shortLabel : flowThreadStatusLabel(thread.status);
+  const statusShortLabel = flowThreadStatusLabel(thread.status);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -112,26 +112,6 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
         )})`
       : ''
   }${exitTitleLines ? `\n${exitTitleLines}` : ''}`;
-
-  const statusBadgeClass = exitView
-    ? exitView.tone === 'warning'
-      ? 'text-amber-700 dark:text-amber-300 font-medium'
-      : 'text-red-700 dark:text-red-300 font-medium'
-    : 'text-ao-secondary';
-
-  const statusBadgeIcon = exitView ? (
-    exitView.tone === 'warning' ? (
-      <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-    ) : (
-      <ShieldAlert className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-    )
-  ) : (
-    <span
-      className="w-2 h-2 rounded-full shrink-0"
-      style={{ backgroundColor: statusDotColor }}
-      aria-hidden="true"
-    />
-  );
 
   return (
     <div
@@ -269,9 +249,13 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             </span>
             <span
               data-testid={`node-status-${thread.id}`}
-              className={`inline-flex items-center gap-1 shrink-0 text-ao-caption ${statusBadgeClass}`}
+              className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
             >
-              {statusBadgeIcon}
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: statusDotColor }}
+                aria-hidden="true"
+              />
               <span>{statusShortLabel}</span>
             </span>
           </div>
