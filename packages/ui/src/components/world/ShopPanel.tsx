@@ -5,7 +5,7 @@
 // kernel's answer decides (prices, balances and "can buy" are never computed here). Failures use the
 // shared world copy (describeWorldFailure) plus the design's extra line ("还差 18", "先买「大开间」").
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { WorldCatalogItem } from '@agent-office/shared';
+import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
 import { Loader2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
@@ -153,7 +153,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
 
   const equipNow = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
-    if (!flow || flow.stage !== 'done' || !item.slot || payer?.kind !== 'member') return;
+    if (!flow || flow.stage !== 'done' || !isApparelSlot(item.slot) || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
     setFlow({ ...flow, equip: 'busy' });
     const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);

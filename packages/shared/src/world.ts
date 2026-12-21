@@ -18,11 +18,23 @@ export type TonePreset = 'default' | 'warm' | 'concise' | 'humorous' | 'formal' 
 export const TONE_PRESETS: readonly TonePreset[] = ['default', 'warm', 'concise', 'humorous', 'formal', 'calm', 'energetic'];
 
 /**
- * Equipment slots: top colour, bottom colour, headwear, glasses, desk ornament. The base
- * character is not a slot; it is WorldMemberProfile.characterKey.
+ * The five slots the equipment routes accept: top colour, bottom colour, headwear, glasses, desk
+ * ornament. The base character is not a slot (it is WorldMemberProfile.characterKey); the
+ * hand-held and personal gear slots are in EquipmentSlot.
  */
 export type ApparelSlot = 'top' | 'bottom' | 'head' | 'face' | 'desk';
 export const APPAREL_SLOTS: readonly ApparelSlot[] = ['top', 'bottom', 'head', 'face', 'desk'];
+
+/** A member's own desk equipment (category 'gear'). */
+export type GearSlot = 'chair' | 'monitor' | 'deskset';
+export const GEAR_SLOTS: readonly GearSlot[] = ['chair', 'monitor', 'deskset'];
+/** Every slot a catalog item can name: the five equipment slots, the hand-held slot and the gear slots. */
+export type EquipmentSlot = ApparelSlot | 'hand' | GearSlot;
+export const EQUIPMENT_SLOTS: readonly EquipmentSlot[] = ['top', 'bottom', 'head', 'face', 'desk', 'hand', 'chair', 'monitor', 'deskset'];
+/** Whether a slot is one of the five the equipment routes accept. */
+export function isApparelSlot(slot: string | null | undefined): slot is ApparelSlot {
+  return typeof slot === 'string' && (APPAREL_SLOTS as readonly string[]).includes(slot);
+}
 
 export interface EquippedItem {
   ownedId: string;
@@ -67,8 +79,22 @@ export interface WorldBalances {
   members: Record<string, number>;
 }
 
-export type CatalogCategory = 'character' | 'apparel' | 'furniture' | 'decor' | 'room';
+export type CatalogCategory = 'character' | 'apparel' | 'gear' | 'furniture' | 'decor' | 'room' | 'facility' | 'pet';
 export type CatalogPayer = 'free' | 'member' | 'treasury';
+export type DecorSlot = 'floor' | 'wall' | 'light' | 'window';
+export type FurnitureZone = 'work' | 'lounge' | 'pantry' | 'decor';
+
+export interface CatalogAvailability {
+  /** MM-DD, both days included; from after to runs over the new year; the kernel's local date. */
+  from: string;
+  to: string;
+}
+
+export interface CatalogSet {
+  id: string;
+  name: string;
+  description?: string;
+}
 
 export interface WorldCatalogItem {
   /** Never changes once published, e.g. apparel.top.hoodie-blue; only [a-z0-9.-]. */
@@ -79,10 +105,10 @@ export interface WorldCatalogItem {
   /** Integer, 0..100000; 0 when payer = 'free'. */
   price: number;
   payer: CatalogPayer;
-  /** Present when category = 'apparel'. */
-  slot?: ApparelSlot;
+  /** Present when category is 'apparel' or 'gear'. */
+  slot?: EquipmentSlot;
   /** Present when category = 'decor' (used from stage 4). */
-  decorSlot?: 'floor' | 'wall' | 'light';
+  decorSlot?: DecorSlot;
   /** Present when category = 'furniture': grid cells it takes (used from stage 4). */
   footprint?: { w: number; d: number };
   stackable: boolean;
@@ -94,6 +120,16 @@ export interface WorldCatalogItem {
   /** Retired: cannot be bought any more; owned copies still show and can be equipped. */
   retired?: boolean;
   tags?: string[];
+  /** Seasonal window in which the item can be bought (absent means available year-round). */
+  availability?: CatalogAvailability;
+  /** Ids of catalog sets this item belongs to. */
+  sets?: string[];
+  /** Milestone reward: cannot be bought; written only when true. */
+  reward?: boolean;
+  /** Purely decorative furniture or desk ornament; written only when true. */
+  decorative?: boolean;
+  /** Shop filter zone for furniture items. */
+  zone?: FurnitureZone;
 }
 
 export interface WorldCatalog {
@@ -102,6 +138,7 @@ export interface WorldCatalog {
   /** The currency name ("金币"). */
   currency: { name: string };
   items: WorldCatalogItem[];
+  sets?: CatalogSet[];
 }
 
 export interface OwnedItem {
@@ -261,6 +298,7 @@ export const WORLD_ERROR_CODES = [
   'NOT_OWNER',
   'SLOT_MISMATCH',
   'ITEM_RETIRED',
+  'ITEM_NOT_FOR_SALE',
   'PAYER_MISMATCH',
   'ITEM_LOCKED',
   'ALREADY_OWNED',

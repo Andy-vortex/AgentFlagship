@@ -4,8 +4,8 @@
 // keys this build can draw. A key it does not know is a placeholder: the shop still lists the item
 // (name, price, a placeholder tile) and the 3D office falls back to the default look, never an error.
 // Pure (no three, no React); covered by test/office3d/catalogArt.test.ts.
-import type { ApparelSlot, WorldCatalogItem } from '@agent-office/shared';
-import { lookupAsset, type LookPlace } from './appearance.ts';
+import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
+import { lookupAsset } from './appearance.ts';
 import { FURNITURE_MODELS, OPTIONAL_PIECES, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
@@ -43,7 +43,7 @@ export type CatalogArt =
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'placeholder' };
 
-type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey'> & { slot?: ApparelSlot };
+type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot'>;
 
 /** How to show an item: from the appearance registry or the furniture models; anything else is a placeholder. */
 export function catalogArt(item: ArtItem): CatalogArt {
@@ -51,8 +51,8 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const entry = lookupAsset(item.assetKey, 'character');
     return entry ? { kind: 'character', label: entry.label } : { kind: 'placeholder' };
   }
-  if (item.category === 'apparel' && item.slot) {
-    const entry = lookupAsset(item.assetKey, item.slot as LookPlace);
+  if (item.category === 'apparel' && isApparelSlot(item.slot)) {
+    const entry = lookupAsset(item.assetKey, item.slot);
     if (entry?.kind === 'palette') return { kind: 'color', color: entry.color };
     if (entry?.kind === 'procedural') return { kind: 'wearable', color: entry.color, place: entry.place };
     return { kind: 'placeholder' };

@@ -14,9 +14,15 @@
 //! work: the character before it is in U+2190–U+2BFF or U+1F000–U+1FAFF or is U+FE0F, and the
 //! character after it is in U+2190–U+2BFF or U+1F000–U+1FAFF.
 
-/// `ApparelSlot`: the five equipment slots (the character is `MemberProfile.characterKey`, not a
-/// slot). The same list is the CHECK on `member_equipment.slot`.
+/// The five slots the equipment routes accept (`ApparelSlot`).
 pub const APPAREL_SLOTS: [&str; 5] = ["top", "bottom", "head", "face", "desk"];
+/// Slots an apparel item may name: the five of `ApparelSlot` and the hand-held slot.
+pub const APPAREL_ITEM_SLOTS: [&str; 6] = ["top", "bottom", "head", "face", "desk", "hand"];
+/// `GearSlot`: a member's own desk equipment.
+pub const GEAR_SLOTS: [&str; 3] = ["chair", "monitor", "deskset"];
+/// `EquipmentSlot`: every slot of the catalog, in this order the CHECK on `member_equipment.slot`
+/// (sql/009_world_rebuild.sql).
+pub const EQUIPMENT_SLOTS: [&str; 9] = ["top", "bottom", "head", "face", "desk", "hand", "chair", "monitor", "deskset"];
 
 /// `TonePreset`.
 pub const TONE_PRESETS: [&str; 7] = ["default", "warm", "concise", "humorous", "formal", "calm", "energetic"];
@@ -36,6 +42,14 @@ pub const AGENT_ID_MAX: usize = 128;
 
 pub fn is_apparel_slot(slot: &str) -> bool {
     APPAREL_SLOTS.contains(&slot)
+}
+
+pub fn is_apparel_item_slot(slot: &str) -> bool {
+    APPAREL_ITEM_SLOTS.contains(&slot)
+}
+
+pub fn is_gear_slot(slot: &str) -> bool {
+    GEAR_SLOTS.contains(&slot)
 }
 
 pub fn is_tone_preset(preset: &str) -> bool {
@@ -215,6 +229,18 @@ mod tests {
         let listed: Vec<String> = APPAREL_SLOTS.iter().map(|s| format!("'{s}'")).collect();
         assert!(sql.contains(&format!("CHECK (slot IN ({}))", listed.join(", "))));
         assert!(is_apparel_slot("face") && is_apparel_slot("desk") && !is_apparel_slot("accessory"));
+    }
+
+    #[test]
+    fn the_equipment_slots_are_the_rebuilt_table_check() {
+        let sql = include_str!("../../sql/009_world_rebuild.sql");
+        let listed: Vec<String> = EQUIPMENT_SLOTS.iter().map(|s| format!("'{s}'")).collect();
+        assert!(sql.contains(&format!("CHECK (slot IN ({}))", listed.join(", "))));
+        let joined: Vec<&str> = APPAREL_ITEM_SLOTS.iter().chain(GEAR_SLOTS.iter()).copied().collect();
+        assert_eq!(joined.as_slice(), EQUIPMENT_SLOTS.as_slice());
+        assert_eq!(&APPAREL_ITEM_SLOTS[..5], APPAREL_SLOTS.as_slice());
+        assert!(is_apparel_item_slot("hand") && !is_apparel_item_slot("chair"));
+        assert!(is_gear_slot("chair") && is_gear_slot("monitor") && is_gear_slot("deskset") && !is_gear_slot("hand"));
     }
 
     /// Every bound of every text field: exactly at the limit, one over, blank, trimmed, emoji and

@@ -7,10 +7,12 @@ import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 // and the version GET /api/world reports.
 //
 // Sources: docs/kernel-contract/world-operations.json and packages/shared/src/world.ts
-// (WorldCatalog, WorldCatalogItem, ApparelSlot); design/stage2-3-world-data.md 4.6 point 3 (the
-// eight characters), 6.2 (id and price rules, requires) and 8.3 (block W7: the counts);
-// world-rulings.md 2 (price ranges), 11 (currency name), 21 (slots) and 22 (asset keys
-// `<slot or category>.<item>.<variant>`), and its B8 ruling (character keys).
+// (WorldCatalog, WorldCatalogItem, ApparelSlot, GearSlot, EquipmentSlot);
+// design/stage2-3-world-data.md 4.6 point 3 (the eight characters), 6.2 (id and price rules,
+// requires) and 8.3 (block W7: the counts); world-rulings.md 2 (price ranges), 11 (currency name),
+// 21 (slots) and 22 (asset keys `<slot or category>.<item>.<variant>`), and its B8 ruling
+// (character keys); design/ext-world-complete.md 5.2 and 5.4; design/ext-rulings.md part 3
+// points 3 and 4.
 //
 // The world routes exist in the Rust kernel only; a kernel that has them lists `world` in
 // AO_KERNEL_FEATURES, otherwise the file is skipped.
@@ -18,23 +20,26 @@ import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
-type Category = 'character' | 'apparel' | 'furniture' | 'decor' | 'room';
+type Category = 'character' | 'apparel' | 'gear' | 'furniture' | 'decor' | 'room' | 'facility' | 'pet';
 interface CatalogItem {
   id: string; category: Category; name: string; description?: string; price: number; payer: 'free' | 'member' | 'treasury';
   slot?: string; decorSlot?: string; footprint?: { w: number; d: number }; stackable: boolean; maxOwned?: number;
   requires?: string[]; assetKey: string; retired?: boolean; tags?: string[];
+  availability?: { from: string; to: string }; sets?: string[]; reward?: boolean; decorative?: boolean; zone?: string;
 }
-interface Catalog { version: string; currency: { name: string }; items: CatalogItem[] }
+interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7 (8 characters, 20 apparel, 30 furniture, 10 decor, 4 rooms). */
-const COUNTS: Record<Category, number> = { character: 8, apparel: 20, furniture: 30, decor: 10, room: 4 };
-/** Who pays: design 3.4 point 2 (apparel the member; furniture, decor and rooms the treasury) and 4.6 point 3 (characters are free). */
-const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury' };
-/** Price ranges of world-rulings.md 2; characters cost nothing. */
-const PRICE: Record<Category, [number, number]> = { character: [0, 0], apparel: [60, 400], furniture: [100, 1500], decor: [300, 2000], room: [2000, 10000] };
-/** ApparelSlot of packages/shared/src/world.ts (world-rulings.md 21). */
-const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
-const DECOR_SLOTS = ['floor', 'wall', 'light'];
+/** Items per category: design/stage2-3-world-data.md 8.3, block W7 (8 characters, 20 apparel, 30 furniture, 10 decor, 4 rooms) and 0 for the new categories in 2027.1. */
+const COUNTS: Record<Category, number> = { character: 8, apparel: 20, gear: 0, furniture: 30, decor: 10, room: 4, facility: 0, pet: 0 };
+/** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
+const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
+/** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
+const PRICE: Record<Category, [number, number]> = { character: [0, 0], apparel: [60, 400], gear: [100, 800], furniture: [100, 1500], decor: [300, 2000], room: [2000, 10000], facility: [1500, 6000], pet: [800, 3000] };
+/** ApparelSlot (equipment routes), apparel item slots (including hand) and GearSlot of packages/shared/src/world.ts. */
+const ROUTE_SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
+const APPAREL_SLOTS = ['top', 'bottom', 'head', 'face', 'desk', 'hand'];
+const GEAR_SLOTS = ['chair', 'monitor', 'deskset'];
+const DECOR_SLOTS = ['floor', 'wall', 'light', 'window'];
 /** The eight character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
 const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d'];
 /** Design 6.2: ids and asset keys. */
@@ -57,7 +62,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 8 characters, 20 apparel items, 30 furniture items, 10 decor items and 4 rooms', async t => {
+  it('holds 8 characters, 20 apparel items, 30 furniture items, 10 decor items, 4 rooms and 0 of the new categories', async t => {
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
@@ -88,10 +93,11 @@ describe('GET /api/world/catalog', { skip }, () => {
     }
   });
 
-  it('only apparel has a slot, one of top, bottom, head, face, desk; only decor a decor slot; only furniture a footprint', async t => {
+  it('only apparel and gear have a slot (apparel in 6 slots, gear in 3); only decor a decor slot; only furniture a footprint', async t => {
     const { catalog } = await catalogOf(t);
     for (const item of catalog.items) {
-      if (item.category === 'apparel') assert.ok(SLOTS.includes(item.slot!), `slot ${item.slot} of ${item.id}`);
+      if (item.category === 'apparel') assert.ok(APPAREL_SLOTS.includes(item.slot!), `slot ${item.slot} of ${item.id}`);
+      else if (item.category === 'gear') assert.ok(GEAR_SLOTS.includes(item.slot!), `slot ${item.slot} of ${item.id}`);
       else assert.equal(item.slot, undefined, item.id + ' has no slot');
       if (item.category === 'decor') assert.ok(DECOR_SLOTS.includes(item.decorSlot!), `decor slot ${item.decorSlot} of ${item.id}`);
       else assert.equal(item.decorSlot, undefined, item.id + ' has no decor slot');
@@ -100,7 +106,8 @@ describe('GET /api/world/catalog', { skip }, () => {
       } else assert.equal(item.footprint, undefined, item.id + ' has no footprint');
     }
     const slots = new Set(catalog.items.filter(i => i.category === 'apparel').map(i => i.slot));
-    assert.deepEqual([...slots].sort(), [...SLOTS].sort(), 'something to wear in every slot');
+    for (const slot of ROUTE_SLOTS) assert.ok(slots.has(slot), `something to wear in route slot ${slot}`);
+    for (const slot of slots) assert.ok(APPAREL_SLOTS.includes(slot!), `apparel slot ${slot} is in APPAREL_SLOTS`);
   });
 
   it('prices: whole coins in the range of the category, multiples of 10, paid by the member for apparel and by the treasury for the rest', async t => {
