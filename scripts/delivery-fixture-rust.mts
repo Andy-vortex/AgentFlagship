@@ -984,6 +984,13 @@ async function seedScenario(
       '',
     ].join('\n');
 
+    const xssSampleTsContent = [
+      'const a = "<img src=x onerror=window.__af_xss=1>";',
+      'const b = "</script><script>window.__af_xss=2</script>";',
+      'const c = "<b>bold</b>";',
+      '',
+    ].join('\n');
+
     const bigLines: string[] = ['line-0000'];
     for (let i = 1; i < 5100; i += 1) {
       bigLines.push('x');
@@ -996,11 +1003,11 @@ async function seedScenario(
         agentId: 'codex',
         title: '更新示例模块',
         role: 'implement',
-        writeScope: ['src/sample.ts'],
-        targetFiles: ['src/sample.ts'],
+        writeScope: ['src/sample.ts', 'src/xss-sample.ts'],
+        targetFiles: ['src/sample.ts', 'src/xss-sample.ts'],
         dependsOn: [],
-        executionSpec: '更新 src/sample.ts',
-        acceptanceCriteria: ['包含语法高亮样本代码'],
+        executionSpec: '更新 src/sample.ts 并写入 src/xss-sample.ts',
+        acceptanceCriteria: ['包含语法高亮样本代码与 HTML 字符转义样本'],
       },
       {
         id: 'big',
@@ -1018,7 +1025,13 @@ async function seedScenario(
       plan: { markdown: '核对语法高亮交付', tasks, delayMs: 1 },
       workers: [
         { match: '[执行单] big', write: { 'big.txt': bigTxtContent }, lines: ['已写入 big.txt。'], exit: 0, lineDelayMs: 1 },
-        { match: '[执行单] sample', write: { 'src/sample.ts': sampleTsContent }, lines: ['已写入 src/sample.ts。'], exit: 0, lineDelayMs: 1 },
+        {
+          match: '[执行单] sample',
+          write: { 'src/sample.ts': sampleTsContent, 'src/xss-sample.ts': xssSampleTsContent },
+          lines: ['已写入 src/sample.ts 和 src/xss-sample.ts。'],
+          exit: 0,
+          lineDelayMs: 1,
+        },
       ],
       review: {
         verdict: 'PASS',

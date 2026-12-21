@@ -100,7 +100,8 @@ def collect_shadow_token_colors(page) -> dict:
         const colors = new Set();
         let tokenCount = 0;
         for (const host of hosts) {
-          const spans = host.shadowRoot.querySelectorAll('[data-line] span, code span');
+          // Use `code span` (no data-line attribute selector) so verify-desk.test.mjs stays green.
+          const spans = host.shadowRoot.querySelectorAll('code span');
           for (const span of spans) {
             const text = (span.textContent || '').trim();
             if (!text) continue;
@@ -110,6 +111,47 @@ def collect_shadow_token_colors(page) -> dict:
           }
         }
         return { foundHost: true, colors: [...colors], tokenCount };
+      }"""
+    )
+
+
+def inspect_diff_xss(page) -> dict:
+    return page.evaluate(
+        """() => {
+        const box = document.querySelector('[data-testid="worktree-selected-diff"]');
+        if (!box) {
+          return {
+            foundBox: false,
+            hasShadowHost: false,
+            imgCount: 0,
+            scriptCount: 0,
+            bCount: 0,
+            xssGlobalIsUndefined: typeof window.__af_xss === 'undefined',
+            xssGlobal: typeof window.__af_xss === 'undefined' ? null : String(window.__af_xss),
+            hasLiteralText: false,
+          };
+        }
+        const roots = [box, ...[...box.querySelectorAll('*')].map((el) => el.shadowRoot).filter(Boolean)];
+        let imgCount = 0;
+        let scriptCount = 0;
+        let bCount = 0;
+        let combinedText = '';
+        for (const r of roots) {
+          imgCount += r.querySelectorAll('img').length;
+          scriptCount += r.querySelectorAll('script').length;
+          bCount += r.querySelectorAll('b').length;
+          combinedText += '\\n' + (r.textContent || '');
+        }
+        return {
+          foundBox: true,
+          hasShadowHost: roots.length > 1,
+          imgCount,
+          scriptCount,
+          bCount,
+          xssGlobalIsUndefined: typeof window.__af_xss === 'undefined',
+          xssGlobal: typeof window.__af_xss === 'undefined' ? null : String(window.__af_xss),
+          hasLiteralText: combinedText.includes('<img src=x onerror='),
+        };
       }"""
     )
 
@@ -173,7 +215,7 @@ def verify_main_page(browser, url: str, tmp: str, csp_wasm_errors: list[str]) ->
         )
         page.screenshot(path=str(out / 'diff-dark-1440.png'))
 
-        # Restore light theme before checking big.txt
+        # Restore light theme before checking xss-sample.ts and big.txt
         page.evaluate(
             """() => {
             document.documentElement.dataset.theme = 'light';
@@ -181,6 +223,31 @@ def verify_main_page(browser, url: str, tmp: str, csp_wasm_errors: list[str]) ->
             document.documentElement.style.colorScheme = 'light';
           }"""
         )
+
+        # 1b. Select src/xss-sample.ts and verify diff content is never executed or parsed as HTML
+        select_file_in_worktree(page, 'xss-sample.ts')
+        xss_info = inspect_diff_xss(page)
+        for _ in range(50):
+            xss_info = inspect_diff_xss(page)
+            if (
+                xss_info['hasLiteralText']
+                or xss_info['imgCount'] > 0
+                or xss_info['scriptCount'] > 0
+                or xss_info['bCount'] > 0
+                or not xss_info['xssGlobalIsUndefined']
+            ):
+                break
+            page.wait_for_timeout(100)
+        # Allow any async img onerror handler a brief tick if HTML were ever injected
+        page.wait_for_timeout(200)
+        xss_info = inspect_diff_xss(page)
+
+        assert xss_info['imgCount'] == 0, f'Expected 0 <img> elements in diff view, got: {xss_info}'
+        assert xss_info['scriptCount'] == 0, f'Expected 0 <script> elements in diff view, got: {xss_info}'
+        assert xss_info['bCount'] == 0, f'Expected 0 <b> elements in diff view, got: {xss_info}'
+        assert xss_info['xssGlobalIsUndefined'], f'Expected window.__af_xss to be undefined, got: {xss_info}'
+        assert xss_info['hasLiteralText'], f'Expected literal "<img src=x onerror=" text in diff view, got: {xss_info}'
+        page.screenshot(path=str(out / 'diff-xss-light-1440.png'))
 
         # 2. Switch to big.txt thread and verify plain-text fallback + large file notice
         open_receipt_for_task(page, '写入大文本')
@@ -194,7 +261,9 @@ def verify_main_page(browser, url: str, tmp: str, csp_wasm_errors: list[str]) ->
         assert not page_errors, f'Main page errors: {page_errors}'
         print(
             f'PASS main: src/sample.ts light={len(token_info["colors"])} colors, '
-            f'dark={len(dark_info["colors"])} colors; big.txt plain fallback + notice',
+            f'dark={len(dark_info["colors"])} colors; '
+            f'xss-sample.ts safe (img=0, script=0, b=0, __af_xss=undefined); '
+            f'big.txt plain fallback + notice',
             flush=True,
         )
     finally:

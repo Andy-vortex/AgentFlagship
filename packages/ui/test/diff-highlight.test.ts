@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import {
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINES,
@@ -142,5 +143,42 @@ describe('diffHighlightPlan', () => {
       spacePlan.patch,
       '--- a/my folder/sub dir/file name.ts\n+++ b/my folder/sub dir/file name.ts\n@@ -1,1 +1,1 @@\n-let v = 1;\n+let v = 2;\n',
     );
+  });
+
+  it('source guard: diff components and InspectorPane never use raw HTML injection APIs', () => {
+    const diffDir = new URL('../src/components/diff/', import.meta.url);
+    const diffFiles = readdirSync(diffDir)
+      .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+      .sort()
+      .map((name) => ({
+        label: `packages/ui/src/components/diff/${name}`,
+        url: new URL(name, diffDir),
+      }));
+    assert.ok(diffFiles.length > 0, 'expected diff component source files');
+
+    const targets = [
+      ...diffFiles,
+      {
+        label: 'packages/ui/src/components/InspectorPane.tsx',
+        url: new URL('../src/components/InspectorPane.tsx', import.meta.url),
+      },
+    ];
+    const forbidden = [
+      'dangerouslySetInnerHTML',
+      'innerHTML',
+      'outerHTML',
+      'insertAdjacentHTML',
+      'document.write',
+    ];
+    const hits: string[] = [];
+    for (const target of targets) {
+      const content = readFileSync(target.url, 'utf8');
+      for (const api of forbidden) {
+        if (content.includes(api)) {
+          hits.push(`${target.label}: contains ${api}`);
+        }
+      }
+    }
+    assert.deepEqual(hits, [], 'diff viewer source must not inject raw HTML');
   });
 });
