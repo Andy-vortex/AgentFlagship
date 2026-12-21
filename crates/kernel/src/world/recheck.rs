@@ -177,7 +177,7 @@ mod tests {
         let Ended::Checked(found) = ended else { panic!("not checked: {ended:?}") };
         assert_eq!(found.back_paid, 1, "the held-back salary is paid by the check that ran");
         assert_eq!(money_state(), MoneyState::Sound);
-        assert_eq!(ledger::balances(&conn.borrow()).unwrap()["members"]["codex"], 90);
+        assert_eq!(ledger::balances(&conn.borrow()).unwrap()["members"]["codex"], 80);
     }
 
     /// A check that runs to the end and finds the ledger corrupt is final: no more tries.

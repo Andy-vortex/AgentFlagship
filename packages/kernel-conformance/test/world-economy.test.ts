@@ -50,8 +50,8 @@ type Payer = { kind: 'member'; agentId: string } | { kind: 'treasury' };
 /** Another current member, who never earns anything here. */
 const OTHER = 'claude';
 const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
-/** Salary of one high-tier task: 300, 30 of it to the treasury (design 3.1). */
-const PER_TASK = { member: 270, treasury: 30 };
+/** Salary of one high-tier task: 300, 60 of it to the treasury (design 3.1). */
+const PER_TASK = { member: 240, treasury: 60 };
 /** A plan of more than twelve tasks runs in stages; the fixture plans at most this many per run. */
 const RUN_TASKS = 12;
 /** Enough for every case but the owned limit: the cheapest furniture (100) from the treasury. */

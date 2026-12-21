@@ -46,7 +46,7 @@ test('store: load fetches the snapshot once even when asked twice', async () => 
   assert.equal(fx.requests.filter((r) => r.path === '/api/world').length, 1);
   assert.equal(store().status, 'ready');
   assert.equal(store().world?.displayName, '我的办公室');
-  assert.deepEqual(store().balances, { treasury: 30, members: { a: 270 } });
+  assert.deepEqual(store().balances, { treasury: 60, members: { a: 240 } });
   assert.deepEqual(Object.keys(store().members).sort(), ['a', 'b']);
 });
 
@@ -135,7 +135,7 @@ test('store: an event that arrives before the snapshot answer is applied over it
   gate.resolve(old);
   await loading;
   assert.equal(store().world?.displayName, '后改的');
-  assert.deepEqual(store().balances, { treasury: 20, members: { a: 180 } });
+  assert.deepEqual(store().balances, { treasury: 40, members: { a: 160 } });
 });
 
 test('store: the same event delivered twice, and after the snapshot that holds it, counts once', async () => {
@@ -150,7 +150,7 @@ test('store: the same event delivered twice, and after the snapshot that holds i
   await store().load();
   routeWorldEvent(event);
   stop();
-  assert.deepEqual(store().balances, { treasury: 10, members: { a: 90 } });
+  assert.deepEqual(store().balances, { treasury: 20, members: { a: 80 } });
   assert.equal(store().ledgers.all.entries.length, 1);
   assert.equal(seen.length, 1, 'announced once');
 });
@@ -171,7 +171,7 @@ test('store: a reconnect refetches the snapshot and the ledger page; missed entr
   await new Promise((r) => setTimeout(r, 0));
   stop();
   assert.equal(store().members.b.displayName, '小王');
-  assert.deepEqual(store().balances, { treasury: 30, members: { b: 270 } });
+  assert.deepEqual(store().balances, { treasury: 60, members: { b: 240 } });
   assert.deepEqual(store().ledgers.all.entries.map((e) => e.id), [1]);
   assert.equal(seen.length, 0);
 });
@@ -295,12 +295,12 @@ test('store purchase: balances change only with the kernel answer; one request f
   const p1 = store().purchase('apparel.head.cap-blue', A);
   const p2 = store().purchase('apparel.head.cap-blue', A);
   assert.equal(p1, p2);
-  assert.equal(store().balances.members.a, 270, 'nothing is deducted in advance');
+  assert.equal(store().balances.members.a, 240, 'nothing is deducted in advance');
   assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)]?.inFlight, true);
   const r = await p1;
   assert.ok(r.ok && !r.duplicate);
   assert.equal(fx.requests.filter((q) => q.method === 'POST').length, 1);
-  assert.equal(store().balances.members.a, 210);
+  assert.equal(store().balances.members.a, 180);
   assert.equal(store().inventory.length, 1);
   assert.equal(store().ledgers.all.entries[0].kind, 'purchase');
   assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)], undefined);
@@ -308,7 +308,7 @@ test('store purchase: balances change only with the kernel answer; one request f
   fx.flushEvents();
   assert.equal(store().inventory.length, 1);
   assert.equal(store().ledgers.all.entries.filter((e) => e.kind === 'purchase').length, 1);
-  assert.equal(store().balances.members.a, 210);
+  assert.equal(store().balances.members.a, 180);
 });
 
 test('store purchase: a refusal is final and the next attempt gets a new request id', async () => {
@@ -337,7 +337,7 @@ test('store purchase: a network failure keeps the request id; the retry uses it'
   assert.ok(second.ok && !second.duplicate);
   const ids = fx.requests.filter((q) => q.method === 'POST').map((q) => (q.body as { requestId: string }).requestId);
   assert.equal(ids[0], ids[1]);
-  assert.equal(store().balances.members.a, 210);
+  assert.equal(store().balances.members.a, 180);
 });
 
 test('store purchase: lost answer after the commit, the live event shows it: bought, nothing counts twice', async () => {
@@ -350,11 +350,11 @@ test('store purchase: lost answer after the commit, the live event shows it: bou
   const first = await store().purchase('apparel.head.cap-blue', A);
   // The commit's event came over the socket anyway, with this purchase's request id (B15 review round 3, N3).
   assert.ok(first.ok && first.confirmedLater, 'the ledger shows it: bought');
-  assert.equal(store().balances.members.a, 210);
+  assert.equal(store().balances.members.a, 180);
   assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)], undefined);
   fx.paySalaries('run-2', [{ taskId: 't', agentId: 'a', baseTier: 1 }]);
   stop();
-  assert.equal(store().balances.members.a, 300);
+  assert.equal(store().balances.members.a, 260);
   assert.equal(store().inventory.length, 1);
   assert.equal(store().ledgers.all.entries.filter((e) => e.kind === 'purchase').length, 1);
   assert.deepEqual(seen.map((a) => a.entries.map((e) => e.kind)), [['purchase'], ['salary']], 'each entry announced once');
@@ -373,10 +373,10 @@ test('store purchase: lost answer after the commit, nothing seen yet: the retry 
   // Someone pays a salary meanwhile, so the duplicate answer's balances are now old.
   fx.paySalaries('run-2', [{ taskId: 't', agentId: 'a', baseTier: 1 }]);
   await store().load();
-  assert.equal(store().balances.members.a, 300);
+  assert.equal(store().balances.members.a, 260);
   const retry = await store().purchase('apparel.head.cap-blue', A);
   assert.ok(retry.ok && retry.duplicate, 'a duplicate is a success');
-  assert.equal(store().balances.members.a, 300, 'the duplicate answer does not roll balances back');
+  assert.equal(store().balances.members.a, 260, 'the duplicate answer does not roll balances back');
   assert.equal(store().inventory.length, 1);
   assert.equal(store().purchases[purchaseIntentKey('apparel.head.cap-blue', A)], undefined);
 });
@@ -390,7 +390,7 @@ test('store purchase: treasury purchases, and a locked item comes back as ITEM_L
   assert.equal(!locked.ok && locked.error.kind === 'world' && locked.error.code, 'ITEM_LOCKED');
   const sofa = await store().purchase('furniture.sofa', T);
   assert.ok(sofa.ok);
-  assert.equal(store().balances.treasury, 900 - 600);
+  assert.equal(store().balances.treasury, 1800 - 600);
   assert.equal(store().inventory[0].owner, 'treasury');
 });
 
@@ -426,7 +426,7 @@ test('store announcements: one salary event with several entries is one announce
   fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }, { taskId: 't2', agentId: 'b', baseTier: 1 }]);
   stop();
   assert.equal(seen.length, 1);
-  assert.deepEqual(seen[0].entries.map((e) => [e.agentId, e.memberDelta, e.treasuryDelta]), [['a', 270, 30], ['b', 90, 10]]);
+  assert.deepEqual(seen[0].entries.map((e) => [e.agentId, e.memberDelta, e.treasuryDelta]), [['a', 240, 60], ['b', 80, 20]]);
   assert.equal(seen[0].source, 'event');
 });
 

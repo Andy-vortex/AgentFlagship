@@ -69,7 +69,7 @@ export function filterView(filter: LedgerFilter): 'all' | 'treasury' | 'member' 
 
 /** The empty-list text for a filter (design 6.5 for "everything"). */
 export function emptyLedgerText(filter: LedgerFilter, memberName: string): string {
-  if (filter.kind === 'treasury') return '金库还没有进出。成员领薪水时，每笔抽一成进金库。';
+  if (filter.kind === 'treasury') return '金库还没有进出。成员领薪水时，每笔抽两成进金库。';
   if (filter.kind === 'member') return `${memberName} 还没有流水。完成并合并一个任务、验收通过后，会在这里看到薪水。`;
   return '还没有入账。成员交付并验收通过后，薪水会记在这里。';
 }

@@ -188,8 +188,8 @@ test('payroll data: the fake kernel\'s payroll switch reaches the toast; 5 payro
   assert.equal(seen.length, 5);
   assert.ok(seen.every((a) => a.source === 'event'));
   assert.equal(batches.length, 1);
-  assert.equal(batchSentence(batches[0].items, nameOf), '5 位成员领了薪水，共 +450 金币');
-  assert.deepEqual(store().balances, { treasury: 50, members: { a: 90, b: 90, c: 90, d: 90, e: 90 } });
+  assert.equal(batchSentence(batches[0].items, nameOf), '5 位成员领了薪水，共 +400 金币');
+  assert.deepEqual(store().balances, { treasury: 100, members: { a: 80, b: 80, c: 80, d: 80, e: 80 } });
 });
 
 test('payroll data: after a reconnect, salaries missed while disconnected update balances and the ledger but are not announced', async () => {
@@ -206,7 +206,7 @@ test('payroll data: after a reconnect, salaries missed while disconnected update
   await new Promise((r) => setTimeout(r, 0));
   await store().loadLedger();
   await store().loadLedger({ agentId: 'a' });
-  assert.deepEqual(store().balances, { treasury: 50, members: { a: 270, b: 180 } });
+  assert.deepEqual(store().balances, { treasury: 100, members: { a: 240, b: 160 } });
   assert.deepEqual(store().ledgers.all.entries.map((e) => e.id), [2, 1]);
   assert.equal(seen.length, 0, 'fetched entries never toast');
   // A live payroll after that is announced, and only its own entry.

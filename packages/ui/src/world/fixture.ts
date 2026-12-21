@@ -224,7 +224,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       const reworkCount = s.reworkCount ?? 0;
       const finalTier = Math.max(1, s.baseTier - reworkCount) as 1 | 2 | 3;
       const gross = 100 * finalTier;
-      const treasury = Math.floor((gross * 10) / 100);
+      const treasury = Math.floor((gross * 20) / 100);
       entries.push(post({
         kind: 'salary', createdAt: now(), agentId: s.agentId, gross, memberDelta: gross - treasury, treasuryDelta: treasury,
         salary: {

@@ -1,13 +1,15 @@
 //! Salaries: when a managed run is merged, every task of it pays its last executing member once
-//! (`salary:<runId>:<taskId>`), by difficulty tier less reworks, with 10% to the treasury.
+//! (`salary:<runId>:<taskId>`), by difficulty tier less reworks, with 20% to the treasury.
 //!
 //! - Base tier: the complexity assessment the dispatcher uses (`auto`, never the thinking level
 //!   the user picked), low 1, medium 2, high 3.
 //! - Reworks: the task's attempts with `receipt == "NEEDS_REWORK"` (the member's own check asked
 //!   for it) or `rework == "direct"` (the review sent this task back). A rework caused by a
 //!   prerequisite (`downstream`) and a failed attempt (crash, timeout, stop) do not count.
-//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; treasury `gross × 10 / 100`
+//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; treasury `gross × TREASURY_PERCENT / 100` (20)
 //!   rounded down; the member gets the rest.
+//! - Each salary records the percent it was paid with (`treasury_pct`); entries written before the
+//!   change keep theirs (10). Back pay uses the percent in force when it writes.
 //!
 //! Exactly once: the ledger's `entry_key` is UNIQUE and an insert of an existing key is skipped
 //! (sql/007_world.sql), so saving a merged run again, recovery merging it, and the start-up back
@@ -30,7 +32,7 @@ use crate::{logging, util};
 /// Pay of tier 1; tier 2 and 3 pay twice and three times as much.
 pub const BASE_SALARY: i64 = 100;
 /// The treasury's share of every salary, in percent (rounded down).
-pub const TREASURY_PERCENT: i64 = 10;
+pub const TREASURY_PERCENT: i64 = 20;
 /// Characters of the task title kept on the entry.
 const TITLE_CHARS: usize = 120;
 /// Key prefix of the run snapshots in `app_settings` (`runs::run_key`).
@@ -407,7 +409,7 @@ mod tests {
     #[test]
     fn the_amounts_of_every_tier_add_up_to_gross() {
         // (final tier, gross, member, treasury), the table of the design.
-        for (tier, gross, member, treasury) in [(1, 100, 90, 10), (2, 200, 180, 20), (3, 300, 270, 30)] {
+        for (tier, gross, member, treasury) in [(1, 100, 80, 20), (2, 200, 160, 40), (3, 300, 240, 60)] {
             assert_eq!(amounts(tier), Amounts { gross, member, treasury }, "tier {tier}");
             assert_eq!(amounts(tier).member + amounts(tier).treasury, amounts(tier).gross);
         }
@@ -446,12 +448,12 @@ mod tests {
         let session = session(&conn);
         // (text, attempts, base, reworks, final, gross, treasury, member)
         let cases: [((&str, &str, usize), &[&str], i64, i64, i64, i64, i64, i64); 6] = [
-            (HIGH, &["passed"], 3, 0, 3, 300, 30, 270),
-            (HIGH, &["self", "passed"], 3, 1, 2, 200, 20, 180),
-            (MEDIUM, &["direct", "self", "passed"], 2, 2, 1, 100, 10, 90),
-            (LOW, &["self", "self", "direct", "passed"], 1, 3, 1, 100, 10, 90),
-            (HIGH, &["downstream", "passed"], 3, 0, 3, 300, 30, 270),
-            (MEDIUM, &["failed", "passed"], 2, 0, 2, 200, 20, 180),
+            (HIGH, &["passed"], 3, 0, 3, 300, 60, 240),
+            (HIGH, &["self", "passed"], 3, 1, 2, 200, 40, 160),
+            (MEDIUM, &["direct", "self", "passed"], 2, 2, 1, 100, 20, 80),
+            (LOW, &["self", "self", "direct", "passed"], 1, 3, 1, 100, 20, 80),
+            (HIGH, &["downstream", "passed"], 3, 0, 3, 300, 60, 240),
+            (MEDIUM, &["failed", "passed"], 2, 0, 2, 200, 40, 160),
         ];
         for (i, (text, kinds, base, reworks, tier, gross, treasury, member)) in cases.into_iter().enumerate() {
             let run_id = format!("run_{i}");
@@ -483,14 +485,14 @@ mod tests {
         ];
         let run = merged(&session, tasks, attempts);
         save(&conn, "run_three", &run);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 60, "members": { "codex": 270, "gemini": 180, "claude": 90 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 120, "members": { "codex": 240, "gemini": 160, "claude": 80 } }));
         let entries = ledger::page(&conn, &ledger::LedgerQuery::default()).unwrap();
         let salary = &entries["entries"][0]["salary"];
         assert_eq!(salary["sessionId"], session.as_str());
         assert_eq!((salary["taskId"].as_str(), salary["taskTitle"].as_str()), (Some("low"), Some(LOW.0)));
         let sum: i64 = rows(&conn).iter().map(|r| r.2).sum();
         assert_eq!(sum, 600);
-        assert!(rows(&conn).iter().all(|r| r.3 + r.4 == r.2 && r.4 == r.2 / 10));
+        assert!(rows(&conn).iter().all(|r| r.3 + r.4 == r.2 && r.4 == r.2 * TREASURY_PERCENT / 100));
     }
 
     #[test]
@@ -620,7 +622,7 @@ mod tests {
         assert!(first_hold_warning(MoneyState::Corrupt, "run_c_other") && !first_hold_warning(MoneyState::Corrupt, "run_c_other"));
         assert_eq!(count(&conn), 0);
         assert_eq!(back_pay_now(&mut conn), 1, "a healthy start pays what was held back");
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 40, "members": { "codex": 160 } }));
     }
 
     #[test]
@@ -648,7 +650,7 @@ mod tests {
 
         conn.execute_batch("DROP TRIGGER temp.fail_b;").unwrap();
         assert_eq!(back_pay_now(&mut conn), 2, "the next start pays both");
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 40, "members": { "codex": 360 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 80, "members": { "codex": 320 } }));
         assert_eq!(back_pay_now(&mut conn), 0);
     }
 
@@ -667,7 +669,7 @@ mod tests {
         assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_bad:a".to_string()]);
         assert_eq!(
             ledger::balances(&conn).unwrap(),
-            json!({ "treasury": 30, "members": { "codex": 270 } }),
+            json!({ "treasury": 60, "members": { "codex": 240 } }),
             "no member share, no treasury share"
         );
         // The payroll's own result names the task and why (and so does the log).
@@ -726,7 +728,7 @@ mod tests {
         let keys: Vec<&str> = event["entries"].as_array().unwrap().iter().map(|e| e["salary"]["taskId"].as_str().unwrap()).collect();
         assert_eq!(keys, vec!["a", "b"]);
         assert_eq!(event["entries"][0]["salary"]["finalTier"], 3);
-        assert_eq!(event["balances"], json!({ "treasury": 40, "members": { "codex": 270, "claude": 90 } }));
+        assert_eq!(event["balances"], json!({ "treasury": 80, "members": { "codex": 240, "claude": 80 } }));
         assert!(event.get("acquired").is_none());
 
         // Saved again: nothing written, nothing noted.
@@ -771,7 +773,7 @@ mod tests {
         {
             let mut conn = crate::db::open_database(&dir).unwrap().conn;
             assert_eq!(back_pay_now(&mut conn), 2, "the restart pays the merged run");
-            assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 50, "members": { "codex": 450 } }));
+            assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 100, "members": { "codex": 400 } }));
         }
         {
             let mut conn = crate::db::open_database(&dir).unwrap().conn;
@@ -793,7 +795,7 @@ mod tests {
         let mut conn = crate::db::open_database(&dir).unwrap().conn;
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30, "members": { "codex": 270 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 60, "members": { "codex": 240 } }));
     }
 
     #[test]
@@ -923,7 +925,8 @@ mod tests {
                 for row in &rows {
                     let (agent, gross) = &model[&row.0];
                     assert_eq!((&row.1, row.2), (agent, *gross), "{at}: {}", row.0);
-                    assert_eq!((row.4, row.3), (row.2 / 10, row.2 - row.2 / 10), "{at}: 10% to the treasury");
+                    let treasury = row.2 * TREASURY_PERCENT / 100;
+                    assert_eq!((row.4, row.3), (treasury, row.2 - treasury), "{at}: 20% to the treasury");
                 }
                 // Append-only with growing ids: the earlier rows are unchanged and every new id is
                 // above every earlier one.
@@ -951,5 +954,99 @@ mod tests {
                 assert_eq!(ledger::reconcile(&conn).unwrap(), ledger::Reconciled::Consistent, "{at}: a rebuild changes nothing");
             }
         }
+    }
+
+    #[test]
+    fn the_treasury_takes_twenty_percent_rounded_down() {
+        assert_eq!(TREASURY_PERCENT, 20);
+        assert_eq!(amounts(1), Amounts { gross: 100, member: 80, treasury: 20 });
+        assert_eq!(amounts(2), Amounts { gross: 200, member: 160, treasury: 40 });
+        assert_eq!(amounts(3), Amounts { gross: 300, member: 240, treasury: 60 });
+    }
+
+    #[test]
+    fn every_new_salary_records_the_share_it_was_paid_with() {
+        let conn = util::test_conn("world-payroll-pct");
+        let session = session(&conn);
+        let tasks = vec![task("high", HIGH), task("medium", MEDIUM), task("low", LOW)];
+        let attempts =
+            vec![attempt("high", 0, "codex", "passed"), attempt("medium", 0, "gemini", "passed"), attempt("low", 0, "claude", "passed")];
+        save(&conn, "run_pct", &merged(&session, tasks, attempts));
+        let mut stmt = conn
+            .prepare("SELECT gross, member_delta, treasury_delta, treasury_pct FROM world_ledger WHERE kind = 'salary' ORDER BY id")
+            .unwrap();
+        let paid: Vec<(i64, i64, i64, i64)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(paid.len(), 3);
+        for (gross, member_delta, treasury_delta, treasury_pct) in paid {
+            assert_eq!(treasury_pct, 20);
+            assert_eq!(treasury_delta, gross * 20 / 100);
+            assert_eq!(member_delta, gross - treasury_delta);
+        }
+    }
+
+    #[test]
+    fn salaries_paid_before_the_change_keep_their_ten_percent() {
+        let conn = util::test_conn("world-payroll-old-ten");
+        let session = session(&conn);
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES ('salary:old:t1', 'salary', 'codex', 300, 270, 30, 'old', 't1', 3, 0, 3, 1, 10)",
+            [],
+        )
+        .unwrap();
+        let snapshot_old_row = || -> String {
+            conn.query_row(
+                "SELECT quote(id) || ',' || quote(entry_key) || ',' || quote(kind) || ',' || quote(agent_id) || ',' ||
+                        quote(gross) || ',' || quote(member_delta) || ',' || quote(treasury_delta) || ',' || quote(run_id) || ',' ||
+                        quote(task_id) || ',' || quote(session_id) || ',' || quote(task_title) || ',' || quote(base_tier) || ',' ||
+                        quote(rework_count) || ',' || quote(final_tier) || ',' || quote(item_id) || ',' || quote(request_json) || ',' ||
+                        quote(created_at) || ',' || quote(pay_multiplier_pct) || ',' || quote(treasury_pct) || ',' || quote(milestone_id)
+                 FROM world_ledger WHERE entry_key = 'salary:old:t1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let before = snapshot_old_row();
+
+        save(&conn, "run_new_20", &with_session(one_task(HIGH, &["passed"], "codex"), &session));
+
+        assert_eq!(snapshot_old_row(), before, "the old salary row is unchanged column by column");
+        let old_pct: i64 =
+            conn.query_row("SELECT treasury_pct FROM world_ledger WHERE entry_key = 'salary:old:t1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(old_pct, 10);
+        let new_pct: i64 =
+            conn.query_row("SELECT treasury_pct FROM world_ledger WHERE entry_key = 'salary:run_new_20:core'", [], |r| r.get(0)).unwrap();
+        assert_eq!(new_pct, 20);
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30 + 60, "members": { "codex": 270 + 240 } }));
+    }
+
+    #[test]
+    fn back_pay_records_the_share_in_force_when_it_writes() {
+        let mut conn = util::test_conn("world-payroll-backpay-pct");
+        let session = session(&conn);
+        let run = merged(
+            &session,
+            vec![task("high", HIGH), task("medium", MEDIUM), task("low", LOW)],
+            vec![attempt("high", 0, "codex", "passed"), attempt("medium", 0, "gemini", "passed"), attempt("low", 0, "claude", "passed")],
+        );
+        store_merged_unpaid(&mut conn, "run_bp_20", &run);
+        assert_eq!(count(&conn), 0);
+
+        assert_eq!(back_pay_now(&mut conn), 3);
+
+        let mut stmt = conn
+            .prepare("SELECT gross, member_delta, treasury_delta, treasury_pct FROM world_ledger WHERE kind = 'salary' ORDER BY id")
+            .unwrap();
+        let paid: Vec<(i64, i64, i64, i64)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(paid.len(), 3);
+        for (gross, member_delta, treasury_delta, treasury_pct) in paid {
+            assert_eq!(treasury_pct, 20);
+            assert_eq!(treasury_delta, gross * 20 / 100);
+            assert_eq!(member_delta, gross - treasury_delta);
+        }
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 120, "members": { "codex": 240, "gemini": 160, "claude": 80 } }));
     }
 }

@@ -143,12 +143,12 @@ test('feeds: a new payroll goes to the top of every view it belongs to', async (
   assert.equal(countNewer(feedOf(A)!.entries, topBefore.a), 2);
   assert.equal(feedOf({ kind: 'member', agentId: 'b' })!.entries.length, 1, "b's view is untouched");
   assert.equal(feedOf(TREASURY)!.entries.length, 4);
-  assert.equal(store().balances.members.a, 90 + 270 + 90);
+  assert.equal(store().balances.members.a, 80 + 240 + 80);
   const line = describeLedgerEntry(feedOf(A)!.entries[1], {
     nameOf: () => '小林', isUninstalled: () => false, itemOf: () => null, catalogLoaded: false, view: 'member',
   });
-  assert.equal(line.title, '小林 完成了《修登录页》，得 300 金币；其中金库 30');
-  assert.equal(line.amount, '+270');
+  assert.equal(line.title, '小林 完成了《修登录页》，得 300 金币；其中金库 60');
+  assert.equal(line.amount, '+240');
   // A reader 40 rows down is not pulled up: the list moves by the two new rows and says so.
   assert.deepEqual(newEntriesPlan({ scrollTop: 40 * LEDGER_ROW_HEIGHT, added: 2 }), { notify: true, scrollTop: 42 * LEDGER_ROW_HEIGHT });
   // A member's purchase reaches everything and that member's view, not the treasury's.
