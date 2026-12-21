@@ -4,7 +4,7 @@ Requirements for any kernel implementation, originally derived from where the fo
 
 ## Paths
 
-1. The data directory is `<home>/.agenthub`, where home is resolved by `fsutil::home_dir` (`crates/kernel/src/fsutil.rs:15`): `$HOME` on macOS and Linux, `%USERPROFILE%` on Windows (falling back to the other, then cwd). Build paths with the platform separator; never hard-code `/`. *Linux: run. macOS, Windows: from code reading, not run.*
+1. The data directory is `<home>/.agenthub`, where home is resolved by `fsutil::home_dir` (`crates/kernel/src/fsutil.rs:14`): `$HOME` on macOS and Linux, `%USERPROFILE%` on Windows (falling back to the other, then cwd). Build paths with the platform separator; never hard-code `/`. *Linux: run. macOS, Windows: from code reading, not run.*
 2. Upload file names and session ids are checked against `/`, `\\` and `..` before they become paths (`crates/kernel/src/routes.rs:266` `delete_session`, `crates/kernel/src/uploads.rs`); both separators must be refused on every platform, because a Windows path accepts both. *From code reading; refusal of `../` checked on Linux by the suite.*
 3. Workspace file preview refuses absolute paths and any `..` segment split on both `/` and `\\`, and resolves symlinks before deciding a path is inside the workspace (`check_real` in `crates/kernel/src/workspace_files.rs:137`). On Windows, junctions must be treated like symlinks. *Linux: run. Windows junction case: from code reading, not run.*
 4. Paths returned to the UI (`/api/workspace/file` `path`, tree `path`) normalize separators to `/` on every platform. *From code reading; Linux run.*
@@ -46,7 +46,7 @@ Requirements for any kernel implementation, originally derived from where the fo
 
 ## Line endings and encodings
 
-18. JSON over HTTP and WebSocket is UTF-8 on all platforms; MCP stdio frames end with `\n` (the Rust kernel writes `\n` in `crates/kernel/src/mcp/mod.rs:97` and strips a trailing `\r` on input in `mod.rs:127` to accept `\r\n` from Windows clients). *From code reading; Linux run.*
+18. JSON over HTTP and WebSocket is UTF-8 on all platforms; MCP stdio frames end with `\n` (the Rust kernel writes `\n` in `crates/kernel/src/mcp/mod.rs:97` and strips a trailing `\r` on input in `mod.rs:126` to accept `\r\n` from Windows clients). *From code reading; Linux run.*
 
 ## Child processes in the Rust kernel
 
