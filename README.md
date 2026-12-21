@@ -74,6 +74,7 @@ node --test examples/last-seat/seat.test.mjs
 ### 环境要求
 - Node.js 24.18.0（与 CI 和 .node-version 一致；亦允许 22.13+ 的 22.x）
 - pnpm 12.16.1（根包 packageManager 固定版本）
+- Rust 工具链（版本见 `rust-toolchain.toml`；`pnpm dev`、`pnpm dev:kernel` 与 `pnpm test` 需先编译 Rust 内核发布版）
 - 本机已安装至少一个受支持的 AI CLI（或配置 API 预设）
 
 ### 安装与启动
@@ -82,7 +83,7 @@ node --test examples/last-seat/seat.test.mjs
 # 1. 安装依赖
 pnpm install --frozen-lockfile
 
-# 2. 启动全栈开发环境（Kernel :3001 + UI :5173）
+# 2. 启动全栈开发环境（先编译 Rust 内核发布版，Kernel :3001 + UI :5173）
 pnpm dev
 
 # 3. 与 CI 一致的质量检查与生产构建

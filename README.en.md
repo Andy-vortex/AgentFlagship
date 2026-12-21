@@ -62,7 +62,7 @@ xattr -dr com.apple.quarantine /Applications/AgentFlagship.app
 
 ## Run from source
 
-Use Node.js 24.18.0, pnpm 12.16.1, Git and a supported CLI or configured API provider. Run these commands at the repository root:
+Use Node.js 24.18.0, pnpm 12.16.1, Rust (pinned in `rust-toolchain.toml`), Git and a supported CLI or configured API provider. Run these commands at the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
