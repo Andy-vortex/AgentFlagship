@@ -457,12 +457,19 @@ test('U-P4a1: performance — 200 layouts of 20 members stay within relative spe
   }
   // Shared CI runners can run 3-4x slower under contention, so an absolute millisecond ceiling
   // flakes on healthy code. Instead, interleave a deterministic pure-JS reference workload with
-  // 200 layout passes for 5 pairs and assert on the best (minimum) layout/reference time ratio:
-  // CPU throttling slows both sides equally while an algorithmic regression inflates the ratio.
-  const PAIR_COUNT = 5;
+  // 200 layout passes and assert on the minimum layout/reference time ratio across pairs:
+  // (1) OS preemption or GC pauses during the layout half only make an individual pair worse,
+  //     so running at least 5 pairs and allowing up to 12 pairs before failing gives healthy code
+  //     a fair chance to escape transient noise without false positives.
+  // (2) Known limit: when the machine is completely saturated, a 2x slowdown can occasionally slip
+  //     through (~1 in 10 runs in PT1-R2/R3 measurements), whereas on an idle machine it is
+  //     reliably caught every time.
+  const MIN_PAIRS = 5;
+  const MAX_PAIRS = 12;
   const MAX_RATIO = 1.0;
   const pairs: Array<{ refMs: number; layoutMs: number; ratio: number }> = [];
-  for (let pair = 0; pair < PAIR_COUNT; pair++) {
+  let bestRatio = Number.POSITIVE_INFINITY;
+  for (let pair = 0; pair < MAX_PAIRS; pair++) {
     const refStart = performance.now();
     refChecksum += referenceWork();
     const refMs = performance.now() - refStart;
@@ -475,17 +482,19 @@ test('U-P4a1: performance — 200 layouts of 20 members stay within relative spe
       prev = new Map(r.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
     }
     const layoutMs = performance.now() - layoutStart;
-    pairs.push({ refMs, layoutMs, ratio: layoutMs / refMs });
+    const ratio = layoutMs / refMs;
+    pairs.push({ refMs, layoutMs, ratio });
+    if (ratio < bestRatio) bestRatio = ratio;
+    if (pairs.length >= MIN_PAIRS && bestRatio < MAX_RATIO) break;
   }
   assert.ok(refChecksum > 0, 'reference workload must produce a positive checksum');
-  const bestRatio = Math.min(...pairs.map(p => p.ratio));
   const detail = pairs
     .map((p, i) => `#${i + 1}: layout=${p.layoutMs.toFixed(1)}ms ref=${p.refMs.toFixed(1)}ms ratio=${p.ratio.toFixed(3)}`)
     .join('; ');
-  t.diagnostic(`U-P4a1 perf ratio: best=${bestRatio.toFixed(3)} budget=${MAX_RATIO} (${detail})`);
+  t.diagnostic(`U-P4a1 perf ratio: best=${bestRatio.toFixed(3)} budget=${MAX_RATIO} pairs=${pairs.length} (${detail})`);
   assert.ok(
     bestRatio < MAX_RATIO,
-    `200 runs of 20 tags best ratio ${bestRatio.toFixed(3)} >= budget ${MAX_RATIO} (${detail})`,
+    `200 runs of 20 tags failed: best=${bestRatio.toFixed(3)} budget=${MAX_RATIO} pairs=${pairs.length} (${detail})`,
   );
 });
 
