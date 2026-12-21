@@ -783,7 +783,7 @@ fn a_file_created_during_a_restore_is_kept() {
     assert_no_tmp(&root);
 }
 
-// L5 rule 4: place_no_clobber falls back to rename only when hard links are unsupported, setting noClobber=false.
+// L5-R2 ruling 1: when hard links are unsupported, apply refuses before touching any user file.
 #[test]
 fn without_hard_links_place_falls_back_to_rename_and_says_so() {
     let root = test_dir("w15h-root");
@@ -794,18 +794,22 @@ fn without_hard_links_place_falls_back_to_rename_and_says_so() {
     let (sa, nha) = write_src(&src_dir, "sa", b"newa");
     let (sm, nhm) = write_src(&src_dir, "sm", b"newm");
     let req = mk_req("wb_w15h_1", &root, vec![mk_add("a.txt", sa, nha), mk_modify("m.txt", hm, sm, nhm)]);
+    let before = snapshot(&root);
 
     let hooks = TestHooks { no_hard_links: true, ..Default::default() };
     let out = writer(hooks).apply(&data, &req).unwrap();
-    assert!(matches!(out, Outcome::Applied(_)));
-    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"newa");
-    assert_eq!(fs::read(root.join("m.txt")).unwrap(), b"newm");
-    let j = journal::read(&data.join("wb_w15h_1")).unwrap();
-    assert!(!j.ops[0].no_clobber);
-    assert!(!j.ops[1].no_clobber);
+    assert_eq!(
+        out,
+        Outcome::Refused(vec![Refusal {
+            path: String::new(),
+            reason: RefusalReason::HardLinksUnsupported { dir: String::new(), message: HARD_LINKS_UNSUPPORTED_MSG.to_string() },
+        }])
+    );
+    assert_eq!(snapshot(&root), before);
+    assert!(!data.join("wb_w15h_1").exists());
     assert_no_tmp(&root);
 
-    // Second round: permission error (not unsupported) on hard_link must NOT fall back to rename; must roll back as Io error.
+    // Second round: permission error (not unsupported) on hard_link must roll back as Io error.
     let hm2 = write_file(&root, "m2.txt", b"oldm2");
     let (sa2, nha2) = write_src(&src_dir, "sa2", b"newa2");
     let (sm2, nhm2) = write_src(&src_dir, "sm2", b"newm2");

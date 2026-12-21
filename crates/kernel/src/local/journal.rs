@@ -65,11 +65,20 @@ pub(crate) enum Direction {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum JournalState {
+    Probing,
     Prepared,
     RollingBack,
     Applied,
     RolledBack,
     Recovered,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JournalProbe {
+    pub dir: String,
+    pub src: String,
+    pub dst: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -91,7 +100,6 @@ pub(crate) struct JournalOp {
     pub phase: Phase,
     pub dir: Direction,
     pub rescued: Vec<String>,
-    pub no_clobber: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -105,6 +113,8 @@ pub(crate) struct Journal {
     pub created_at_ms: i64,
     pub planned_dirs: Vec<String>,
     pub created_dirs: Vec<String>,
+    #[serde(default)]
+    pub probes: Vec<JournalProbe>,
     pub ops: Vec<JournalOp>,
     pub outcome: Option<String>,
 }
@@ -231,7 +241,7 @@ pub(crate) fn list_unfinished(journal_root: &Path) -> io::Result<Vec<(PathBuf, i
     let mut out = Vec::new();
     for (_, path) in dirs {
         match read(&path) {
-            Ok(j) if matches!(j.state, JournalState::Prepared | JournalState::RollingBack) => {
+            Ok(j) if matches!(j.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack) => {
                 out.push((path, Ok(j)));
             }
             Ok(_) => {}
@@ -246,7 +256,7 @@ pub(crate) fn list_unfinished(journal_root: &Path) -> io::Result<Vec<(PathBuf, i
 pub(crate) fn archive(journal_root: &Path, id: &str, dest_root: &Path) -> io::Result<PathBuf> {
     let src = journal_root.join(id);
     let journal = read(&src)?;
-    if matches!(journal.state, JournalState::Prepared | JournalState::RollingBack) {
+    if matches!(journal.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "journal is not in a final state"));
     }
     fsutil::ensure_private_dir(dest_root)?;
@@ -311,6 +321,7 @@ mod tests {
             created_at_ms: 1766217600000,
             planned_dirs: vec![],
             created_dirs: vec![],
+            probes: vec![],
             ops: vec![],
             outcome: None,
         }
@@ -411,6 +422,7 @@ mod tests {
   "createdAtMs": 1766217600000,
   "plannedDirs": ["docs/新"],
   "createdDirs": [],
+  "probes": [],
   "ops": [
     {"path": "src/a.txt", "kind": "modify", "oldHash": "ce013625030ba8dba906f756967f9e9ca394464a",
      "newHash": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "oldMode": 33188, "newMode": 33188,
@@ -418,21 +430,21 @@ mod tests {
      "old": ".agentoffice-11111111111111111111111111111111.old",
      "rtmp": ".agentoffice-fedcba9876543210fedcba9876543210.tmp",
      "pre": "pre/0", "post": "new/0", "replaced": false, "status": "pending",
-     "phase": "M0", "dir": "forward", "rescued": [], "noClobber": true},
+     "phase": "M0", "dir": "forward", "rescued": []},
     {"path": "docs/新/说明.md", "kind": "add", "oldHash": null,
      "newHash": "ce013625030ba8dba906f756967f9e9ca394464a", "oldMode": null, "newMode": 33188,
      "tmp": ".agentoffice-00000000000000000000000000000001.tmp",
      "old": ".agentoffice-22222222222222222222222222222222.old",
      "rtmp": ".agentoffice-00000000000000000000000000000002.tmp",
      "pre": null, "post": "new/1", "replaced": false, "status": "pending",
-     "phase": "A0", "dir": "forward", "rescued": [], "noClobber": true},
+     "phase": "A0", "dir": "forward", "rescued": []},
     {"path": "old.log", "kind": "delete", "oldHash": "ce013625030ba8dba906f756967f9e9ca394464a",
      "newHash": null, "oldMode": 33188, "newMode": null,
      "tmp": ".agentoffice-00000000000000000000000000000003.tmp",
      "old": ".agentoffice-33333333333333333333333333333333.old",
      "rtmp": ".agentoffice-00000000000000000000000000000004.tmp",
      "pre": "pre/2", "post": null, "replaced": false, "status": "pending",
-     "phase": "D0", "dir": "forward", "rescued": [], "noClobber": true}
+     "phase": "D0", "dir": "forward", "rescued": []}
   ],
   "outcome": null
 }"#;
@@ -450,7 +462,7 @@ mod tests {
         assert_eq!(parsed.ops[0].kind, OpKind::Modify);
         assert_eq!(parsed.ops[0].phase, Phase::M0);
         assert_eq!(parsed.ops[0].dir, Direction::Forward);
-        assert!(parsed.ops[0].no_clobber);
+        assert!(parsed.probes.is_empty());
         assert_eq!(parsed.ops[1].kind, OpKind::Add);
         assert_eq!(parsed.ops[1].phase, Phase::A0);
         assert_eq!(parsed.ops[2].kind, OpKind::Delete);
@@ -545,6 +557,8 @@ mod tests {
         write(&root.join("done1"), &applied).unwrap();
         let prep = sample_journal("wip1", JournalState::Prepared);
         write(&root.join("wip1"), &prep).unwrap();
+        let probing = sample_journal("probe1", JournalState::Probing);
+        write(&root.join("probe1"), &probing).unwrap();
 
         let moved = archive(&root, "done1", &dest).unwrap();
         assert_eq!(moved, dest.join("done1"));
@@ -554,5 +568,33 @@ mod tests {
         assert!(archive(&root, "wip1", &dest).is_err());
         assert!(root.join("wip1").exists());
         assert!(!dest.join("wip1").exists());
+        assert!(archive(&root, "probe1", &dest).is_err());
+        assert!(root.join("probe1").exists());
+        assert!(!dest.join("probe1").exists());
+    }
+
+    // L5-R2: Probing state and probes field round-trip and are treated as unfinished.
+    #[test]
+    fn probes_and_probing_state_round_trip() {
+        let root = test_dir("journal-j10");
+        let mut j = sample_journal("probe_run", JournalState::Probing);
+        j.probes = vec![
+            JournalProbe {
+                dir: String::new(),
+                src: ".agentoffice-0123456789abcdef0123456789abcdef.tmp".into(),
+                dst: ".agentoffice-fedcba9876543210fedcba9876543210.tmp".into(),
+            },
+            JournalProbe {
+                dir: "sub/dir".into(),
+                src: ".agentoffice-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmp".into(),
+                dst: ".agentoffice-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp".into(),
+            },
+        ];
+        write(&root.join("probe_run"), &j).unwrap();
+        let loaded = read(&root.join("probe_run")).unwrap();
+        assert_eq!(loaded, j);
+        let unfinished = list_unfinished(&root).unwrap();
+        assert_eq!(unfinished.len(), 1);
+        assert_eq!(unfinished[0].1.as_ref().unwrap().state, JournalState::Probing);
     }
 }

@@ -26,7 +26,8 @@ fn busy_rename_retries_then_rolls_back() {
     let hooks = TestHooks {
         fail_attempt: Some(Arc::new(move |k, _attempt| {
             if k == 1 {
-                attempts_c.fetch_add(1, Ordering::SeqCst);
+                let n = attempts_c.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(n <= 4, "busy retry exceeded 1 + busy_retries: {n}");
                 Some(busy_error())
             } else {
                 None

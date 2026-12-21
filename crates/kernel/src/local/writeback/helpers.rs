@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(unix))]
 use crate::local::journal::OpStatus;
-use crate::local::journal::{JournalOp, OpKind, blob_id_file};
+use crate::local::journal::{Journal, JournalOp, OpKind, Phase, blob_id_file};
 use crate::orchestrator::git_run;
 use crate::{util, workspace_files};
 
@@ -352,6 +352,60 @@ pub(super) fn fresh_temp_names() -> (String, String, String) {
         rtmp = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
     }
     (tmp, old, rtmp)
+}
+
+pub(super) fn fresh_probe_names() -> (String, String) {
+    let src = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    let mut dst = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    while dst == src {
+        dst = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    }
+    (src, dst)
+}
+
+pub(super) fn is_valid_tmp_name(name: &str, ext: &str) -> bool {
+    let Some(rest) = name.strip_prefix(TMP_PREFIX) else {
+        return false;
+    };
+    let Some(hex) = rest.strip_suffix(ext) else {
+        return false;
+    };
+    hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) fn validate_journal_names(journal: &Journal) -> bool {
+    for probe in &journal.probes {
+        if !probe.dir.is_empty() && is_unsafe_path(&probe.dir) {
+            return false;
+        }
+        if !is_valid_tmp_name(&probe.src, ".tmp") || !is_valid_tmp_name(&probe.dst, ".tmp") {
+            return false;
+        }
+    }
+    for op in &journal.ops {
+        if is_unsafe_path(&op.path) {
+            return false;
+        }
+        if !is_valid_tmp_name(&op.tmp, ".tmp") || !is_valid_tmp_name(&op.rtmp, ".tmp") || !is_valid_tmp_name(&op.old, ".old") {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn is_initial_phase(phase: Phase) -> bool {
+    matches!(phase, Phase::M0 | Phase::D0 | Phase::A0 | Phase::C0)
+}
+
+/// Find the deepest existing ancestor directory for `rel` under `root` ("" for `root` itself).
+pub(super) fn nearest_existing_parent_rel(root: &Path, rel: &str) -> String {
+    for pr in parent_rels(rel).into_iter().rev() {
+        let p = join_rel(root, &pr);
+        if fs::symlink_metadata(&p).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false) {
+            return pr;
+        }
+    }
+    String::new()
 }
 
 pub(super) fn prune_empty_dirs(root: &Path, dirs: &[String]) {

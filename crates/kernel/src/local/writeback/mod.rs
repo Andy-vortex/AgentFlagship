@@ -10,7 +10,7 @@ mod recover;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -18,18 +18,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_file, copy_hashed, sync_dir,
+    self, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file, copy_hashed,
+    sync_dir,
 };
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
-    check_parents_live, cleanup_stage_dirs, dir_depth, fresh_temp_names, io_err, is_hard_linked, is_unsafe_path, is_valid_id, join_rel,
-    parent_rels, prune_empty_dirs,
+    check_parents_live, cleanup_stage_dirs, dir_depth, fresh_probe_names, fresh_temp_names, io_err, is_hard_linked, is_unsafe_path,
+    is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, prune_empty_dirs,
 };
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
+pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str =
+    "这个文件夹所在的磁盘不支持安全写回（例如 exFAT 或 FAT32 的 U 盘）。请把文件夹放到本机硬盘上再试。";
 pub(crate) const MODE_FILE: u32 = 0o100644;
 pub(crate) const MODE_EXEC: u32 = 0o100755;
 pub(crate) const MODE_LINK: u32 = 0o120000;
@@ -73,6 +76,7 @@ impl Tuning {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CrashPoint {
+    AfterProbeLinked(usize),
     AfterJournal,
     AfterStaged(usize),
     AfterMovedAside(usize),
@@ -90,13 +94,18 @@ pub(crate) type PathHook = Arc<dyn Fn(usize, &Path) + Send + Sync>;
 pub(crate) type FailAttemptHook = Arc<dyn Fn(usize, u32) -> Option<io::Error> + Send + Sync>;
 
 #[cfg(test)]
+pub(crate) type DirPredHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
     pub crash: Option<CrashPoint>,
     pub before_move_aside: Option<PathHook>,
+    pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
     pub before_place: Option<PathHook>,
     pub no_hard_links: bool,
+    pub no_hard_links_for: Option<DirPredHook>,
     pub fail_attempt: Option<FailAttemptHook>,
 }
 
@@ -140,6 +149,7 @@ pub(crate) enum RefusalReason {
     CaseCollision(String),
     Duplicate,
     SourceMismatch,
+    HardLinksUnsupported { dir: String, message: String },
     BadRequest(String),
 }
 
@@ -182,12 +192,6 @@ pub(crate) enum WritebackError {
     Journal(String),
     #[cfg(test)]
     InjectedCrash(CrashPoint),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Placed {
-    Linked,
-    Renamed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +256,16 @@ impl Writer {
     fn fire_move_aside(&self, _op: usize, _target: &Path) {}
 
     #[cfg(test)]
+    fn fire_revert_move(&self, op: usize, target: &Path) {
+        if let Some(ref f) = self.hooks.before_revert_move {
+            f(op, target);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_revert_move(&self, _op: usize, _target: &Path) {}
+
+    #[cfg(test)]
     fn fire_verify(&self, op: usize, old_path: &Path) {
         if let Some(ref f) = self.hooks.before_verify {
             f(op, old_path);
@@ -282,13 +296,97 @@ impl Writer {
     }
 
     #[cfg(test)]
-    fn force_no_hard_links(&self) -> bool {
-        self.hooks.no_hard_links
+    fn force_no_hard_links(&self, rel_dir: &str) -> bool {
+        if self.hooks.no_hard_links {
+            return true;
+        }
+        self.hooks.no_hard_links_for.as_ref().is_some_and(|f| f(rel_dir))
     }
 
     #[cfg(not(test))]
-    fn force_no_hard_links(&self) -> bool {
+    fn force_no_hard_links(&self, _rel_dir: &str) -> bool {
         false
+    }
+
+    /// Probe hard-link support in every target directory (deduplicated, using the nearest
+    /// existing ancestor for planned new directories) before touching any user file.
+    /// Probe names are registered in a `Probing` journal so crash recovery cleans them up.
+    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Option<Refusal>, WritebackError> {
+        if req.changes.is_empty() {
+            return Ok(None);
+        }
+        let mut seen = BTreeSet::new();
+        let mut probes = Vec::new();
+        for ch in &req.changes {
+            let dir = nearest_existing_parent_rel(&req.root, &ch.path);
+            if seen.insert(dir.clone()) {
+                let (src, dst) = fresh_probe_names();
+                probes.push(JournalProbe { dir, src, dst });
+            }
+        }
+        let probe_journal = Journal {
+            version: JOURNAL_VERSION,
+            id: req.id.clone(),
+            root: req.root.clone(),
+            algo: "sha1".to_string(),
+            state: JournalState::Probing,
+            created_at_ms: util::now_ms(),
+            planned_dirs: Vec::new(),
+            created_dirs: Vec::new(),
+            probes: probes.clone(),
+            ops: Vec::new(),
+            outcome: None,
+        };
+        journal::write(jdir, &probe_journal).map_err(|e| io_err("write probing journal", e))?;
+
+        for (idx, probe) in probes.iter().enumerate() {
+            let pdir = if probe.dir.is_empty() {
+                req.root.clone()
+            } else {
+                if let Err(reason) = check_parents_live(&req.root, real_root, &format!("{}/x", probe.dir)) {
+                    cleanup_stage_dirs(jdir, None);
+                    return Ok(Some(Refusal { path: probe.dir.clone(), reason }));
+                }
+                join_rel(&req.root, &probe.dir)
+            };
+            let src_path = pdir.join(&probe.src);
+            let dst_path = pdir.join(&probe.dst);
+            if let Err(e) = OpenOptions::new().write(true).create_new(true).open(&src_path) {
+                cleanup_stage_dirs(jdir, None);
+                return Err(io_err("create hard-link probe", e));
+            }
+            let link_res = if self.force_no_hard_links(&probe.dir) {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"))
+            } else {
+                fs::hard_link(&src_path, &dst_path)
+            };
+            match link_res {
+                Ok(()) => {
+                    #[cfg(test)]
+                    self.maybe_crash(CrashPoint::AfterProbeLinked(idx))?;
+                    #[cfg(not(test))]
+                    let _ = idx;
+                    let _ = fs::remove_file(&dst_path);
+                    let _ = fs::remove_file(&src_path);
+                }
+                Err(err) => {
+                    let _ = fs::remove_file(&dst_path);
+                    let _ = fs::remove_file(&src_path);
+                    cleanup_stage_dirs(jdir, None);
+                    if links_unsupported(&err) {
+                        return Ok(Some(Refusal {
+                            path: probe.dir.clone(),
+                            reason: RefusalReason::HardLinksUnsupported {
+                                dir: probe.dir.clone(),
+                                message: HARD_LINKS_UNSUPPORTED_MSG.to_string(),
+                            },
+                        }));
+                    }
+                    return Err(io_err("probe hard link", err));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn apply(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
@@ -299,8 +397,13 @@ impl Writer {
         }
         let real_root = real_root.expect("real_root present when refusals is empty");
 
-        // Step 1: Full comparison + capture pre-images (still do not touch user folder).
+        // Step 0.5: Probe hard-link support in every target directory before touching user files.
         let jdir = journal_root.join(&req.id);
+        if let Some(refusal) = self.probe_hard_links(&jdir, &real_root, req)? {
+            return Ok(Outcome::Refused(vec![refusal]));
+        }
+
+        // Step 1: Full comparison + capture pre-images (still do not touch user folder).
         let pre_dir = jdir.join("pre");
         let new_dir = jdir.join("new");
         fsutil::ensure_private_dir(&pre_dir).map_err(|e| io_err("create pre dir", e))?;
@@ -437,7 +540,6 @@ impl Writer {
                 phase: init_phase,
                 dir: Direction::Forward,
                 rescued: Vec::new(),
-                no_clobber: true,
             });
         }
 
@@ -484,6 +586,7 @@ impl Writer {
             created_at_ms: util::now_ms(),
             planned_dirs,
             created_dirs: Vec::new(),
+            probes: Vec::new(),
             ops: journal_ops,
             outcome: None,
         };
@@ -550,8 +653,15 @@ impl Writer {
         let mut refusals = Vec::new();
         if !is_valid_id(&req.id) {
             refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("invalid id".into()) });
-        } else if journal_root.join(&req.id).exists() {
-            refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("journal id already exists".into()) });
+        } else {
+            if journal_root.join(&req.id).exists() {
+                refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("journal id already exists".into()) });
+            }
+            if let Some(ref rdir) = req.replaced_dir
+                && rdir.join(&req.id).exists()
+            {
+                refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("replaced id already exists".into()) });
+            }
         }
 
         let real_root = match fs::symlink_metadata(&req.root) {

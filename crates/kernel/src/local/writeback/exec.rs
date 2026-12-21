@@ -8,7 +8,7 @@ use super::CrashPoint;
 #[cfg(unix)]
 use super::helpers::apply_exec_bit;
 use super::helpers::{check_parents_live, io_err, is_busy_error, join_rel, parent_rels, stage_file, unix_mode};
-use super::{JournalCtx, MODE_FILE, Placed, StepResult, WritebackError, Writer};
+use super::{JournalCtx, MODE_FILE, StepResult, WritebackError, Writer};
 
 impl Writer {
     pub(super) fn ensure_planned_parents(&self, ctx: &mut JournalCtx<'_>, rel: &str) -> Result<(), WritebackError> {
@@ -117,9 +117,10 @@ impl Writer {
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M2", e))?;
 
         // M3: Place staged file at T without clobbering.
+        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         self.fire_place(k, &target);
-        let placed = match self.place_no_clobber(ctx, k, &stage_path, &target) {
-            Ok(p) => p,
+        match self.place_no_clobber(k, rel_dir, &stage_path, &target) {
+            Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 // M7: T was created in the race window; keep T, clean S and O.
                 let _ = self.remove_registered_file(ctx, k, &stage_path)?;
@@ -134,12 +135,11 @@ impl Writer {
             Err(err) => {
                 let busy = is_busy_error(&err);
                 // Put O back to T (P2: never delete O while T is absent).
-                let putback_failed = match self.place_no_clobber(ctx, k, &old_path, &target) {
-                    Ok(Placed::Linked) => {
+                let putback_failed = match self.place_no_clobber(k, rel_dir, &old_path, &target) {
+                    Ok(()) => {
                         let _ = self.retry_io(k, || fs::remove_file(&old_path));
                         false
                     }
-                    Ok(Placed::Renamed) => false,
                     Err(e2) if e2.kind() == io::ErrorKind::AlreadyExists => {
                         let _ = self.remove_registered_file(ctx, k, &old_path);
                         false
@@ -152,7 +152,7 @@ impl Writer {
                 }
                 return Err(io_err("place staged file", err));
             }
-        };
+        }
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterPlaced(k))?;
         ctx.journal.ops[k].phase = Phase::M3;
@@ -163,9 +163,7 @@ impl Writer {
         let o_hash = blob_id_file(&old_path).map_err(|e| io_err("verify old file", e))?;
         if o_hash == exp_old {
             self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("remove verified old", e))?;
-            if placed == Placed::Linked {
-                let _ = self.remove_registered_file(ctx, k, &stage_path)?;
-            }
+            let _ = self.remove_registered_file(ctx, k, &stage_path)?;
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
             ctx.journal.ops[k].phase = Phase::M4;
@@ -175,6 +173,7 @@ impl Writer {
         }
 
         // M5: O != exp_old -> user saved right before move-aside; move T aside to m5_path and verify.
+        self.fire_revert_move(k, &target);
         self.move_aside_to_m5(k, &target, &m5_path).map_err(|e| io_err("M5 move target aside", e))?;
         let m5_hash = blob_id_file(&m5_path).map_err(|e| io_err("M5 verify", e))?;
         if m5_hash == exp_new {
@@ -186,11 +185,10 @@ impl Writer {
 
             // M6: Put user's version O back to T without clobbering.
             self.fire_place(k, &target);
-            match self.place_no_clobber(ctx, k, &old_path, &target) {
-                Ok(Placed::Linked) => {
+            match self.place_no_clobber(k, rel_dir, &old_path, &target) {
+                Ok(()) => {
                     self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("M6 remove old link", e))?;
                 }
-                Ok(Placed::Renamed) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     self.rescue_file(ctx, k, &old_path)?;
                     self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("M6 remove rescued old", e))?;
@@ -203,11 +201,10 @@ impl Writer {
             }
         } else {
             // T was modified again by user before M5 moved it aside: put m5_path back, rescue O.
-            match self.place_no_clobber(ctx, k, &m5_path, &target) {
-                Ok(Placed::Linked) => {
+            match self.place_no_clobber(k, rel_dir, &m5_path, &target) {
+                Ok(()) => {
                     let _ = self.retry_io(k, || fs::remove_file(&m5_path));
                 }
-                Ok(Placed::Renamed) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     self.rescue_file(ctx, k, &m5_path)?;
                     let _ = self.retry_io(k, || fs::remove_file(&m5_path));
@@ -218,9 +215,7 @@ impl Writer {
             self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("M5 remove rescued old", e))?;
         }
 
-        if placed == Placed::Linked {
-            let _ = self.remove_registered_file(ctx, k, &stage_path)?;
-        }
+        let _ = self.remove_registered_file(ctx, k, &stage_path)?;
         ctx.journal.ops[k].phase = Phase::M6;
         if dir == Direction::Restore {
             ctx.journal.ops[k].status = OpStatus::Kept;
@@ -276,14 +271,14 @@ impl Writer {
         }
 
         // D3: O != exp_old -> InRevert crash point before action, then put O back without clobbering.
+        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         #[cfg(test)]
         self.maybe_crash(CrashPoint::InRevert(k))?;
         self.fire_place(k, &target);
-        match self.place_no_clobber(ctx, k, &old_path, &target) {
-            Ok(Placed::Linked) => {
+        match self.place_no_clobber(k, rel_dir, &old_path, &target) {
+            Ok(()) => {
                 self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("D3 remove old link", e))?;
             }
-            Ok(Placed::Renamed) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.rescue_file(ctx, k, &old_path)?;
                 self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("D3 remove rescued old", e))?;
@@ -345,9 +340,10 @@ impl Writer {
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write A4", e))?;
             return Ok(StepResult::Conflict);
         }
+        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         self.fire_place(k, &target);
-        let placed = match self.place_no_clobber(ctx, k, &stage_path, &target) {
-            Ok(p) => p,
+        match self.place_no_clobber(k, rel_dir, &stage_path, &target) {
+            Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = self.remove_registered_file(ctx, k, &stage_path)?;
                 ctx.journal.ops[k].phase = Phase::A4;
@@ -365,15 +361,21 @@ impl Writer {
                 let _ = self.remove_registered_file(ctx, k, &stage_path);
                 return Err(io_err("A2 place", e));
             }
-        };
+        }
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterPlaced(k))?;
         ctx.journal.ops[k].phase = Phase::A2;
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write A2", e))?;
 
         // A3: Remove staged link name S if still present.
-        if placed == Placed::Linked {
-            let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+        if fs::symlink_metadata(&stage_path).is_ok() {
+            let s_hash = blob_id_file(&stage_path).map_err(|e| io_err("A3 hash staged file", e))?;
+            let op = &ctx.journal.ops[k];
+            let is_known = s_hash.is_some() && (s_hash == op.old_hash || s_hash == op.new_hash);
+            if !is_known {
+                self.rescue_file(ctx, k, &stage_path)?;
+            }
+            self.retry_io(k, || fs::remove_file(&stage_path)).map_err(|e| io_err("A3 remove staged file", e))?;
         }
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterOp(k))?;
