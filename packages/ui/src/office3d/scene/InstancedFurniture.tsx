@@ -5,8 +5,9 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
-import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
+import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
 import { mixHex, type LightState } from '../logic/lighting.ts';
+import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
   boardFrameParts, bulbIntensity, bulbParts, C, chairParts, glassParts, IDENTITY, MAX_PINS, modelBatch, mugParts,
@@ -16,7 +17,7 @@ import {
 import { useLoadedModel } from './Model';
 
 /** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
-function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
+export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
   const invalidate = useThree(s => s.invalidate);
   useEffect(() => () => batch?.dispose(), [batch]);
   useLayoutEffect(() => {
@@ -68,16 +69,21 @@ function ScreenInstances({ matrices, looks }: { matrices: readonly THREE.Matrix4
 export interface InstancedFurnitureProps {
   plan: RoomPlan;
   desks: readonly DeskPlace[];
-  /** One screen look per desk, in the order of `desks`. */
+  /** One screen look per desk, in the order of `desks` (followed by `emptyDesks`). */
   screens: readonly ScreenLook[];
   pieces: readonly PieceView[];
   /** Lamp level 0..1: how brightly the bulbs glow. */
   lamps: number;
+  emptyDesks?: readonly DeskSlot[];
+  extraChairs?: readonly THREE.Matrix4[];
 }
 
 /** Desks with their screens, keyboards and things, chairs, mugs, lamps, the coffee bar, rug, plants and the optional pieces. */
-export function InstancedFurniture({ plan, desks, screens, pieces, lamps }: InstancedFurnitureProps) {
-  const inst = useMemo(() => roomInstances(plan, desks, pieces), [plan, desks, pieces]);
+export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyDesks, extraChairs }: InstancedFurnitureProps) {
+  const inst = useMemo(
+    () => roomInstances(plan, desks, pieces, { emptyDesks, chairs: extraChairs }),
+    [plan, desks, pieces, emptyDesks, extraChairs],
+  );
   const small = useMemo(() => new SmallThings(), []);
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const width = useThree(s => s.size.width);
@@ -100,8 +106,8 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps }: Inst
 }
 
 /** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
-export function RoomShell({ plan }: { plan: RoomPlan }) {
-  const batch = useMemo(() => partsBatch(shellParts(plan), 1), [plan]);
+export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: readonly Bounds[] }) {
+  const batch = useMemo(() => partsBatch(shellParts(plan, footprint), 1), [plan, footprint]);
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }

@@ -54,6 +54,8 @@ def check_camera_keys(page):
     page.get_by_test_id('office3d-arrange-btn').focus()
     for name in world_btns+[f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
         page.keyboard.press('Tab'); expect(page.get_by_test_id(name)).to_be_focused()
+    # The fixture office is level 0: the terrace and lobby buttons only appear once those rooms are bought.
+    for z in ('terrace', 'lobby'): expect(page.get_by_test_id(f'office3d-zone-{z}')).to_have_count(0)
     targets={}
     for i,z in enumerate(ZONES):
         page.keyboard.press(str(i+1))

@@ -67,9 +67,9 @@ const SQUEEZED_L0_3ROWS: ReadonlyArray<[number, number]> = [
 ];
 const SQUEEZED_L0_4ROWS: ReadonlyArray<[number, number]> = [
   [16, 12], [17, 12],
-  [6, 13], [8, 13], [9, 13], [10, 13],
-  [6, 14], [7, 14], [8, 14], [9, 14], [10, 14],
-  [6, 15], [7, 15], [8, 15], [9, 15], [10, 15],
+  [6, 13], [7, 13], [8, 13], [9, 13], [10, 13],
+  [6, 14], [7, 14], [8, 14], [9, 14], [10, 14], [11, 14],
+  [6, 15], [7, 15], [8, 15], [9, 15], [10, 15], [11, 15],
 ];
 
 // 1
@@ -176,8 +176,8 @@ test('levels: furniture placed on every free cell still fits after each upgrade'
 test('levels: L0 → L1 squeezes out exactly the listed cells', () => {
   const l1 = planOfficeRoom({ level: 1 }, 4);
   const b1 = blockedCells(l1);
-  // 38b54b7 L1 had 122 free cells; extending aisleEndX to 6.96 takes (16,12) and (17,12), leaving 120.
-  assert.equal(freeCells(l1).length, 120);
+  // 38b54b7 L1 had 122 free cells; the longer main aisle takes (16,12) and (17,12), the collaboration table's chairs five more (WU2): 115.
+  assert.equal(freeCells(l1).length, 115);
   const cases: ReadonlyArray<[number, number, ReadonlyArray<[number, number]>]> = [
     [2, 80, SQUEEZED_L0_2ROWS],
     [3, 68, SQUEEZED_L0_3ROWS],

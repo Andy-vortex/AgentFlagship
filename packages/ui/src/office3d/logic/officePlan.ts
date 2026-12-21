@@ -67,7 +67,7 @@ export interface Obstacle extends Bounds {
     | 'reception' | 'execDesk' | 'bookcase';
 }
 
-export type FixtureKind = 'longSofa' | 'armchair' | 'tv' | 'roomBoard' | 'bench' | 'waitingSofa' | 'nameplate' | 'plant';
+export type FixtureKind = 'longSofa' | 'armchair' | 'tv' | 'roomBoard' | 'bench' | 'waitingSofa' | 'nameplate' | 'plant' | 'chair';
 export interface Fixture extends Bounds { what: FixtureKind; rotationY: number }
 
 export interface OfficePlan extends RoomPlan {
@@ -248,12 +248,12 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     lounge.push({ ...at(x, SOFA.z), kind: 'lounge', rotationY: 0, pose: 'sit', way: way([x, frontPath], [CORRIDOR, frontPath]) });
   }
   if (level >= 2) {
-    fixtures.push({ what: 'longSofa', ...bounds(0.04, 2.24, 8.25, 8.75), rotationY: FACE_WINDOWS });
+    fixtures.push({ what: 'longSofa', ...bounds(0.04, 2.24, 7.25, 7.75), rotationY: 0 });
     for (const x of [0.36, 0.88, 1.4, 1.92]) {
-      lounge.push({ ...at(x, 8.45), kind: 'lounge', rotationY: FACE_WINDOWS, pose: 'sit', way: way([x, 7.85], [CORRIDOR, 7.85]) });
+      lounge.push({ ...at(x, 7.55), kind: 'lounge', rotationY: 0, pose: 'sit', way: way([x, 8.15], [CORRIDOR, 8.15]) });
     }
-    fixtures.push({ what: 'armchair', ...bounds(0.2, 0.7, 7.2, 7.7), rotationY: FACE_RIGHT });
-    lounge.push({ ...at(0.45, 7.45), kind: 'lounge', rotationY: FACE_RIGHT, pose: 'sit', way: way([CORRIDOR, 7.45]) });
+    fixtures.push({ what: 'armchair', ...bounds(0.2, 0.7, 8.3, 8.8), rotationY: FACE_RIGHT });
+    lounge.push({ ...at(0.45, 8.55), kind: 'lounge', rotationY: FACE_RIGHT, pose: 'sit', way: way([CORRIDOR, 8.55]) });
   }
   const stools: Vec2[] = [];
   const stoolSpots: Array<[number, number, number]> = [
@@ -400,6 +400,12 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
         },
       ],
     };
+  }
+
+  // Chairs at the collaboration table, the meeting room table and the executive desks: no furniture under them.
+  const CHAIR_HALF = 0.16;
+  for (const s of [...(meeting?.seats ?? []), ...(meetingRoom?.seats ?? []), ...(executive?.offices.map(o => o.seat) ?? [])]) {
+    fixtures.push({ what: 'chair', minX: round(s.x - CHAIR_HALF), maxX: round(s.x + CHAIR_HALF), minZ: round(s.z - CHAIR_HALF), maxZ: round(s.z + CHAIR_HALF), rotationY: s.rotationY });
   }
 
   // Zones in cells.
@@ -804,7 +810,24 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
   };
 }
 
-/** Room bounds of a zone, or null when the zone is locked in this room. For the camera's zone keys. */
+/**
+ * What the camera frames for a zone key, or null when the zone is locked. The zone's own cells, except: the
+ * terrace frames its furnished middle (benches and the table, 0.8 around them), the lobby reaches the front door.
+ */
 export function zoneBounds(plan: OfficePlan, id: ZoneId): Bounds | null {
-  return plan.zones[id]?.bounds ?? null;
+  const zone = plan.zones[id];
+  if (!zone) return null;
+  const b = zone.bounds;
+  if (id === 'lobby') return { ...b, maxZ: round(plan.origin.z + plan.halfD * 2) };
+  if (id === 'terrace') {
+    const things = [...plan.fixtures.filter(f => f.what === 'bench'), ...plan.obstacles.filter(o => o.what === 'terraceTable')];
+    if (things.length > 0) {
+      return {
+        ...b,
+        minX: round(Math.max(b.minX, Math.min(...things.map(t => t.minX)) - 0.8)),
+        maxX: round(Math.min(b.maxX, Math.max(...things.map(t => t.maxX)) + 0.8)),
+      };
+    }
+  }
+  return b;
 }
