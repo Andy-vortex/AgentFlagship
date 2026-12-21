@@ -1,0 +1,371 @@
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(not(unix))]
+use crate::local::journal::OpStatus;
+use crate::local::journal::{JournalOp, OpKind, blob_id_file};
+use crate::orchestrator::git_run;
+use crate::{util, workspace_files};
+
+#[cfg(unix)]
+use super::MODE_EXEC;
+use super::{RefusalReason, TMP_PREFIX, TargetClass, WritebackError};
+
+/// Detect whether the volume containing `root` is case-insensitive.
+/// Any error defaults to `true` (the safer direction).
+pub(crate) fn volume_ignores_case(root: &Path) -> bool {
+    let real = git_run::realpath(root).unwrap_or_else(|_| root.to_path_buf());
+    let comps: Vec<Component<'_>> = real.components().collect();
+    let Some(idx) = comps.iter().rposition(|c| match c {
+        Component::Normal(os) => os.to_string_lossy().chars().any(|ch| ch.is_ascii_alphabetic()),
+        _ => false,
+    }) else {
+        return true;
+    };
+
+    let mut orig = PathBuf::new();
+    let mut flipped = PathBuf::new();
+    for (i, comp) in comps.iter().enumerate() {
+        if i < idx {
+            orig.push(comp.as_os_str());
+            flipped.push(comp.as_os_str());
+        } else if i == idx {
+            let s = comp.as_os_str().to_string_lossy();
+            let swapped: String = s
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_lowercase() {
+                        ch.to_ascii_uppercase()
+                    } else if ch.is_ascii_uppercase() {
+                        ch.to_ascii_lowercase()
+                    } else {
+                        ch
+                    }
+                })
+                .collect();
+            orig.push(comp.as_os_str());
+            flipped.push(swapped);
+            break;
+        }
+    }
+    same_file::is_same_file(&orig, &flipped).unwrap_or(true)
+}
+
+pub(super) fn io_err(context: &str, error: io::Error) -> WritebackError {
+    WritebackError::Io { context: context.to_string(), error }
+}
+
+/// Copied from `crates/kernel/src/workspace_files.rs:146-148` (`has_prefix`).
+fn has_prefix(rel: &str) -> bool {
+    matches!(Path::new(rel).components().next(), Some(Component::Prefix(_)))
+}
+
+/// Copied from `crates/kernel/src/secret.rs:32-49` (`links_unsupported`).
+pub(super) fn links_unsupported(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = error.raw_os_error() else { return false };
+    #[cfg(windows)]
+    let codes = [1, 50];
+    #[cfg(unix)]
+    let codes = {
+        use nix::errno::Errno;
+        [Errno::EPERM as i32, Errno::ENOTSUP as i32, Errno::EOPNOTSUPP as i32, Errno::ENOSYS as i32]
+    };
+    #[cfg(not(any(windows, unix)))]
+    let codes: [i32; 0] = [];
+    codes.contains(&code)
+}
+
+pub(super) fn is_busy_error(error: &io::Error) -> bool {
+    let Some(code) = error.raw_os_error() else { return false };
+    #[cfg(windows)]
+    {
+        matches!(code, 32 | 33 | 5)
+    }
+    #[cfg(unix)]
+    {
+        use nix::errno::Errno;
+        code == Errno::EBUSY as i32 || code == Errno::ETXTBSY as i32
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = code;
+        false
+    }
+}
+
+pub(super) fn is_hard_linked(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.nlink() > 1
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows std does not expose `number_of_links` on stable Rust (unstable `windows_by_handle`).
+        // Accepted per L5 plan ruling P4: skip hard-link check on Windows.
+        let _ = meta;
+        false
+    }
+}
+
+pub(super) fn unix_mode(meta: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0o644
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn apply_exec_bit(orig_mode: u32, target_mode: u32) -> u32 {
+    if target_mode == MODE_EXEC { orig_mode | 0o111 } else { orig_mode & !0o111 }
+}
+
+pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, target_mode: u32) -> Result<(), WritebackError> {
+    let mut src = File::open(src_img).map_err(|e| io_err("open staged source image", e))?;
+    let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
+    let res = (|| -> io::Result<()> {
+        io::copy(&mut src, &mut out)?;
+        out.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        drop(out);
+        let _ = fs::remove_file(dst);
+        return Err(io_err("write staged file", e));
+    }
+    drop(out);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match orig_mode {
+            Some(m) => apply_exec_bit(m, target_mode),
+            None => {
+                if target_mode == MODE_EXEC {
+                    0o755
+                } else {
+                    0o644
+                }
+            }
+        };
+        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(|e| io_err("set staged perms", e))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (orig_mode, target_mode);
+    }
+    Ok(())
+}
+
+pub(super) fn is_valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+    if stem.is_empty() {
+        return false;
+    }
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")) {
+        let mut chars = rest.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            return ch.is_ascii_digit() || matches!(ch, '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
+        }
+    }
+    false
+}
+
+pub(super) fn is_unsafe_path(p: &str) -> bool {
+    if p.is_empty()
+        || p.starts_with('/')
+        || p.contains('\\')
+        || p.contains('\0')
+        || Path::new(p).is_absolute()
+        || has_prefix(p)
+        || workspace_files::has_alias_syntax(p)
+    {
+        return true;
+    }
+    for seg in p.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.eq_ignore_ascii_case(".git")
+            || seg.to_ascii_lowercase().starts_with(TMP_PREFIX)
+            || is_windows_reserved_name(seg)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn join_rel(root: &Path, rel: &str) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for seg in rel.split('/') {
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+pub(super) fn parent_rels(rel: &str) -> Vec<String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        if !cur.is_empty() {
+            cur.push('/');
+        }
+        cur.push_str(part);
+        out.push(cur.clone());
+    }
+    out
+}
+
+pub(super) fn dir_depth(rel: &str) -> usize {
+    rel.matches('/').count()
+}
+
+pub(super) fn rel_beside(rel: &str, name: &str) -> String {
+    match rel.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{name}"),
+        None => name.to_string(),
+    }
+}
+
+pub(super) fn check_parents_live(root: &Path, real_root: &Path, rel: &str) -> Result<(), RefusalReason> {
+    for pr in parent_rels(rel) {
+        let p = join_rel(root, &pr);
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return Err(RefusalReason::OutsideRoot),
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(RefusalReason::Link);
+                }
+                if meta.is_dir() {
+                    let Ok(real) = git_run::realpath(&p) else {
+                        return Err(RefusalReason::OutsideRoot);
+                    };
+                    let Ok(rest) = real.strip_prefix(real_root) else {
+                        return Err(RefusalReason::OutsideRoot);
+                    };
+                    for comp in rest.components() {
+                        if let Component::Normal(os) = comp
+                            && os.to_string_lossy().eq_ignore_ascii_case(".git")
+                        {
+                            return Err(RefusalReason::UnsafePath);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn classify_target(op: &JournalOp, target: &Path) -> TargetClass {
+    let hash = match blob_id_file(target) {
+        Ok(h) => h,
+        Err(_) => return TargetClass::Other,
+    };
+    match op.kind {
+        OpKind::Add => {
+            if hash == op.new_hash {
+                TargetClass::New
+            } else if hash.is_none() {
+                TargetClass::Old
+            } else {
+                TargetClass::Other
+            }
+        }
+        OpKind::Delete => {
+            if hash.is_none() {
+                TargetClass::New
+            } else if hash == op.old_hash {
+                TargetClass::Old
+            } else {
+                TargetClass::Other
+            }
+        }
+        OpKind::Modify => {
+            if hash == op.new_hash {
+                TargetClass::New
+            } else if hash == op.old_hash {
+                TargetClass::Old
+            } else {
+                TargetClass::Other
+            }
+        }
+        OpKind::Chmod => {
+            if hash != op.old_hash {
+                return TargetClass::Other;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let Ok(meta) = fs::symlink_metadata(target) else {
+                    return TargetClass::Other;
+                };
+                let has_exec = meta.permissions().mode() & 0o111 != 0;
+                let want_new = op.new_mode == Some(MODE_EXEC);
+                let want_old = op.old_mode == Some(MODE_EXEC);
+                if has_exec == want_new {
+                    TargetClass::New
+                } else if has_exec == want_old {
+                    TargetClass::Old
+                } else {
+                    TargetClass::Other
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if op.status == OpStatus::Done { TargetClass::New } else { TargetClass::Old }
+            }
+        }
+    }
+}
+
+pub(super) fn fresh_temp_names() -> (String, String, String) {
+    let tmp = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    let mut old = format!("{TMP_PREFIX}{}.old", util::hex(&util::random_bytes::<16>()));
+    while old == tmp {
+        old = format!("{TMP_PREFIX}{}.old", util::hex(&util::random_bytes::<16>()));
+    }
+    let mut rtmp = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    while rtmp == tmp || rtmp == old {
+        rtmp = format!("{TMP_PREFIX}{}.tmp", util::hex(&util::random_bytes::<16>()));
+    }
+    (tmp, old, rtmp)
+}
+
+pub(super) fn prune_empty_dirs(root: &Path, dirs: &[String]) {
+    let mut sorted = dirs.to_vec();
+    sorted.sort_by(|a, b| dir_depth(b).cmp(&dir_depth(a)).then_with(|| b.cmp(a)));
+    for d in sorted {
+        let p = join_rel(root, &d);
+        let _ = fs::remove_dir(&p);
+    }
+}
+
+pub(super) fn cleanup_stage_dirs(jdir: &Path, replaced_run_dir: Option<&Path>) {
+    let _ = fs::remove_dir_all(jdir);
+    if let Some(rdir) = replaced_run_dir {
+        let _ = fs::remove_dir_all(rdir);
+    }
+}
