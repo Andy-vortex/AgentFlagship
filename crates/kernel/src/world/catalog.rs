@@ -1378,7 +1378,7 @@ mod tests {
     #[test]
     fn sets_are_defined_once_and_hold_two_items() {
         let mut value = source_value();
-        value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区" }]);
+        value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }]);
         at(&mut value, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
         at(&mut value, "furniture.speaker")["sets"] = serde_json::json!(["cozy-lounge"]);
         assert!(parse_and_check(&value.to_string()).is_ok());
@@ -1403,10 +1403,27 @@ mod tests {
             }),
             "the id is used twice",
         );
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([
+                    { "id": "a", "name": "套装甲" },
+                    { "id": "b", "name": "套装甲" }
+                ]);
+            }),
+            "set b: the name \"套装甲\" is used twice",
+        );
         assert_refused(&broken(|v| v["sets"] = serde_json::json!([{ "id": "Cozy", "name": "温馨休息区" }])), "is not 1-32 of [a-z0-9-]");
         assert_refused(
             &broken(|v| v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "十三个字的套装名称超出限制" }])),
             "the name is longer than 12 characters",
+        );
+        assert_refused(
+            &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": "x".repeat(81) }])),
+            "set a: the description is longer than 80 characters",
+        );
+        assert_refused(
+            &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": " 有空格 " }])),
+            "set a: the description has leading or trailing whitespace",
         );
         assert_refused(&broken(|v| v["sets"] = serde_json::json!([])), "sets is empty");
         assert_refused(&broken(|v| at(v, "furniture.radio")["sets"] = serde_json::json!([])), "sets is empty; leave it out instead");
