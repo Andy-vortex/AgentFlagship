@@ -122,6 +122,7 @@ mod trace {
     pub(super) struct StepRecord {
         pub step: &'static str,
         pub granted: Duration,
+        pub used: Option<Duration>,
         pub actual: Duration,
         pub branch: StepBranch,
     }
@@ -200,8 +201,15 @@ mod trace {
         with_trace(id, |t| t.http_branch.take()).flatten()
     }
 
-    pub(super) fn record_step(id: Option<u64>, step: &'static str, granted: Duration, actual: Duration, branch: StepBranch) {
-        with_trace(id, |t| t.steps.push(StepRecord { step, granted, actual, branch }));
+    pub(super) fn record_step(
+        id: Option<u64>,
+        step: &'static str,
+        granted: Duration,
+        used: Option<Duration>,
+        actual: Duration,
+        branch: StepBranch,
+    ) {
+        with_trace(id, |t| t.steps.push(StepRecord { step, granted, used, actual, branch }));
     }
 }
 
@@ -334,6 +342,7 @@ fn observe_lifecycle<F: Future>(state: &Shared, budget: &ShutdownBudget, step: &
         let actual = started.elapsed();
         let granted = trace::take_grants(recorder_id).into_iter().last().map(|g| g.granted).unwrap_or(Duration::ZERO);
         let waits = orchestrator::exit_confirm::take_lifecycle_waits_for_test(&state);
+        let used = waits.last().map(|w| w.limit);
         let branch = match waits.last() {
             None => trace::StepBranch::LifecycleNoTracked,
             Some(w) if w.entered_timeout && !w.timed_out => trace::StepBranch::LifecycleWaitedCompleted,
@@ -342,7 +351,7 @@ fn observe_lifecycle<F: Future>(state: &Shared, budget: &ShutdownBudget, step: &
             Some(w) if w.waitable == 0 && w.skipped == 0 => trace::StepBranch::LifecycleNoTracked,
             Some(_) => trace::StepBranch::LifecycleBudgetExhausted,
         };
-        trace::record_step(recorder_id, step, granted, actual, branch);
+        trace::record_step(recorder_id, step, granted, used, actual, branch);
         out
     }
 }
@@ -361,7 +370,7 @@ fn observe_children<F: Future>(budget: &ShutdownBudget, step: &'static str, fut:
         let started = tokio::time::Instant::now();
         let out = fut.await;
         let actual = started.elapsed();
-        trace::record_step(recorder_id, step, granted, actual, trace::StepBranch::ChildrenRan);
+        trace::record_step(recorder_id, step, granted, None, actual, trace::StepBranch::ChildrenRan);
         out
     }
 }
@@ -381,7 +390,7 @@ fn observe_http<F: Future>(budget: &ShutdownBudget, step: &'static str, fut: F) 
         let out = fut.await;
         let actual = started.elapsed();
         let branch = trace::take_http_branch(recorder_id).unwrap_or(trace::StepBranch::HttpOther);
-        trace::record_step(recorder_id, step, granted, actual, branch);
+        trace::record_step(recorder_id, step, granted, None, actual, branch);
         out
     }
 }
@@ -412,7 +421,7 @@ fn observe_abandon<F: Future>(state: &Shared, budget: &ShutdownBudget, step: &'s
             let max_wait = abandon_waits.iter().map(|w| w.wait).max().unwrap_or(Duration::ZERO);
             (max_wait, trace::StepBranch::AbandonNormalWait)
         };
-        trace::record_step(recorder_id, step, granted, actual, branch);
+        trace::record_step(recorder_id, step, granted, None, actual, branch);
         out
     }
 }
@@ -432,7 +441,7 @@ fn observe_finish<F: Future>(budget: &ShutdownBudget, step: &'static str, fut: F
         let out = fut.await;
         let actual = started.elapsed();
         let granted = trace::take_grants(recorder_id).into_iter().map(|g| g.granted).max().unwrap_or(Duration::ZERO);
-        trace::record_step(recorder_id, step, granted, actual, trace::StepBranch::FinishRan);
+        trace::record_step(recorder_id, step, granted, None, actual, trace::StepBranch::FinishRan);
         out
     }
 }
@@ -607,6 +616,12 @@ mod tests {
 
         let finish_cleanup_ran = Arc::new(AtomicBool::new(false));
         let finish_flag = finish_cleanup_ran.clone();
+        let stop_children_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let stop_children_limit_c = stop_children_limit.clone();
+        let close_http_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let close_http_limit_c = close_http_limit.clone();
+        let finish_limit = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let finish_limit_c = finish_limit.clone();
         let scaled_total = Duration::from_millis(800);
         let scaled_mandatory_tail = scale_reserve(MANDATORY_TAIL_RESERVE, scaled_total);
         let scaled_post_abandon = scale_reserve(POST_ABANDON_RESERVE, scaled_total);
@@ -618,16 +633,19 @@ mod tests {
             budget,
             || {},
             |stop_limit| async move {
+                *stop_children_limit_c.lock().unwrap() = Some(stop_limit);
                 // Child tree never exits: consumes the full `stop_limit`.
                 tokio::time::sleep(stop_limit).await;
             },
             |http_limit| async move {
+                *close_http_limit_c.lock().unwrap() = Some(http_limit);
                 // Stuck HTTP keep-alive connection: consumes the full `http_limit`.
                 tokio::time::sleep(http_limit).await;
             },
             |finish_budget| async move {
                 // Unresponsive shim: consumes the full `for_finish` wait, then mandatory cleanup runs.
                 let wait = finish_budget.for_finish(FINISH_ABANDON_WAIT);
+                *finish_limit_c.lock().unwrap() = Some(wait);
                 tokio::time::sleep(wait).await;
                 finish_flag.store(true, Ordering::SeqCst);
             },
@@ -647,6 +665,20 @@ mod tests {
         let settle = trace.step("settle");
         let abandon_all = trace.step("abandon_all");
         let finish = trace.step("finish_containment");
+
+        assert_eq!(shut_down.used, Some(shut_down.granted), "shut_down must use its budgeted grant");
+        assert_eq!(settle.used, Some(settle.granted), "settle must use its budgeted grant");
+        assert_eq!(
+            stop_children_limit.lock().unwrap().expect("stop_children must receive limit"),
+            stop_children.granted,
+            "stop_children must receive its budgeted grant"
+        );
+        assert_eq!(
+            close_http_limit.lock().unwrap().expect("close_http must receive limit"),
+            close_http.granted,
+            "close_http must receive its budgeted grant"
+        );
+        assert_eq!(finish_limit.lock().unwrap().expect("finish must compute limit"), finish.granted, "finish must use its budgeted grant");
 
         assert_eq!(shut_down.branch, StepBranch::LifecycleWaitedTimedOut, "non-unconfirmed worker must wait until timeout in shut_down");
         assert_eq!(abandon_all.branch, StepBranch::AbandonNormalWait, "non-unconfirmed worker must use normal abandon wait");
@@ -755,6 +787,9 @@ mod tests {
         let settle = trace.step("settle");
         let abandon_all = trace.step("abandon_all");
         let finish = trace.step("finish_containment");
+
+        assert_eq!(shut_down.used, Some(shut_down.granted), "shut_down must use its budgeted grant");
+        assert_eq!(settle.used, Some(settle.granted), "settle must use its budgeted grant");
 
         assert_eq!(
             shut_down.branch,
@@ -867,6 +902,8 @@ mod tests {
         let shut_down = trace.step("shut_down");
         let settle = trace.step("settle");
         let abandon_all = trace.step("abandon_all");
+        assert_eq!(shut_down.used, Some(shut_down.granted), "shut_down must use its budgeted grant");
+        assert_eq!(settle.used, Some(settle.granted), "settle must use its budgeted grant");
         assert_eq!(
             shut_down.branch,
             StepBranch::LifecycleWaitedCompleted,

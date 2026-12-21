@@ -124,6 +124,7 @@ pub(crate) struct AbandonWaitRecord {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LifecycleWaitRecord {
+    pub limit: Duration,
     pub waitable: usize,
     pub skipped: usize,
     pub entered_timeout: bool,
@@ -619,10 +620,17 @@ pub(crate) fn abandon_waits_for_test(state: &Shared) -> Vec<AbandonWaitRecord> {
 
 /// Records the actual outcome of `control::wait_for_tracked` for this `AppState`.
 #[cfg(test)]
-pub(crate) fn record_lifecycle_wait_for_test(state: &Shared, waitable: usize, skipped: usize, entered_timeout: bool, timed_out: bool) {
+pub(crate) fn record_lifecycle_wait_for_test(
+    state: &Shared,
+    limit: Duration,
+    waitable: usize,
+    skipped: usize,
+    entered_timeout: bool,
+    timed_out: bool,
+) {
     let mut store = lock_store();
     let inst = store.instance_id(state);
-    store.lifecycle_waits.entry(inst).or_default().push(LifecycleWaitRecord { waitable, skipped, entered_timeout, timed_out });
+    store.lifecycle_waits.entry(inst).or_default().push(LifecycleWaitRecord { limit, waitable, skipped, entered_timeout, timed_out });
 }
 
 /// Drains and returns the `control::wait_for_tracked` records since the last drain for this `AppState`.
