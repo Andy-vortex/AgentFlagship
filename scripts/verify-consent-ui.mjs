@@ -100,6 +100,94 @@ test('switching workspace clears the old list at once and ignores its late answe
   assert.ok(seen.every((s) => s.workspacePath !== '/b' || s.requests.every((r) => r.workspaceKey === '/b')));
 });
 
+test('switching to an empty workspace clears the old list and ignores its late answer', async () => {
+  const pending = [];
+  const calledPaths = [];
+  const api = {
+    list: (path) => {
+      calledPaths.push(path);
+      const d = deferred();
+      pending.push(d);
+      return d.promise;
+    },
+    decide: async () => ({}),
+    revoke: async () => ({}),
+  };
+  const seen = [];
+  const list = new state.WorkspaceCommandList(api, (s) => seen.push(s), '/a');
+  const first = list.load('/a');
+  pending[0].resolve({ requests: [cmd('a1', '/a')] });
+  await first;
+  assert.deepEqual(list.state.requests.map((r) => r.id), ['a1']);
+
+  const slowA = list.load('/a');
+  await list.load('');
+  assert.equal(list.state.workspacePath, '');
+  assert.deepEqual(list.state.requests, []);
+  assert.equal(list.state.loading, false);
+  assert.equal(list.state.loadError, null);
+  assert.deepEqual(calledPaths, ['/a', '/a'], 'empty workspace does not query the kernel');
+
+  pending[1].resolve({ requests: [cmd('a2', '/a')] });
+  await slowA;
+  assert.equal(list.state.workspacePath, '');
+  assert.deepEqual(list.state.requests, [], 'late /a answer does not appear under an empty workspace');
+  assert.ok(seen.every((s) => s.workspacePath !== '' || s.requests.length === 0));
+});
+
+test('switching workspace while an action is in flight drops its late result and error and leaves the new workspace unblocked', async () => {
+  let bReads = 0;
+  let pendingDecide = deferred();
+  let pendingRevoke = deferred();
+  const api = {
+    list: async (path) => {
+      if (path === '/b') bReads++;
+      return { requests: [cmd(path === '/a' ? 'a1' : 'b1', path)] };
+    },
+    decide: () => pendingDecide.promise,
+    revoke: () => pendingRevoke.promise,
+  };
+  const list = new state.WorkspaceCommandList(api, noop, '/a');
+  await list.load('/a');
+  assert.deepEqual(list.state.requests.map((r) => r.id), ['a1']);
+
+  // In-flight approve on /a fails after switching to /b: error must not leak into /b and /b must not be blocked.
+  const actingFail = list.act(list.state.requests[0], 'approve');
+  assert.equal(list.state.busy, 'a1');
+  await list.load('/b');
+  assert.equal(list.state.workspacePath, '/b');
+  assert.equal(list.state.busy, null);
+  assert.equal(list.state.actionError, null);
+  assert.deepEqual(list.state.requests.map((r) => r.id), ['b1']);
+  assert.equal(bReads, 1);
+
+  pendingDecide.reject(new Error('旧工作区审批失败'));
+  await actingFail;
+  assert.equal(list.state.workspacePath, '/b');
+  assert.equal(list.state.actionError, null, 'late error from /a must not appear in /b');
+  assert.equal(list.state.busy, null, '/b busy state must stay unblocked');
+  assert.deepEqual(list.state.requests.map((r) => r.id), ['b1']);
+  assert.equal(bReads, 1, 'late action from /a must not trigger a reload for /b');
+  assert.doesNotMatch(renderCommands(list.state), /role="alert"/);
+
+  // In-flight revoke on /a succeeds after switching to /b: must not trigger a reload or clear /b busy.
+  await list.load('/a');
+  pendingRevoke = deferred();
+  pendingDecide = deferred();
+  const actingOk = list.act(list.state.requests[0], 'revoke');
+  await list.load('/b');
+  const bAct = list.act(list.state.requests[0], 'refuse');
+  assert.equal(list.state.busy, 'b1');
+  pendingRevoke.resolve({});
+  await actingOk;
+  assert.equal(list.state.busy, 'b1', 'late /a completion must not clear /b busy');
+  assert.equal(bReads, 2, 'late /a completion must not reload /b');
+  pendingDecide.resolve({});
+  await bAct;
+  assert.equal(list.state.busy, null);
+  assert.equal(bReads, 3);
+});
+
 test('a failed decision stays visible after the list is re-read, until the next action', async () => {
   let decideFails = true;
   const api = { list: async () => ({ requests: [cmd('a', '/work')] }),
