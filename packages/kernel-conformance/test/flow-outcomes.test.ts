@@ -421,7 +421,13 @@ describe('worker outcomes that need their own kernel', () => {
       'receipt of the aborted thread',
       60_000,
     );
-    await waitForDelivery(k, sid, runId, ['CANCELLED'], 60_000);
+    await waitForDelivery(
+      k,
+      sid,
+      runId,
+      d => d.reason === 'CANCELLED' && d.execution !== 'working' && d.review !== 'waiting',
+      60_000,
+    );
     const list = (await k.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sid } })).body as any[];
     const invalidEvents = ev.invalid.map(e => e.message);
 
