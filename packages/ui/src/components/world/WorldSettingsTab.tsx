@@ -2,6 +2,7 @@ import React, { useId, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { describeWorldFailure } from '../../world/api.ts';
 import { useWorldStore } from '../../world/store.ts';
+import { SoundSettingsSection } from '../../office3d/sound/SoundSettingsSection';
 import {
   WORLD_NAME_FALLBACK,
   WORLD_NAME_MAX,
@@ -57,7 +58,12 @@ export const WorldSettingsTab: React.FC = () => {
       </p>
     );
   }
-  return <WorldNameForm current={world.displayName} />;
+  return (
+    <>
+      <WorldNameForm current={world.displayName} />
+      <SoundSettingsSection />
+    </>
+  );
 };
 
 const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
