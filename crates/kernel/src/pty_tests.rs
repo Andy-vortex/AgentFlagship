@@ -774,8 +774,36 @@ async fn terminal_child_obeying_sigterm_leaves_no_grandchild() {
 
 // TS: pty-windows-exit.test.ts — Windows: 自然退出的伪终端只关闭控制台，不 fork 进程列表助手、不杀旧 PID、不留工作线程和管道
 #[cfg(windows)]
+const HANDLE_PROBE: &str = "AF_PTY_HANDLE_PROBE";
+
+/// Runs `windows_natural_exit_handle_probe_entry` in a test process of its own, so the process
+/// HandleCount it measures holds only this test's terminals, not handles of sibling tests running
+/// in parallel in the same cargo test process.
+#[cfg(windows)]
+#[test]
+fn windows_natural_exit_closes_console_without_leaking_workers_or_handles() {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["pty::tests::windows_natural_exit_handle_probe_entry", "--exact", "--nocapture", "--test-threads=1"])
+        .env(HANDLE_PROBE, "1")
+        .stdin(std::process::Stdio::null())
+        .creation_flags(contain::windows::CREATE_NO_WINDOW)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "handle probe failed: stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains("1 passed"), "handle probe did not run: stdout={stdout}");
+    assert!(stdout.contains("AF_HANDLE_PROBE_MEASURED"), "handle probe skipped its measurement: stdout={stdout}");
+}
+
+/// Not a test of its own: the body that `windows_natural_exit_closes_console_without_leaking_workers_or_handles`
+/// runs in a separate process. Does nothing in a normal run.
+#[cfg(windows)]
 #[tokio::test]
-async fn windows_natural_exit_closes_console_without_leaking_workers_or_handles() {
+async fn windows_natural_exit_handle_probe_entry() {
+    if std::env::var_os(HANDLE_PROBE).is_none() {
+        return;
+    }
     // `#![forbid(unsafe_code)]` and no `windows-sys` dependency in `agentflagship-kernel`:
     // query the current process HandleCount via PowerShell (without spawning a window) and also
     // verify every terminal closes its master/writer and stops its reader thread.
@@ -821,9 +849,8 @@ async fn windows_natural_exit_closes_console_without_leaking_workers_or_handles(
     run_batch(0).await;
     let handles_after_batch1 = handle_count();
 
-    // Run 5 more batches (20 terminals total). A leak of even 1 handle per terminal would grow
-    // HandleCount by >= 20, exceeding the +12 margin; +12 absorbs transient handle churn from
-    // sibling tests sharing the cargo test process while still catching a 1-handle/terminal leak.
+    // Run 5 more batches (20 terminals total). +12 absorbs tokio blocking-pool thread churn inside
+    // the probe process (measured 0..+4); a leak of 1 handle per terminal grows HandleCount by >= 20.
     for batch in 1..=5 {
         run_batch(batch).await;
     }
@@ -833,6 +860,7 @@ async fn windows_natural_exit_closes_console_without_leaking_workers_or_handles(
         "process handle count leaked across 20 terminals: after_batch1={handles_after_batch1}, after_batch6={}",
         handle_count()
     );
+    println!("AF_HANDLE_PROBE_MEASURED after_batch1={handles_after_batch1}");
 }
 
 // TS: program-launch.test.ts — node-pty: a prompt with line breaks, quotes and cmd.exe characters reaches an installed CLI byte for byte
