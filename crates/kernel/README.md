@@ -2,7 +2,7 @@
 
 The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
 local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
-database (versions 1–6 shared with the TypeScript kernel, plus version 7 for the small world),
+database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world),
 serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
 relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
 work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and
@@ -40,7 +40,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–7 (`sql/*.sql`, v1–v6 shared with the TypeScript kernel, v7 small world), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–7 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
@@ -166,7 +166,7 @@ Thread states: `PENDING` ─slot─▶ `RUNNING` ─exit─▶ `REVIEWING` ─re
 `REWORKING` ─▶ `RUNNING` again (bounded by the attempt limit), or `FAILED` (exit code, time
 limit, abort, environment failure). A thread that never started ends as `FAILED` with "未启动…"
 or "已由用户取消（未开始）". Pause and resume stop and continue the worker's terminal and log a
-line; the thread status stays as it is, as in the TypeScript kernel.
+line; the thread status stays as it is, as in the former TypeScript kernel.
 
 All SQLite work runs on one dedicated thread (`Db::call` sends a closure and awaits its answer), so
 no query blocks the async runtime.
@@ -201,7 +201,7 @@ The rules (no shell, Windows shims, groups, stop, limits) are platforms.md items
 ## Git work trees
 
 `worktree::Worktrees` keeps one work tree per thread at `<data>/worktrees/<session>/<thread>` on
-branch `agentoffice/<thread>`, mirroring `packages/kernel/src/pty/worktree-manager.ts`:
+branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manager.ts`:
 
 - `prepare` validates both ids (`[A-Za-z0-9_-]+`), replaces a leftover work tree and branch, adds
   the work tree from `HEAD` (or from an explicit base commit, checked with
@@ -223,8 +223,10 @@ branch `agentoffice/<thread>`, mirroring `packages/kernel/src/pty/worktree-manag
    must be an operation there; the kernel must not invent routes. If the contract has to change,
    that is a contract change, not a kernel change: stop and discuss it first. A unit test in
    `server.rs` checks that `CONTRACT_OPERATIONS` matches `openapi.yaml`.
-2. Read the TypeScript handler (`packages/kernel/src/server.ts` and what it calls) for status
-   codes, error messages and codes, field order and events.
+2. Read the operation in `docs/kernel-contract/openapi.yaml` and the corresponding row in
+   `docs/kernel-contract/parity.md` for status codes, error messages and codes, field order and
+   events (when you need the legacy TypeScript handler for reference, run
+   `git show 5cd67ea:packages/kernel/src/server.ts`).
 3. Add a typed request struct (`#[derive(Deserialize)]`, `#[serde(rename_all = "camelCase")]`,
    `Option` fields) and parse with `server::parse_json(bytes, message, code)`, so a malformed body
    is a 400 with the route's code. Read bodies with `server::read_body` and a limit.
@@ -232,11 +234,12 @@ branch `agentoffice/<thread>`, mirroring `packages/kernel/src/pty/worktree-manag
    from the handler with `state.db.call(move |conn| ...)`.
 5. Register the handler in `routes::api`. The access checks run before it in `server::pipeline`;
    do not repeat them.
-6. Broadcast the same WebSocket events as the TypeScript kernel through `state.hub`.
-7. Run the conformance file that covers the route against the release build and update
-   `docs/kernel-contract/rust-kernel-progress.json` (a `not-yet` file that now passes must be
-   moved to `pass`, or `pnpm test:kernel-rs` fails). Where you knowingly differ from the
-   TypeScript kernel, add a line under "Rust kernel differences" in `open-questions.md`.
+6. Broadcast the events `ws.md` and the operation's `x-events` list specify through `state.hub`.
+7. Run the conformance file that covers the route against the release build
+   (`node scripts/kernel-rs.mjs --only <file>`), and register any new conformance file in
+   `FILE_SECONDS` in `scripts/kernel-rs.mjs`. Where you knowingly differ from the frozen TypeScript
+   baseline, add a line under "Rust kernel behaviour (differences from the frozen TypeScript
+   baseline 5cd67ea)" in `open-questions.md`.
 
 A contract operation without a handler answers `501 NOT_IMPLEMENTED` after the access checks.
 Never answer a route with a made-up result to make a test pass: serve it honestly, or leave it
@@ -252,8 +255,8 @@ shell), `rusqlite` (bundled SQLite with FTS5), `serde`/`serde_json`, `aes-gcm`, 
 `base64`, `getrandom` (secrets and the token), `chrono` (local time for history time text and date
 hints), `regex` (the orchestrator's text rules, ported from JavaScript regular expressions;
 lookaheads are written out by hand), `reqwest` with `rustls` only (outbound HTTP in `net.rs`; no
-native TLS, no cookies, no redirects), `sha1` (the skill ids the TypeScript kernel derives with
-SHA-1), `ignore` (the `.gitignore` matcher of the code index; only its matcher is used, the walk is
+native TLS, no cookies, no redirects), `sha1` (skill ids derived with SHA-1, as the former
+TypeScript kernel did), `ignore` (the `.gitignore` matcher of the code index; only its matcher is used, the walk is
 the kernel's own), `oxc_parser` / `oxc_allocator` / `oxc_diagnostics` / `oxc_span` (JS/TS syntax
 verification in `readback.rs` / `js_syntax.rs`), and the workspace crate `contain` (`crates/contain`,
 isolating all OS containment FFI and `unsafe` code so `agentflagship-kernel` keeps
