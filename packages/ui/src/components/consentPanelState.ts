@@ -1,0 +1,212 @@
+import type { ExternalSourceId, ExternalSourceInfo, WorkspaceCommandRequest } from '@agent-office/shared';
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+// ---------------------------------------------------------------------------
+// 工作区命令列表
+// ---------------------------------------------------------------------------
+
+export interface CommandListState {
+  /** 列表属于哪个工作区；切换后旧工作区的记录立刻清掉 */
+  workspacePath: string;
+  requests: WorkspaceCommandRequest[];
+  loading: boolean;
+  /** 读取列表失败；下一次读取成功即清掉 */
+  loadError: string | null;
+  /** 允许、不执行、撤销失败；下一次操作或切换工作区时清掉 */
+  actionError: string | null;
+  /** 正在处理的记录 */
+  busy: string | null;
+}
+
+export interface CommandListApi {
+  list(workspacePath: string): Promise<{ requests: WorkspaceCommandRequest[] }>;
+  decide(id: string, decision: 'approve' | 'refuse', contentHash: string): Promise<unknown>;
+  revoke(id: string): Promise<unknown>;
+}
+
+export function initialCommandListState(workspacePath: string): CommandListState {
+  return { workspacePath, requests: [], loading: !!workspacePath, loadError: null, actionError: null, busy: null };
+}
+
+/**
+ * What the panel may show for `workspacePath`: the held state only if it belongs to that
+ * workspace, otherwise an empty state for it. Deciding this while rendering means a workspace
+ * switch never commits a frame with the previous workspace's commands and their buttons.
+ */
+export function visibleCommandListState(state: CommandListState, workspacePath: string): CommandListState {
+  return state.workspacePath === workspacePath ? state : initialCommandListState(workspacePath);
+}
+
+/**
+ * 读取和操作工作区命令列表。每次读取带序号，只采用最后一次发出的读取结果，
+ * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
+ */
+export class WorkspaceCommandList {
+  private readonly api: CommandListApi;
+  private readonly onChange: (state: CommandListState) => void;
+  private seq = 0;
+  private current: CommandListState;
+
+  constructor(api: CommandListApi, onChange: (state: CommandListState) => void, workspacePath: string) {
+    this.api = api;
+    this.onChange = onChange;
+    this.current = initialCommandListState(workspacePath);
+  }
+
+  get state(): CommandListState {
+    return this.current;
+  }
+
+  private disposed = false;
+
+  private set(next: Partial<CommandListState>): void {
+    if (this.disposed) return;
+    this.current = { ...this.current, ...next };
+    this.onChange(this.current);
+  }
+
+  /** 不再采用任何进行中的结果（组件卸载或换了工作区时调用）。 */
+  dispose(): void {
+    this.disposed = true;
+    this.seq++;
+  }
+
+  async load(workspacePath: string = this.current.workspacePath): Promise<void> {
+    const seq = ++this.seq;
+    if (workspacePath !== this.current.workspacePath) {
+      this.set(initialCommandListState(workspacePath));
+    } else {
+      this.set({ loading: !!workspacePath });
+    }
+    if (!workspacePath) {
+      this.set({ requests: [], loading: false, loadError: null });
+      return;
+    }
+    try {
+      const { requests } = await this.api.list(workspacePath);
+      if (seq === this.seq) this.set({ requests, loading: false, loadError: null });
+    } catch (err) {
+      if (seq === this.seq) this.set({ loading: false, loadError: messageOf(err) });
+    }
+  }
+
+  async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {
+    const workspacePath = this.current.workspacePath;
+    this.set({ busy: request.id, actionError: null });
+    try {
+      if (action === 'revoke') await this.api.revoke(request.id);
+      else await this.api.decide(request.id, action, request.contentHash);
+    } catch (err) {
+      if (workspacePath === this.current.workspacePath) this.set({ actionError: messageOf(err) });
+    } finally {
+      if (this.current.busy === request.id) this.set({ busy: null });
+    }
+    if (workspacePath === this.current.workspacePath) await this.load();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 其他工具的配置来源
+// ---------------------------------------------------------------------------
+
+export interface SourceListState {
+  /** 还没成功读到过列表时为 null */
+  sources: ExternalSourceInfo[] | null;
+  loading: boolean;
+  error: string | null;
+  busy: ExternalSourceId[];
+}
+
+export interface SourceListApi {
+  list(): Promise<{ sources: ExternalSourceInfo[] }>;
+  set(id: ExternalSourceId, granted: boolean): Promise<{ sources: ExternalSourceInfo[] }>;
+}
+
+export function initialSourceListState(): SourceListState {
+  return { sources: null, loading: true, error: null, busy: [] };
+}
+
+/**
+ * 读取和勾选来源。每个请求的回应都是整张表；几个请求交错时，先回来的回应可能比后回来的新，
+ * 所以只有在没有别的请求还在进行时才采用回应；交错过就在全部结束后重新读一次。
+ */
+export class ExternalSourceList {
+  private readonly api: SourceListApi;
+  private readonly onChange: (state: SourceListState) => void;
+  private current = initialSourceListState();
+  private inFlight = 0;
+  private overlapped = false;
+  private disposed = false;
+
+  constructor(api: SourceListApi, onChange: (state: SourceListState) => void) {
+    this.api = api;
+    this.onChange = onChange;
+  }
+
+  get state(): SourceListState {
+    return this.current;
+  }
+
+  private set(next: Partial<SourceListState>): void {
+    if (this.disposed) return;
+    this.current = { ...this.current, ...next };
+    this.onChange(this.current);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+  }
+
+  private begin(): void {
+    if (this.inFlight > 0) this.overlapped = true;
+    this.inFlight++;
+  }
+
+  /** 一个请求结束。返回 true 表示调用方可以采用它的回应。 */
+  private end(): boolean {
+    this.inFlight--;
+    if (this.inFlight > 0) return false;
+    if (this.overlapped) {
+      this.overlapped = false;
+      void this.load();
+      return false;
+    }
+    return true;
+  }
+
+  async load(): Promise<void> {
+    this.begin();
+    this.set({ loading: true });
+    let result: { sources: ExternalSourceInfo[] } | null = null;
+    let error: string | null = null;
+    try {
+      result = await this.api.list();
+    } catch (err) {
+      error = messageOf(err);
+    }
+    if (this.end()) {
+      this.set(result ? { sources: result.sources, loading: false, error: null } : { loading: false, error });
+    } else if (error) {
+      this.set({ error });
+    }
+  }
+
+  async toggle(id: ExternalSourceId, granted: boolean): Promise<void> {
+    this.begin();
+    this.set({ busy: [...this.current.busy, id], error: null });
+    let result: { sources: ExternalSourceInfo[] } | null = null;
+    let error: string | null = null;
+    try {
+      result = await this.api.set(id, granted);
+    } catch (err) {
+      error = messageOf(err);
+    }
+    const busy = this.current.busy.filter((b) => b !== id);
+    if (this.end() && result) this.set({ sources: result.sources, busy, loading: false });
+    else this.set({ busy });
+    if (error) this.set({ error });
+  }
+}

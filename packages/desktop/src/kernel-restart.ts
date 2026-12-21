@@ -34,6 +34,9 @@ export interface KernelRestarterOptions<T> {
   schedule?: (fn: () => void, ms: number) => { cancel(): void };
 }
 
+/** 用户手动重试时 restarting 状态里的 reason */
+export const MANUAL_RETRY_REASON = '用户手动重试';
+
 const defaultSchedule = (fn: () => void, ms: number) => {
   const timer = setTimeout(fn, ms);
   return { cancel: () => clearTimeout(timer) };
@@ -71,12 +74,31 @@ export class KernelRestarter<T> {
     this.plan(delaysMs[Math.min(this.attempts.length, delaysMs.length - 1)] ?? 0, reason);
   }
 
-  /** 放弃后由用户手动触发：清空计数并立即再试一次 */
-  retry(): void {
-    if (this.stopped || this.busy || this.pending) return;
+  /**
+   * 只有已放弃（内核此时不在运行）时才能手动重试；内核在运行或正在重启时调用不做任何事，
+   * 以免同时起两个内核。
+   */
+  get canRetry(): boolean {
+    return this.givenUp && !this.stopped && !this.busy && !this.pending;
+  }
+
+  /** 放弃后由用户手动触发：清空计数并立即再试一次。返回是否真的开始了重试。 */
+  retry(): boolean {
+    if (!this.canRetry) return false;
     this.attempts = [];
     this.givenUp = false;
-    this.plan(0, '用户手动重试');
+    this.plan(0, MANUAL_RETRY_REASON);
+    return true;
+  }
+
+  /**
+   * 内核退出时不自动重启、直接进入“已放弃”状态（例如系统正在注销或关机），之后仍可手动重试。
+   * 不报告状态，由调用方决定怎么提示。返回是否进入了该状态。
+   */
+  suspend(): boolean {
+    if (this.stopped || this.busy || this.pending || this.givenUp) return false;
+    this.givenUp = true;
+    return true;
   }
 
   /** 主动退出应用时调用，之后不再重启 */

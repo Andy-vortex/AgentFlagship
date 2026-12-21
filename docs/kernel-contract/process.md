@@ -131,6 +131,8 @@ Two kinds of consent, both stored only in the tables above; no row means no cons
 - `GET /api/workspace-commands[?workspacePath=]` lists records, newest first. `POST /api/workspace-commands/{id}/decision` with `{"decision": "approve"|"refuse", "contentHash"}` decides one; the hash must be the one the user was shown, otherwise `409 WORKSPACE_COMMANDS_CHANGED` and nothing changes. `DELETE /api/workspace-commands/{id}` revokes; the next run asks again.
 - Approval is checked again right before review continues; if it was revoked meanwhile, the run stops with `CHECK_PERMISSION`.
 - The same rule covers `worktree.setupCommands` of `.agentoffice.json` (the first three, source `.agentoffice.json`): until approved, the new work tree is removed again and nothing runs.
+- If any command's name or text in a set contains a code point listed in `INVISIBLE_COMMAND_RANGES` (`packages/shared/src/consent.ts`), the kernel never records it, never offers it for user approval, and never runs it; any previously stored approval record no longer counts. Managed runs stop with `CHECK_PERMISSION` and `worktree.setupCommands` removes the half-built work tree; in both cases the kernel reports the reason verbatim (`crates/kernel/src/consent.rs`): `{source} 里的命令“{name}”含有看不见的字符（{\uXXXX、…}），显示出来的和实际会执行的可能不一样，所以不会请你确认，也不会执行。请先删掉这些字符。`.
+- When stopping for pending approval (not when the set was already refused), the message appends the approval meaning (`COMMAND_APPROVAL_MEANING` in `crates/kernel/src/orchestrator/batch_review.rs`): `确认的只是这一行命令文字没变：允许后，每次验收都会用它运行执行成员这一轮改过的候选代码（命令调用的文件可能已被改写），运行时不断网。`.
 
 ## HTTP surface rules shared by all routes
 
