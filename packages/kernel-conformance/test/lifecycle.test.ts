@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { operation } from '../src/contract.js';
 import { startKernel } from '../src/kernel.js';
+import { LATEST_SCHEMA_VERSION } from '../src/world-db.js';
 
 const posix = process.platform !== 'win32';
 const mode = (file: string) => statSync(file).mode & 0o777;
@@ -83,13 +84,14 @@ describe('process and data directory', () => {
     await first.stop();
     const db = new DatabaseSync(path.join(first.home, '.agenthub', 'history.db'), { readOnly: true });
     try {
-      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 7);
+      assert.equal(Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), LATEST_SCHEMA_VERSION);
       const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r => Number((r as { version: number }).version));
-      assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(versions, Array.from({ length: LATEST_SCHEMA_VERSION }, (_, i) => i + 1));
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => (r as { name: string }).name);
       const world = ['world_profile', 'member_profiles', 'world_ledger', 'world_balances', 'world_owned_items', 'member_equipment'];
       for (const table of ['external_source_consents', 'workspace_command_approvals']) assert.ok(tables.includes(table), table);
       for (const table of world) assert.equal(tables.includes(table), true, table);
+      assert.ok(tables.includes('local_projects'), 'local_projects');
     } finally { db.close(); }
     const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
     const found = await second.api<any>('GET /api/sessions/{id}', { params: { id } });

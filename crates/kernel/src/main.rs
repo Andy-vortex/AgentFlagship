@@ -610,3 +610,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left on failure");
     }
 }
+
+// Local folder projects: the registry and the workspace mapping, wired in by later blocks (L4, L7).
+#[allow(dead_code)]
+mod local;

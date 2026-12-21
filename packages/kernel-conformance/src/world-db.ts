@@ -44,10 +44,17 @@ export function schema(home: string): string[] {
 /** `type | name` of a schema() row. */
 export const objectName = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
 
+/** crates/kernel/src/db.rs LATEST_SCHEMA_VERSION. */
+export const LATEST_SCHEMA_VERSION = 8;
+/** The schema_migrations steps only the Rust kernel has (after the TypeScript kernel's six), as (version, name). */
+export const RUST_ONLY_STEPS = [{ version: 7, name: 'world_profiles_and_ledger' }, { version: 8, name: 'local_folder_projects' }];
+/** Schema version 8 (local folder projects, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
+export const LOCAL_OBJECTS = ['index | sqlite_autoindex_local_projects_1', 'index | sqlite_autoindex_local_projects_2', 'table | local_projects'];
+
 /**
- * Schema version 7 (the small world) exists only in the Rust kernel; the TypeScript kernel stays at
- * 6 until it is removed. These are exactly the objects version 7 adds, as `type | name` in the order
- * schema() lists them.
+ * Schema versions 7 (the small world) and 8 (local folder projects) exist only in the Rust kernel;
+ * the TypeScript kernel stayed at 6 before it was removed. V7_OBJECTS lists exactly the objects
+ * version 7 adds, as `type | name` in the order schema() lists them.
  */
 export const V7_OBJECTS = [
   'index | sqlite_autoindex_member_equipment_1',
@@ -77,10 +84,15 @@ export const V7_TABLES = V7_OBJECTS.filter(o => o.startsWith('table | ')).map(o 
 /** The six world tables, in an order that drops a table before the one it refers to. */
 export const WORLD_TABLES = ['member_equipment', 'member_profiles', 'world_owned_items', 'world_balances', 'world_ledger', 'world_profile'];
 
-/** schema() split into the version 7 objects and everything else; `added` lists the v7 names found. */
-export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[] } {
+/**
+ * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
+ * and `added`), and the version 8 local-folder object names (`local`).
+ */
+export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[] } {
   const v7 = rows.filter(row => V7_OBJECTS.includes(objectName(row)));
-  return { base: rows.filter(row => !V7_OBJECTS.includes(objectName(row))), v7, added: v7.map(objectName) };
+  const local = rows.filter(row => LOCAL_OBJECTS.includes(objectName(row))).map(objectName);
+  const base = rows.filter(row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)));
+  return { base, v7, added: v7.map(objectName), local };
 }
 
 /**

@@ -5,15 +5,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES } from '../src/world-db.js';
 
-// Database version 7 (stage 2), as docs/kernel-contract/process.md ("SQLite database") and the
-// design's section 2 describe it: a new database is at version 7 with every world table and one
+// Database migrations to the latest version (7 for the world, 8 for local folder projects), as
+// docs/kernel-contract/process.md ("SQLite database") and the design's section 2 describe it: a
+// new database is at the latest version with every world table, the local folder table, and one
 // world_profile row whose economy_started_at is the moment of creation; an older database is
-// backed up as history.db.schema-v<N>.bak, upgraded step by step to 7 with its data and its other
-// tables kept, economy_started_at set to the moment of the upgrade; a restart runs no step again;
-// a database above version 7 is refused (exit 1) and left byte for byte as it was. Read from the database
-// file with node:sqlite once the kernel has stopped.
+// backed up as history.db.schema-v<N>.bak, upgraded step by step to the latest version with its
+// data and its other tables kept, economy_started_at set to the moment of the upgrade; a restart
+// runs no step again; a database above the latest version is refused (exit 1) and left byte for
+// byte as it was. Read from the database file with node:sqlite once the kernel has stopped.
 //
 // The world routes exist in the Rust kernel only; a kernel that has them is announced by listing
 // `world` in AO_KERNEL_FEATURES, otherwise the file is skipped.
@@ -22,7 +23,7 @@ const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not l
 
 const STEPS = [
   [1, 'baseline_v1_core_and_fts'], [2, 'v2_repo_code_index'], [3, 'v3_blueprints_and_context_packs'], [4, 'v4_token_efficiency_telemetry'],
-  [5, 'delivery_ledger_and_stage_claims'], [6, 'consent_gates'], [7, 'world_profiles_and_ledger'],
+  [5, 'delivery_ledger_and_stage_claims'], [6, 'consent_gates'], [7, 'world_profiles_and_ledger'], [8, 'local_folder_projects'],
 ] as const;
 
 const dataDir = (home: string) => path.join(home, '.agenthub');
@@ -73,21 +74,22 @@ function oldRows(file: string): unknown[] {
 }
 
 describe('database version 7', { skip }, () => {
-  it('a new database is created at version 7 with every step recorded, every world table and one world_profile row from the moment of creation; no backup', async t => {
+  it('a new database is created at the latest version with every step recorded, every world table and one world_profile row from the moment of creation; no backup', async t => {
     const from = Date.now();
     const kernel = await startKernel(t);
     const to = Date.now();
     await stopped(kernel);
     const file = dbFile(kernel.home);
-    assert.equal(userVersion(file), 7);
+    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
     assert.deepEqual(migrations(file).map(m => [m.version, m.name]), STEPS);
     const objects = names(schema(file));
     for (const object of V7_OBJECTS) assert.ok(objects.includes(object), object);
+    for (const object of LOCAL_OBJECTS) assert.ok(objects.includes(object), object);
     startedWithin(file, from, to);
     assert.deepEqual(backups(kernel.home), [], 'a fresh database gets no backup');
   });
 
-  it('a version 4 database (release 1.2.0) is backed up, upgraded to 7 with its data, the same schema as a new one, payroll starting at the upgrade', async t => {
+  it('a version 4 database (release 1.2.0) is backed up, upgraded to the latest version with its data, the same schema as a new one, payroll starting at the upgrade', async t => {
     const from = Date.now();
     const kernel = await startKernel(t, { prepare: folders => seedVersion4(folders.home, folders.workspace) });
     const to = Date.now();
@@ -97,7 +99,7 @@ describe('database version 7', { skip }, () => {
     assert.ok(old.body.session.messages.some((m: { content: string }) => m.content === '旧版历史消息'));
     await stopped(kernel);
     const file = dbFile(kernel.home);
-    assert.equal(userVersion(file), 7);
+    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
     const steps = migrations(file);
     assert.deepEqual(steps.map(m => [m.version, m.name]), STEPS);
     assert.deepEqual(steps.slice(0, 4).map(m => m.applied_at), [0, 0, 0, 0], 'the records of the old steps are kept');
@@ -122,9 +124,9 @@ describe('database version 7', { skip }, () => {
     assert.deepEqual(v7(upgraded), v7(created), 'the version 7 objects are the same');
   });
 
-  it('a version 6 database is backed up as schema-v6.bak and upgraded to 7; its schema and data end up as before, payroll starting at the upgrade', async t => {
+  it('a version 6 database is backed up as schema-v6.bak and upgraded to the latest version; its schema and data end up as before, payroll starting at the upgrade', async t => {
     // A version 6 database as the Rust kernel's own steps 1..6 leave it: a new database with the
-    // version 7 objects and the record of step 7 taken out again.
+    // version 7 objects, the local folder table, and the records of steps 7..latest taken out again.
     const first = await startKernel(t);
     const created = await first.api<any>('POST /api/sessions', { body: { title: '六版会话', workspacePath: first.workspace } });
     assert.equal(created.status, 201);
@@ -137,11 +139,14 @@ describe('database version 7', { skip }, () => {
     const db = new DatabaseSync(file);
     try {
       for (const table of WORLD_TABLES) db.exec(`DROP TABLE ${table}`);
+      db.exec('DROP TABLE local_projects');
       db.exec(`DELETE FROM sqlite_sequence WHERE name IN (${WORLD_TABLES.map(n => `'${n}'`).join(', ')})`);
       db.exec('DELETE FROM schema_migrations WHERE version = 7');
+      db.exec(`DELETE FROM schema_migrations WHERE version = ${LATEST_SCHEMA_VERSION}`);
       db.exec('PRAGMA user_version = 6');
     } finally { db.close(); }
     assert.ok(!names(schema(file)).some(n => n.startsWith('table | world_') || n.startsWith('table | member_')), 'the world tables are gone');
+    assert.ok(!names(schema(file)).includes('table | local_projects'), 'the local folder table is gone');
     const from = Date.now();
     const second = await restart(t, first);
     const to = Date.now();
@@ -149,11 +154,12 @@ describe('database version 7', { skip }, () => {
     assert.equal(found.status, 200);
     assert.equal(found.body.session.session.title, '六版会话');
     await stopped(second);
-    assert.equal(userVersion(file), 7);
+    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
     assert.deepEqual(schema(file), full, 'the schema is exactly the one of a new database');
     const after = migrations(file);
     assert.deepEqual(after.slice(0, 6), steps.slice(0, 6), 'steps 1..6 not run again');
     assert.deepEqual([after[6].version, after[6].name], [7, 'world_profiles_and_ledger']);
+    assert.deepEqual([after[7].version, after[7].name], [LATEST_SCHEMA_VERSION, 'local_folder_projects']);
     assert.deepEqual(read(file, d => plain(d.prepare('SELECT * FROM sessions ORDER BY id').all())), sessions, 'sessions unchanged');
     startedWithin(file, from, to);
     assert.deepEqual(backups(first.home), ['history.db.schema-v6.bak']);
@@ -171,36 +177,36 @@ describe('database version 7', { skip }, () => {
       const again = await restart(t, first);
       await stopped(again);
       assert.deepEqual({ schema: schema(file), steps: migrations(file), world: worldProfile(file) }, before, `restart ${round + 1}`);
-      assert.equal(userVersion(file), 7);
+      assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
       assert.deepEqual(backups(first.home), []);
     }
   });
 
-  it('a database above version 7 is refused: exit code 1, a message naming the version, history.db byte for byte as it was, no backup', async t => {
+  it('a database above the latest version is refused: exit code 1, a message naming the version, history.db byte for byte as it was, no backup', async t => {
     const first = await startKernel(t);
     await stopped(first);
     const db = new DatabaseSync(dbFile(first.home));
-    try { db.exec('PRAGMA user_version = 8'); } finally { db.close(); }
+    try { db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`); } finally { db.close(); }
     assert.ok(!existsSync(dbFile(first.home) + '-wal'), 'no write-ahead log left before the start');
     const before = sha256(dbFile(first.home));
     await assert.rejects(restart(t, first), (error: Error & { exitCode?: number | null }) => {
       assert.match(error.message, /kernel exited before it was ready/);
       assert.equal(error.exitCode, 1, 'exit code 1 (process.md)');
-      assert.match(error.message, /数据库版本 8/, 'the refusal names the version found');
+      assert.match(error.message, new RegExp(`数据库版本 ${LATEST_SCHEMA_VERSION + 1}`), 'the refusal names the version found');
       return true;
     });
     assert.equal(sha256(dbFile(first.home)), before, 'history.db is byte for byte as it was');
     // That no other file appears either (no -wal, no -shm) is the next case (ruling 11).
-    assert.equal(userVersion(dbFile(first.home)), 8);
+    assert.equal(userVersion(dbFile(first.home)), LATEST_SCHEMA_VERSION + 1);
     assert.deepEqual(backups(first.home), [], 'no backup of a database it does not upgrade');
-    assert.ok(!existsSync(dbFile(first.home) + '.schema-v8.bak'));
+    assert.ok(!existsSync(dbFile(first.home) + `.schema-v${LATEST_SCHEMA_VERSION + 1}.bak`));
   });
 
-  it('a database above version 7 is refused without opening it for writing: no file appears in the data folder (ruling 11)', async t => {
+  it('a database above the latest version is refused without opening it for writing: no file appears in the data folder (ruling 11)', async t => {
     const first = await startKernel(t);
     await first.stop();
     const db = new DatabaseSync(dbPath(first.home));
-    try { db.exec('PRAGMA user_version = 8'); } finally { db.close(); }
+    try { db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`); } finally { db.close(); }
     const folder = path.dirname(dbPath(first.home));
     const before = readdirSync(folder).sort();
     await assert.rejects(startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } }), /kernel exited before it was ready/);

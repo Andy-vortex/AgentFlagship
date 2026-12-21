@@ -1,0 +1,45 @@
+//! Folders that are not Git repositories, opened as projects through an internal copy (a private
+//! Git repository under `<data>/local/<id>/mirror`). This module holds the registry
+//! (`local_projects`, schema version 8) and the one mapping from a user's folder to the folder
+//! Git commands run in. Nothing calls it yet: the orchestrator is wired in later blocks.
+
+pub mod registry;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use registry::LocalProject;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectKind {
+    /// At or under a folder with `.git`; the existing Git path, unchanged.
+    Git { marker: PathBuf },
+    /// A registered local folder project.
+    LocalFolder(Box<LocalProject>),
+    /// Neither: not a Git work tree and not registered.
+    Unregistered,
+}
+
+/// Git first: a path inside a Git work tree is a Git project even when a row for it exists.
+pub fn classify(conn: &Connection, user_path: &Path) -> rusqlite::Result<ProjectKind> {
+    if let Some(marker) = registry::git_marker(user_path) {
+        return Ok(ProjectKind::Git { marker });
+    }
+    if let Some(project) = registry::find(conn, user_path)? {
+        return Ok(ProjectKind::LocalFolder(Box::new(project)));
+    }
+    Ok(ProjectKind::Unregistered)
+}
+
+/// The only mapping from a user's folder to the folder Git commands run in: a registered local
+/// folder maps to its mirror; everything else (Git projects included) comes back exactly as given.
+pub fn git_workspace(conn: &Connection, user_path: &Path) -> rusqlite::Result<PathBuf> {
+    match classify(conn, user_path)? {
+        ProjectKind::LocalFolder(project) => Ok(project.mirror_path),
+        ProjectKind::Git { .. } | ProjectKind::Unregistered => Ok(user_path.to_path_buf()),
+    }
+}
