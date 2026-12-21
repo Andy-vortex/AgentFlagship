@@ -32,14 +32,14 @@ test('shortcuts: every entry has keys, a shown label, a description and a known 
   for (const g of SHORTCUT_GROUPS) assert.ok(SHORTCUTS.some(s => s.group === g.id), `${g.id} is not empty`);
 });
 
-test('shortcuts: the list holds what the design names (0, 1–5, + / -, arrows, ?, Tab, Enter, Esc)', () => {
+test('shortcuts: the list holds what the design names (0, 1–7, + / -, arrows, ?, Tab, Enter, Esc)', () => {
   const press = (key: string, shiftKey = false) => shortcutFor({ key, shiftKey })?.action ?? null;
   assert.deepEqual(press('0'), { kind: 'home' });
   ZONE_IDS.forEach((zone, i) => {
     assert.deepEqual(press(String(i + 1)), { kind: 'zone', zone }, `key ${i + 1}`);
     assert.ok(SHORTCUTS.find(s => s.id === `zone-${zone}`)?.description.includes(ZONE_LABEL[zone]));
   });
-  assert.equal(press('6'), null);
+  assert.equal(press('8'), null);
   assert.deepEqual(press('+', true), { kind: 'zoom', dir: 1 });
   assert.deepEqual(press('='), { kind: 'zoom', dir: 1 });
   assert.deepEqual(press('-'), { kind: 'zoom', dir: -1 });
@@ -134,5 +134,19 @@ test('shortcuts: a locked zone says so in words', () => {
   for (const zone of ZONE_IDS) {
     assert.ok(zoneLockedNote(zone).includes(ZONE_LABEL[zone]), zone);
     assert.doesNotMatch(zoneLockedNote(zone), /区区/, zone);
+  }
+});
+
+test('shortcuts: 6 and 7 look at the terrace and the lobby; locked notes say what to buy', () => {
+  assert.deepEqual(shortcutFor({ key: '6' })?.action, { kind: 'zone', zone: 'terrace' });
+  assert.deepEqual(shortcutFor({ key: '7' })?.action, { kind: 'zone', zone: 'lobby' });
+  assert.equal(SHORTCUTS.find(s => s.id === 'zone-terrace')?.description, '看露台');
+  assert.equal(SHORTCUTS.find(s => s.id === 'zone-lobby')?.description, '看大堂');
+  assert.match(zoneLockedNote('terrace'), /屋顶花园/);
+  assert.match(zoneLockedNote('lobby'), /前台大堂/);
+  for (const zone of ['terrace', 'lobby'] as const) {
+    const note = zoneLockedNote(zone);
+    assert.doesNotMatch(note, /区区/);
+    assert.doesNotMatch(note, /露台区|大堂区/);
   }
 });

@@ -7,8 +7,9 @@ import {
 } from '../../src/office3d/logic/cameraControl.ts';
 import { ZONE_IDS, planOfficeRoom, zoneBounds, type ZoneId } from '../../src/office3d/logic/officePlan.ts';
 
-const T0 = planOfficeRoom({ hall: false }, 2);
-const HALL = planOfficeRoom({ hall: true }, 4);
+const T0 = planOfficeRoom({ level: 0 }, 2);
+const HALL = planOfficeRoom({ level: 1 }, 4);
+const TOP = planOfficeRoom({ level: 6 }, 4);
 const DEG = Math.PI / 180;
 const allFinite = (v: Vec3) => [v.x, v.y, v.z].every(Number.isFinite);
 const close = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} â‰‰ ${b}`);
@@ -22,27 +23,32 @@ test('camera: the default view lies inside the turning limits of the design (25Â
 });
 
 test('camera: zone keys aim at the middle of each zone, closer than the whole-room view', () => {
-  const range = zoomRange(14);
+  // The whole room framed the same way.
+  const full = zoneView(
+    { minX: -TOP.halfW, maxX: TOP.halfW, minZ: -TOP.halfD, maxZ: TOP.halfD },
+    { aspect: 1.6, fovDeg: 30, range: zoomRange(1000) },
+  )!.distance;
+  const range = zoomRange(full);
   const targets = new Map<ZoneId, Vec3>();
   for (const zone of ZONE_IDS) {
-    const b = zoneBounds(HALL, zone);
+    const b = zoneBounds(TOP, zone);
     assert.ok(b, zone);
     const view = zoneView(b, { aspect: 1.6, fovDeg: 30, range });
     assert.ok(view, zone);
     close(view.target.x, (b.minX + b.maxX) / 2);
     close(view.target.z, (b.minZ + b.maxZ) / 2);
     assert.ok(view.distance >= range.min && view.distance <= range.max, `${zone}: ${view.distance}`);
-    assert.ok(view.distance < 14, `${zone} is closer than the full view`);
+    assert.ok(view.distance < full, `${zone} is closer than the full view`);
     targets.set(zone, view.target);
   }
-  // Five different places.
+  // A different place for each zone.
   assert.equal(new Set([...targets.values()].map(t => `${t.x},${t.z}`)).size, ZONE_IDS.length);
   // The big desk area needs more distance than the small shop corner.
-  const desks = zoneView(zoneBounds(HALL, 'desks')!, { aspect: 1.6, fovDeg: 30, range })!;
-  const shop = zoneView(zoneBounds(HALL, 'shop')!, { aspect: 1.6, fovDeg: 30, range })!;
+  const desks = zoneView(zoneBounds(TOP, 'desks')!, { aspect: 1.6, fovDeg: 30, range })!;
+  const shop = zoneView(zoneBounds(TOP, 'shop')!, { aspect: 1.6, fovDeg: 30, range })!;
   assert.ok(desks.distance > shop.distance);
   // A narrow view (card open) backs off to keep the zone in the picture.
-  const narrow = zoneView(zoneBounds(HALL, 'desks')!, { aspect: 0.8, fovDeg: 30, range })!;
+  const narrow = zoneView(zoneBounds(TOP, 'desks')!, { aspect: 0.8, fovDeg: 30, range })!;
   assert.ok(narrow.distance >= desks.distance);
 });
 
@@ -82,7 +88,7 @@ test('camera: zoom has limits and steps stay inside them', () => {
 test('camera: the target never leaves the room, and NaN never gets through', () => {
   const b = panBounds(T0);
   // The default target is inside even the smallest room, so the framed default view is never pushed.
-  assert.deepEqual(clampTarget(DEFAULT_TARGET, planOfficeRoom({ hall: false }, 1)), { ...DEFAULT_TARGET });
+  assert.deepEqual(clampTarget(DEFAULT_TARGET, planOfficeRoom({ level: 0 }, 1)), { ...DEFAULT_TARGET });
   assert.deepEqual(b, { minX: -T0.halfW - PAN_MARGIN, maxX: T0.halfW + PAN_MARGIN, minZ: -T0.halfD - PAN_MARGIN, maxZ: T0.halfD + PAN_MARGIN });
   assert.deepEqual(clampTarget({ x: 100, y: 50, z: -100 }, T0), { x: b.maxX, y: 1.2, z: b.minZ });
   assert.deepEqual(clampTarget({ x: -1e9, y: -3, z: 1e9 }, T0), { x: b.minX, y: 0, z: b.maxZ });

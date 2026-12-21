@@ -25,19 +25,27 @@ export const CELL = 0.4;
 export const DESK_COLS = 5;
 export const DESK_ROWS = MAX_ON_SCREEN / DESK_COLS;
 
-/** The five zones. The order is the order of the zone keys 1–5 of the camera. */
-export const ZONE_IDS = ['desks', 'board', 'meeting', 'lounge', 'shop'] as const;
+/** The seven zones. The order is the order of the zone keys 1–7 of the camera. */
+export const ZONE_IDS = ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby'] as const;
 export type ZoneId = (typeof ZONE_IDS)[number];
 
-/**
- * What of the world the plan needs. Rooms and placements come with save format v8 (stage 4); until
- * then the office is drawn with DEFAULT_OFFICE_WORLD.
- */
+/** Office level: how many room expansions the treasury has bought, in order (0 = none, 6 = all). */
+export type OfficeLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export const MAX_LEVEL = 6;
+
+/** What of the world the plan needs: the level, and the facilities the treasury owns (used from block U10). */
 export interface OfficeWorld {
-  /** 「大开间」 unlocked: all four desk rows are laid out even when empty, plus the meeting table and the decor corner. */
-  hall: boolean;
+  level: OfficeLevel;
+  facilities?: ReadonlySet<string>;
 }
-export const DEFAULT_OFFICE_WORLD: OfficeWorld = Object.freeze({ hall: false });
+export const DEFAULT_OFFICE_WORLD: OfficeWorld = Object.freeze({ level: 0 });
+
+/**
+ * Seat hint from the member's position (ext-roles 5.5). Defined here until packages/shared/src/org.ts
+ * exists (block R15); then import it from there instead. A member without an entry is 'staff'.
+ */
+export type SeatHint = 'exec' | 'lead' | 'staff';
+export interface SeatInfo { hint: SeatHint; rank: number | null }
 
 /** A rectangle of whole grid cells; col and row count from the back-left corner of the room. */
 export interface CellRect { col: number; row: number; cols: number; rows: number }
@@ -53,17 +61,27 @@ export interface Zone {
 
 /** Things nobody walks through. Seats (sofa, stools, chairs) are not obstacles: people sit on them. */
 export interface Obstacle extends Bounds {
-  what: 'desk' | 'meetingTable' | 'lowTable' | 'coffeeBar' | 'shopCounter';
+  what:
+    | 'desk' | 'meetingTable' | 'lowTable' | 'coffeeBar' | 'shopCounter'
+    | 'wall' | 'railing' | 'planter' | 'meetingRoomTable' | 'terraceTable'
+    | 'reception' | 'execDesk' | 'bookcase';
 }
+
+export type FixtureKind = 'longSofa' | 'armchair' | 'tv' | 'roomBoard' | 'bench' | 'waitingSofa' | 'nameplate' | 'plant';
+export interface Fixture extends Bounds { what: FixtureKind; rotationY: number }
 
 export interface OfficePlan extends RoomPlan {
   world: OfficeWorld;
+  /** The level this room was planned for (also in `world`). */
+  level: OfficeLevel;
+  /** The main hall (desks, board, lounge) in room units; the same width at every level. */
+  hall: { width: number; depth: number };
   cell: number;
   /** Room coordinates of the back-left corner of cell (0, 0). */
   origin: Vec2;
   gridCols: number;
   gridRows: number;
-  /** Zones of this room; a locked zone (meeting without the hall) is missing. */
+  /** Zones of this room; a locked zone is missing. */
   zones: Partial<Record<ZoneId, Zone>>;
   /** Desk places laid out but not taken by anyone (not drawn by the scene yet). */
   emptyDesks: DeskSlot[];
@@ -73,6 +91,20 @@ export interface OfficePlan extends RoomPlan {
   shop: { counter: Placement; coatRack: Placement };
   /** Corner for plants and ornaments next to the meeting table; null while the hall is locked. */
   decor: CellRect | null;
+  /** Things people sit on or that hang on walls: not obstacles for walking, but no furniture may go there. */
+  fixtures: Fixture[];
+  /** Cells inside the grid that are not part of the building at this level (L5 only); treated as walls. */
+  outside: CellRect[];
+  /** The collaboration table's cells from L3 on (before L3 it is the `meeting` zone); null otherwise. */
+  collab: CellRect | null;
+  /** L3+: the meeting room. */
+  meetingRoom: { table: Vec2 & { width: number; depth: number }; seats: Spot[]; door: Vec2 } | null;
+  /** L4+: benches on the terrace. */
+  terrace: { seats: Spot[] } | null;
+  /** L5+: the lobby. */
+  lobby: { seats: Spot[]; entrance: Spot; reception: Placement; nameplate: Placement } | null;
+  /** L6: two private offices; members with the 'exec' hint sit here (they count within the 20 desks). */
+  executive: { offices: Array<{ desk: Vec2 & { width: number; depth: number }; seat: Spot; bounds: Bounds }> } | null;
   /**
    * The L-shaped corridor: the long leg runs along x = `corridorX` from `fromZ` to `toZ`; the short leg
    * is the main aisle at z = `aisleZ` from the corridor to `aisleEndX`.
@@ -101,17 +133,20 @@ export function defaultZoneOf(member: PlanMember): ZoneId {
   return 'desks';
 }
 
-/** Where a member was placed: the desk always, plus the slot in a zone when not sitting at it. */
+/** Where a member was placed: the desk always (0–19 hall, 20–21 executive office), plus the slot in a zone when not sitting at it. */
 export interface SeatRef {
   desk: number;
   zone: ZoneId;
-  /** Index into the zone's places (board: `waiting`, lounge: `lounge`, meeting: `meeting.seats`); null at the desk. */
+  /** Index into the zone's places; null at the desk. */
   slot: number | null;
+  hint?: SeatHint;
 }
 export type OfficeSeating = ReadonlyMap<string, SeatRef>;
 
 export interface OfficePlanLayout extends OfficeLayout {
   plan: OfficePlan;
+  /** Member id -> executive office index (0 or 1) at L6. */
+  offices: ReadonlyMap<string, number>;
   /** Pass back as `previous` next time, so people keep their desks and places while others come and go. */
   seating: OfficeSeating;
   /** Zone each drawn person is in now (after overflow: a person whose zone is full is at `desks`). */
@@ -121,17 +156,17 @@ export interface OfficePlanLayout extends OfficeLayout {
 export interface PlanOfficeOptions<M extends PlanMember> {
   zoneOf?: ZoneOf<M>;
   previous?: OfficeSeating;
+  seats?: ReadonlyMap<string, SeatInfo>;
 }
 
 // ---- Measures (local coordinates: x from the left wall, z from the back wall) ----
 
-const WIDTH = 7.2;
+const HALL_W = 7.2;
 const LEFT_W = 2.4;
 /** x of the corridor's long leg: the border between the left strip and the desks. */
 const CORRIDOR = LEFT_W;
 const DESK_X0 = LEFT_W + 0.2;
 const MIN_DEPTH = 4.4;
-const HALL_DEPTH = 7.2;
 /** Half the footprint of a desk with its monitor. */
 const DESK_HALF = { x: 0.37, z: 0.28 };
 const FACE_WINDOWS = Math.PI;
@@ -152,20 +187,36 @@ const TABLE_Z = SOFA.z + 0.64;
 const MEETING = { x: 3.6, z: 6.05, width: 1.0, depth: 0.5 };
 const MEETING_FRONT_PATH = 6.85;
 
-/** Desk rows a room needs: two for a small office, more as desks further back are taken, four with the hall. */
+/** Width of the main hall (desks, board, lounge): the same at every level; wings are added to the right and the front. */
+const LEVEL_SIZE = {
+  1: { width: 7.2, depth: 7.2, hallD: 7.2, aisleEndX: 6.96, toZ: 6.85 },
+  2: { width: 7.2, depth: 8.8, hallD: 8.8, aisleEndX: 6.96, toZ: 8.6 },
+  3: { width: 9.6, depth: 8.8, hallD: 8.8, aisleEndX: 9.36, toZ: 8.6 },
+  4: { width: 9.6, depth: 11.2, hallD: 8.8, aisleEndX: 9.36, toZ: 10.45 },
+  5: { width: 12.0, depth: 11.2, hallD: 8.8, aisleEndX: 11.76, toZ: 10.45 },
+  6: { width: 12.0, depth: 11.2, hallD: 8.8, aisleEndX: 11.76, toZ: 10.45 },
+} as const;
+
+/** Desk rows a room needs: two for a small office, more as desks further back are taken, four from level 1 on. */
 export function deskRowsFor(world: OfficeWorld, highestDesk: number): number {
   const used = highestDesk < 0 ? 0 : Math.floor(highestDesk / DESK_COLS) + 1;
-  return Math.min(DESK_ROWS, Math.max(world.hall ? DESK_ROWS : 2, used));
+  return Math.min(DESK_ROWS, Math.max(world.level >= 1 ? DESK_ROWS : 2, used));
 }
 
 /** The room for `rows` desk rows (1–4) in this world, without anyone in it. */
 export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: number): OfficePlan {
   const w = world ?? DEFAULT_OFFICE_WORLD;
-  const hall = w.hall;
-  const deskRows = hall ? DESK_ROWS : Math.max(1, Math.min(DESK_ROWS, Math.floor(rows)));
+  const level = w.level;
+  const expanded = level >= 1;
+  const deskRows = expanded ? DESK_ROWS : Math.max(1, Math.min(DESK_ROWS, Math.floor(rows)));
   const mainAisle = aisleZ(deskRows - 1);
-  const depth = hall ? HALL_DEPTH : ceilCell(Math.max(MIN_DEPTH, mainAisle + PLAN.frontAir));
-  const ox = -WIDTH / 2;
+  const spec = level === 0 ? null : LEVEL_SIZE[level];
+  const width = spec ? spec.width : HALL_W;
+  const depth = spec ? spec.depth : ceilCell(Math.max(MIN_DEPTH, mainAisle + PLAN.frontAir));
+  const hallD = spec ? spec.hallD : depth;
+  const aisleEndX = spec ? spec.aisleEndX : deskX(DESK_COLS - 1);
+  const lastWayZ = spec ? spec.toZ : Math.max(mainAisle, TABLE_Z + 0.44);
+  const ox = -width / 2;
   const oz = -depth / 2;
   const at = (x: number, z: number): Vec2 => ({ x: round(ox + x), z: round(oz + z) });
   const place = (x: number, z: number, y = 0, rotationY = 0): Placement => ({ ...at(x, z), y, rotationY });
@@ -187,12 +238,22 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     }
   }
 
-  // Lounge: sofa first, then the stools, then standing at the coffee bar (8 places).
+  const fixtures: Fixture[] = [];
+
+  // Lounge: sofa first, L2+ long sofa and armchair next, then the stools, then standing at the coffee bar.
   const frontPath = SOFA.z + 0.33;
   const lounge: Spot[] = [];
   for (let i = 0; i < SOFA.seats; i++) {
     const x = SOFA.x0 + PLAN.seatPitch * i;
     lounge.push({ ...at(x, SOFA.z), kind: 'lounge', rotationY: 0, pose: 'sit', way: way([x, frontPath], [CORRIDOR, frontPath]) });
+  }
+  if (level >= 2) {
+    fixtures.push({ what: 'longSofa', ...bounds(0.04, 2.24, 8.25, 8.75), rotationY: FACE_WINDOWS });
+    for (const x of [0.36, 0.88, 1.4, 1.92]) {
+      lounge.push({ ...at(x, 8.45), kind: 'lounge', rotationY: FACE_WINDOWS, pose: 'sit', way: way([x, 7.85], [CORRIDOR, 7.85]) });
+    }
+    fixtures.push({ what: 'armchair', ...bounds(0.2, 0.7, 7.2, 7.7), rotationY: FACE_RIGHT });
+    lounge.push({ ...at(0.45, 7.45), kind: 'lounge', rotationY: FACE_RIGHT, pose: 'sit', way: way([CORRIDOR, 7.45]) });
   }
   const stools: Vec2[] = [];
   const stoolSpots: Array<[number, number, number]> = [
@@ -206,45 +267,24 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     lounge.push({ ...at(0.64, z), kind: 'coffee', rotationY: r, pose: 'stand', way: way([CORRIDOR, z]) });
   }
 
-  // Meeting table: two seats on each long side, one at each end.
+  // Collaboration / meeting table (L1+): two seats on each long side, one at each end.
   let meeting: OfficePlan['meeting'] = null;
-  if (hall) {
-    const { x: tx, z: tz, width, depth: td } = MEETING;
+  if (expanded) {
+    const { x: tx, z: tz, width: tw, depth: td } = MEETING;
     const back = tz - td / 2 - 0.25;
     const front = tz + td / 2 + 0.25;
-    const seat = (x: number, z: number, rotationY: number, w: Vec2[]): Spot => ({ ...at(x, z), kind: 'meeting', rotationY, pose: 'sit', way: w });
+    const seat = (x: number, z: number, rotationY: number, wPath: Vec2[]): Spot => ({ ...at(x, z), kind: 'meeting', rotationY, pose: 'sit', way: wPath });
     meeting = {
-      table: { ...at(tx, tz), width, depth: td },
+      table: { ...at(tx, tz), width: tw, depth: td },
       seats: [
         seat(tx - 0.3, back, 0, way([tx - 0.3, mainAisle], [CORRIDOR, mainAisle])),
         seat(tx + 0.3, back, 0, way([tx + 0.3, mainAisle], [CORRIDOR, mainAisle])),
-        seat(tx - width / 2 - 0.25, tz, FACE_RIGHT, way([CORRIDOR, tz])),
-        seat(tx + width / 2 + 0.25, tz, -FACE_RIGHT, way([tx + width / 2 + 0.25, mainAisle], [CORRIDOR, mainAisle])),
+        seat(tx - tw / 2 - 0.25, tz, FACE_RIGHT, way([CORRIDOR, tz])),
+        seat(tx + tw / 2 + 0.25, tz, -FACE_RIGHT, way([tx + tw / 2 + 0.25, mainAisle], [CORRIDOR, mainAisle])),
         seat(tx - 0.3, front, FACE_WINDOWS, way([tx - 0.3, MEETING_FRONT_PATH], [CORRIDOR, MEETING_FRONT_PATH])),
         seat(tx + 0.3, front, FACE_WINDOWS, way([tx + 0.3, MEETING_FRONT_PATH], [CORRIDOR, MEETING_FRONT_PATH])),
       ],
     };
-  }
-
-  // Zones in cells.
-  const gridCols = Math.round(WIDTH / CELL);
-  const gridRows = Math.round(depth / CELL);
-  const meetingRow = Math.round(ceilCell(mainAisle) / CELL);
-  const leftCols = Math.round(LEFT_W / CELL);
-  const rects: Partial<Record<ZoneId, CellRect>> = {
-    desks: { col: leftCols, row: 0, cols: gridCols - leftCols, rows: hall ? meetingRow : gridRows },
-    board: { col: 2, row: 0, cols: leftCols - 2, rows: 4 },
-    lounge: { col: 0, row: 4, cols: leftCols, rows: gridRows - 4 },
-    shop: { col: 0, row: 0, cols: 2, rows: 4 },
-  };
-  if (hall) rects.meeting = { col: leftCols, row: meetingRow, cols: 6, rows: gridRows - meetingRow };
-  const decor: CellRect | null = hall ? { col: leftCols + 6, row: meetingRow, cols: gridCols - leftCols - 6, rows: gridRows - meetingRow } : null;
-  const zones: Partial<Record<ZoneId, Zone>> = {};
-  for (const id of ZONE_IDS) {
-    const c = rects[id];
-    if (!c) continue;
-    const b = bounds(c.col * CELL, (c.col + c.cols) * CELL, c.row * CELL, (c.row + c.rows) * CELL);
-    zones[id] = { id, cells: c, bounds: b, center: { x: round((b.minX + b.maxX) / 2), z: round((b.minZ + b.maxZ) / 2) } };
   }
 
   const obstacles: Obstacle[] = desks.map(d => ({
@@ -254,31 +294,163 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
   const tableX = SOFA.x0 + PLAN.seatPitch;
   obstacles.push({ what: 'lowTable', ...bounds(tableX - 0.31, tableX + 0.31, TABLE_Z - 0.17, TABLE_Z + 0.17) });
   obstacles.push({ what: 'coffeeBar', ...bounds(0, 0.42, BAR_Z - 0.3, BAR_Z + 0.3) });
-  obstacles.push({ what: 'shopCounter', ...bounds(0, 0.42, SHOP.counterZ - 0.3, SHOP.counterZ + 0.3) });
-  if (hall) {
+  if (level < 5) {
+    obstacles.push({ what: 'shopCounter', ...bounds(0, 0.42, SHOP.counterZ - 0.3, SHOP.counterZ + 0.3) });
+  }
+  if (expanded) {
     obstacles.push({ what: 'meetingTable', ...bounds(MEETING.x - MEETING.width / 2, MEETING.x + MEETING.width / 2, MEETING.z - MEETING.depth / 2, MEETING.z + MEETING.depth / 2) });
   }
 
-  const right = WIDTH - 0.24;
+  // L3+: enclosed meeting room (x 7.2–9.6, z 0–4.8).
+  let meetingRoom: OfficePlan['meetingRoom'] = null;
+  if (level >= 3) {
+    obstacles.push({ what: 'wall', ...bounds(7.2, 7.28, 0, 4.8) });
+    obstacles.push({ what: 'wall', ...bounds(7.28, 8.0, 4.72, 4.8) });
+    obstacles.push({ what: 'wall', ...bounds(8.8, 9.6, 4.72, 4.8) });
+    obstacles.push({ what: 'meetingRoomTable', ...bounds(8.1, 8.7, 1.4, 3.2) });
+    fixtures.push({ what: 'tv', ...bounds(8.0, 8.8, 0, 0.12), rotationY: 0 });
+    fixtures.push({ what: 'roomBoard', ...bounds(9.48, 9.6, 1.6, 3.0), rotationY: -FACE_RIGHT });
+    const mrSeat = (x: number, z: number, rotationY: number, ...pts: Array<[number, number]>): Spot => ({
+      ...at(x, z), kind: 'meeting', rotationY, pose: 'sit', way: way(...pts),
+    });
+    meetingRoom = {
+      table: { ...at(8.4, 2.3), width: 0.6, depth: 1.8 },
+      door: at(8.4, 4.76),
+      seats: [
+        mrSeat(8.4, 1.15, 0, [7.55, 1.15], [7.55, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(7.85, 1.7, FACE_RIGHT, [7.55, 1.7], [7.55, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(7.85, 2.3, FACE_RIGHT, [7.55, 2.3], [7.55, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(7.85, 2.9, FACE_RIGHT, [7.55, 2.9], [7.55, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(8.95, 1.7, -FACE_RIGHT, [9.25, 1.7], [9.25, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(8.95, 2.3, -FACE_RIGHT, [9.25, 2.3], [9.25, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(8.95, 2.9, -FACE_RIGHT, [9.25, 2.9], [9.25, 4.3], [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+        mrSeat(8.4, 3.45, FACE_WINDOWS, [8.4, 4.3], [8.4, mainAisle], [CORRIDOR, mainAisle]),
+      ],
+    };
+  }
+
+  // L4+: rooftop terrace (x 0–9.6, z 8.8–11.2).
+  let terrace: OfficePlan['terrace'] = null;
+  if (level >= 4) {
+    obstacles.push({ what: 'wall', ...bounds(0, 2.2, 8.8, 8.88) });
+    obstacles.push({ what: 'wall', ...bounds(3.0, 9.6, 8.8, 8.88) });
+    obstacles.push({ what: 'railing', ...bounds(0, 9.6, 11.12, 11.2) });
+    obstacles.push({ what: 'planter', ...bounds(0, 1.6, 10.6, 11.12) });
+    obstacles.push({ what: 'planter', ...bounds(8.0, 9.6, 10.6, 11.12) });
+    obstacles.push({ what: 'terraceTable', ...bounds(5.37, 5.87, 9.75, 10.25) });
+    fixtures.push({ what: 'bench', ...bounds(3.5, 5.14, 9.8, 10.2), rotationY: 0 });
+    fixtures.push({ what: 'bench', ...bounds(6.1, 7.74, 9.8, 10.2), rotationY: 0 });
+    terrace = {
+      seats: [3.8, 4.32, 4.84, 6.4, 6.92, 7.44].map(x => ({
+        ...at(x, 10.0), kind: 'lounge' as const, rotationY: 0, pose: 'sit' as const, way: way([x, 10.45], [CORRIDOR, 10.45]),
+      })),
+    };
+  }
+
+  // L5+: lobby (x 9.6–12.0, z 4.8–11.2) and moved shop counter.
+  let lobby: OfficePlan['lobby'] = null;
+  if (level >= 5) {
+    obstacles.push({ what: 'wall', ...bounds(9.6, 9.68, 8.8, 11.2) });
+    obstacles.push({ what: 'reception', ...bounds(10.0, 11.0, 6.3, 6.8) });
+    obstacles.push({ what: 'shopCounter', ...bounds(9.68, 10.1, 9.8, 10.4) });
+    fixtures.push({ what: 'waitingSofa', ...bounds(11.4, 12.0, 7.4, 9.56), rotationY: -FACE_RIGHT });
+    fixtures.push({ what: 'nameplate', ...bounds(11.88, 12.0, 5.5, 6.3), rotationY: -FACE_RIGHT });
+    lobby = {
+      reception: place(10.5, 6.55, 0, 0),
+      nameplate: place(11.94, 5.9, 0, -90),
+      entrance: { ...at(11.3, 10.9), kind: 'waiting', rotationY: FACE_WINDOWS, pose: 'stand', way: way([11.3, mainAisle], [CORRIDOR, mainAisle]) },
+      seats: [7.7, 8.22, 8.74, 9.26].map(z => ({
+        ...at(11.65, z), kind: 'lounge' as const, rotationY: -FACE_RIGHT, pose: 'sit' as const,
+        way: way([11.3, z], [11.3, mainAisle], [CORRIDOR, mainAisle]),
+      })),
+    };
+  }
+
+  // L6: two private executive offices (x 9.6–12.0, z 0–4.8).
+  let executive: OfficePlan['executive'] = null;
+  if (level === 6) {
+    obstacles.push({ what: 'wall', ...bounds(9.6, 9.68, 0, 4.8) });
+    obstacles.push({ what: 'wall', ...bounds(10.32, 10.4, 0, 1.0) });
+    obstacles.push({ what: 'wall', ...bounds(10.32, 10.4, 1.4, 3.4) });
+    obstacles.push({ what: 'wall', ...bounds(10.32, 10.4, 3.8, 4.72) });
+    obstacles.push({ what: 'wall', ...bounds(10.4, 12.0, 2.36, 2.44) });
+    obstacles.push({ what: 'wall', ...bounds(10.32, 12.0, 4.72, 4.8) });
+    obstacles.push({ what: 'execDesk', ...bounds(10.8, 11.7, 0.85, 1.35) });
+    obstacles.push({ what: 'bookcase', ...bounds(11.7, 12.0, 1.6, 2.3) });
+    obstacles.push({ what: 'execDesk', ...bounds(10.8, 11.7, 3.25, 3.75) });
+    obstacles.push({ what: 'bookcase', ...bounds(11.7, 12.0, 3.95, 4.6) });
+    fixtures.push({ what: 'plant', ...bounds(11.7, 12.0, 0.05, 0.35), rotationY: 0 });
+    executive = {
+      offices: [
+        {
+          desk: { ...at(11.25, 1.1), width: 0.9, depth: 0.5 },
+          seat: {
+            ...at(11.25, 0.55), kind: 'desk', rotationY: 0, pose: 'sit',
+            way: way([10.6, 0.55], [10.6, 1.2], [10.0, 1.2], [10.0, mainAisle], [CORRIDOR, mainAisle]),
+          },
+          bounds: bounds(10.4, 12.0, 0, 2.36),
+        },
+        {
+          desk: { ...at(11.25, 3.5), width: 0.9, depth: 0.5 },
+          seat: {
+            ...at(11.25, 2.95), kind: 'desk', rotationY: 0, pose: 'sit',
+            way: way([10.6, 2.95], [10.6, 3.6], [10.0, 3.6], [10.0, mainAisle], [CORRIDOR, mainAisle]),
+          },
+          bounds: bounds(10.4, 12.0, 2.44, 4.72),
+        },
+      ],
+    };
+  }
+
+  // Zones in cells.
+  const gridCols = Math.round(width / CELL);
+  const gridRows = Math.round(depth / CELL);
+  const hallCols = Math.round(HALL_W / CELL);
+  const hallRows = Math.round(hallD / CELL);
+  const meetingRow = Math.round(ceilCell(mainAisle) / CELL);
+  const leftCols = Math.round(LEFT_W / CELL);
+  const rects: Partial<Record<ZoneId, CellRect>> = {
+    desks: { col: leftCols, row: 0, cols: hallCols - leftCols, rows: expanded ? meetingRow : hallRows },
+    board: { col: 2, row: 0, cols: leftCols - 2, rows: 4 },
+    lounge: { col: 0, row: 4, cols: leftCols, rows: hallRows - 4 },
+    shop: level >= 5 ? { col: 24, row: 24, cols: 3, rows: 4 } : { col: 0, row: 0, cols: 2, rows: 4 },
+  };
+  if (level >= 3) rects.meeting = { col: 18, row: 0, cols: 6, rows: 12 };
+  else if (expanded) rects.meeting = { col: leftCols, row: meetingRow, cols: 6, rows: hallRows - meetingRow };
+  if (level >= 4) rects.terrace = { col: 0, row: 22, cols: 24, rows: 6 };
+  if (level >= 5) rects.lobby = { col: 24, row: 12, cols: 6, rows: 12 };
+
+  const decor: CellRect | null = expanded ? { col: leftCols + 6, row: meetingRow, cols: hallCols - leftCols - 6, rows: hallRows - meetingRow } : null;
+  const collab: CellRect | null = level >= 3 ? { col: leftCols, row: meetingRow, cols: 6, rows: hallRows - meetingRow } : null;
+  const outside: CellRect[] = level === 5 ? [{ col: 24, row: 0, cols: 6, rows: 12 }] : [];
+
+  const zones: Partial<Record<ZoneId, Zone>> = {};
+  for (const id of ZONE_IDS) {
+    const c = rects[id];
+    if (!c) continue;
+    const b = bounds(c.col * CELL, (c.col + c.cols) * CELL, c.row * CELL, (c.row + c.rows) * CELL);
+    zones[id] = { id, cells: c, bounds: b, center: { x: round((b.minX + b.maxX) / 2), z: round((b.minZ + b.maxZ) / 2) } };
+  }
+
+  const right = HALL_W - 0.24;
   const anchors: Record<AnchorName, Placement> = {
     doorSide: place(SHOP.coatRack.x, SHOP.coatRack.z),
-    frontRight: place(WIDTH - 0.3, depth - 0.3),
-    rightMid: place(right, Math.max(1.8, depth / 2), 0, -90),
-    frontMid: hall ? place(5.2, depth - 0.3) : place(DESK_X0 + 0.5, depth - 0.25),
-    frontMid2: hall ? place(6.0, depth - 0.3) : place(DESK_X0 + 1.3, depth - 0.25),
-    sofaEnd: place(0.24, depth - 0.24, 0, 30),
+    frontRight: place(HALL_W - 0.3, hallD - 0.3),
+    rightMid: place(right, Math.max(1.8, hallD / 2), 0, -90),
+    frontMid: expanded ? place(5.2, hallD - 0.3) : place(DESK_X0 + 0.5, hallD - 0.25),
+    frontMid2: expanded ? place(6.0, hallD - 0.3) : place(DESK_X0 + 1.3, hallD - 0.25),
+    sofaEnd: level >= 2 ? place(0.24, 6.96, 0, 30) : place(0.24, hallD - 0.24, 0, 30),
     tableTop: place(SOFA.x0 + 0.2, TABLE_Z, 0.17, 20),
     barTop: place(0.16, BAR_Z + 0.1, 0.42, 90),
-    corridorFront: place(DESK_X0 + 0.15, Math.min(depth - 0.3, mainAisle + 0.35)),
+    corridorFront: place(DESK_X0 + 0.15, Math.min(hallD - 0.3, mainAisle + 0.35)),
     rightAisle: place(right, aisleZ(0) + 0.05),
-    rightFront2: place(right, depth - 0.75),
+    rightFront2: place(right, hallD - 0.75),
     aisleEnd: place(right, 0.85),
-    loungeFront: place(1.95, depth - 0.2),
+    loungeFront: level >= 2 ? place(1.95, 7.0) : place(1.95, hallD - 0.2),
   };
 
-  const lastWayZ = hall ? MEETING_FRONT_PATH : Math.max(mainAisle, TABLE_Z + 0.44);
   return {
-    halfW: round(WIDTH / 2),
+    halfW: round(width / 2),
     halfD: round(depth / 2),
     cols: DESK_COLS,
     rows: deskRows,
@@ -303,6 +475,8 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     anchors,
     corridorX: round(ox + CORRIDOR),
     world: w,
+    level,
+    hall: { width: round(HALL_W), depth: round(hallD) },
     cell: CELL,
     origin: { x: round(ox), z: round(oz) },
     gridCols,
@@ -310,11 +484,21 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     zones,
     emptyDesks: desks,
     meeting,
-    shop: { counter: place(0.2, SHOP.counterZ, 0, 90), coatRack: place(SHOP.coatRack.x, SHOP.coatRack.z) },
+    shop: {
+      counter: level >= 5 ? place(9.89, 10.1, 0, 90) : place(0.2, SHOP.counterZ, 0, 90),
+      coatRack: place(SHOP.coatRack.x, SHOP.coatRack.z),
+    },
     decor,
+    fixtures,
+    outside,
+    collab,
+    meetingRoom,
+    terrace,
+    lobby,
+    executive,
     corridor: {
       x: round(ox + CORRIDOR), fromZ: round(oz + BOARD.spotsZ[0]), toZ: round(oz + lastWayZ),
-      aisleZ: round(oz + mainAisle), aisleEndX: round(ox + deskX(DESK_COLS - 1)),
+      aisleZ: round(oz + mainAisle), aisleEndX: round(ox + aisleEndX),
     },
     obstacles,
   };
@@ -332,18 +516,24 @@ const SCREEN_PRIORITY: Record<Activity, number> = {
 };
 
 /**
- * Places members in the office. Pure: the same world, members (in any order) and `previous` always give
- * the same result.
+ * Places members in the office. Pure: the same world, members (in any order), `seats` and `previous`
+ * always give the same result.
  *
  * - Absent members are not placed. Of the others at most 20 come in, by urgency (waiting for the user,
  *   working, waiting for a colleague, offline, resting); ties go to people already in the room
  *   (`previous`), then supervisor first, then by id. The rest are `offscreen`.
- * - Everyone in the room has a desk. The supervisor sits at desk 0 (first row, nearest the board);
- *   people in `previous` keep their desk; newcomers take the lowest free desk in id order. A change of
- *   activity never changes a desk.
- * - `zoneOf` says where each person should be. Board, lounge and meeting have fixed places; people keep
- *   their place from `previous`, newcomers take the lowest free one, and when a zone is full (or locked,
- *   or has no places, like the shop) the person stays at their own desk.
+ * - Everyone in the room has a desk (0–19 in the hall, or 20–21 in the L6 executive offices). With no
+ *   seat hints (or all `'staff'`), seating is unchanged: the supervisor sits at desk 0, people in
+ *   `previous` keep their desk, and newcomers take the lowest free desk in id order. With hints:
+ *   - `'exec'` takes the L6 executive offices (supervisor first, then rank asc, then id); before L6 or
+ *     once full, they take the first row (0–4), then the lowest free desk.
+ *   - `'lead'` takes the leftmost column of each row (0, 5, 10, 15), by rank asc then id, then the
+ *     lowest free desk.
+ *   - People in `previous` keep their desk only when their hint did not change and the desk is still
+ *     valid (an `'exec'` moves into an executive office when the room reaches L6).
+ * - `zoneOf` says where each person should be. Board, lounge, meeting, terrace and lobby have fixed
+ *   places; people keep their place from `previous`, newcomers take the lowest free one, and when a
+ *   zone is full (or locked, or has no places, like the shop) the person stays at their own desk.
  */
 export function planOffice<M extends PlanMember>(
   world: OfficeWorld | null | undefined,
@@ -353,6 +543,7 @@ export function planOffice<M extends PlanMember>(
   const w = world ?? DEFAULT_OFFICE_WORLD;
   const zoneOf: ZoneOf<M> = options.zoneOf ?? defaultZoneOf;
   const previous = options.previous;
+  const seats = options.seats;
 
   const seen = new Set<string>();
   const present = members.filter(m => m.activity !== 'absent').slice().sort(byKey)
@@ -364,17 +555,82 @@ export function planOffice<M extends PlanMember>(
   const shown = present.filter(m => shownIds.has(m.id));
   const offscreen = present.filter(m => !shownIds.has(m.id)).map(m => m.id);
 
-  // Desks.
+  // Desks (0–19 hall, 20–21 L6 executive offices).
+  const hintOf = (m: PlanMember): SeatHint => seats?.get(m.id)?.hint ?? 'staff';
+  const cmpId = (a: PlanMember, b: PlanMember) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const cmpRank = (a: PlanMember, b: PlanMember) => {
+    const ra = seats?.get(a.id)?.rank ?? null;
+    const rb = seats?.get(b.id)?.rank ?? null;
+    if (ra === rb) return 0;
+    if (ra === null) return 1;
+    if (rb === null) return -1;
+    return ra - rb;
+  };
+  const byExec = (a: PlanMember, b: PlanMember) =>
+    (Boolean(a.isSupervisor) !== Boolean(b.isSupervisor) ? (a.isSupervisor ? -1 : 1) : 0)
+    || cmpRank(a, b)
+    || cmpId(a, b);
+  const byLead = (a: PlanMember, b: PlanMember) => cmpRank(a, b) || cmpId(a, b);
+  const execOffices = w.level === 6 ? 2 : 0;
+
   const deskOf = new Map<string, number>();
   const taken = new Set<number>();
   const take = (id: string, desk: number) => { deskOf.set(id, desk); taken.add(desk); };
+  const pickFrom = (candidates: readonly number[]): number | null => {
+    for (const d of candidates) if (!taken.has(d)) return d;
+    return null;
+  };
+  const firstFreeHall = (): number => {
+    let d = 0;
+    while (taken.has(d)) d++;
+    return d;
+  };
+
+  // (a) Supervisor sits at desk 0 unless entering an executive office at L6.
   const supervisor = shown.find(m => m.isSupervisor);
-  if (supervisor) take(supervisor.id, 0);
+  if (supervisor && !(hintOf(supervisor) === 'exec' && execOffices > 0)) take(supervisor.id, 0);
+
+  // (b) Previous desks, kept when hint is unchanged and desk is still valid.
   for (const m of shown) {
     if (deskOf.has(m.id)) continue;
-    const d = previous?.get(m.id)?.desk;
-    if (typeof d === 'number' && Number.isInteger(d) && d >= 0 && d < MAX_ON_SCREEN && !taken.has(d)) take(m.id, d);
+    const p = previous?.get(m.id);
+    if (!p) continue;
+    const hint = hintOf(m);
+    if ((p.hint ?? 'staff') !== hint) continue;
+    const d = p.desk;
+    if (typeof d !== 'number' || !Number.isInteger(d) || taken.has(d)) continue;
+    if (hint === 'exec' && execOffices > 0 && d < MAX_ON_SCREEN) continue;
+    const valid = (d >= 0 && d < MAX_ON_SCREEN)
+      || (d >= MAX_ON_SCREEN && d < MAX_ON_SCREEN + execOffices && hint === 'exec');
+    if (valid) take(m.id, d);
   }
+
+  // (c) Remaining execs into L6 executive offices.
+  const remainingExec = shown.filter(m => !deskOf.has(m.id) && hintOf(m) === 'exec').sort(byExec);
+  if (execOffices > 0) {
+    const officeSlots = Array.from({ length: execOffices }, (_, i) => MAX_ON_SCREEN + i);
+    for (const m of remainingExec) {
+      const d = pickFrom(officeSlots);
+      if (d === null) break;
+      take(m.id, d);
+    }
+  }
+
+  // (d) Remaining execs into first row (0–4), else lowest free desk.
+  const firstRow = Array.from({ length: DESK_COLS }, (_, c) => c);
+  for (const m of remainingExec) {
+    if (deskOf.has(m.id)) continue;
+    take(m.id, pickFrom(firstRow) ?? firstFreeHall());
+  }
+
+  // (e) Leads into leftmost column (0, 5, 10, 15), else lowest free desk.
+  const leftCol = Array.from({ length: DESK_ROWS }, (_, r) => r * DESK_COLS);
+  const remainingLead = shown.filter(m => !deskOf.has(m.id) && hintOf(m) === 'lead').sort(byLead);
+  for (const m of remainingLead) {
+    take(m.id, pickFrom(leftCol) ?? firstFreeHall());
+  }
+
+  // (f) Everyone else into lowest free desk in shown order.
   let free = 0;
   for (const m of shown) {
     if (deskOf.has(m.id)) continue;
@@ -382,14 +638,17 @@ export function planOffice<M extends PlanMember>(
     take(m.id, free);
   }
 
-  const highest = Math.max(-1, ...deskOf.values());
+  let highest = -1;
+  for (const d of deskOf.values()) if (d < MAX_ON_SCREEN && d > highest) highest = d;
   const room = planOfficeRoom(w, deskRowsFor(w, highest));
 
   // Places in zones.
   const places: Partial<Record<ZoneId, readonly Spot[]>> = {
     board: room.waiting,
     lounge: room.lounge,
-    meeting: room.meeting?.seats ?? [],
+    meeting: [...(room.meetingRoom?.seats ?? []), ...(room.meeting?.seats ?? [])],
+    terrace: room.terrace?.seats ?? [],
+    lobby: room.lobby?.seats ?? [],
   };
   const want = new Map(shown.map(m => [m.id, zoneOf(m)]));
   const slotOf = new Map<string, { zone: ZoneId; slot: number }>();
@@ -417,21 +676,29 @@ export function planOffice<M extends PlanMember>(
 
   const spots = new Map<string, Spot>();
   const desks: DeskPlace[] = [];
+  const offices = new Map<string, number>();
   const seating = new Map<string, SeatRef>();
   const zoneNow = new Map<string, ZoneId>();
   const byDesk = shown.slice().sort((a, b) => deskOf.get(a.id)! - deskOf.get(b.id)!);
   for (const m of byDesk) {
     const desk = deskOf.get(m.id)!;
-    const slot = room.desks[desk];
     const s = slotOf.get(m.id);
-    const spot = s ? places[s.zone]![s.slot] : deskSeat(slot, room);
-    spots.set(m.id, spot);
-    desks.push({ ...slot, memberId: m.id, occupied: spot.kind === 'desk' });
-    seating.set(m.id, { desk, zone: s ? s.zone : 'desks', slot: s ? s.slot : null });
+    if (desk >= MAX_ON_SCREEN) {
+      const officeIndex = desk - MAX_ON_SCREEN;
+      const spot = s ? places[s.zone]![s.slot] : room.executive!.offices[officeIndex].seat;
+      spots.set(m.id, spot);
+      offices.set(m.id, officeIndex);
+    } else {
+      const slot = room.desks[desk];
+      const spot = s ? places[s.zone]![s.slot] : deskSeat(slot, room);
+      spots.set(m.id, spot);
+      desks.push({ ...slot, memberId: m.id, occupied: spot.kind === 'desk' });
+    }
+    seating.set(m.id, { desk, zone: s ? s.zone : 'desks', slot: s ? s.slot : null, hint: hintOf(m) });
     zoneNow.set(m.id, s ? s.zone : 'desks');
   }
   const plan: OfficePlan = { ...room, emptyDesks: room.desks.filter((_, i) => !taken.has(i)) };
-  return { plan, desks, spots, offscreen, seating, zoneOf: zoneNow };
+  return { plan, desks, offices, spots, offscreen, seating, zoneOf: zoneNow };
 }
 
 /**
@@ -441,8 +708,8 @@ export function planOffice<M extends PlanMember>(
  */
 export function createOfficePlanner<M extends PlanMember>(zoneOf?: ZoneOf<M>) {
   let last: OfficeSeating | undefined;
-  return (world: OfficeWorld | null | undefined, members: readonly M[]): OfficePlanLayout => {
-    const layout = planOffice(world, members, { zoneOf, previous: last });
+  return (world: OfficeWorld | null | undefined, members: readonly M[], seats?: ReadonlyMap<string, SeatInfo>): OfficePlanLayout => {
+    const layout = planOffice(world, members, { zoneOf, previous: last, seats });
     last = layout.seating;
     return layout;
   };
@@ -450,7 +717,7 @@ export function createOfficePlanner<M extends PlanMember>(zoneOf?: ZoneOf<M>) {
 
 // ---- Occupancy grid ----
 
-export const OCCUPANCY = { free: 0, furniture: 1, place: 2, lane: 3 } as const;
+export const OCCUPANCY = { free: 0, furniture: 1, place: 2, lane: 3, fixture: 4 } as const;
 
 export interface Occupancy {
   cell: number;
@@ -464,10 +731,10 @@ export interface Occupancy {
 }
 
 /**
- * The room as a grid: furniture footprints, the places people stand or sit, and the lanes they walk
- * (every way out of a place and the corridor). Furniture wins over places and lanes, so a lane that ran
- * through a table would show up as a lane point on a furniture cell. `cell` defaults to the 0.4 grid;
- * tests use a finer one.
+ * The room as a grid: furniture footprints, the places people stand or sit, the lanes they walk
+ * (every way out of a place and the corridor), and non-walk-blocking fixtures. Furniture wins over
+ * places and lanes, so a lane that ran through a table would show up as a lane point on a furniture
+ * cell. `cell` defaults to the 0.4 grid; tests use a finer one.
  */
 export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy {
   const cols = Math.round((plan.halfW * 2) / cell);
@@ -479,12 +746,26 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
     const r = Math.floor((z - origin.z) / cell + 1e-9);
     return c < 0 || r < 0 || c >= cols || r >= rows ? -1 : r * cols + c;
   };
-  for (const o of plan.obstacles) {
-    const c0 = Math.max(0, Math.floor((o.minX - origin.x) / cell + 1e-9));
-    const c1 = Math.min(cols - 1, Math.ceil((o.maxX - origin.x) / cell - 1e-9) - 1);
-    const r0 = Math.max(0, Math.floor((o.minZ - origin.z) / cell + 1e-9));
-    const r1 = Math.min(rows - 1, Math.ceil((o.maxZ - origin.z) / cell - 1e-9) - 1);
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) data[r * cols + c] = OCCUPANCY.furniture;
+  const fillBounds = (b: Bounds, v: number, onlyFree: boolean) => {
+    const c0 = Math.max(0, Math.floor((b.minX - origin.x) / cell + 1e-9));
+    const c1 = Math.min(cols - 1, Math.ceil((b.maxX - origin.x) / cell - 1e-9) - 1);
+    const r0 = Math.max(0, Math.floor((b.minZ - origin.z) / cell + 1e-9));
+    const r1 = Math.min(rows - 1, Math.ceil((b.maxZ - origin.z) / cell - 1e-9) - 1);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = r * cols + c;
+        if (!onlyFree || data[i] === OCCUPANCY.free) data[i] = v;
+      }
+    }
+  };
+  for (const o of plan.obstacles) fillBounds(o, OCCUPANCY.furniture, false);
+  for (const rect of plan.outside) {
+    fillBounds({
+      minX: origin.x + rect.col * plan.cell,
+      maxX: origin.x + (rect.col + rect.cols) * plan.cell,
+      minZ: origin.z + rect.row * plan.cell,
+      maxZ: origin.z + (rect.row + rect.rows) * plan.cell,
+    }, OCCUPANCY.furniture, false);
   }
   const mark = (x: number, z: number, v: number) => {
     const i = index(x, z);
@@ -494,7 +775,17 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
     const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / (cell / 4)));
     for (let k = 0; k <= steps; k++) mark(a.x + ((b.x - a.x) * k) / steps, a.z + ((b.z - a.z) * k) / steps, OCCUPANCY.lane);
   };
-  const all = [...plan.desks.map(d => deskSeat(d, plan)), ...plan.waiting, ...plan.lounge, ...(plan.meeting?.seats ?? [])];
+  const all = [
+    ...plan.desks.map(d => deskSeat(d, plan)),
+    ...plan.waiting,
+    ...plan.lounge,
+    ...(plan.meeting?.seats ?? []),
+    ...(plan.meetingRoom?.seats ?? []),
+    ...(plan.terrace?.seats ?? []),
+    ...(plan.lobby?.seats ?? []),
+    ...(plan.lobby ? [plan.lobby.entrance] : []),
+    ...(plan.executive?.offices.map(o => o.seat) ?? []),
+  ];
   for (const s of all) mark(s.x, s.z, OCCUPANCY.place);
   for (const s of all) {
     let prev: Vec2 = s;
@@ -503,6 +794,7 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
   const k = plan.corridor;
   line({ x: k.x, z: k.fromZ }, { x: k.x, z: k.toZ });
   line({ x: k.x, z: k.aisleZ }, { x: k.aisleEndX, z: k.aisleZ });
+  for (const f of plan.fixtures) fillBounds(f, OCCUPANCY.fixture, true);
   return {
     cell, cols, rows, origin, data,
     at: (x, z) => {

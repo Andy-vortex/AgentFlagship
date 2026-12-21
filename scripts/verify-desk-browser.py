@@ -81,7 +81,7 @@ def check_camera_keys(page):
     btn=page.get_by_test_id('office3d-shortcuts-btn'); btn.click()
     dialog=page.get_by_role('dialog',name='3D 办公室的快捷键')
     expect(dialog).to_be_visible(); expect(dialog).to_be_focused()
-    expect(dialog.locator('[data-shortcut]')).to_have_count(20)
+    expect(dialog.locator('[data-shortcut]')).to_have_count(22)
     expect(dialog.locator('[data-shortcut=zone-meeting]')).to_contain_text('还没解锁')
     for key in ['Tab']*3+['Shift+Tab']*3:
         page.keyboard.press(key); assert dialog.evaluate('d=>d.contains(document.activeElement)'),key

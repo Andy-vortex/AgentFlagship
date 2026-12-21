@@ -6,22 +6,24 @@
 // shortcuts (⌘/Ctrl + K, B, J, «,», N) and the browser's (Ctrl + 0, +, -) are left alone.
 import { ZONE_IDS, type ZoneId } from './officePlan.ts';
 
-/** Short names of the zones, in key order (1–5). */
+/** Short names of the zones, in key order (1–7). */
 export const ZONE_LABEL: Readonly<Record<ZoneId, string>> = Object.freeze({
-  desks: '工位', board: '白板', meeting: '会议', lounge: '休息', shop: '商店区',
+  desks: '工位', board: '白板', meeting: '会议', lounge: '休息', shop: '商店区', terrace: '露台', lobby: '大堂',
 });
 
-/** Zone label guaranteed to end with 「区」 (avoids 「商店区区」). */
+/** Zone label guaranteed to end with 「区」 where appropriate (avoids 「商店区区」「露台区」「大堂区」). */
 export function zoneAreaLabel(zone: ZoneId): string {
   const label = ZONE_LABEL[zone];
+  if (zone === 'terrace' || zone === 'lobby') return label;
   return label.endsWith('区') ? label : `${label}区`;
 }
 
 /** Said when a zone key is pressed for a zone this office does not have yet. */
 export function zoneLockedNote(zone: ZoneId): string {
-  return zone === 'meeting'
-    ? '会议区还没解锁：解锁「大开间」后才有会议桌，镜头先不动。'
-    : `${zoneAreaLabel(zone)}还没解锁，镜头先不动。`;
+  if (zone === 'meeting') return '会议区还没解锁：解锁「大开间」后才有会议桌，镜头先不动。';
+  if (zone === 'terrace') return '露台还没解锁：买下「屋顶花园」后才有露台，镜头先不动。';
+  if (zone === 'lobby') return '大堂还没解锁：买下「前台大堂」后才有大堂，镜头先不动。';
+  return `${zoneAreaLabel(zone)}还没解锁，镜头先不动。`;
 }
 
 export type ShortcutAction =
