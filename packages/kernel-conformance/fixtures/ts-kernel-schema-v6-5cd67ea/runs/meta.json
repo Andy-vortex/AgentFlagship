@@ -1,64 +1,70 @@
 {
-  "origRoot": "D:\\af-fixture\\af-conformance-RnoDHp",
-  "origHome": "D:\\af-fixture\\af-conformance-RnoDHp\\home",
+  "origRoot": "D:\\af-fixture\\af-conformance-1J5114",
+  "origHome": "D:\\af-fixture\\af-conformance-1J5114\\home",
+  "origTmp": "D:\\af-fixture\\af-conformance-1J5114\\tmp",
+  "candidateDirs": [
+    "agentoffice-run-QUcPuQ",
+    "agentoffice-run-aU82QC",
+    "agentoffice-run-fVQT1W"
+  ],
   "driven": {
     "merged": {
-      "sessionId": "sess_0ea1685d",
-      "planId": "plan_265803ca",
-      "runId": "run_plan_265803ca",
-      "messageId": "msg_e1d26b6b-0",
+      "sessionId": "sess_a66295c0",
+      "planId": "plan_361f5b88",
+      "runId": "run_plan_361f5b88",
+      "messageId": "msg_06f7f6a6-2",
       "gated": {
-        "sessionId": "sess_0ea1685d",
-        "planId": "plan_43fb5c46",
-        "runId": "run_plan_43fb5c46",
-        "messageId": "msg_ebed2dc8-0"
+        "sessionId": "sess_a66295c0",
+        "planId": "plan_9f96e185",
+        "runId": "run_plan_9f96e185",
+        "messageId": "msg_b5b2904d-2"
       }
     },
     "rework": {
-      "sessionId": "sess_603ff35b",
-      "planId": "plan_4ba1f698",
-      "runId": "run_plan_4ba1f698",
-      "messageId": "msg_ae8c7bac-c"
+      "sessionId": "sess_895db34c",
+      "planId": "plan_ce458151",
+      "runId": "run_plan_ce458151",
+      "messageId": "msg_40a3b5de-7"
     },
     "gate": {
-      "sessionId": "sess_012f0e64",
-      "planId": "plan_e449707d",
-      "runId": "run_plan_e449707d",
-      "messageId": "msg_98c9f4d2-4",
+      "sessionId": "sess_73ffbbb5",
+      "planId": "plan_b040633c",
+      "runId": "run_plan_b040633c",
+      "messageId": "msg_8755e685-0",
       "request": {
-        "id": "a391c4ca-8fcc-4fc3-8ec1-5395689e3237",
-        "contentHash": "2b58a7bb764ffb3669a788cd47315746b10f94f93f354b2f4911bbc394884f71"
+        "id": "6101dd52-35f5-4057-a0a1-11588199caf0",
+        "contentHash": "b7ffd1c67c25c5b56665166d0da9b48ab0bdecbfd6ee737f849528f67db8ad9d"
       }
     },
     "pending": {
-      "sessionId": "sess_fd69203f",
-      "planId": "plan_10c73e21",
-      "runId": "run_plan_10c73e21",
-      "messageId": "msg_f0ebde84-3"
+      "sessionId": "sess_68190f22",
+      "planId": "plan_de8ec455",
+      "runId": "run_plan_de8ec455",
+      "messageId": "msg_3782a48c-4"
     },
     "reviewing": {
-      "sessionId": "sess_57acf514",
-      "planId": "plan_e2872056",
-      "runId": "run_plan_e2872056",
-      "messageId": "msg_c76dbe8f-9"
+      "sessionId": "sess_9e8ec15b",
+      "planId": "plan_0a9eeaff",
+      "runId": "run_plan_0a9eeaff",
+      "messageId": "msg_acca46f3-b"
     },
     "second": {
-      "sessionId": "sess_7e701c98",
-      "planId": "plan_2acc1fb7",
-      "runId": "run_plan_2acc1fb7",
-      "messageId": "msg_8a3872e1-0"
+      "sessionId": "sess_5e5da5ed",
+      "planId": "plan_2bffb23d",
+      "runId": "run_plan_2bffb23d",
+      "messageId": "msg_6ce3fe89-4"
     },
     "dirty": {
-      "sessionId": "sess_79e56d60",
-      "planId": "plan_8d475014",
-      "runId": "run_plan_8d475014",
-      "messageId": "msg_5835f08f-d"
+      "sessionId": "sess_5a3782d2",
+      "planId": "plan_6f7584e1",
+      "runId": "run_plan_6f7584e1",
+      "messageId": "msg_f05ea297-c"
     },
     "rested": {
-      "sess_0ea1685d": [],
-      "sess_603ff35b": [
+      "sess_a66295c0": [],
+      "sess_895db34c": [
         {
-          "runId": "run_plan_4ba1f698",
+          "runId": "run_plan_ce458151",
           "phase": "BLOCKED",
           "actions": [
             "dismiss"
@@ -71,55 +77,55 @@
           ]
         }
       ],
-      "sess_012f0e64": [],
-      "sess_fd69203f": [],
-      "sess_57acf514": [],
-      "sess_7e701c98": [],
-      "sess_79e56d60": []
+      "sess_73ffbbb5": [],
+      "sess_68190f22": [],
+      "sess_9e8ec15b": [],
+      "sess_5e5da5ed": [],
+      "sess_5a3782d2": []
     },
     "threads": {
-      "sess_0ea1685d": [
+      "sess_a66295c0": [
         [
-          "thr_d466cf83-6800-4539-858c-23ff1c92ece6",
+          "thr_e9e3e728-8275-4ecf-b4b4-63eb1b871dfa",
           "DONE"
         ],
         [
-          "thr_ac9f527c-f590-4009-9adc-466528338629",
+          "thr_738812e5-d89d-4161-87a0-a894193e5507",
           "DONE"
         ]
       ],
-      "sess_603ff35b": [
+      "sess_895db34c": [
         [
-          "thr_9ff1ab5d-38ae-4e5d-bd90-1757bd6e6b3a",
+          "thr_a8e0ca8d-dfe2-4a4c-898c-8a5f048bb589",
           "FAILED"
         ]
       ],
-      "sess_012f0e64": [
+      "sess_73ffbbb5": [
         [
-          "thr_3d3919ee-abb5-4202-88da-47bb2367cdc5",
+          "thr_1aa4cede-1a8b-4bff-8dd0-86163105af88",
           "DONE"
         ]
       ],
-      "sess_fd69203f": [],
-      "sess_57acf514": [
+      "sess_68190f22": [],
+      "sess_9e8ec15b": [
         [
-          "thr_3d35e5b8-9447-41e2-af96-2829af7b3b6d",
+          "thr_dfc2f3ee-09f2-4557-ab43-924cfeeba1b8",
           "DONE"
         ]
       ],
-      "sess_7e701c98": [
+      "sess_5e5da5ed": [
         [
-          "thr_0997e643-50d5-4d47-b96d-bcc2adb3d0c5",
+          "thr_6968d46a-d370-4ab2-9c7c-e75aa231494e",
           "DONE"
         ],
         [
-          "thr_4faf1247-270c-4128-aab2-37e42809f713",
+          "thr_2cbc8a9d-fa25-4b77-8ae6-8318cdaa8266",
           "RUNNING"
         ]
       ],
-      "sess_79e56d60": [
+      "sess_5a3782d2": [
         [
-          "thr_b336ff7a-71fc-43b3-97cc-726503dee77a",
+          "thr_7b872407-3ba3-48d6-8172-36798380cb4d",
           "RUNNING"
         ]
       ]

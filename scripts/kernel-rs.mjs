@@ -41,7 +41,7 @@ export const FILE_SECONDS = {
   'sessions.test.ts': 6,
   'stdin-exit.test.ts': 21,
   'shutdown-idle-connection.test.ts': 1,
-  'legacy-db.test.ts': 30,
+  'legacy-db.test.ts': 50,
   'independence.test.ts': 1,
   'bench.test.ts': 1,
   'process.test.ts': 1,
