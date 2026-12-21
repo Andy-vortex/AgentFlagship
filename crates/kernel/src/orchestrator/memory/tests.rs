@@ -174,3 +174,165 @@ fn search_tokens_and_rounding() {
     assert_eq!(to_fixed_1(1.05), "1.1");
     assert_eq!(to_fixed_1(0.15), "0.1");
 }
+
+// Frozen copy of recall::search_tokens at 67d806d. Do not edit.
+const REF_STOP_TOKENS: [&str; 36] = [
+    "一下",
+    "一个",
+    "一些",
+    "这个",
+    "那个",
+    "这里",
+    "那里",
+    "今天",
+    "明天",
+    "昨天",
+    "昨晚",
+    "前天",
+    "刚才",
+    "之前",
+    "上次",
+    "复盘",
+    "总结",
+    "结合",
+    "实际",
+    "表现",
+    "帮我",
+    "请问",
+    "怎么",
+    "如何",
+    "什么",
+    "为什么",
+    "让你",
+    "给我",
+    "我们",
+    "你们",
+    "他们",
+    "可以",
+    "能不能",
+    "是否",
+    "进行",
+    "做一个",
+];
+
+static REF_LATIN: LazyLock<Regex> = LazyLock::new(|| re(r"[a-z0-9_.-]{2,}"));
+static REF_HYBRID: LazyLock<Regex> = LazyLock::new(|| re(r"[a-z0-9]+[\x{4e00}-\x{9fa5}]|[\x{4e00}-\x{9fa5}][a-z0-9]+"));
+static REF_CJK_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"[\x{4e00}-\x{9fa5}]{2,}"));
+
+fn reference_search_tokens(query: &str) -> Vec<String> {
+    let cleaned = js_trim(&query.to_lowercase()).to_string();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut add = |token: &str| {
+        let t = js_trim(token);
+        if t.is_empty() || REF_STOP_TOKENS.contains(&t) || tokens.iter().any(|x| x == t) {
+            return;
+        }
+        tokens.push(t.to_string());
+    };
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    for m in REF_LATIN.find_iter(&cleaned) {
+        add(m.as_str());
+    }
+    for m in REF_HYBRID.find_iter(&cleaned) {
+        add(m.as_str());
+        if m.as_str() == "大a" || m.as_str() == "a股" {
+            add("a股");
+            add("大a");
+            add("股市");
+        }
+    }
+    for m in REF_CJK_RUN.find_iter(&cleaned) {
+        let run: Vec<char> = m.as_str().chars().collect();
+        if run.len() <= 8 {
+            add(m.as_str());
+        }
+        for pair in run.windows(2) {
+            add(&pair.iter().collect::<String>());
+        }
+    }
+    tokens.truncate(36);
+    tokens
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next_usize(&mut self, bound: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % bound
+    }
+}
+
+fn gen_query(rng: &mut Lcg, len: usize) -> String {
+    const BASE: &[char] = &[
+        'a', 'b', 'z', '0', '9', '_', '.', '-', ' ', 'A', 'Q', '大', '股', '市', '一', '下', '个', '这', '测', '试', '为', '什', '么',
+        '\n', '，', '😀', 'é', '（', '昨', '天',
+    ];
+    let mut out = String::with_capacity(len * 3);
+    for _ in 0..len {
+        let pick = rng.next_usize(BASE.len() + 60);
+        let ch = if pick < BASE.len() { BASE[pick] } else { char::from_u32(0x4e00 + (pick - BASE.len()) as u32).unwrap() };
+        out.push(ch);
+    }
+    out
+}
+
+#[test]
+fn search_tokens_match_the_frozen_reference() {
+    let many_cjk: String = (0..50u32).map(|k| char::from_u32(0x4e00 + k).unwrap()).collect();
+    let hand_picked: Vec<String> = vec![
+        "".into(),
+        "a".into(),
+        "契约".into(),
+        "Hello 世界和平".into(),
+        "看看大A走势".into(),
+        "大A".into(),
+        "a股".into(),
+        "ab-大c".into(),
+        "a".repeat(5000),
+        format!("{}大", "a".repeat(3000)),
+        format!("大{}", "1".repeat(3000)),
+        "ab,大c".into(),
+        many_cjk,
+    ];
+    for s in &hand_picked {
+        assert_eq!(search_tokens(s), reference_search_tokens(s), "{s:?}");
+    }
+    let mut rng = Lcg(0x5eed_cafe_1234_5678);
+    for idx in 0..50_000usize {
+        let len = if idx % 1000 == 0 { 3000 } else { rng.next_usize(161) };
+        let s = gen_query(&mut rng, len);
+        assert_eq!(search_tokens(&s), reference_search_tokens(&s), "{s:?}");
+    }
+}
+
+#[test]
+fn search_tokens_work_is_linear() {
+    const N: usize = 16_384;
+    let prefix = "[probe:x] ";
+    let probe_a = format!("{prefix}{}", "a".repeat(N - prefix.len()));
+    let mut rng_cjk = Lcg(0x1111_2222_3333_4444);
+    let random_cjk: String = (0..N).map(|_| char::from_u32(0x4e00 + rng_cjk.next_usize(3000) as u32).unwrap()).collect();
+    const ALNUM: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng_alnum = Lcg(0xaaaa_bbbb_cccc_dddd);
+    let random_alnum: String = (0..N).map(|_| ALNUM[rng_alnum.next_usize(ALNUM.len())] as char).collect();
+
+    let cases = [("probe_a", probe_a), ("random_cjk", random_cjk), ("random_alnum", random_alnum)];
+    let results: Vec<(&str, usize, Vec<String>, Vec<String>)> = cases
+        .iter()
+        .map(|(name, input)| {
+            let _ = recall::take_search_work();
+            let got = search_tokens(input);
+            let work = recall::take_search_work();
+            let want = reference_search_tokens(input);
+            println!("[recall T4] {name}: work={work} (limit={})", 64 * N);
+            (*name, work, got, want)
+        })
+        .collect();
+    for (name, work, got, want) in results {
+        assert!(work <= 64 * N, "{name}: work={work} exceeded {}", 64 * N);
+        assert_eq!(got, want, "{name}");
+    }
+}

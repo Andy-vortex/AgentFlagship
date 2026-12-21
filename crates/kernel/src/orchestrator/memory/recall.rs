@@ -50,13 +50,39 @@ static YESTERDAY: LazyLock<Regex> = LazyLock::new(|| re(r"(?:昨天|昨晚|昨�
 static CN_DATE: LazyLock<Regex> = LazyLock::new(|| re(r"([0-9]{1,2})月([0-9]{1,2})[日号]"));
 static DASH_DATE: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[^0-9])([0-9]{2})-([0-9]{2})(?:[^0-9]|$)"));
 
+#[cfg(test)]
+thread_local! {
+    static SEARCH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_work(n: usize) {
+    SEARCH_WORK.with(|w| w.set(w.get() + n));
+}
+
+/// Resets the counter and returns what it held.
+#[cfg(test)]
+pub(super) fn take_search_work() -> usize {
+    SEARCH_WORK.with(|w| w.replace(0))
+}
+
 /// `extractSearchTokens`.
+// Test work counter rules (keep in sync if this function's candidate loop or dedup changes):
+// +1 per `add` call, and +`tokens.len()` right before each actual `tokens.iter().any(..)` call.
 pub fn search_tokens(query: &str) -> Vec<String> {
     let cleaned = js_trim(&query.to_lowercase()).to_string();
     let mut tokens: Vec<String> = Vec::new();
     let mut add = |token: &str| {
+        #[cfg(test)]
+        count_work(1);
         let t = js_trim(token);
-        if t.is_empty() || STOP_TOKENS.contains(&t) || tokens.iter().any(|x| x == t) {
+        // Only the first 36 tokens survive `truncate(36)`, and later candidates cannot affect dedup of the first 36.
+        if tokens.len() >= 36 || t.is_empty() || STOP_TOKENS.contains(&t) {
+            return;
+        }
+        #[cfg(test)]
+        count_work(tokens.len());
+        if tokens.iter().any(|x| x == t) {
             return;
         }
         tokens.push(t.to_string());
