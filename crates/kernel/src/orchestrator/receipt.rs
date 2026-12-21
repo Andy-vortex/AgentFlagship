@@ -919,4 +919,61 @@ mod tests {
         let summary = rec["summary"].as_str().unwrap_or_default();
         assert!(summary.contains("用户手动终止"), "unexpected summary: {summary}");
     }
+
+    // O3 (4.3): pins the current assembled worker prompt length when every bounded block is at its
+    // source-code cap and unbounded blocks use a realistic large-task sample (20K executionSpec).
+    // This pins current behavior, not desired behavior.
+    #[test]
+    fn large_task_worker_prompt_exceeds_windows_command_line_limit() {
+        const PREFACE_MAX: usize = 4_000;
+        const PREREQ_BODY_MAX: usize = 1_800;
+        const BLUEPRINT_MAX: usize = 700;
+        const MEMORY_WORKER_180K_MAX: usize = 28_400;
+        const CONTEXT_PACK_MAX: usize = 3_400;
+        const TITLE_MAX: usize = 200;
+        const RECEIPT_SUMMARY_MAX: usize = 500;
+        const RECEIPT_CHECKS_MAX: usize = 1_000;
+        const SPEC_LARGE_SAMPLE: usize = 20_000;
+        const ATTACHMENT_PREVIEW_MAX: usize = 400;
+
+        let preface = "p".repeat(PREFACE_MAX);
+        let name = "n".repeat(16);
+        let persona = crate::world::persona::sample(Some(&name), "energetic", &"t".repeat(60), &"c".repeat(20));
+        let blocks = super::super::worker_prompt::Blocks {
+            prerequisite_hint: format!("[前置工程纪律: s1]\n### s1\n{}", "k".repeat(PREREQ_BODY_MAX)),
+            blueprint: format!("[项目架构蓝图 (精简)]\n{}", "b".repeat(BLUEPRINT_MAX)),
+            persona,
+            delivery_hint: super::super::delivery_check::requirement_hint(&[
+                super::super::delivery_check::Kind::Text,
+                super::super::delivery_check::Kind::Link,
+                super::super::delivery_check::Kind::Image,
+                super::super::delivery_check::Kind::HtmlSvg,
+                super::super::delivery_check::Kind::File,
+            ]),
+            memory: "m".repeat(MEMORY_WORKER_180K_MAX),
+            context: "x".repeat(CONTEXT_PACK_MAX),
+            attachments: format!(
+                "[多模态本地附件（请直接读取本机绝对路径）]\n- spec.md (text, 12.0 KB): /w/spec.md\n  摘要: {}",
+                "a".repeat(ATTACHMENT_PREVIEW_MAX)
+            ),
+        };
+        let thread = json!({
+            "title": "T".repeat(TITLE_MAX),
+            "executionSpec": "S".repeat(SPEC_LARGE_SAMPLE),
+            "targetFiles": ["src/a.ts", "src/b.ts"],
+            "reworkReason": "上次交付未通过验收：缺少边界测试",
+            "receipt": {
+                "summary": "R".repeat(RECEIPT_SUMMARY_MAX),
+                "testOutput": "E".repeat(RECEIPT_CHECKS_MAX),
+            },
+        });
+        let task = json!({ "role": "implement", "writeScope": ["src/a.ts", "src/b.ts"] });
+
+        let built = prompt(&thread, &task, Level::High, &preface, false, &blocks);
+        let chars = built.chars().count();
+        let utf16 = super::super::text::js_len(&built);
+        println!("O3 large-task worker prompt: chars={chars}, utf16={utf16}, bytes={}", built.len());
+        assert!(utf16 > 32_767, "expected large-task prompt to exceed Windows 32,767 UTF-16 limit, got {utf16}");
+        assert_eq!(chars, 61_370, "pinned current assembled char count for large-task sample");
+    }
 }
