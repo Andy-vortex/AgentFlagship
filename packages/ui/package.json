@@ -11,6 +11,7 @@
   "dependencies": {
     "@agent-office/shared": "workspace:*",
     "@dagrejs/dagre": "^3.1.4",
+    "@pierre/diffs": "1.7.3",
     "@react-three/fiber": "^8.18.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",

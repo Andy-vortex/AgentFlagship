@@ -1,6 +1,6 @@
 import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -40,6 +40,7 @@ import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore, type InspectorTab } from '../store/useOfficeStore';
 import { tabList, type TabList } from './tabList.ts';
 import { UI_TERMS } from './uiNames';
+import { planDiffView } from './diff/diffHighlightPlan';
 import {
   formatDuration,
   getThreadStatusMeta,
@@ -96,6 +97,49 @@ const LIGHT_XTERM_THEME: ITheme = {
   white: '#F8FAFC',
 };
 
+const HighlightedDiff = React.lazy(() => import('./diff/HighlightedDiff'));
+
+class DiffChunkErrorBoundary extends Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
+const PlainDiffLines: React.FC<{ diffLines: string[] }> = ({ diffLines }) =>
+  diffLines.length === 0 ? (
+    <div className="px-3 py-2 text-ao-caption text-ao-muted font-mono-tabular">
+      （无 Unified Diff 补丁文本）
+    </div>
+  ) : (
+    <div className="py-1 font-mono-tabular text-ao-caption leading-[1.6]">
+      {diffLines.map((line, idx) => {
+        let lineCls = 'text-ao-secondary';
+        if (line.startsWith('+') && !line.startsWith('+++')) {
+          lineCls = 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300';
+        } else if (line.startsWith('-') && !line.startsWith('---')) {
+          lineCls = 'bg-red-500/12 text-red-800 dark:text-red-300';
+        } else if (line.startsWith('@@')) {
+          lineCls = 'bg-ao-elevated text-ao-muted';
+        }
+        return (
+          <div key={idx} className={`px-3 whitespace-pre ${lineCls}`}>
+            {line || ' '}
+          </div>
+        );
+      })}
+    </div>
+  );
+
 /** 单文件代码 Diff 折叠对比视图 */
 const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> = ({
   file,
@@ -120,6 +164,11 @@ const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> =
           };
 
   const diffLines = useMemo(() => (file.diff ? file.diff.split(/\r?\n/) : []), [file.diff]);
+  const diffPlan = useMemo(
+    () => planDiffView({ path: file.path, status: file.status, diff: file.diff }),
+    [file.path, file.status, file.diff],
+  );
+  const plainFallback = <PlainDiffLines diffLines={diffLines} />;
 
   return (
     <div className="border border-ao-hairline rounded-md bg-ao-canvas overflow-hidden">
@@ -159,28 +208,21 @@ const FileDiffViewer: React.FC<{ file: FileDiffEntry; defaultOpen?: boolean }> =
             transition={MOTION_BASE}
             className="border-t border-ao-hairline overflow-x-auto max-h-[280px] overflow-y-auto bg-ao-canvas"
           >
-            {diffLines.length === 0 ? (
-              <div className="px-3 py-2 text-ao-caption text-ao-muted font-mono-tabular">
-                （无 Unified Diff 补丁文本）
-              </div>
+            {diffPlan.mode === 'plain' ? (
+              <>
+                {diffPlan.reason === 'too-large' && (
+                  <div className="px-3 pt-2 text-ao-caption text-ao-muted">
+                    文件较大，未着色显示
+                  </div>
+                )}
+                {plainFallback}
+              </>
             ) : (
-              <div className="py-1 font-mono-tabular text-ao-caption leading-[1.6]">
-                {diffLines.map((line, idx) => {
-                  let lineCls = 'text-ao-secondary';
-                  if (line.startsWith('+') && !line.startsWith('+++')) {
-                    lineCls = 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300';
-                  } else if (line.startsWith('-') && !line.startsWith('---')) {
-                    lineCls = 'bg-red-500/12 text-red-800 dark:text-red-300';
-                  } else if (line.startsWith('@@')) {
-                    lineCls = 'bg-ao-elevated text-ao-muted';
-                  }
-                  return (
-                    <div key={idx} className={`px-3 whitespace-pre ${lineCls}`}>
-                      {line || ' '}
-                    </div>
-                  );
-                })}
-              </div>
+              <DiffChunkErrorBoundary fallback={plainFallback}>
+                <Suspense fallback={plainFallback}>
+                  <HighlightedDiff path={file.path} plan={diffPlan} fallback={plainFallback} />
+                </Suspense>
+              </DiffChunkErrorBoundary>
             )}
           </motion.div>
         )}

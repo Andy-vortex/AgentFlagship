@@ -166,6 +166,41 @@
 - 仓库不带字体文件。界面按名称使用 `Inter`、`JetBrains Mono`、`SF Mono` 等字体，用户系统里没有时退回系统字体（`packages/ui/src/index.css`、`tailwind.config.js`）。
 - 仓库里没有声音文件。
 
+## 7. 借用自 Orca 的源码
+
+本节只登记拷入或改写的源码，新增的 npm 依赖按本文开头的约定不在本文范围。
+
+| 我们的路径 | Orca 原路径 | 来源提交 | 许可 | 版权行 | 改动说明 |
+| --- | --- | --- | --- | --- | --- |
+| `packages/ui/src/components/diff/HighlightedDiff.tsx` | `src/renderer/src/components/native-chat/tools/diffs/NativeChatDiffCardBody.tsx` | `3381ac987814ed90151d3d78507d46ec6431559c` | MIT | `Copyright (c) 2026 Lovecast Inc.` | 适配 React 18、改用纯 JS 的 `shiki-js` 与 `jsdiff` 引擎、接入本项目配色变量和错误边界退回纯文本 |
+| `packages/ui/src/components/diff/diffHighlighter.ts` | `src/renderer/src/components/native-chat/tools/diffs/native-chat-diff-worker-pool.ts` | `3381ac987814ed90151d3d78507d46ec6431559c` | MIT | `Copyright (c) 2026 Lovecast Inc.` | 移除 WASM `highlights` 与 Worker 池，改为纯 JS 的 `shiki-js` 引擎、5 秒超时永久退回和只读一次的测试失败开关 |
+
+Orca 仓库根目录 `LICENSE` 原文：
+
+```text
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 待处理
 
 以下问题只记录，不在本次修改；替换或删除素材由维护者决定。
@@ -188,4 +223,5 @@ This file lists the non-npm items in the repository whose licence or origin need
 - **`promo-video/`**: a separate Remotion project outside the workspace, left unchanged; its README notes that Remotion requires a company licence for some entities. Its images and models are byte-identical copies of the deleted items above.
 - **CLI names and icons** (`packages/ui/src/utils/cliTheme.tsx`): trademarks of their owners, not covered by MIT; the origin of the SVG path data is not recorded.
 - **Own images** (`docs/media`, app icons): added by upstream commits; the committed desktop icon does not match the current output of its generator script.
+- **Adapted Orca diff view source** (`packages/ui/src/components/diff/HighlightedDiff.tsx`, `packages/ui/src/components/diff/diffHighlighter.ts`): adapted from Orca (`https://github.com/stablyai/orca`, commit `3381ac987814ed90151d3d78507d46ec6431559c`, MIT, `Copyright (c) 2026 Lovecast Inc.`, full license text in section 7 above) for React 18 and pure-JS `shiki-js` / `jsdiff` highlighting without WebAssembly; npm dependencies carry their own licences.
 - No fonts or sounds are bundled. Open items are listed under 待处理 above.

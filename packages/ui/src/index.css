@@ -291,6 +291,17 @@
   --ao-canvas-light:
     radial-gradient(1100px 720px at 8% -12%, rgba(2, 132, 199, 0.045), rgba(2, 132, 199, 0) 70%),
     radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 72%);
+
+  /* 代码对比语法高亮配色 */
+  --ao-diff-separator: rgba(15, 23, 42, 0.08);
+  --ao-diff-added: #15803d;
+  --ao-diff-removed: #b91c1c;
+  --ao-diff-added-bg: rgba(16, 185, 129, 0.12);
+  --ao-diff-removed-bg: rgba(239, 68, 68, 0.12);
+  --ao-diff-added-gutter: rgba(16, 185, 129, 0.18);
+  --ao-diff-removed-gutter: rgba(239, 68, 68, 0.18);
+  --ao-diff-added-emphasis: rgba(16, 185, 129, 0.28);
+  --ao-diff-removed-emphasis: rgba(239, 68, 68, 0.28);
 }
 
 [data-theme='dark'] {
@@ -342,6 +353,17 @@
   --ao-canvas-light:
     radial-gradient(1100px 720px at 8% -12%, rgba(56, 189, 248, 0.05), rgba(56, 189, 248, 0) 70%),
     radial-gradient(900px 640px at 100% 0%, rgba(255, 255, 255, 0.022), rgba(255, 255, 255, 0) 72%);
+
+  /* 代码对比语法高亮配色 */
+  --ao-diff-separator: rgba(255, 255, 255, 0.08);
+  --ao-diff-added: #4ade80;
+  --ao-diff-removed: #f87171;
+  --ao-diff-added-bg: rgba(16, 185, 129, 0.14);
+  --ao-diff-removed-bg: rgba(239, 68, 68, 0.14);
+  --ao-diff-added-gutter: rgba(16, 185, 129, 0.22);
+  --ao-diff-removed-gutter: rgba(239, 68, 68, 0.22);
+  --ao-diff-added-emphasis: rgba(16, 185, 129, 0.34);
+  --ao-diff-removed-emphasis: rgba(239, 68, 68, 0.34);
 }
 
 /* 字号 4 级与动效：一条缓动曲线 + 三档时长，不回弹、不过冲 */
