@@ -37,9 +37,12 @@ function treeBytes(path) {
 
 function hybrid(fsArgs) {
   return (root, dir, dmg) => {
-    const raw = join(dir, 'raw.dmg');
-    hdiutil(['makehybrid', ...fsArgs, '-o', raw, root]);
-    hdiutil(['convert', raw, '-format', 'UDZO', '-o', dmg]);
+    const before = new Set(fs.readdirSync(dir));
+    hdiutil(['makehybrid', ...fsArgs, '-o', join(dir, 'raw'), root]);
+    const made = fs.readdirSync(dir).filter((name) => !before.has(name));
+    console.log(`PROBE hybrid-output ${JSON.stringify(made)}`);
+    if (made.length !== 1) throw new Error(`makehybrid left ${made.length} new files: ${JSON.stringify(made)}`);
+    hdiutil(['convert', join(dir, made[0]), '-format', 'UDZO', '-o', dmg]);
   };
 }
 
@@ -68,6 +71,7 @@ const candidates = [
   ['C1-makehybrid-hfs', hybrid(['-hfs', '-hfs-volume-name', VOL])],
   ['C2-makehybrid-iso-joliet', hybrid(['-iso', '-joliet', '-default-volume-name', 'AgentFlagship_Test'])],
   ['C3-makehybrid-udf', hybrid(['-udf', '-udf-volume-name', 'AgentFlagship_Test'])],
+  ['C6-makehybrid-iso-joliet-udf', hybrid(['-iso', '-joliet', '-udf', '-default-volume-name', 'AgentFlagship_Test'])],
   ['C4-blank-hfsplus-own-mount', blank('HFS+', 'C4')],
   ['C5-blank-apfs-own-mount', blank('APFS', 'C5')],
 ];
