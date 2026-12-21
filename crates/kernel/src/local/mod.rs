@@ -5,6 +5,7 @@
 
 pub(crate) mod journal;
 pub mod registry;
+pub(crate) mod writeback;
 
 #[cfg(test)]
 mod tests;
