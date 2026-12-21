@@ -1090,3 +1090,126 @@ async fn spawn_uses_std_quoting_budget_for_unspaced_program() {
         }
     }
 }
+
+// ---- TEMPORARY probe: lives only on probe/pr1-pid-reuse, never merged ------------------------
+// Prints PROBE lines straight to the job log (through /dev/stderr, which libtest does not
+// capture) and never asserts, so the step stays green; read the PROBE lines, not the colour.
+
+#[cfg(unix)]
+fn probe_say(line: &str) {
+    use std::io::Write;
+    if let Ok(mut err) = std::fs::OpenOptions::new().append(true).open("/dev/stderr") {
+        let _ = writeln!(err, "{line}");
+    }
+}
+
+/// The old flow (g.js probe + the 300 ms `still_growing` window), instrumented.
+#[cfg(unix)]
+async fn probe_old(n: u32) {
+    let family = Family::new("probe-old");
+    let spawned = Instant::now();
+    let start = |label: &str| {
+        let mut command = std::process::Command::new(node_path());
+        command.arg(family.dir.join("g.js")).arg(family.dir.join(label)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.spawn().unwrap()
+    };
+    let (mut reused, mut real) = (start("reused.log"), start("real.log"));
+    let reused_id = contain::posix::identity_of(reused.id()).unwrap().unwrap();
+    let real_id = contain::posix::identity_of(real.id()).unwrap().unwrap();
+    let real_watch = Watched::new(real.id());
+    let mut command = std::process::Command::new(node_path());
+    command.arg("-e").arg("setInterval(()=>{},1000)").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let (_child, tree) = start_contained(command).unwrap();
+    tree.remember(contain::common::Identity::new(reused_id.pid, contain::common::StartTime(reused_id.start.0 - 1)));
+    tree.remember(real_id);
+    tree.kill_all();
+    tree.wait_exit();
+    tree.release();
+    crate::containment::unregister_child(tree.pid());
+    let real_gone = real_watch.gone().await;
+    let log = family.dir.join("reused.log");
+    let size = || std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let window_ms = spawned.elapsed().as_millis();
+    let before = size();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = size();
+    let alive_after_window = contain::posix::process_table()
+        .map(|t| t.entries.iter().any(|e| e.pid == reused_id.pid && e.start == reused_id.start && !e.zombie))
+        .unwrap_or(false);
+    let mut first_write_ms = None;
+    for _ in 0..400 {
+        if size() > 0 {
+            first_write_ms = Some(spawned.elapsed().as_millis());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let exit = {
+        let _ = reused.kill();
+        reused.wait().ok().map(|s| (s.code(), std::os::unix::process::ExitStatusExt::signal(&s)))
+    };
+    let _ = real.wait();
+    probe_say(&format!(
+        "PROBE old #{n} real_gone={real_gone} window_start_ms={window_ms} before={before} after={after} old_pass={} \
+         reused_alive_after_window={alive_after_window} first_write_ms={first_write_ms:?} reused_exit_after_our_kill={exit:?}",
+        after > before
+    ));
+}
+
+/// The new flow (handshake), instrumented; plus a control where the reused helper's TRUE identity
+/// is remembered, which must make it stop answering.
+#[cfg(unix)]
+async fn probe_new(n: u32) {
+    let dir = crate::util::test_dir("probe-new");
+    let t0 = Instant::now();
+    let mut reused = Answering::start(&dir);
+    let ready_reused_ms = t0.elapsed().as_millis();
+    let t1 = Instant::now();
+    let mut real = Answering::start(&dir);
+    let ready_real_ms = t1.elapsed().as_millis();
+    let mut control = Answering::start(&dir);
+    let reused_id = contain::posix::identity_of(reused.child.id()).unwrap().unwrap();
+    let real_id = contain::posix::identity_of(real.child.id()).unwrap().unwrap();
+    let control_id = contain::posix::identity_of(control.child.id()).unwrap().unwrap();
+    let real_watch = Watched::new(real.child.id());
+    let mut command = std::process::Command::new(node_path());
+    command.arg("-e").arg("setInterval(()=>{},1000)").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let (_child, tree) = start_contained(command).unwrap();
+    tree.remember(contain::common::Identity::new(reused_id.pid, contain::common::StartTime(reused_id.start.0 - 1)));
+    tree.remember(real_id);
+    tree.remember(control_id);
+    tree.kill_all();
+    tree.wait_exit();
+    tree.release();
+    crate::containment::unregister_child(tree.pid());
+    let real_gone = real_watch.gone().await;
+    let real_line = real.line();
+    let real_signal = real.child.wait().ok().and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s));
+    let reused_answers = reused.answers();
+    let control_answers = control.answers();
+    let control_signal = control.child.wait().ok().and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s));
+    probe_say(&format!(
+        "PROBE new #{n} ready_reused_ms={ready_reused_ms} ready_real_ms={ready_real_ms} real_gone={real_gone} real_line={real_line:?} \
+         real_signal={real_signal:?} reused_answers={reused_answers} control_answers={control_answers} control_signal={control_signal:?}"
+    ));
+}
+
+macro_rules! probe_copies {
+    ($($name:ident $n:literal),* $(,)?) => {
+        $(
+            #[cfg(unix)]
+            #[tokio::test]
+            async fn $name() {
+                probe_old($n).await;
+                probe_new($n).await;
+            }
+        )*
+    };
+}
+
+probe_copies!(
+    probe_pid_reuse_01 1, probe_pid_reuse_02 2, probe_pid_reuse_03 3, probe_pid_reuse_04 4,
+    probe_pid_reuse_05 5, probe_pid_reuse_06 6, probe_pid_reuse_07 7, probe_pid_reuse_08 8,
+    probe_pid_reuse_09 9, probe_pid_reuse_10 10, probe_pid_reuse_11 11, probe_pid_reuse_12 12,
+    probe_pid_reuse_13 13, probe_pid_reuse_14 14, probe_pid_reuse_15 15, probe_pid_reuse_16 16,
+);
