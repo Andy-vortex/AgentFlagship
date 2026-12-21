@@ -84,7 +84,7 @@ export function nextPayrollTick(batches: readonly PayrollBatch[], spoken: Readon
 }
 
 /**
- * The toast's sentence. One salary: 「小林 完成了《修登录页》，+270 金币（金库 +30）」 (the ledger's wording,
+ * The toast's sentence. One salary: 「小林 完成了《修登录页》，+240 金币（金库 +60）」 (the ledger's wording,
  * design 6.6's shape). One member, several: 「小林 领了 2 笔薪水，共 +450 金币」. Several members:
  * 「3 位成员领了薪水，共 +90 金币」, or 「3 位成员领了 5 笔薪水，共 +… 金币」 when someone was paid twice.
  * 「共」 is the members' shares added up, for display only.

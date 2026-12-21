@@ -142,3 +142,7 @@ test('wallet filters: the three ledger queries of B11, one feed each', () => {
   assert.equal(ledgerCountText(50, true), '已加载 50 条，还有更早的');
   assert.equal(ledgerCountText(7, false), '共 7 条');
 });
+
+test('wallet empty treasury text: states the 20% treasury share verbatim', () => {
+  assert.equal(emptyLedgerText({ kind: 'treasury' }, ''), '金库还没有进出。成员领薪水时，每笔抽两成进金库。');
+});

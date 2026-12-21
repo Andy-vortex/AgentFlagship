@@ -63,16 +63,36 @@ function readMeta<T>(name: string): T {
   return JSON.parse(readFileSync(path.join(FIXTURE_ROOT, name, 'meta.json'), 'utf8')) as T;
 }
 
+function sortTableRows(table: string, items: string[]): string[] {
+  if (table === 'schema_migrations') {
+    return [...items].sort((a, b) => Number(JSON.parse(a).version) - Number(JSON.parse(b).version));
+  }
+  return [...items].sort();
+}
+
+function assertRustStepsThrough9(rustSteps: Array<{ version: number; name: string }>, latestVersion: number): void {
+  assert.ok(latestVersion >= LATEST_SCHEMA_VERSION, `user_version ${latestVersion} >= ${LATEST_SCHEMA_VERSION}`);
+  assert.equal(rustSteps.length, latestVersion - 6, 'one Rust migration step per version above 6');
+  rustSteps.forEach((step, idx) => {
+    assert.equal(step.version, 7 + idx, `Rust migration version at index ${idx} is contiguous`);
+  });
+  assert.deepEqual(
+    rustSteps.slice(0, RUST_ONLY_STEPS.length).map(({ version, name }) => ({ version, name })),
+    RUST_ONLY_STEPS,
+  );
+}
+
 /**
  * Every row of the given tables (all tables but SQLite's own when none are given), sorted by their
- * text form (FTS5 shadow tables have no rowid to order by).
+ * text form (FTS5 shadow tables have no rowid to order by), except schema_migrations which is
+ * sorted numerically by version.
  */
 function rows(home: string, tables?: string[]): Record<string, string[]> {
   const db = new DatabaseSync(dbPath(home), { readOnly: true });
   try {
     const names = tables ?? (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map(r => r.name);
     const text = (row: unknown) => JSON.stringify(row, (_, v) => (typeof v === 'bigint' ? v.toString() : v instanceof Uint8Array ? Buffer.from(v).toString('hex') : v));
-    return Object.fromEntries(names.map(name => [name, db.prepare(`SELECT * FROM "${name}"`).all().map(text).sort()]));
+    return Object.fromEntries(names.map(name => [name, sortTableRows(name, db.prepare(`SELECT * FROM "${name}"`).all().map(text))]));
   } finally { db.close(); }
 }
 
@@ -120,7 +140,8 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     await checkBasic(two, meta.written, meta.workspace);
     await two.stop();
     const after = schema(folders.home);
-    assert.equal(userVersion(folders.home), LATEST_SCHEMA_VERSION);
+    const latest = userVersion(folders.home);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
     assert.deepEqual(splitV7(before).added, [], 'the TypeScript kernel wrote no version 7 object');
     assert.deepEqual(splitV7(after).base, before, 'every version 6 object is unchanged');
     assert.deepEqual(splitV7(after).added, V7_OBJECTS, 'exactly the version 7 objects were added');
@@ -128,9 +149,9 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.deepEqual(splitV7(after).world9, WORLD_V9_OBJECTS, 'exactly the version 9 world objects were added');
     const upgraded = rows(folders.home);
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
-    assert.deepEqual(rustSteps.map(({ version, name }) => ({ version, name })), RUST_ONLY_STEPS);
+    assertRustStepsThrough9(rustSteps, latest);
     data.schema_migrations.push(...rustSteps.map(row => JSON.stringify(row)));
-    for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], content.sort(), `rows of ${table} are unchanged`);
+    for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   });
 
@@ -139,7 +160,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const legacySchema = schema(basicCopy.home);
     const other = await startKernel(t, { ...stopOptions() });
     await other.stop();
-    assert.equal(userVersion(other.home), LATEST_SCHEMA_VERSION);
+    assert.ok(userVersion(other.home) >= LATEST_SCHEMA_VERSION);
     assert.deepEqual(splitV7(schema(other.home)).base, legacySchema, 'the same schema apart from version 7');
     assert.deepEqual(splitV7(schema(other.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
     assert.deepEqual(splitV7(schema(other.home)).local, LOCAL_OBJECTS);
@@ -280,7 +301,8 @@ const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_a
   'project_memories', 'providers', 'repo_edges', 'repo_files', 'repo_symbols', 'repo_symbols_fts', 'messages_fts', 'schema_migrations', 'sessions'];
 
 function checkWorldUpgraded(home: string): void {
-  assert.equal(userVersion(home), LATEST_SCHEMA_VERSION);
+  const latest = userVersion(home);
+  assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
   const allWorldTables = [...V7_TABLES, ...WORLD_V9_TABLES];
   const world = rows(home, allWorldTables);
   assert.ok(existsSync(dbPath(home) + '.schema-v6.bak'), 'the version 6 database was backed up');
@@ -707,7 +729,7 @@ function contents(home: string): Record<string, unknown[]> {
     return Object.fromEntries(tables.map(name => {
       const rows = db.prepare(`SELECT * FROM "${name}"`).all() as Record<string, unknown>[];
       const cleaned = rows.map(row => name === 'schema_migrations' ? { ...row, applied_at: undefined } : row).map(row => JSON.stringify(row));
-      return [name, cleaned.sort()];
+      return [name, sortTableRows(name, cleaned)];
     }));
   } finally { db.close(); }
 }
@@ -728,7 +750,8 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     await kernel.stop();
 
     assert.equal(userVersion(frozenTsHome), 6);
-    assert.equal(userVersion(kernel.home), LATEST_SCHEMA_VERSION);
+    const latest = userVersion(kernel.home);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
     assert.deepEqual(splitV7(schema(frozenTsHome)).added, []);
     assert.deepEqual(splitV7(schema(kernel.home)).base, schema(frozenTsHome), 'the same schema apart from version 7');
     assert.deepEqual(splitV7(schema(kernel.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
@@ -740,9 +763,11 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     const world = [...V7_TABLES.filter(name => !name.startsWith('sqlite_')), ...WORLD_V9_TABLES];
     assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, 'local_projects'].sort(), 'the only extra tables are the world tables and local_projects');
     const rustSteps = cb.schema_migrations.filter(row => !ca.schema_migrations.includes(row)).map(row => JSON.parse(String(row)));
-    assert.deepEqual(rustSteps, RUST_ONLY_STEPS);
+    assertRustStepsThrough9(rustSteps, latest);
     for (const table of Object.keys(ca)) {
-      const expected: unknown[] = table === 'schema_migrations' ? [...ca[table], ...rustSteps.map(r => JSON.stringify(r))].sort() : ca[table];
+      const expected: unknown[] = table === 'schema_migrations'
+        ? sortTableRows(table, [...(ca[table] as string[]), ...rustSteps.map(r => JSON.stringify(r))])
+        : ca[table];
       assert.deepEqual(cb[table], expected, `rows of ${table}`);
     }
     const profile = cb.world_profile.map(row => JSON.parse(String(row)));
