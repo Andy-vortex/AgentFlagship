@@ -15,7 +15,8 @@
 | 内容 | 路径（相对 `.agenthub`） |
 | --- | --- |
 | 历史数据库 | `history.db`，以及运行中的 `history.db-wal`、`history.db-shm` |
-| 升级前快照 | `history.db.pre-1.7.0.bak`（只在第一次升级到 1.7.0 及以后时生成一次） |
+| 升级前快照 | `history.db.schema-v<N>.bak`（Rust 内核在每次升级已有数据库前生成并校验，`N` 为升级前的版本） |
+| 旧版升级前快照 | `history.db.pre-1.7.0.bak`（旧版 TS 内核时代可能留下，已于 D1 移除，基准 `5cd67ea`；Rust 内核不生成、不修改） |
 | API Key 的主密钥 | `secret.key` |
 | 内核日志 | `logs/kernel.log`、`logs/kernel.1.log` … `logs/kernel.4.log`（旧版 TS 内核可能留下 `logs/kernel.prev.log`） |
 | 桌面外壳日志 | `logs/desktop-main.log`、`logs/desktop-kernel.log`，以及对应的 `.prev.log` |
@@ -36,11 +37,11 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## 升级、自动备份与回退
 
-- 启动时，内核读取数据库的结构版本（`PRAGMA user_version`），按顺序补上缺少的迁移步骤；每一步是一个事务，失败就回滚这一步并停止启动。当前结构版本是 6。
-- **自动备份只有一次**：第一次在已有数据库上运行 1.7.0 及以后的版本时，迁移之前生成 `history.db.pre-1.7.0.bak`。以后的升级不再自动备份。所以每次升级前，请自己按上一节做一份完整备份。
-- 这个快照早于 API Key 加密，里面的 Key 可能是明文；内核为了能回退而保留它，只收紧权限。不再需要时可以自己删除。
+- 启动时，内核读取数据库的结构版本（`PRAGMA user_version`），按顺序补上缺少的迁移步骤；每一步是一个事务，失败就回滚这一步并停止启动。当前结构版本是 7（版本 7 为小世界）。
+- **每次升级已有数据库前自动备份**：Rust 内核在把已有数据库从旧版本 `N` 升级之前，会用 `VACUUM INTO` 生成并校验 `history.db.schema-v<N>.bak`（该版本已有有效备份时直接复用；全新数据库不生成备份），并在启动时封存其中残留的明文 API Key（[`process.md`](./kernel-contract/process.md#sqlite-database)）。即便如此，仍建议每次升级前按上一节自己做一份完整备份。
+- 旧版 TS 内核（已于 D1 移除，基准 `5cd67ea`）曾在首次升级到 1.7.0 及以后版本时生成一次性快照 `history.db.pre-1.7.0.bak`；它早于 API Key 加密，里面的 Key 可能是明文，Rust 内核从不生成、也不修改它。不再需要时可以自己删除。
 - **回退到旧版**：退出应用，留存当前的 `.agenthub`，再恢复升级前做的完整备份，装回旧版应用。
-- **什么时候不能直接回退**：内核**不检查**数据库是否比程序新。旧版程序打开新版数据库时不会拒绝，也没有测试覆盖这种情况。旧版不认识新版加的表，比如版本 6 的两张同意表，因此不会执行这些同意规则。所以不要让旧版程序直接打开新版用过的数据库，要恢复升级前的备份。回退到 1.7.0 以前的版本时，可以用 `history.db.pre-1.7.0.bak`（复制为 `history.db`，配同期的 `uploads`）。
+- **什么时候不能直接回退**：Rust 内核会拒绝打开比自己支持的版本（当前为 7）更新的数据库，不修改原文件也不生成 `-wal`/`-shm` 就退出（报错原文：`数据库版本 <found> 高于本内核支持的版本 7，请使用更新的内核；数据库未被改动`）。旧版 TS 内核（已于 D1 移除，基准 `5cd67ea`）过去不检查数据库是否比程序新，直接打开新版数据库不会拒绝，也不会执行新版同意规则。回退到旧版时请先退出应用，恢复对应的 `history.db.schema-v<N>.bak`（复制为 `history.db`，配同期的 `uploads`）或升级前做的完整备份（若回退到 1.7.0 以前的版本，可用旧版留下的 `history.db.pre-1.7.0.bak`）。
 
 ## 日志怎么看，哪些会打码
 
@@ -55,7 +56,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 - 内核就绪后如果意外退出，桌面外壳会自动重启它：等 1 秒、3 秒、10 秒，**5 分钟内最多 3 次**。期间窗口里会提示“后台服务意外停止，正在自动重新启动……”。
 - 重启成功后窗口重新加载并连上新内核（新令牌，端口尽量沿用原来的）。停止时正在执行的任务已经中断，**不会自动重跑**，可在会话里的“上次执行中断”卡片里核对；之前已自动保存的输入还在，之后输入的内容可能没保存。
 - 3 次都失败后停止自动重启，弹出“后台服务多次意外停止”，可以选“重试”“打开日志目录”“退出 AgentFlagship”或“稍后”。
-- **限制**：只有已经就绪过的内核退出才会触发自动重启；启动阶段就失败的，会弹出“AgentFlagship 启动失败”并退出应用。Windows 上结束内核是立即结束，内核来不及做关闭步骤，数据库依靠 SQLite 的 WAL 恢复。重启策略本身有测试（`packages/desktop/test/kernel-restart.test.mjs`），和 Electron 窗口的接线没有自动化测试。
+- **限制**：只有已经就绪过的内核退出才会触发自动重启；启动阶段就失败的，会弹出“AgentFlagship 启动失败”并退出应用。桌面端关闭内核时先关闭其 stdin（`--exit-when-stdin-closes`），让内核自行走完关闭收尾，最多等 10 秒；POSIX 上第 8 秒补发一次 `SIGTERM`，到 10 秒仍未退出才强杀；Windows 上不发信号，若 10 秒内未自行退出才调用 `kill()`（TerminateProcess）强制结束（强制结束时数据库依靠 SQLite 的 WAL 恢复）。重启策略本身有测试（`packages/desktop/test/kernel-restart.test.mjs`），和 Electron 窗口的接线没有自动化测试。
 - 浏览器开发模式（`pnpm dev`）没有自动重启。
 
 ## 常见报错
@@ -66,7 +67,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 | `后台服务多次意外停止` | 自动重启用完 3 次 | 先点“打开日志目录”看 `kernel.log` 里的 `FATAL` 行，再选“重试” |
 | `内核启动失败`（在 `kernel.log` 或终端里），后面是系统给出的错误 | 内核启动时出错 | 用 `pnpm dev` 时内核固定用 3001 端口（可用 `PORT` 改），端口被占用时会在这里失败；桌面版会自动找空闲端口 |
 | `内核只允许本机回环监听` | 环境变量 `HOST` 或 `AGENT_OFFICE_HOST` 不是 `127.0.0.1` 或 `localhost` | 去掉这个变量 |
-| `工作台升级前备份失败，已停止启动，请检查磁盘和权限` / `历史副本路径异常，已停止启动` | 生成 `history.db.pre-1.7.0.bak` 失败，或该路径不是正常文件 | 检查磁盘空间和权限；不要删除已有的快照 |
+| `升级前备份失败，已停止启动，请检查磁盘和权限: …` | 生成或校验 `history.db.schema-v<N>.bak` 失败（含同名路径不是有效备份文件） | 检查磁盘空间和权限；不要随意删除已有的有效快照 |
 | `[CLI 未安装] 本机未检测到 …` | 派给的 CLI 没扫描到 | 在设置的 CLI 工具页安装或重新扫描；macOS 和 Linux 的桌面版用登录 Shell 的 `PATH` 找程序 |
 | `候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。…` | 项目的检查命令第一次出现或内容变了 | 在设置的调度页核对命令原文，确认或拒绝 |
 | `单个文件不能超过 25MB` / `一次最多上传 10 个文件` / `本次上传的文件合计不能超过 50MB` | 上传超出限制 | 缩小或分批上传 |
@@ -74,7 +75,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 | `本机内核连接失败，请重新启动 AgentFlagship。` / `请从本机打开 AgentFlagship` | 界面没能取得连接，或不是从本机地址打开 | 重启应用；不要用别的地址或在框架里打开界面 |
 | `无法连接，请检查本机内核与开发凭据。` | 浏览器开发模式里凭据不对 | 内核每次重启都会换凭据：重新打开终端提示的凭据文件，刷新页面后再粘贴 |
 
-数据库比程序新时，代码里**没有**对应的报错（见上文“什么时候不能直接回退”）。
+数据库比程序新时，Rust 内核会直接报错并退出：`数据库版本 <found> 高于本内核支持的版本 7，请使用更新的内核；数据库未被改动`（`crates/kernel/src/db.rs:184`）。请升级到更新版本，或退出应用后恢复对应的 `history.db.schema-v<N>.bak` 或升级前完整备份（见上文“什么时候不能直接回退”）。
 
 ## 安全地重置
 
@@ -93,4 +94,4 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## English
 
-Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step; the only automatic backup is the one-time `history.db.pre-1.7.0.bak`, so back up yourself before every upgrade. The kernel does not refuse a database newer than itself, so restore a pre-upgrade backup instead of opening newer data with an older build. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
+Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 7); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup, and `history.db.pre-1.7.0.bak` is a legacy TypeScript-kernel file never created or modified by Rust), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
