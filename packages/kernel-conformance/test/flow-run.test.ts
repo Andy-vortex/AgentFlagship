@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import {
+  kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER, WORKING_REASONS,
+  type FlowKernel, type Script,
+} from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // A whole supervised run through HTTP and WebSocket only: plan, teams, dispatch preview, approval,
@@ -156,6 +159,102 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     assert.equal(timeline.status, 200);
     const pending = await kernel.api<any>('GET /api/deliveries/pending');
     assert.equal(pending.status, 200);
+  });
+
+  it('a Claude CLI review grant revoked while the run works: no review starts, the run is blocked REVIEW_UNAVAILABLE and nothing merges', { timeout: 150_000 }, async () => {
+    const flag = 'tq2-revoke.flag';
+    const head = kernel.git('rev-parse', 'main');
+    const reviews = kernel.calls().filter(c => c.event === 'review').length;
+    kernel.setScript({
+      plan: { markdown: '## 撤销复核授权', tasks: [task('revoke', 'src/revoke.ts')] },
+      workers: [{ match: '[执行单] revoke ', write: { 'src/revoke.ts': 'export const revoke = 1;\n' }, waitForFile: flag, exit: 0 }],
+    });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      writeFileSync(path.join(kernel.root, flag), 'go\n');
+    };
+    try {
+      const card = await requestPlan(kernel, events, sessionId);
+      const planId = card.message.planPayload.planId;
+      const runId = 'run_' + planId;
+      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
+        params: { id: sessionId },
+        body: { planId, messageId: card.message.id },
+      });
+      assert.equal(approved.status, 200);
+      await events.waitFor(
+        'THREAD_UPDATED',
+        e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/revoke.ts' && e.thread.status === 'RUNNING',
+        60_000,
+      );
+      const revoked = await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace, { review: false }) });
+      assert.equal(revoked.status, 200);
+      release();
+      const receipt = await waitForDelivery(kernel, sessionId, runId, d => !WORKING_REASONS.includes(d.reason), 120_000);
+      assert.equal(receipt.reason, 'REVIEW_UNAVAILABLE', JSON.stringify(receipt) + kernelLogTail(kernel));
+      assert.equal(receipt.integration, 'none');
+      assert.equal(receipt.review, 'blocked');
+      assert.equal(kernel.calls().filter(c => c.event === 'review').length, reviews, 'the supervisor was not asked to review');
+      assert.ok(!events.events.some(e => e.type === 'BATCH_REVIEW_UPDATED' && e.runId === runId), 'no review started');
+      assert.equal(kernel.git('rev-parse', 'main'), head, 'nothing was merged');
+      assert.ok(!existsSync(path.join(kernel.workspace, 'src', 'revoke.ts')));
+    } finally {
+      release();
+      const restored = await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) });
+      assert.equal(restored.status, 200);
+      kernel.setScript(script);
+    }
+  });
+
+  it('a Claude CLI review grant absent at approval and enabled while the run works: still no review starts, blocked REVIEW_UNAVAILABLE and nothing merges', { timeout: 150_000 }, async () => {
+    const flag = 'tq2-grant-later.flag';
+    const head = kernel.git('rev-parse', 'main');
+    const reviews = kernel.calls().filter(c => c.event === 'review').length;
+    kernel.setScript({
+      plan: { markdown: '## 运行中途才开复核授权', tasks: [task('grant-later', 'src/grant-later.ts')] },
+      workers: [{ match: '[执行单] grant-later ', write: { 'src/grant-later.ts': 'export const grantLater = 1;\n' }, waitForFile: flag, exit: 0 }],
+    });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      writeFileSync(path.join(kernel.root, flag), 'go\n');
+    };
+    try {
+      const disabled = await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace, { review: false }) });
+      assert.equal(disabled.status, 200);
+      const card = await requestPlan(kernel, events, sessionId);
+      const planId = card.message.planPayload.planId;
+      const runId = 'run_' + planId;
+      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
+        params: { id: sessionId },
+        body: { planId, messageId: card.message.id },
+      });
+      assert.equal(approved.status, 200, JSON.stringify(approved.body));
+      await events.waitFor(
+        'THREAD_UPDATED',
+        e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/grant-later.ts' && e.thread.status === 'RUNNING',
+        60_000,
+      );
+      const enabled = await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) });
+      assert.equal(enabled.status, 200);
+      release();
+      const receipt = await waitForDelivery(kernel, sessionId, runId, d => !WORKING_REASONS.includes(d.reason), 120_000);
+      assert.equal(receipt.reason, 'REVIEW_UNAVAILABLE', JSON.stringify(receipt) + kernelLogTail(kernel));
+      assert.equal(receipt.integration, 'none');
+      assert.equal(receipt.review, 'blocked');
+      assert.equal(kernel.calls().filter(c => c.event === 'review').length, reviews, 'the supervisor was not asked to review');
+      assert.ok(!events.events.some(e => e.type === 'BATCH_REVIEW_UPDATED' && e.runId === runId), 'no review started');
+      assert.equal(kernel.git('rev-parse', 'main'), head, 'nothing was merged');
+      assert.ok(!existsSync(path.join(kernel.workspace, 'src', 'grant-later.ts')));
+    } finally {
+      release();
+      const restored = await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) });
+      assert.equal(restored.status, 200);
+      kernel.setScript(script);
+    }
   });
 
   it('DELETE /api/workspace-commands/{id}: a decided record can be removed, and is gone afterwards', async () => {
