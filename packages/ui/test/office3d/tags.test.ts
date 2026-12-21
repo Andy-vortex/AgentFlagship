@@ -384,31 +384,107 @@ test('U-P4a1: leader line appears when non-minimal tag center is > 28px from anc
   }
 });
 
-test('U-P4a1: performance — 200 layouts of 20 members finish in under 200ms', () => {
+// Deterministic pure-JS workload with the same mix of operations as layoutTags
+// (20-item Maps, candidate shifts, pairwise rectangle overlap checks, and floating-point distance
+// comparisons). Used as a same-moment speed baseline so the perf assertion measures algorithmic
+// regressions rather than how busy a shared CI runner happens to be.
+const referenceWork = (rounds = 4800): number => {
+  const count = 20;
+  const gap = 2;
+  const ids = Array.from({ length: count }, (_, i) => 'r' + i);
+  const shifts = [0, 14, -14, 28, -28, 42, -42, 56, -56, 70, -70, 84];
+  let checksum = 0;
+  for (let round = 0; round < rounds; round++) {
+    const boxes = new Map<string, { left: number; top: number; right: number; bottom: number; cx: number; cy: number }>();
+    const list: Array<{ left: number; top: number; right: number; bottom: number; cx: number; cy: number }> = [];
+    for (let i = 0; i < count; i++) {
+      const col = i % 5;
+      const row = (i / 5) | 0;
+      const left = 60 + col * 92 + ((round + row) % 5) * 3.5;
+      const top = 120 + row * 62 + ((round + col) % 4) * 2.5;
+      const width = i < 3 ? 110 : 30;
+      const height = i < 3 ? 28 : 30;
+      const box = {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        cx: left + width * 0.5,
+        cy: top + height * 0.5,
+      };
+      boxes.set(ids[i], box);
+      list.push(box);
+    }
+    for (let i = 0; i < count; i++) {
+      const a = list[i];
+      let bestCost = 1e9;
+      for (let s = 0; s < shifts.length; s++) {
+        const dx = shifts[s];
+        const aLeft = a.left + dx;
+        const aRight = a.right + dx;
+        let overlaps = 0;
+        for (let j = 0; j < count; j++) {
+          if (j === i) continue;
+          const b = list[j];
+          if (
+            aLeft < b.right + gap
+            && b.left < aRight + gap
+            && a.top < b.bottom + gap
+            && b.top < a.bottom + gap
+          ) {
+            overlaps++;
+          }
+        }
+        const dist = Math.hypot(a.cx + dx - a.cx, (s & 1) ? 12.5 : -8.25);
+        const cost = overlaps * 100 + dist;
+        if (cost < bestCost) bestCost = cost;
+      }
+      checksum += bestCost + (boxes.get(ids[i])?.cx ?? 0) * 0.001;
+    }
+  }
+  return checksum;
+};
+
+test('U-P4a1: performance — 200 layouts of 20 members stay within relative speed budget', () => {
   const { dock, obstacles, roomRect, tags } = make20In560();
-  // Warm up JIT
+  // Warm up JIT for both the reference workload and layoutTags before timing.
   let prev = new Map<string, PreviousTag>();
-  for (let i = 0; i < 5; i++) {
-    const r = layoutTags(tags, { ...dock, obstacles, roomRect, previous: prev });
+  let refChecksum = referenceWork(400);
+  for (let i = 0; i < 60; i++) {
+    const moved = i % 10 === 0 ? tags.map((t, idx) => (idx === 5 ? { ...t, x: t.x + (i % 20 === 0 ? 4 : -4) } : t)) : tags;
+    const r = layoutTags(moved, { ...dock, obstacles, roomRect, previous: prev });
     prev = new Map(r.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
   }
-  // The budget is about the algorithm, not about how busy a shared CI machine is at this moment (a
-  // macos-15-intel runner once took 258 ms): time three rounds of 200 and hold the fastest to it.
-  const rounds: number[] = [];
-  for (let round = 0; round < 3; round++) {
-    const t0 = performance.now();
+  // Shared CI runners can run 3-4x slower under contention, so an absolute millisecond ceiling
+  // flakes on healthy code. Instead, interleave a deterministic pure-JS reference workload with
+  // 200 layout passes for 5 pairs and assert on the best (minimum) layout/reference time ratio:
+  // CPU throttling slows both sides equally while an algorithmic regression inflates the ratio.
+  const PAIR_COUNT = 5;
+  const MAX_RATIO = 1.0;
+  const pairs: Array<{ refMs: number; layoutMs: number; ratio: number }> = [];
+  for (let pair = 0; pair < PAIR_COUNT; pair++) {
+    const refStart = performance.now();
+    refChecksum += referenceWork();
+    const refMs = performance.now() - refStart;
+
+    const layoutStart = performance.now();
     for (let i = 0; i < 200; i++) {
       // Slightly perturb every 10th frame to exercise non-trivial layout work as well.
       const moved = i % 10 === 0 ? tags.map((t, idx) => (idx === 5 ? { ...t, x: t.x + (i % 20 === 0 ? 4 : -4) } : t)) : tags;
       const r = layoutTags(moved, { ...dock, obstacles, roomRect, previous: prev });
       prev = new Map(r.map(p => [p.id, { lift: p.lift, shift: p.shift, compact: p.compact, size: p.size }]));
     }
-    rounds.push(performance.now() - t0);
+    const layoutMs = performance.now() - layoutStart;
+    pairs.push({ refMs, layoutMs, ratio: layoutMs / refMs });
   }
-  const elapsed = Math.min(...rounds);
+  assert.ok(refChecksum > 0, 'reference workload must produce a positive checksum');
+  const bestRatio = Math.min(...pairs.map(p => p.ratio));
+  const detail = pairs
+    .map((p, i) => `#${i + 1}: layout=${p.layoutMs.toFixed(1)}ms ref=${p.refMs.toFixed(1)}ms ratio=${p.ratio.toFixed(3)}`)
+    .join('; ');
   assert.ok(
-    elapsed < 200,
-    `200 runs of 20 tags took ${elapsed.toFixed(1)}ms at best (rounds: ${rounds.map(r => r.toFixed(1)).join(', ')}; budget: < 200ms)`,
+    bestRatio < MAX_RATIO,
+    `200 runs of 20 tags best ratio ${bestRatio.toFixed(3)} >= budget ${MAX_RATIO} (${detail})`,
   );
 });
 
