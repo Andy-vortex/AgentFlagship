@@ -107,7 +107,7 @@ test('shared subpath: packages/shared/package.json exports resolve to existing f
   const pkgPath = path.join(repoRoot, 'packages', 'shared', 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
   assert.ok(pkg.exports && typeof pkg.exports === 'object', 'exports field must exist');
-  for (const subpath of ['.', './world', './protocol']) {
+  for (const subpath of ['.', './world', './protocol', './org']) {
     const entry = pkg.exports[subpath];
     assert.ok(entry && typeof entry === 'object', `missing export entry for ${subpath}`);
     for (const cond of ['types', 'import', 'default']) {
