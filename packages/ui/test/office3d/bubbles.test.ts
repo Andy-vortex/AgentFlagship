@@ -421,3 +421,88 @@ test('a11y: bubbles are decoration — hidden from screen readers, no live regio
   assert.ok(tagLayerSrc.includes('className="o3d-tags" aria-hidden="true"'), 'TagLayer stays aria-hidden');
   assert.equal(listsSrc.match(/aria-live="polite"/g)?.length ?? 0, 1, 'Lists.tsx keeps exactly one aria-live="polite"');
 });
+
+test('layoutBubbles: a bubble stays right above its own tag or is not shown', () => {
+  const toolbar: Rect = { left: 0, top: 0, right: 1200, bottom: 52 };
+  const tags: TagPlacement[] = [
+    makeTag('blocked', 200, 62, 140, 36),
+    makeTag('open', 500, 260, 140, 36),
+    makeTag('low', 800, 260, 140, 36),
+    makeTag('mid', 850, 240, 40, 14),
+  ];
+  const boxes: BubbleBox[] = [
+    { id: 'b-blocked', memberId: 'blocked', width: 180, height: 28 },
+    { id: 'b-open', memberId: 'open', width: 180, height: 28 },
+    { id: 'b-low', memberId: 'low', width: 180, height: 28 },
+  ];
+  const res = layoutBubbles(boxes, tags, {
+    viewWidth: 1200,
+    viewHeight: 720,
+    obstacles: [toolbar],
+    gap: 2,
+    margin: 8,
+  });
+
+  assert.equal(res.has('b-blocked'), false, 'blocked by toolbar: must be omitted, not drifted away');
+
+  const openPos = res.get('b-open');
+  assert.ok(openPos, 'open tag gets a bubble');
+  assert.equal(openPos.tier, 1);
+  const openAnchorX = 500 + 140 / 2;
+  const openAnchorY = 260 - 2;
+  const openBottom = openPos.top + 28;
+  assert.ok(openBottom <= openAnchorY + 2, 'bubble sits above anchor');
+  assert.ok(openAnchorY - openBottom <= 24, 'vertical distance <= 24');
+  assert.ok(openAnchorX >= openPos.left + 12 && openAnchorX <= openPos.left + 180 - 12, 'anchor x inside tail inset');
+
+  // `mid` sits in the vertical corridor between `low` and a lifted position; tier 1 must reject the corridor jump.
+  const lowPos = res.get('b-low');
+  assert.ok(lowPos, 'low tag falls back to tier 2');
+  assert.equal(lowPos.tier, 2, 'corridor blocked by mid tag cannot be tier 1');
+});
+
+test('layoutBubbles: falls back to tier 2 over another tag when tier 1 has no room', () => {
+  const tagA = makeTag('a', 200, 200, 140, 36);
+  const tagB = makeTag('b', 200, 158, 140, 36);
+  const res = layoutBubbles(
+    [{ id: 'ba', memberId: 'a', width: 180, height: 28 }],
+    [tagA, tagB],
+    { viewWidth: 1200, viewHeight: 720, gap: 2, margin: 8 },
+  );
+  const pos = res.get('ba');
+  assert.ok(pos, 'tier 2 places bubble directly above A even though B sits right above A');
+  assert.equal(pos.tier, 2);
+  const anchorX = tagA.left + tagA.width / 2;
+  const anchorY = tagA.top - 2;
+  const rect: Rect = { left: pos.left, top: pos.top, right: pos.left + 180, bottom: pos.top + 28 };
+  assert.ok(rect.bottom <= anchorY + 2);
+  assert.ok(anchorY - rect.bottom <= 24);
+  assert.ok(anchorX >= rect.left + 12 && anchorX <= rect.right - 12);
+  assert.equal(
+    rectsOverlap(rect, { left: tagA.left, top: tagA.top, right: tagA.left + tagA.width, bottom: tagA.top + tagA.height }, 2),
+    false,
+    'never overlaps own tag',
+  );
+  assert.equal(
+    rectsOverlap(rect, { left: tagB.left, top: tagB.top, right: tagB.left + tagB.width, bottom: tagB.top + tagB.height }, 0),
+    true,
+    'tier 2 covers other tag rather than drifting elsewhere',
+  );
+});
+
+test('layoutBubbles: when two bubbles would overlap, the earlier one stays and the later one is dropped', () => {
+  const tags: TagPlacement[] = [
+    makeTag('a', 200, 200, 140, 36),
+    makeTag('b', 220, 200, 140, 36),
+  ];
+  const res = layoutBubbles(
+    [
+      { id: 'b1', memberId: 'a', width: 200, height: 28 },
+      { id: 'b2', memberId: 'b', width: 200, height: 28 },
+    ],
+    tags,
+    { viewWidth: 1200, viewHeight: 720, gap: 2, margin: 8 },
+  );
+  assert.equal(res.has('b1'), true, 'earlier bubble stays');
+  assert.equal(res.has('b2'), false, 'later overlapping bubble is dropped');
+});

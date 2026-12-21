@@ -1,15 +1,19 @@
 """Real Chromium against the isolated fixture kernel (EMPTY scenario); no model calls, only local requests.
 
-Verifies 3D office speech bubbles and mood chips (WU7):
-- Page A: 4 capped bubbles in different tones with truncation & literal HTML, disjoint from tags/toolbar/each other,
-  aria-hidden with no live region, status icon count intact; screenshots at light 1440, dark 1440, light 1024.
+Verifies 3D office speech bubbles and mood chips (WU7-R):
+- Page A (8 members): 4 capped bubbles whose content matches each speaker's name tag status, anchored directly
+  above their own tag (tier 1 clear of other tags, or tier 2 over other tags with click-through), balanced 2-line
+  wrapping, opaque >= 0.96, aria-hidden with no live region, status icon count intact; screenshots at light 1440,
+  dark 1440, light 1024.
+- Page A2 (20 members): same 4 bubbles in a crowded 20-person room, verifying tier 1/2 anchor rules and
+  document.elementFromPoint click-through on covered tags; screenshot at light 1440.
 - Page B: non-held bubble appears with hello mood icon and disappears within 8 s (no fixed sleep).
-- Page C: lunch window (12:30) shows 0 bubbles on open and 3 lunch mood chips for resting demo members, disjoint from
-  tags and toolbar; screenshot at light 1440.
+- Page C: lunch window (12:30) shows 0 bubbles on open and 3 Moon+Zz lunch chips pinned to the top-right corner
+  of each resting member's own name tag; screenshots at light 1440 and dark 1440.
 
 Usage: python3 scripts/verify-office3d-bubbles.py OUT
 """
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import connect
 from playwright.sync_api import expect, sync_playwright
@@ -35,6 +39,15 @@ def intersects(a, b):
     )
 
 
+def parse_alpha(bg_color):
+    m = re.match(r'rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)', bg_color or '')
+    if m:
+        return float(m.group(1))
+    if (bg_color or '').startswith('rgb('):
+        return 1.0
+    return 0.0
+
+
 def open_3d(page, url, tmp):
     page.goto(url, wait_until='domcontentloaded')
     connect(page, tmp)
@@ -45,33 +58,86 @@ def open_3d(page, url, tmp):
     page.locator('[data-testid=desk-tag]:not([data-hidden])').first.wait_for(state='visible', timeout=20000)
 
 
-def check_geometry(page, selector, expected_count):
-    expect(page.locator(selector)).to_have_count(expected_count, timeout=15000)
-    data = page.evaluate(
+def inspect_bubbles(page, selector):
+    return page.evaluate(
         """(sel) => {
             const boxOf = (el) => {
                 const r = el.getBoundingClientRect();
                 return { x: r.left, y: r.top, width: r.width, height: r.height };
             };
+            const lineWidthsOf = (el) => {
+                const textEl = el.querySelector('.o3d-bubble__text');
+                if (!textEl) return [];
+                const range = document.createRange();
+                range.selectNodeContents(textEl);
+                const rects = [...range.getClientRects()].filter(r => r.width > 0.5 && r.height > 0.5);
+                const lines = [];
+                for (const r of rects) {
+                    const existing = lines.find(l => Math.abs(l.top - r.top) < Math.max(4, r.height * 0.5));
+                    if (existing) {
+                        existing.left = Math.min(existing.left, r.left);
+                        existing.right = Math.max(existing.right, r.right);
+                    } else {
+                        lines.push({ top: r.top, left: r.left, right: r.right });
+                    }
+                }
+                lines.sort((a, b) => a.top - b.top);
+                return lines.map(l => l.right - l.left);
+            };
             const viewEl = document.querySelector('[data-testid="office3d"]');
             const toolbarEl = document.querySelector('.o3d-toolbar');
-            const items = [...document.querySelectorAll(sel)].map(el => ({
-                member: el.getAttribute('data-member'),
-                kind: el.getAttribute('data-kind'),
-                mood: el.getAttribute('data-mood'),
-                text: el.textContent,
-                rect: boxOf(el),
-                ariaHiddenAncestor: Boolean(el.closest('[aria-hidden="true"]')),
-                hasLiveOrRole: Boolean(
-                    el.hasAttribute('aria-live') || el.hasAttribute('role')
-                    || el.querySelector('[aria-live], [role]')
-                ),
-            }));
             const tags = [...document.querySelectorAll('[data-testid="desk-tag"]:not([data-hidden])')].map(el => ({
                 member: el.getAttribute('data-member'),
+                status: el.getAttribute('data-status'),
                 rect: boxOf(el),
+                zIndex: Number(getComputedStyle(el).zIndex) || 0,
                 statusSvgCount: el.querySelectorAll('.o3d-tag__status svg').length,
             }));
+            const tagByMember = new Map(tags.map(t => [t.member, t]));
+            const items = [...document.querySelectorAll(sel)].map(el => {
+                const r = boxOf(el);
+                const cs = getComputedStyle(el);
+                const member = el.getAttribute('data-member');
+                const centerEl = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                const overlapHits = [];
+                for (const t of tags) {
+                    if (t.member === member) continue;
+                    const ix1 = Math.max(r.x, t.rect.x);
+                    const iy1 = Math.max(r.y, t.rect.y);
+                    const ix2 = Math.min(r.x + r.width, t.rect.x + t.rect.width);
+                    const iy2 = Math.min(r.y + r.height, t.rect.y + t.rect.height);
+                    if (ix2 - ix1 > 2 && iy2 - iy1 > 2) {
+                        const hit = document.elementFromPoint((ix1 + ix2) / 2, (iy1 + iy2) / 2);
+                        const hitTag = hit ? hit.closest('[data-testid="desk-tag"]') : null;
+                        const hitBubble = hit ? hit.closest('[data-testid="office3d-bubble"]') : null;
+                        overlapHits.push({
+                            coveredMember: t.member,
+                            hitTagMember: hitTag ? hitTag.getAttribute('data-member') : null,
+                            hitBubble: Boolean(hitBubble),
+                        });
+                    }
+                }
+                return {
+                    member,
+                    kind: el.getAttribute('data-kind'),
+                    mood: el.getAttribute('data-mood'),
+                    tier: Number(el.getAttribute('data-tier')) || 0,
+                    text: el.textContent,
+                    rect: r,
+                    bg: cs.backgroundColor,
+                    zIndex: Number(cs.zIndex) || 0,
+                    pointerEvents: cs.pointerEvents,
+                    lineWidths: lineWidthsOf(el),
+                    centerHitsBubble: Boolean(centerEl && centerEl.closest('[data-testid="office3d-bubble"]')),
+                    overlapHits,
+                    ownTag: tagByMember.get(member) || null,
+                    ariaHiddenAncestor: Boolean(el.closest('[aria-hidden="true"]')),
+                    hasLiveOrRole: Boolean(
+                        el.hasAttribute('aria-live') || el.hasAttribute('role')
+                        || el.querySelector('[aria-live], [role]')
+                    ),
+                };
+            });
             return {
                 view: viewEl ? boxOf(viewEl) : null,
                 toolbar: toolbarEl ? boxOf(toolbarEl) : null,
@@ -81,12 +147,21 @@ def check_geometry(page, selector, expected_count):
         }""",
         selector,
     )
+
+
+def verify_bubbles(page, selector, expected_count=None, check_line_balance=True):
+    if expected_count is not None:
+        expect(page.locator(selector)).to_have_count(expected_count, timeout=15000)
+    data = inspect_bubbles(page, selector)
     view = data['view']
     toolbar = data['toolbar']
     items = data['items']
     tags = data['tags']
     assert view is not None, 'office3d view not found'
-    assert len(items) == expected_count, f'expected {expected_count} visible items, got {len(items)}'
+    if expected_count is not None:
+        assert len(items) == expected_count, f'expected {expected_count} visible bubbles, got {len(items)}'
+    max_tag_z = max((t['zIndex'] for t in tags), default=0)
+
     for i, item in enumerate(items):
         r = item['rect']
         assert r['width'] > 0 and r['height'] > 0, f'empty rect for {item}'
@@ -95,11 +170,42 @@ def check_geometry(page, selector, expected_count):
         assert r['y'] + r['height'] <= view['y'] + view['height'] + 1, f'outside bottom view: {item}'
         if toolbar and toolbar['height'] > 0:
             assert not intersects(r, toolbar), f'overlaps toolbar: {item} vs {toolbar}'
-        for tag in tags:
-            assert not intersects(r, tag['rect']), f'overlaps tag {tag["member"]}: {item["rect"]} vs {tag["rect"]}'
+        assert item['pointerEvents'] == 'none', f'bubble must have pointer-events: none: {item}'
+        assert not item['centerHitsBubble'], f'elementFromPoint must not hit bubble: {item}'
+        assert parse_alpha(item['bg']) >= 0.96, f'bubble bg opacity < 0.96: {item["bg"]}'
+        assert item['zIndex'] > max_tag_z, f'bubble z-index {item["zIndex"]} not above max tag z-index {max_tag_z}'
+
+        own = item['ownTag']
+        assert own is not None, f'no visible own tag for {item["member"]}'
+        own_r = own['rect']
+        assert not intersects(r, own_r), f'bubble overlaps own tag {item["member"]}: {r} vs {own_r}'
+        vdist = own_r['y'] - (r['y'] + r['height'])
+        assert 0 <= vdist <= 60, f'{item["member"]} vertical gap to own tag out of [0, 60]: {vdist:.1f}px'
+        anchor_x = own_r['x'] + own_r['width'] / 2
+        assert r['x'] <= anchor_x <= r['x'] + r['width'], (
+            f'{item["member"]} anchor_x {anchor_x:.1f} outside bubble [{r["x"]:.1f}, {r["x"] + r["width"]:.1f}]'
+        )
+
+        assert item['tier'] in (1, 2), f'invalid tier for {item["member"]}: {item["tier"]}'
+        if item['tier'] == 1:
+            for tag in tags:
+                assert not intersects(r, tag['rect']), f'tier 1 bubble overlaps tag {tag["member"]}: {r} vs {tag["rect"]}'
+        for hit in item['overlapHits']:
+            assert not hit['hitBubble'], f'covered tag click-through hit bubble: {hit}'
+            assert hit['hitTagMember'] is not None, f'covered tag click-through missed desk-tag: {hit}'
+
         for j in range(i + 1, len(items)):
-            assert not intersects(r, items[j]['rect']), f'two items overlap: {item} vs {items[j]}'
+            assert not intersects(r, items[j]['rect']), f'two bubbles overlap: {item} vs {items[j]}'
+
+        if check_line_balance and len(item['lineWidths']) >= 2:
+            ratio = item['lineWidths'][1] / max(1.0, item['lineWidths'][0])
+            assert ratio >= 0.40, f'{item["member"]} unbalanced 2-line wrap: {item["lineWidths"]} (ratio={ratio:.2f})'
+
     return items, tags
+
+
+def tier_summary(items):
+    return ', '.join(f'{it["member"]}:T{it["tier"]}' for it in items)
 
 
 def new_local_page(browser, url, init_script, viewport=(1440, 900)):
@@ -112,31 +218,33 @@ def new_local_page(browser, url, init_script, viewport=(1440, 900)):
     return page, errors
 
 
+DEMO_FACTS = [
+    {'id': 'claude', 'kind': 'start', 'title': '整理登录页的表单校验', 'tone': 'energetic'},
+    {'id': 'gemini', 'kind': 'approval', 'tone': 'warm'},
+    {'id': 'qwen', 'kind': 'start', 'title': '一个特别特别长的任务标题用来检查截断效果<b>x</b>', 'tone': 'formal'},
+    {'id': 'kimi', 'kind': 'waitQueue', 'tone': 'humorous'},
+    {'id': 'opencode', 'kind': 'lunch', 'tone': 'energetic'},
+]
+
+
 def run_page_a(browser, url, tmp):
-    facts = [
-        {'id': 'claude', 'kind': 'start', 'title': '整理登录页的表单校验', 'tone': 'energetic'},
-        {'id': 'gemini', 'kind': 'approval', 'tone': 'warm'},
-        {'id': 'cursor', 'kind': 'rework', 'title': '同步按钮状态', 'tone': 'humorous'},
-        {'id': 'kimi', 'kind': 'review', 'title': '一个特别特别长的任务标题用来检查截断效果<b>x</b>', 'tone': 'default'},
-        {'id': 'opencode', 'kind': 'arrive', 'tone': 'energetic'},
-    ]
     init = (
         'window.__AO_OFFICE3D_CLOCK__ = 600;'
         'window.__AO_OFFICE3D_TEAM__ = 8;'
-        f'window.__AO_OFFICE3D_SAY__ = {json.dumps({"hold": True, "facts": facts}, ensure_ascii=False)};'
+        f'window.__AO_OFFICE3D_SAY__ = {json.dumps({"hold": True, "facts": DEMO_FACTS}, ensure_ascii=False)};'
     )
     page, errors = new_local_page(browser, url, init, (1440, 900))
     try:
         open_3d(page, url, tmp)
         sel = '[data-testid=office3d-bubble]:not([data-hidden])'
-        items, tags = check_geometry(page, sel, 4)
+        items, tags = verify_bubbles(page, sel, 4)
         by_member = {it['member']: it for it in items}
-        assert set(by_member.keys()) == {'gemini', 'kimi', 'cursor', 'claude'}, f'unexpected members: {by_member.keys()}'
+        assert set(by_member.keys()) == {'gemini', 'claude', 'qwen', 'kimi'}, f'unexpected members: {by_member.keys()}'
         expected_text = {
             'gemini': '方案写好啦，等你点头～',
-            'kimi': '「一个特别特别长的任务标题…」做完了，在验收',
-            'cursor': '「同步按钮状态」回炉再烤一烤',
             'claude': '「整理登录页的表单校验」交给我！冲！',
+            'qwen': '已开始处理「一个特别特别长的任务标题…」',
+            'kimi': '乖乖排队中',
         }
         for member_id, want in expected_text.items():
             assert by_member[member_id]['text'] == want, f'{member_id}: got {by_member[member_id]["text"]!r}, want {want!r}'
@@ -146,23 +254,47 @@ def run_page_a(browser, url, tmp):
             assert tag['statusSvgCount'] == 1, f'tag {tag["member"]} status svg count = {tag["statusSvgCount"]}'
 
         page.screenshot(path=str(out / 'bubbles-light-1440.png'))
+        print(f'SHOT bubbles-light-1440.png: requested=4 visible={len(items)} [{tier_summary(items)}]', flush=True)
 
         page.emulate_media(color_scheme='dark')
         page.wait_for_function('t => document.documentElement.dataset.theme === t', arg='dark', timeout=5000)
+        items_dark, _ = verify_bubbles(page, sel, 4)
         page.screenshot(path=str(out / 'bubbles-dark-1440.png'))
+        print(f'SHOT bubbles-dark-1440.png: requested=4 visible={len(items_dark)} [{tier_summary(items_dark)}]', flush=True)
 
         page.emulate_media(color_scheme='light')
         page.wait_for_function('t => document.documentElement.dataset.theme === t', arg='light', timeout=5000)
         page.set_viewport_size({'width': 1024, 'height': 768})
         page.wait_for_function('() => window.innerWidth === 1024', timeout=5000)
-        # Re-check non-overlap at 1024x768 (any bubble that still fits must stay disjoint and in-view).
         visible_1024 = page.locator(sel).count()
         assert 1 <= visible_1024 <= 4, f'unexpected bubble count at 1024: {visible_1024}'
-        check_geometry(page, sel, visible_1024)
+        items_1024, _ = verify_bubbles(page, sel, visible_1024)
         page.screenshot(path=str(out / 'bubbles-light-1024.png'))
+        print(f'SHOT bubbles-light-1024.png: requested=4 visible={len(items_1024)} [{tier_summary(items_1024)}]', flush=True)
 
         assert not errors, f'Page A pageerrors: {errors}'
         print(f'PASS A: 4 bubbles verified (light 1440, dark 1440, light 1024 with {visible_1024} visible)', flush=True)
+    finally:
+        page.close()
+
+
+def run_page_a20(browser, url, tmp):
+    init = (
+        'window.__AO_OFFICE3D_CLOCK__ = 600;'
+        'window.__AO_OFFICE3D_TEAM__ = 20;'
+        f'window.__AO_OFFICE3D_SAY__ = {json.dumps({"hold": True, "facts": DEMO_FACTS}, ensure_ascii=False)};'
+    )
+    page, errors = new_local_page(browser, url, init, (1440, 900))
+    try:
+        open_3d(page, url, tmp)
+        sel = '[data-testid=office3d-bubble]:not([data-hidden])'
+        expect(page.locator(sel).first).to_be_visible(timeout=15000)
+        items, _ = verify_bubbles(page, sel, expected_count=None)
+        assert 1 <= len(items) <= 4, f'unexpected bubble count in 20-member room: {len(items)}'
+        page.screenshot(path=str(out / 'bubbles-20-light-1440.png'))
+        print(f'SHOT bubbles-20-light-1440.png: requested=4 visible={len(items)} [{tier_summary(items)}]', flush=True)
+        assert not errors, f'Page A20 pageerrors: {errors}'
+        print(f'PASS A20: 20-member room verified ({len(items)} visible: {tier_summary(items)})', flush=True)
     finally:
         page.close()
 
@@ -187,6 +319,65 @@ def run_page_b(browser, url, tmp):
         page.close()
 
 
+def verify_lunch_chips(page):
+    sel = '[data-testid=office3d-mood][data-mood=lunch]:not([data-hidden])'
+    expect(page.locator(sel)).to_have_count(3, timeout=15000)
+    data = page.evaluate(
+        """(sel) => {
+            const boxOf = (el) => {
+                const r = el.getBoundingClientRect();
+                return { x: r.left, y: r.top, width: r.width, height: r.height };
+            };
+            const viewEl = document.querySelector('[data-testid="office3d"]');
+            const toolbarEl = document.querySelector('.o3d-toolbar');
+            const tags = new Map(
+                [...document.querySelectorAll('[data-testid="desk-tag"]:not([data-hidden])')]
+                    .map(el => [el.getAttribute('data-member'), boxOf(el)])
+            );
+            const chips = [...document.querySelectorAll(sel)].map(el => ({
+                member: el.getAttribute('data-member'),
+                text: (el.textContent || '').trim(),
+                title: el.getAttribute('title'),
+                ariaLabel: el.getAttribute('aria-label'),
+                svgCount: el.querySelectorAll('svg').length,
+                pointerEvents: getComputedStyle(el).pointerEvents,
+                rect: boxOf(el),
+                ownTag: tags.get(el.getAttribute('data-member')) || null,
+            }));
+            return {
+                view: viewEl ? boxOf(viewEl) : null,
+                toolbar: toolbarEl ? boxOf(toolbarEl) : null,
+                chips,
+            };
+        }""",
+        sel,
+    )
+    view = data['view']
+    toolbar = data['toolbar']
+    chips = data['chips']
+    assert view is not None
+    assert len(chips) == 3
+    for chip in chips:
+        r = chip['rect']
+        own = chip['ownTag']
+        assert own is not None, f'missing own tag for lunch chip {chip["member"]}'
+        assert chip['text'] == 'Zz', f'expected Zz text, got {chip["text"]!r}'
+        assert chip['svgCount'] == 1, f'expected 1 moon svg, got {chip["svgCount"]}'
+        assert chip['title'] == '午休中', f'expected title 午休中, got {chip["title"]!r}'
+        assert chip['ariaLabel'] == '午休中', f'expected aria-label 午休中, got {chip["ariaLabel"]!r}'
+        assert chip['pointerEvents'] == 'none', f'lunch chip must have pointer-events: none'
+        assert r['x'] >= view['x'] - 1 and r['y'] >= view['y'] - 1
+        assert r['x'] + r['width'] <= view['x'] + view['width'] + 1
+        assert r['y'] + r['height'] <= view['y'] + view['height'] + 1
+        if toolbar and toolbar['height'] > 0:
+            assert not intersects(r, toolbar), f'lunch chip overlaps toolbar: {chip}'
+        # Pinned to the top-right corner of its own tag (~6px overlap).
+        assert intersects(r, own), f'lunch chip must sit on own tag corner: {chip}'
+        assert abs((r['x'] + r['width']) - (own['x'] + own['width'] + 6)) <= 4, f'lunch chip x misaligned: {chip}'
+        assert abs((r['y'] + r['height']) - (own['y'] + 6)) <= 4, f'lunch chip y misaligned: {chip}'
+    return chips
+
+
 def run_page_c(browser, url, tmp):
     init = (
         'window.__AO_OFFICE3D_CLOCK__ = 750;'
@@ -196,11 +387,18 @@ def run_page_c(browser, url, tmp):
     try:
         open_3d(page, url, tmp)
         expect(page.locator('[data-testid=office3d-bubble]:not([data-hidden])')).to_have_count(0, timeout=5000)
-        chips, _ = check_geometry(page, '[data-testid=office3d-mood][data-mood=lunch]:not([data-hidden])', 3)
-        assert len(chips) <= 6
+        chips_light = verify_lunch_chips(page)
         page.screenshot(path=str(out / 'lunch-light-1440.png'))
+        print(f'SHOT lunch-light-1440.png: requested=0 bubbles, 3 lunch chips ({", ".join(c["member"] for c in chips_light)})', flush=True)
+
+        page.emulate_media(color_scheme='dark')
+        page.wait_for_function('t => document.documentElement.dataset.theme === t', arg='dark', timeout=5000)
+        chips_dark = verify_lunch_chips(page)
+        page.screenshot(path=str(out / 'lunch-dark-1440.png'))
+        print(f'SHOT lunch-dark-1440.png: requested=0 bubbles, 3 lunch chips ({", ".join(c["member"] for c in chips_dark)})', flush=True)
+
         assert not errors, f'Page C pageerrors: {errors}'
-        print('PASS C: lunch window shows 0 bubbles on open and 3 disjoint lunch chips', flush=True)
+        print('PASS C: lunch window shows 0 bubbles on open and 3 corner-pinned Moon+Zz lunch chips (light + dark)', flush=True)
     finally:
         page.close()
 
@@ -225,6 +423,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout), 'fixture did not emit AF_READY'
         run_page_a(browser, url, tmp)
+        run_page_a20(browser, url, tmp)
         run_page_b(browser, url, tmp)
         run_page_c(browser, url, tmp)
     finally:

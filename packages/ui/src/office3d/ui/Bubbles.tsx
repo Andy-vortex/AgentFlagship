@@ -62,10 +62,18 @@ export function Bubbles({ active, chips, register }: BubblesProps) {
           data-testid="office3d-mood"
           data-member={c.memberId}
           data-mood={c.mood}
+          title={c.mood === 'lunch' ? '午休中' : undefined}
           data-hidden=""
           ref={el => register(`c:${c.memberId}:${c.mood}`, el)}
         >
-          <MoodIcon mood={c.mood} size={14} />
+          {c.mood === 'lunch' ? (
+            <>
+              <MoodIcon mood={c.mood} size={11} />
+              <span className="o3d-mood__zz text-ao-caption">Zz</span>
+            </>
+          ) : (
+            <MoodIcon mood={c.mood} size={14} />
+          )}
         </div>
       ))}
     </>

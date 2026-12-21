@@ -276,7 +276,43 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       }
     }
 
+    const tagById = new Map(placements.map(p => [p.id, p]));
+    const chipObstacles: Rect[] = [];
+    const shownNodes = new Set<string>();
+    const chipOverlap = 6;
+    const viewMargin = 8;
+
+    for (const c of curBubbles.chips) {
+      const id = `c:${c.memberId}:${c.mood}`;
+      const el = bubbleNodes.current.get(id);
+      if (!el) continue;
+      const tag = tagById.get(c.memberId);
+      if (!tag || !tag.visible) {
+        el.setAttribute('data-hidden', '');
+        continue;
+      }
+      let size = bubbleSizes.current.get(id);
+      if (!size || size.key !== c.mood) {
+        size = { key: c.mood, width: el.offsetWidth, height: el.offsetHeight };
+        bubbleSizes.current.set(id, size);
+      }
+      if (size.width <= 0 || size.height <= 0) {
+        el.setAttribute('data-hidden', '');
+        continue;
+      }
+      const maxChipLeft = Math.max(viewMargin, view.width - viewMargin - size.width);
+      const maxChipTop = Math.max(viewMargin, view.height - viewMargin - size.height);
+      const chipLeft = Math.max(viewMargin, Math.min(maxChipLeft, Math.round(tag.left + tag.width - size.width + chipOverlap)));
+      const chipTop = Math.max(viewMargin, Math.min(maxChipTop, Math.round(tag.top - size.height + chipOverlap)));
+      el.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
+      if (c.mood === 'lunch') el.setAttribute('aria-label', '午休中');
+      el.removeAttribute('data-hidden');
+      shownNodes.add(id);
+      chipObstacles.push({ left: chipLeft, top: chipTop, right: chipLeft + size.width, bottom: chipTop + size.height });
+    }
+
     const boxes: BubbleBox[] = [];
+    const bubbleMemberById = new Map<string, string>();
     for (const b of curBubbles.active) {
       const id = `b:${b.key}`;
       const el = bubbleNodes.current.get(id);
@@ -289,19 +325,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       }
       if (size.width > 0 && size.height > 0) {
         boxes.push({ id, memberId: b.memberId, width: size.width, height: size.height });
-      }
-    }
-    for (const c of curBubbles.chips) {
-      const id = `c:${c.memberId}:${c.mood}`;
-      const el = bubbleNodes.current.get(id);
-      if (!el) continue;
-      let size = bubbleSizes.current.get(id);
-      if (!size || size.key !== c.mood) {
-        size = { key: c.mood, width: el.offsetWidth, height: el.offsetHeight };
-        bubbleSizes.current.set(id, size);
-      }
-      if (size.width > 0 && size.height > 0) {
-        boxes.push({ id, memberId: c.memberId, width: size.width, height: size.height });
+        bubbleMemberById.set(id, b.memberId);
       }
     }
     const coinBands = new Map<string, number>();
@@ -311,16 +335,23 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     const bubblePos = layoutBubbles(boxes, placements, {
       viewWidth: view.width,
       viewHeight: view.height,
-      obstacles,
+      obstacles: chipObstacles.length > 0 ? [...obstacles, ...chipObstacles] : obstacles,
       coinBands,
     });
     for (const [id, el] of bubbleNodes.current) {
+      if (shownNodes.has(id)) continue;
       const pos = bubblePos.get(id);
-      if (pos) {
+      const memberId = bubbleMemberById.get(id);
+      const tag = memberId ? tagById.get(memberId) : undefined;
+      if (pos && tag) {
+        const anchorX = tag.left + tag.width / 2;
         el.style.transform = `translate3d(${pos.left}px, ${pos.top}px, 0)`;
+        el.style.setProperty('--o3d-bubble-tail-x', `${Math.round(anchorX - pos.left)}px`);
+        el.setAttribute('data-tier', String(pos.tier));
         el.removeAttribute('data-hidden');
       } else {
         el.setAttribute('data-hidden', '');
+        el.removeAttribute('data-tier');
       }
     }
   }, []);
