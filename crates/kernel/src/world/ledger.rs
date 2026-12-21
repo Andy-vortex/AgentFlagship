@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::events::Appended;
 use crate::error::{ApiError, ApiResult};
+use crate::logging;
 
 /// Account name of the company treasury in `world_balances` and `world_owned_items.owner`.
 pub const TREASURY: &str = "treasury";
@@ -38,6 +39,8 @@ pub enum Detail<'a> {
         base_tier: i64,
         rework_count: i64,
         final_tier: i64,
+        /// The treasury's share in percent this salary was split with (`payroll::split`).
+        treasury_pct: i64,
     },
     /// A purchase (`entry_key` = `purchase:<requestId>`); `request_json` is the normalized
     /// request used to tell a retry from a reused key.
@@ -61,14 +64,15 @@ pub struct NewEntry<'a> {
 
 /// Appends one entry in the caller's transaction; the trigger moves the balances in the same
 /// statement. `Some` with the new id when it was written, `None` when an entry with that key
-/// already exists (nothing changed). A salary records the treasury share in force when it is
-/// written (`treasury_pct`). An overdraft or a broken CHECK is an error and changes
+/// already exists (nothing changed). A salary records the share it was split with (`treasury_pct`)
+/// and is refused, with nothing written, when its amounts are not
+/// `payroll::split(gross, treasury_pct)`. An overdraft or a broken CHECK is an error and changes
 /// nothing. Does not note the entry for `LEDGER_APPENDED`: the caller does that
 /// (`events::note_appended`) once it knows its own work will not be rolled back to a savepoint.
 pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>> {
     let (kind, run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, item_id, request_json, treasury_pct) =
         match &entry.detail {
-            Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier } => (
+            Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, treasury_pct } => (
                 "salary",
                 Some(*run_id),
                 Some(*task_id),
@@ -79,12 +83,26 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
                 Some(*final_tier),
                 None,
                 None,
-                Some(super::payroll::TREASURY_PERCENT),
+                Some(*treasury_pct),
             ),
             Detail::Purchase { item_id, request_json } => {
                 ("purchase", None, None, None, None, None, None, None, Some(*item_id), Some(*request_json), None)
             }
         };
+    if let Detail::Salary { treasury_pct, .. } = &entry.detail {
+        let want = super::payroll::split(entry.gross, *treasury_pct);
+        if (entry.member_delta, entry.treasury_delta) != (want.member, want.treasury) {
+            logging::warn(
+                "WORLD",
+                "工资分账与记账比例不一致，拒绝写账",
+                json!({ "entryKey": entry.entry_key, "gross": entry.gross, "memberDelta": entry.member_delta, "treasuryDelta": entry.treasury_delta, "treasuryPct": treasury_pct }),
+            );
+            return Err(ApiError::internal(format!(
+                "salary {} of {} split {}/{} does not match treasury_pct {} ({}/{})",
+                entry.entry_key, entry.gross, entry.member_delta, entry.treasury_delta, treasury_pct, want.member, want.treasury
+            )));
+        }
+    }
     let written = conn.execute(
         "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, session_id, task_title,
                                    base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct)
@@ -552,6 +570,7 @@ mod tests {
                 base_tier: final_tier,
                 rework_count: 0,
                 final_tier,
+                treasury_pct: 10,
             },
             created_at: 7,
         }
@@ -590,6 +609,53 @@ mod tests {
         let broken = NewEntry { member_delta: 271, ..salary_entry("salary:run_b:core", "codex", 3) };
         assert!(append(&conn, &broken).is_err());
         assert_eq!(head(&conn).unwrap(), 2);
+    }
+
+    fn split_entry(key: &str, gross: i64, member_delta: i64, treasury_delta: i64, treasury_pct: i64) -> NewEntry<'static> {
+        NewEntry {
+            entry_key: key.to_string(),
+            agent_id: Some("codex"),
+            gross,
+            member_delta,
+            treasury_delta,
+            detail: Detail::Salary {
+                run_id: "run_a",
+                task_id: "core",
+                session_id: "s1",
+                task_title: "标题",
+                base_tier: 1,
+                rework_count: 0,
+                final_tier: 1,
+                treasury_pct,
+            },
+            created_at: 7,
+        }
+    }
+
+    #[test]
+    fn append_refuses_a_salary_whose_split_does_not_match_its_treasury_pct() {
+        let conn = util::test_conn("world-ledger-split");
+        // (gross, member, treasury, percent) that payroll::split would not give: refused, nothing written.
+        for (gross, member, treasury, pct) in [(100, 90, 10, 20), (100, 81, 19, 20), (51, 40, 11, 20), (51, 41, 10, 10), (9, 8, 1, 10)] {
+            let error = append(&conn, &split_entry("salary:run_x:core", gross, member, treasury, pct)).unwrap_err();
+            assert!(format!("{error:?}").contains("does not match treasury_pct"), "{gross} {member}/{treasury} at {pct}%: {error:?}");
+        }
+        assert_eq!(head(&conn).unwrap(), 0, "nothing was written");
+        assert_eq!(balances(&conn).unwrap(), json!({ "treasury": 0, "members": {} }));
+        // The split payroll::split gives is written, with the percent it was split with.
+        for (key, gross, member, treasury, pct) in
+            [("salary:r:1", 51, 41, 10, 20), ("salary:r:2", 9, 9, 0, 10), ("salary:r:3", 100, 80, 20, 20)]
+        {
+            append(&conn, &split_entry(key, gross, member, treasury, pct)).unwrap().expect("written");
+        }
+        let mut stmt = conn.prepare("SELECT gross, member_delta, treasury_delta, treasury_pct FROM world_ledger ORDER BY id").unwrap();
+        let rows: Vec<(i64, i64, i64, i64)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(rows, vec![(51, 41, 10, 20), (9, 9, 0, 10), (100, 80, 20, 20)]);
+        assert_eq!(balances(&conn).unwrap(), json!({ "treasury": 30, "members": { "codex": 130 } }));
+        // A wrong split under a key that already exists is refused too, not skipped.
+        assert!(append(&conn, &split_entry("salary:r:3", 100, 90, 10, 20)).is_err());
+        assert_eq!(head(&conn).unwrap(), 3);
     }
 
     #[test]

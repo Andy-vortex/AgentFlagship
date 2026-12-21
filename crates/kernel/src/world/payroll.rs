@@ -6,8 +6,8 @@
 //! - Reworks: the task's attempts with `receipt == "NEEDS_REWORK"` (the member's own check asked
 //!   for it) or `rework == "direct"` (the review sent this task back). A rework caused by a
 //!   prerequisite (`downstream`) and a failed attempt (crash, timeout, stop) do not count.
-//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; treasury `gross × TREASURY_PERCENT / 100` (20)
-//!   rounded down; the member gets the rest.
+//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; `split`: the treasury takes `gross × TREASURY_PERCENT / 100` (20)
+//!   rounded down, the member gets the rest.
 //! - Each salary records the percent it was paid with (`treasury_pct`); entries written before the
 //!   change keep theirs (10). Back pay uses the percent in force when it writes.
 //!
@@ -46,11 +46,16 @@ pub struct Amounts {
     pub treasury: i64,
 }
 
+/// Splits a salary of `gross` coins (never negative): the treasury takes `gross × percent / 100`
+/// rounded down, the member gets the rest.
+pub fn split(gross: i64, percent: i64) -> Amounts {
+    let treasury = gross * percent / 100;
+    Amounts { gross, member: gross - treasury, treasury }
+}
+
 /// The amounts of a salary of `final_tier` (1..=3).
 pub fn amounts(final_tier: i64) -> Amounts {
-    let gross = BASE_SALARY * final_tier;
-    let treasury = gross * TREASURY_PERCENT / 100;
-    Amounts { gross, member: gross - treasury, treasury }
+    split(BASE_SALARY * final_tier, TREASURY_PERCENT)
 }
 
 /// `max(1, base − reworks)`: a task that passed review always pays something.
@@ -256,6 +261,7 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Payro
                 base_tier: base,
                 rework_count: reworks,
                 final_tier: tier,
+                treasury_pct: TREASURY_PERCENT,
             },
             created_at: now,
         };
@@ -962,6 +968,27 @@ mod tests {
         assert_eq!(amounts(1), Amounts { gross: 100, member: 80, treasury: 20 });
         assert_eq!(amounts(2), Amounts { gross: 200, member: 160, treasury: 40 });
         assert_eq!(amounts(3), Amounts { gross: 300, member: 240, treasury: 60 });
+    }
+
+    #[test]
+    fn a_gross_that_is_not_a_multiple_of_five_rounds_the_treasury_down() {
+        // (gross, percent, member, treasury): the treasury's share is rounded down, the member gets the rest.
+        for (gross, percent, member, treasury) in [
+            (0, 20, 0, 0),
+            (1, 20, 1, 0),
+            (4, 20, 4, 0),
+            (6, 20, 5, 1),
+            (9, 20, 8, 1),
+            (51, 20, 41, 10),
+            (99, 20, 80, 19),
+            (101, 20, 81, 20),
+            (149, 20, 120, 29),
+            (7, 10, 7, 0),
+            (19, 10, 18, 1),
+            (300, 20, 240, 60),
+        ] {
+            assert_eq!(split(gross, percent), Amounts { gross, member, treasury }, "{gross} at {percent}%");
+        }
     }
 
     #[test]

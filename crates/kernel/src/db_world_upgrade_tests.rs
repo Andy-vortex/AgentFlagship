@@ -307,6 +307,7 @@ fn after_the_upgrade_the_ledger_keeps_its_rules() {
                 base_tier: 3,
                 rework_count: 0,
                 final_tier: 3,
+                treasury_pct: 10,
             },
             created_at: 1,
         },
@@ -347,15 +348,15 @@ fn after_the_upgrade_the_ledger_keeps_its_rules() {
         "FOREIGN KEY constraint failed",
     );
 
-    // Next salary gets id 1001 and records payroll::TREASURY_PERCENT; purchase gets NULL treasury_pct.
+    // Next salary gets id 1001 and records the share it was split with (payroll::TREASURY_PERCENT); purchase gets NULL treasury_pct.
     let new_salary = ledger::append(
         &conn,
         &ledger::NewEntry {
             entry_key: "salary:run_e:t1".into(),
             agent_id: Some("codex"),
             gross: 100,
-            member_delta: 90,
-            treasury_delta: 10,
+            member_delta: 80,
+            treasury_delta: 20,
             detail: ledger::Detail::Salary {
                 run_id: "run_e",
                 task_id: "t1",
@@ -364,6 +365,7 @@ fn after_the_upgrade_the_ledger_keeps_its_rules() {
                 base_tier: 1,
                 rework_count: 0,
                 final_tier: 1,
+                treasury_pct: payroll::TREASURY_PERCENT,
             },
             created_at: 2,
         },
