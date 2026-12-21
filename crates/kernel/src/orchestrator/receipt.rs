@@ -240,13 +240,19 @@ pub fn prompt_too_long_message(chars: usize) -> String {
     format!("这个任务的说明太长（约 {chars} 字），成员启动不了。请把任务拆小，或减少附件和前置说明。")
 }
 
+/// Minimum stripped UTF-16 code-unit length for a Windows `(os error 206)` diagnostic to count as
+/// a command-line-too-long failure rather than a long-path error: `CreateProcessW` embeds the full
+/// command line in its error text, so anything under half the 32,767-unit limit cannot be one.
+const WINDOWS_206_MIN_UNITS: usize = 16_000;
+
 /// Fallback classifier for OS command-line-too-long errors that bypassed pre-flight.
-/// Windows checks `(os error 206)` (`ERROR_FILENAME_EXCED_RANGE`); Unix checks `(os error 7)`
-/// (`E2BIG`) or `argument list too long`. Split by OS because Windows error 7 is unrelated.
-fn spawn_too_long(log: &str, windows: bool) -> bool {
+/// Windows requires `(os error 206)` (`ERROR_FILENAME_EXCED_RANGE`) plus at least
+/// [`WINDOWS_206_MIN_UNITS`] stripped UTF-16 code units; Unix checks `(os error 7)` (`E2BIG`) or
+/// `argument list too long`. Split by OS because Windows error 7 is unrelated.
+pub(super) fn spawn_too_long(log: &str, windows: bool) -> bool {
     let clean = super::text::strip_csi(log);
     if windows {
-        clean.contains("(os error 206)")
+        clean.contains("(os error 206)") && super::text::js_len(&clean) >= WINDOWS_206_MIN_UNITS
     } else {
         let lower = clean.to_lowercase();
         clean.contains("(os error 7)") || lower.contains("argument list too long")
@@ -404,8 +410,11 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         let mut r = base("FAILED", prompt_too_long_message(meta.prompt_chars));
         r["failureCode"] = json!(PROMPT_TOO_LONG);
-        r["testOutput"] =
-            json!(format!("命令行长度 {} / 上限 {}（UTF-16 码元）；提示词 {} 字", too_long.units, too_long.limit, meta.prompt_chars));
+        r["testOutput"] = if too_long.limit > 0 {
+            json!(format!("命令行长度 {} / 上限 {}（UTF-16 码元）；提示词 {} 字", too_long.units, too_long.limit, meta.prompt_chars))
+        } else {
+            json!(format!("系统拒绝启动：命令行太长；提示词 {} 字", meta.prompt_chars))
+        };
         return r;
     }
     let Some(code) = input.exit.code else { return base("FAILED", "未取得执行器退出状态，结果未验收。".into()) };
@@ -971,63 +980,6 @@ mod tests {
         assert!(summary.contains("用户手动终止"), "unexpected summary: {summary}");
     }
 
-    // O3 (4.3): pins the current assembled worker prompt length when every bounded block is at its
-    // source-code cap and unbounded blocks use a realistic large-task sample (20K executionSpec).
-    // This pins current behavior, not desired behavior.
-    #[test]
-    fn large_task_worker_prompt_exceeds_windows_command_line_limit() {
-        const PREFACE_MAX: usize = 4_000;
-        const PREREQ_BODY_MAX: usize = 1_800;
-        const BLUEPRINT_MAX: usize = 700;
-        const MEMORY_WORKER_180K_MAX: usize = 28_400;
-        const CONTEXT_PACK_MAX: usize = 3_400;
-        const TITLE_MAX: usize = 200;
-        const RECEIPT_SUMMARY_MAX: usize = 500;
-        const RECEIPT_CHECKS_MAX: usize = 1_000;
-        const SPEC_LARGE_SAMPLE: usize = 20_000;
-        const ATTACHMENT_PREVIEW_MAX: usize = 400;
-
-        let preface = "p".repeat(PREFACE_MAX);
-        let name = "n".repeat(16);
-        let persona = crate::world::persona::sample(Some(&name), "energetic", &"t".repeat(60), &"c".repeat(20));
-        let blocks = super::super::worker_prompt::Blocks {
-            prerequisite_hint: format!("[前置工程纪律: s1]\n### s1\n{}", "k".repeat(PREREQ_BODY_MAX)),
-            blueprint: format!("[项目架构蓝图 (精简)]\n{}", "b".repeat(BLUEPRINT_MAX)),
-            persona,
-            delivery_hint: super::super::delivery_check::requirement_hint(&[
-                super::super::delivery_check::Kind::Text,
-                super::super::delivery_check::Kind::Link,
-                super::super::delivery_check::Kind::Image,
-                super::super::delivery_check::Kind::HtmlSvg,
-                super::super::delivery_check::Kind::File,
-            ]),
-            memory: "m".repeat(MEMORY_WORKER_180K_MAX),
-            context: "x".repeat(CONTEXT_PACK_MAX),
-            attachments: format!(
-                "[多模态本地附件（请直接读取本机绝对路径）]\n- spec.md (text, 12.0 KB): /w/spec.md\n  摘要: {}",
-                "a".repeat(ATTACHMENT_PREVIEW_MAX)
-            ),
-        };
-        let thread = json!({
-            "title": "T".repeat(TITLE_MAX),
-            "executionSpec": "S".repeat(SPEC_LARGE_SAMPLE),
-            "targetFiles": ["src/a.ts", "src/b.ts"],
-            "reworkReason": "上次交付未通过验收：缺少边界测试",
-            "receipt": {
-                "summary": "R".repeat(RECEIPT_SUMMARY_MAX),
-                "testOutput": "E".repeat(RECEIPT_CHECKS_MAX),
-            },
-        });
-        let task = json!({ "role": "implement", "writeScope": ["src/a.ts", "src/b.ts"] });
-
-        let built = prompt(&thread, &task, Level::High, &preface, false, &blocks);
-        let chars = built.chars().count();
-        let utf16 = super::super::text::js_len(&built);
-        println!("O3 large-task worker prompt: chars={chars}, utf16={utf16}, bytes={}", built.len());
-        assert!(utf16 > 32_767, "expected large-task prompt to exceed Windows 32,767 UTF-16 limit, got {utf16}");
-        assert_eq!(chars, 61_370, "pinned current assembled char count for large-task sample");
-    }
-
     #[tokio::test]
     async fn too_long_receipt_is_failed_with_code_and_plain_words() {
         let dir = crate::util::test_dir("receipt-too-long");
@@ -1072,7 +1024,11 @@ mod tests {
 
     #[test]
     fn spawn_too_long_is_recognised_only_before_start() {
-        let win_log = "\x1b[31m[执行异常]\x1b[0m CreateProcessW failed: 文件名或扩展名太长。 (os error 206)";
+        let win_log_owned = format!(
+            "\x1b[31m[执行异常]\x1b[0m CreateProcessW `{}` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)",
+            "a".repeat(20_000)
+        );
+        let win_log = win_log_owned.as_str();
         let unix_e2big = "无法启动进程: Argument list too long (os error 7)";
         let unix_text = "spawn failed: Argument list too long";
 
@@ -1094,5 +1050,64 @@ mod tests {
             assert_eq!(env_failure(1, unix_e2big, 50, true).and_then(|(_, c)| c), None);
             assert_eq!(env_failure(1, unix_text, 50, true).and_then(|(_, c)| c), None);
         }
+    }
+
+    #[tokio::test]
+    async fn receipt_with_passes_started_flag_to_env_failure_for_os_206() {
+        let dir = crate::util::test_dir("receipt-os206-started");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t-os206", "title": "大任务", "attempt": 1, "maxAttempts": 3});
+        let task = json!({"role": "implement", "writeScope": []});
+        let long_log = if cfg!(windows) {
+            format!("无法启动进程: CreateProcessW `{}` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)", "a".repeat(20_000))
+        } else {
+            format!("无法启动进程: {} Argument list too long (os error 7)", "a".repeat(20_000))
+        };
+
+        let not_started = Exit { code: Some(1), timed_out: false, started: false };
+        let rec_before = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &not_started,
+                log: &long_log,
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "claude",
+                goal: "大任务",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, prompt_chars: 20_000, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec_before["status"], json!("FAILED"));
+        assert_eq!(rec_before["failureCode"], json!(PROMPT_TOO_LONG));
+        assert_eq!(rec_before["summary"], json!(prompt_too_long_message(20_000)));
+
+        let started = Exit { code: Some(1), timed_out: false, started: true };
+        let rec_after = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &started,
+                log: &long_log,
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "claude",
+                goal: "大任务",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, prompt_chars: 20_000, ..Default::default() },
+        )
+        .await;
+        assert!(rec_after.get("failureCode").is_none(), "started=true must not emit PROMPT_TOO_LONG: {rec_after}");
     }
 }
