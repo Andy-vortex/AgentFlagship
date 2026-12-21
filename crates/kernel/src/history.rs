@@ -124,11 +124,36 @@ fn is_alnum(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit()
 }
 
+#[cfg(test)]
+thread_local! {
+    static SEARCH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_work(n: usize) {
+    SEARCH_WORK.with(|w| w.set(w.get() + n));
+}
+
+/// Resets the counter and returns what it held.
+#[cfg(test)]
+pub(crate) fn take_search_work() -> usize {
+    SEARCH_WORK.with(|w| w.replace(0))
+}
+
 /// Search tokens of `searchHistoryMessages`, in the same order, at most 24.
+// Test work counter rules (keep in sync if this function's loops or dedup change):
+// +1 per outer `while` iteration across all three passes, +1 per inner `while` step,
+// and +`tokens.len()` right before each actual `tokens.contains(&t)` call.
 pub fn search_tokens(query: &str) -> Vec<String> {
     let lower: Vec<char> = query.trim().to_lowercase().chars().collect();
     let mut tokens: Vec<String> = Vec::new();
     let add = |t: String, tokens: &mut Vec<String>| {
+        // Only the first 24 tokens survive `truncate(24)`, and later candidates cannot affect dedup of the first 24.
+        if tokens.len() >= 24 {
+            return;
+        }
+        #[cfg(test)]
+        count_work(tokens.len());
         if !tokens.contains(&t) {
             tokens.push(t);
         }
@@ -136,8 +161,12 @@ pub fn search_tokens(query: &str) -> Vec<String> {
     // [a-z0-9_.-]{2,}
     let mut i = 0;
     while i < lower.len() {
+        #[cfg(test)]
+        count_work(1);
         let start = i;
         while i < lower.len() && is_word(lower[i]) {
+            #[cfg(test)]
+            count_work(1);
             i += 1;
         }
         if i - start >= 2 {
@@ -150,8 +179,12 @@ pub fn search_tokens(query: &str) -> Vec<String> {
     // [a-z0-9]+[\u4e00-\u9fa5] | [\u4e00-\u9fa5][a-z0-9]+
     let mut i = 0;
     while i < lower.len() {
+        #[cfg(test)]
+        count_work(1);
         let mut j = i;
         while j < lower.len() && is_alnum(lower[j]) {
+            #[cfg(test)]
+            count_work(1);
             j += 1;
         }
         let found = if j > i && j < lower.len() && is_cjk(lower[j]) {
@@ -159,6 +192,8 @@ pub fn search_tokens(query: &str) -> Vec<String> {
         } else if is_cjk(lower[i]) && i + 1 < lower.len() && is_alnum(lower[i + 1]) {
             let mut k = i + 1;
             while k < lower.len() && is_alnum(lower[k]) {
+                #[cfg(test)]
+                count_work(1);
                 k += 1;
             }
             Some(k)
@@ -178,14 +213,19 @@ pub fn search_tokens(query: &str) -> Vec<String> {
                 }
                 i = end;
             }
-            None => i += 1,
+            // Every later start inside the same [a-z0-9] run reaches the same `j`, so none of them matches either.
+            None => i = if j > i { j } else { i + 1 },
         }
     }
     // [\u4e00-\u9fa5]{2,} and its bigrams
     let mut i = 0;
     while i < lower.len() {
+        #[cfg(test)]
+        count_work(1);
         let start = i;
         while i < lower.len() && is_cjk(lower[i]) {
+            #[cfg(test)]
+            count_work(1);
             i += 1;
         }
         if i - start >= 2 {
@@ -438,5 +478,179 @@ mod tests {
     fn prefixes_count_utf16_units() {
         assert_eq!(utf16_prefix("ab😀c", 3), "ab");
         assert_eq!(utf16_prefix("ab😀c", 4), "ab😀");
+    }
+
+    // Frozen copy of history::search_tokens at 67d806d. Do not edit.
+    fn ref_is_cjk(c: char) -> bool {
+        ('\u{4e00}'..='\u{9fa5}').contains(&c)
+    }
+
+    fn ref_is_word(c: char) -> bool {
+        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.' || c == '-'
+    }
+
+    fn ref_is_alnum(c: char) -> bool {
+        c.is_ascii_lowercase() || c.is_ascii_digit()
+    }
+
+    fn reference_search_tokens(query: &str) -> Vec<String> {
+        let lower: Vec<char> = query.trim().to_lowercase().chars().collect();
+        let mut tokens: Vec<String> = Vec::new();
+        let add = |t: String, tokens: &mut Vec<String>| {
+            if !tokens.contains(&t) {
+                tokens.push(t);
+            }
+        };
+        // [a-z0-9_.-]{2,}
+        let mut i = 0;
+        while i < lower.len() {
+            let start = i;
+            while i < lower.len() && ref_is_word(lower[i]) {
+                i += 1;
+            }
+            if i - start >= 2 {
+                add(lower[start..i].iter().collect(), &mut tokens);
+            }
+            if i == start {
+                i += 1;
+            }
+        }
+        // [a-z0-9]+[\u4e00-\u9fa5] | [\u4e00-\u9fa5][a-z0-9]+
+        let mut i = 0;
+        while i < lower.len() {
+            let mut j = i;
+            while j < lower.len() && ref_is_alnum(lower[j]) {
+                j += 1;
+            }
+            let found = if j > i && j < lower.len() && ref_is_cjk(lower[j]) {
+                Some(j + 1)
+            } else if ref_is_cjk(lower[i]) && i + 1 < lower.len() && ref_is_alnum(lower[i + 1]) {
+                let mut k = i + 1;
+                while k < lower.len() && ref_is_alnum(lower[k]) {
+                    k += 1;
+                }
+                Some(k)
+            } else {
+                None
+            };
+            match found {
+                Some(end) => {
+                    let hybrid: String = lower[i..end].iter().collect();
+                    if hybrid == "大a" || hybrid == "a股" {
+                        add(hybrid.clone(), &mut tokens);
+                        for extra in ["a股", "大a", "股市"] {
+                            add(extra.into(), &mut tokens);
+                        }
+                    } else {
+                        add(hybrid, &mut tokens);
+                    }
+                    i = end;
+                }
+                None => i += 1,
+            }
+        }
+        // [\u4e00-\u9fa5]{2,} and its bigrams
+        let mut i = 0;
+        while i < lower.len() {
+            let start = i;
+            while i < lower.len() && ref_is_cjk(lower[i]) {
+                i += 1;
+            }
+            if i - start >= 2 {
+                let run = &lower[start..i];
+                if run.len() <= 8 {
+                    add(run.iter().collect(), &mut tokens);
+                }
+                for pair in run.windows(2) {
+                    add(pair.iter().collect(), &mut tokens);
+                }
+            }
+            if i == start {
+                i += 1;
+            }
+        }
+        tokens.truncate(24);
+        tokens
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_usize(&mut self, bound: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % bound
+        }
+    }
+
+    fn gen_query(rng: &mut Lcg, len: usize) -> String {
+        const BASE: &[char] = &[
+            'a', 'b', 'z', '0', '9', '_', '.', '-', ' ', 'A', 'Q', '大', '股', '市', '一', '下', '个', '这', '测', '试', '为', '什', '么',
+            '\n', '，', '😀', 'é', '（', '昨', '天',
+        ];
+        let mut out = String::with_capacity(len * 3);
+        for _ in 0..len {
+            let pick = rng.next_usize(BASE.len() + 60);
+            let ch = if pick < BASE.len() { BASE[pick] } else { char::from_u32(0x4e00 + (pick - BASE.len()) as u32).unwrap() };
+            out.push(ch);
+        }
+        out
+    }
+
+    #[test]
+    fn search_tokens_match_the_frozen_reference() {
+        let many_cjk: String = (0..50u32).map(|k| char::from_u32(0x4e00 + k).unwrap()).collect();
+        let hand_picked: Vec<String> = vec![
+            "".into(),
+            "a".into(),
+            "契约".into(),
+            "Hello 世界和平".into(),
+            "看看大A走势".into(),
+            "大A".into(),
+            "a股".into(),
+            "ab-大c".into(),
+            "a".repeat(5000),
+            format!("{}大", "a".repeat(3000)),
+            format!("大{}", "1".repeat(3000)),
+            "ab,大c".into(),
+            many_cjk,
+        ];
+        for s in &hand_picked {
+            assert_eq!(search_tokens(s), reference_search_tokens(s), "{s:?}");
+        }
+        let mut rng = Lcg(0x5eed_cafe_1234_5678);
+        for idx in 0..50_000usize {
+            let len = if idx % 1000 == 0 { 3000 } else { rng.next_usize(161) };
+            let s = gen_query(&mut rng, len);
+            assert_eq!(search_tokens(&s), reference_search_tokens(&s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn search_tokens_work_is_linear() {
+        const N: usize = 16_384;
+        let prefix = "[probe:x] ";
+        let probe_a = format!("{prefix}{}", "a".repeat(N - prefix.len()));
+        let mut rng_cjk = Lcg(0x1111_2222_3333_4444);
+        let random_cjk: String = (0..N).map(|_| char::from_u32(0x4e00 + rng_cjk.next_usize(3000) as u32).unwrap()).collect();
+        const ALNUM: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut rng_alnum = Lcg(0xaaaa_bbbb_cccc_dddd);
+        let random_alnum: String = (0..N).map(|_| ALNUM[rng_alnum.next_usize(ALNUM.len())] as char).collect();
+
+        let cases = [("probe_a", probe_a), ("random_cjk", random_cjk), ("random_alnum", random_alnum)];
+        let results: Vec<(&str, usize, Vec<String>, Vec<String>)> = cases
+            .iter()
+            .map(|(name, input)| {
+                let _ = take_search_work();
+                let got = search_tokens(input);
+                let work = take_search_work();
+                let want = reference_search_tokens(input);
+                println!("[history T2] {name}: work={work} (limit={})", 64 * N);
+                (*name, work, got, want)
+            })
+            .collect();
+        for (name, work, got, want) in results {
+            assert!(work <= 64 * N, "{name}: work={work} exceeded {}", 64 * N);
+            assert_eq!(got, want, "{name}");
+        }
     }
 }
