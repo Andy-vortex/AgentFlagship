@@ -38,6 +38,12 @@ To regenerate only a single fixture directory (for example `more`) or write to a
 
 4. Verify that all five `history.db` files exist, contain no `-shm`/`-wal` sidecars, and contain zero matches for local usernames, hostnames, or repository paths. For `runs/`, also confirm that `runs/tmp/agentoffice-run-*/` candidate worktree checkouts are frozen with their `.git` pointer files renamed to `_git` and that `runs/meta.json` records `origRoot`, `origHome`, `origTmp`, and `candidateDirs` (which `relocateRunsCopy` in `packages/kernel-conformance/test/legacy-db.test.ts` copies into the temp `<root>/tmp`, restores `_git` → `.git`, and rewrites along with SQLite path fields and `ws-*/.git/worktrees/*/gitdir` pointers).
 
+## Line endings and embedded git indexes
+
+- The frozen fixtures were generated on Windows, so tracked text files inside the embedded worktrees and the file sizes stored in their embedded git index files reflect CRLF line endings. The repository root `.gitattributes` sets `packages/kernel-conformance/fixtures/** -text` (since D1) so Git does not convert line endings on checkout.
+- After copying the fixture to a temp folder, `packages/kernel-conformance/test/legacy-db.test.ts` (`:434-448`) sets `core.autocrlf=false` on each embedded workspace and runs `git checkout -- .` to refresh the index **only** when `git diff --ignore-cr-at-eol` is empty (meaning tracked files match apart from line endings), leaving untracked files (such as `src/dirty.ts` in `ws-dirty`) untouched.
+- After regenerating fixtures, run `legacy-db.test.ts` on both Windows and a POSIX machine to confirm `git status` inside the embedded worktrees reports no false-positive modifications.
+
 ## Generation Script
 
 ```ts

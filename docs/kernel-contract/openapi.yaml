@@ -2276,7 +2276,7 @@ paths:
                   type: "number"
                 candidate:
                   type: "string"
-        x-source: "packages/kernel/src/supervisor/orchestrator.ts (checkDelivery)"
+        x-source: "legacy TS 5cd67ea: packages/kernel/src/supervisor/orchestrator.ts (checkDelivery)"
       responses:
         "200":
           description: "Success"
@@ -2369,7 +2369,7 @@ paths:
                   items:
                     type: "string"
                     minLength: 1
-        x-source: "packages/kernel/src/db/workbench.ts (draft)"
+        x-source: "legacy TS 5cd67ea: packages/kernel/src/db/workbench.ts (draft)"
       responses:
         "200":
           description: "Success"
@@ -2973,7 +2973,7 @@ paths:
                   maxLength: 64
                 confirmed:
                   type: "boolean"
-        x-source: "packages/kernel/src/mcp/plugin-registry.ts (change)"
+        x-source: "legacy TS 5cd67ea: packages/kernel/src/mcp/plugin-registry.ts (change)"
       responses:
         "200":
           description: "Success"
@@ -3218,7 +3218,7 @@ paths:
           "multipart/form-data":
             schema:
               type: "object"
-              description: "One or more file parts; limits in packages/kernel/src/uploads/multipart-stream.ts."
+              description: "One or more file parts; limits in crates/kernel/src/uploads.rs (25 MiB per file, 10 files, 50 MiB total)."
       responses:
         "201":
           description: "Success"

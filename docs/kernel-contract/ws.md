@@ -1,8 +1,8 @@
 # Kernel WebSocket interface
 
-Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 19 event types, 3 of them sent only by the Rust kernel) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
+Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 19 event types, 3 of them small-world events) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
 
-Source of the behaviour described here: `packages/kernel/src/server.ts` (connection handling and `broadcast`) and `packages/kernel/src/local-access.ts` (`checkUpgrade`).
+Source of the behaviour described here: `crates/kernel/src/server.rs` (WebSocket hub, subscribe/resume, and broadcast) and `crates/kernel/src/access.rs:94` (`check_upgrade`).
 
 ## Connecting
 
@@ -38,14 +38,14 @@ All events are broadcast to every open, authenticated socket, with one filter: `
 
 Events are sent in the order the kernel produces them; there is no sequence number and no replay. A client that reconnects uses `SUBSCRIBE_SESSION` with `resume: true` to catch up, and the REST routes for everything else.
 
-| event | sent when (from server.ts and the orchestrator) |
+| event | sent when (from `server.rs` and the orchestrator) |
 |---|---|
 | `SESSION_RESUMED` | answer to a resume request (above) |
 | `SESSION_UPDATED` | a session was created or changed (`POST`/`PATCH /api/sessions`), and as runs progress |
 | `MESSAGE_ADDED` | a message was stored (the user's message on `POST /api/sessions/{id}/messages`; supervisor and system messages later) |
 | `MESSAGE_UPDATED` | a stored message changed (plan cards, feedback cards) |
 | `MESSAGE_STREAM_DELTA` | streamed text of a supervisor answer in progress |
-| `THREAD_UPDATED` | a worker thread changed state, or its live usage overlay (`tokenSource`, `usedTokens`, `promptTokens`, `completionTokens`) or exit confirmation changed. In the Rust kernel, while a worker's exit is unconfirmed (platforms.md item 26), sent once per change of its `exitConfirmation` (entering `unconfirmed`, each change of `pids`/`outsiders`/`reason`, and transitioning to `abandoned` with `quarantinedPath`), and once more without `exitConfirmation` when the exit is confirmed (or when a new attempt starts after `abandoned`). `exitConfirmation` and the live usage fields are never stored in the database; `exit_confirm::overlay_thread` lays them over `THREAD_UPDATED`, `GET /api/sessions/{id}` and `SESSION_RESUMED` while active. The TypeScript kernel on this branch does not send `exitConfirmation` |
+| `THREAD_UPDATED` | a worker thread changed state, or its live usage overlay (`tokenSource`, `usedTokens`, `promptTokens`, `completionTokens`) or exit confirmation changed. While a worker's exit is unconfirmed (platforms.md item 26), sent once per change of its `exitConfirmation` (entering `unconfirmed`, each change of `pids`/`outsiders`/`reason`, and transitioning to `abandoned` with `quarantinedPath`), and once more without `exitConfirmation` when the exit is confirmed (or when a new attempt starts after `abandoned`). `exitConfirmation` and the live usage fields are never stored in the database; `exit_confirm::overlay_thread` lays them over `THREAD_UPDATED`, `GET /api/sessions/{id}` and `SESSION_RESUMED` while active *(historical: the former TypeScript kernel on this branch, removed in D1 at baseline `5cd67ea`, did not send `exitConfirmation`)* |
 | `THREAD_HANDOFF` | a managed run moved work from one thread to another |
 | `BATCH_REVIEW_UPDATED` | review status of a dispatched batch |
 | `PTY_DATA` | terminal output of a worker thread; `reset: true` means replace the screen buffer |
@@ -60,7 +60,7 @@ Events are sent in the order the kernel produces them; there is no sequence numb
 | `MEMBER_PROFILE_UPDATED` | Rust kernel only: a member profile changed (`PATCH /api/world/members/{agentId}`, or equipping/emptying a slot when something changed); carries the whole `member` |
 | `LEDGER_APPENDED` | Rust kernel only: ledger entries were committed: all salaries of one merged run (member pay and treasury share in the same event), or one purchase (with `acquired`, the items it added); carries the new `balances`. `entries` are in ascending id order (oldest first), the reverse of the newest-first pages of `GET /api/world/ledger`. Sent after the transaction commits, never for a duplicate purchase request |
 
-The three world events go to every socket, whatever session it subscribed to, and are not part of the resume snapshot and not replayed. How a client catches up after a reconnect is up to it (for example `GET /api/world` again; its `ledgerHead` tells which ledger entries the snapshot already includes); the contract requires no particular way. `MEMBER_PROFILE_UPDATED` carries the member `revision`, which goes up by one on every real change (profile edits and equipment changes; a no-op equip or unequip neither raises it nor sends the event), so a client keeps whichever of snapshot and event has the higher revision. A client must ignore event types it does not know, which is what lets these events be added without a protocol version change. Their routes and types: `world-operations.json` and `packages/shared/src/world.ts`. The Rust kernel sends all three; the TypeScript kernel sends none (small world, stages 2 and 3). `LEDGER_APPENDED` lists each committed ledger entry once.
+The three small-world events go to every socket, whatever session it subscribed to, and are not part of the resume snapshot and not replayed. How a client catches up after a reconnect is up to it (for example `GET /api/world` again; its `ledgerHead` tells which ledger entries the snapshot already includes); the contract requires no particular way. `MEMBER_PROFILE_UPDATED` carries the member `revision`, which goes up by one on every real change (profile edits and equipment changes; a no-op equip or unequip neither raises it nor sends the event), so a client keeps whichever of snapshot and event has the higher revision. A client must ignore event types it does not know, which is what lets these events be added without a protocol version change. Their routes and types: `world-operations.json` and `packages/shared/src/world.ts`. The Rust kernel sends all three *(historical: the former TypeScript kernel, removed in D1 at baseline `5cd67ea`, sent none)*. `LEDGER_APPENDED` lists each committed ledger entry once.
 
 Where one HTTP request causes several events (for example `POST /api/providers` sends `PROVIDERS_UPDATED` then `AGENTS_UPDATED`), they are sent in that order. The kernel queues them before it writes the HTTP response, but they travel on another connection, so a client must not assume it receives them before the response.
 

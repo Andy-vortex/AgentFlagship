@@ -6,15 +6,15 @@ The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole loc
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (93: 92 under `/api`, plus the static UI; 8 of them `x-kernel: rust-only`, see "Small world"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`) | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
-| [`world-operations.json`](./world-operations.json) | Historical declaration of the 8 small-world operations (`packages/shared/src/world.ts`) merged into `openapi.yaml` | written |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (93: 92 under `/api`, plus the static UI; 8 of them `x-kernel: rust-only`, see "Small world"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
+| [`world-operations.json`](./world-operations.json) | Declaration of the 8 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs:38-58` | written |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 19 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
 | [`process.md`](./process.md) | argv, environment variables, ready signal, shutdown, data directory and file modes, SQLite schema and versions, secrets at rest, static UI and CSP, `--mcp-stdio`, CLI scanning | written |
 | [`mcp-tools.json`](./mcp-tools.json) | `tools/list` of `--mcp-stdio`: names and input schemas | recorded from a run (see below) |
 | [`platforms.md`](./platforms.md) | macOS / Windows / Linux requirements | written |
 | [`open-questions.md`](./open-questions.md) | Behaviour that looks accidental; neither fixed nor frozen | written |
-| [`parity.md`](./parity.md) | Parity ledger: every user-visible behaviour of the TypeScript kernel and its status in the Rust kernel | written |
+| [`parity.md`](./parity.md) | Migration parity ledger: the TypeScript side is frozen at `5cd67ea`; intentional Rust differences continue to be appended | written |
 | [`uncovered.json`](./uncovered.json) | Routes, events and process behaviour without a full conformance case, each with its reason | written, checked by `packages/kernel-conformance/test/contract-coverage.test.ts` |
 
 The generated WebSocket schema files must not be edited by hand. After changing `WsServerEvent` or `WsClientEvent` in `packages/shared/src/protocol.ts`:
@@ -73,7 +73,7 @@ pnpm test:kernel-rs                                    # builds (release) and ru
 
 `pnpm test:kernel-rs` (`scripts/kernel-rs.mjs`) is not part of `pnpm test`. It discovers and runs every conformance file in `packages/kernel-conformance/test/` against the Rust release binary; every file must pass in full (with per-file timeouts and `--shard` support). Options: `--skip-build`, `--bin <path>`, `--only <file>`, `--repeat <n>`, `--shard <i>/<n>`.
 
-A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the conformance suite reports any unserved route as a failure. Where the Rust kernel knowingly answers differently from the legacy TypeScript kernel, `open-questions.md` lists it under "Rust kernel differences".
+A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the conformance suite reports any unserved route as a failure. Where the Rust kernel knowingly answers differently from the legacy TypeScript kernel, `open-questions.md` lists it under "Rust kernel behaviour (differences from the frozen TypeScript baseline 5cd67ea)".
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
@@ -96,14 +96,14 @@ Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client rese
 
 ### Members the contract cannot describe
 
-The generator reports properties whose TypeScript type is `any`/`unknown`. There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
+`findOpaqueOpenApiMembers` in `scripts/contract/checks.mts` (run by `scripts/contract/drift.test.mjs:33-36`) reports properties in the frozen `openapi.yaml` whose schema has no concrete type (`any`/`unknown`). There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
 
 ## Small world (Rust kernel only)
 
-Stages 2 and 3 add world and member profiles, a ledger with salaries and purchases, a catalog and equipment. Only the Rust kernel serves them; the TypeScript kernel never will.
+Stages 2 and 3 add world and member profiles, a ledger with salaries and purchases, a catalog and equipment (implemented in the Rust kernel; the former TypeScript kernel, removed in D1 at baseline `5cd67ea`, never implemented them).
 
 - Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (checked by `scripts/contract/drift.test.mjs` via `checkWorldOperations` in `scripts/contract/checks.mts`).
-- Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` by the generator with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends).
+- Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` when frozen in D1 and maintained by hand since then, with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends). Note: `x-kernel`, `x-source`, and `x-events` are not machine-checked after the D1 freeze; changes to them rely on code review.
 - Events: `WORLD_PROFILE_UPDATED`, `MEMBER_PROFILE_UPDATED`, `LEDGER_APPENDED` (see `ws.md`).
 - Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of leading and trailing whitespace; length limits apply to the trimmed value. Zero-width joiner (`U+200D`) is allowed only between emoji; when sanitising (`crates/kernel/src/world/validate.rs`), disallowed characters are stripped first (evaluating `U+200D` in context), then trimmed and truncated to the code-point limit, then stripped and trimmed once more so a trailing `U+200D` orphaned by truncation is removed. A member `revision` rises on every real change, equipment included. `WorldSnapshot.ledgerHead` is the highest ledger id in the snapshot (0 when empty). A purchase answered with `duplicate: true` repeats the stored first response, whose `balances` a client must not use.
 - All of it is additive, so `PROTOCOL_VERSION` stays 1. That relies on clients ignoring event types they do not know.

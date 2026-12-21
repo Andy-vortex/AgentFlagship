@@ -2,20 +2,10 @@
 
 > **Migration baseline:** The TypeScript side is frozen at commit `5cd67ea` (the TypeScript kernel `packages/kernel` was removed in D1, so the TypeScript column no longer changes). This ledger still appends intentional or fixed Rust behavioural differences relative to that baseline.
 
-Every behaviour of the TypeScript kernel (`packages/kernel`) a user of the desktop app depends on,
-and whether the Rust kernel (`crates/kernel`) has it. It decides what the switch of the desktop
-app to the Rust kernel can lose. Built by walking the TypeScript sources, not from memory: every
-route of `server.ts` and `consent-routes.ts` (the 85 operations of `openapi.yaml`), every WebSocket
-event and client message (`ws/*.schema.json`), every argument and environment variable
-(`index.ts`, `process.md`), every chat directive (`ops-directives.ts`, `planning-intent.ts`), every
-MCP tool (`mcp-server.ts`, `mcp-tools.json`), every background job, every file the kernel writes,
-and the orchestrator behaviours behind them.
+Every behaviour of the former TypeScript kernel (`packages/kernel`) that a user of the desktop app depended on, and whether the Rust kernel (`crates/kernel`) has it. Built before the D1 switch by walking the TypeScript sources—not from memory—to decide what switching the desktop app to the Rust kernel could lose; the switch was completed in D1. Covers every route of `server.ts` and `consent-routes.ts` (the 85 operations of `openapi.yaml`), every WebSocket event and client message (`ws/*.schema.json`), every argument and environment variable (`index.ts`, `process.md`), every chat directive (`ops-directives.ts`, `planning-intent.ts`), every MCP tool (`mcp-server.ts`, `mcp-tools.json`), every background job, every file the kernel writes, and the orchestrator behaviours behind them.
 
-Status: `same` (a test or a named line-by-line comparison shows it), `differs: …` (a deliberate
-difference, also listed in open-questions.md "Rust kernel differences", or a recorded TypeScript
-defect that the Rust kernel does not copy), `missing` (the Rust kernel does not do it).
-Test: a conformance file (`packages/kernel-conformance/test/…`, run against both kernels), a Rust
-test (`crates/kernel/…`), or `none`.
+Status: `same` (a test or a named line-by-line comparison shows it), `differs: …` (a deliberate difference, also listed in open-questions.md "Rust kernel behaviour (differences from the frozen TypeScript baseline 5cd67ea)", or a recorded TypeScript defect that the Rust kernel does not copy), `missing` (the Rust kernel does not do it).
+Test: a conformance file (`packages/kernel-conformance/test/…`, run against the Rust kernel; before D1 also against the TypeScript kernel), a Rust test (`crates/kernel/…`), or `none`.
 
 ## Counts
 
@@ -27,6 +17,7 @@ test (`crates/kernel/…`), or `none`.
 | small world W9 review (R51 same → differs) | 145 | 46 | 15 | 206 |
 | stage 6 GZ parity close-out (gaps, containment, RF1, SP1, S4; D50 added) | 158 | 49 | 0 | 207 |
 | PF1 (D33 checked; R8 amended; P20, P21, D51 added) | 158 | 52 | 0 | 210 |
+| D2 doc close-out (P15 same → differs; D52 added) | 157 | 54 | 0 | 211 |
 
 Rows of a batch that is under way are counted `missing` until the Rust kernel does them; their
 Rust column names the target status the batch aims for.
@@ -169,13 +160,13 @@ section 7.
 | P12 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `ANTIGRAVITY_MODEL`, `GROK_MODEL`, `KIMI_MODEL` | model-quota-tracker.ts | same | `cli_configs.rs` tests |
 | P13 | `AF_UNIT_PRICES` (cost snapshot of a call record; stripped from worker env in both kernels) | accounting.ts | same | flow-usage, `accounting.rs` tests |
 | P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
-| P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | same | lifecycle, shutdown-idle-connection |
+| P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | differs: HTTP shutdown grace is 3 s (TS baseline: 2 s; `HTTP_SHUTDOWN_DEADLINE`, `crates/kernel/src/shutdown.rs:45`), bounded by the 8 s total shutdown budget (`TOTAL_SHUTDOWN_BUDGET`, `crates/kernel/src/shutdown.rs:23`) | lifecycle, shutdown-idle-connection |
 | P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:219–290 | same | lifecycle, flow-recovery |
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`); legacy plaintext provider keys in these backups are sealed at start once the database's own keys are (`repo/providers.rs` `seal_backups`); `history.db.pre-1.7.0.bak` is never touched and may hold plaintext keys | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 | P20 | shutdown: wait for in-flight delivery read-back | ops-lifecycle.ts | differs: waits on tracked worker lifecycles (including read-back) for at most `SHUTDOWN_LIFECYCLE_WAIT` = 2 s per step, further bounded by `ShutdownBudget` (`crates/kernel/src/shutdown.rs:39`, `orchestrator/control.rs` `shut_down_with_budget`, followed by `settle_with_budget` up to `SETTLE_WAIT` = 2 s); TS waits up to 10 s for in-flight finishers (`ops-lifecycle.ts` `settleWithin(inFlight, 10_000)`) after a 2 s worker-exit wait | `control.rs` tests |
-| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:670-683`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
+| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:743`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
 
 ## 4. Chat directives and orchestration
 
@@ -226,12 +217,13 @@ section 7.
 | D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: no caller in the TypeScript kernel, so neither kernel does it | none (code reading) |
 | D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`exit_confirm.rs`); the TypeScript kernel on this branch has no exit confirmation | flow-containment, `exit_confirm.rs` tests |
-| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the TypeScript kernel on this branch has no quarantine | flow-containment, `worktree_quarantine.rs` tests |
+| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the TypeScript kernel on this branch has no quarantine; exit-unconfirmed summary text is Rust's “退出未确认，工作区已隔离（存活 PID n）” (`orchestrator/worker.rs:367-371`, `receipt.rs:327-329`) rather than TS `review/p0-exit-confirm`'s “仍有进程存活（PID n），工作树已隔离” (intentionally kept as Rust wording) | flow-containment, `worktree_quarantine.rs` tests |
 | D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the TypeScript kernel on this branch has no quarantine | flow-containment, `worktree_quarantine.rs` tests |
 | D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | differs: the Rust kernel contains every worker and one-shot child in a kill-on-close job object (no breakaway) and hardens its own process DACL/privileges; the TypeScript kernel does not | flow-containment-windows, `crates/contain/tests/` |
 | D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | differs: the Rust kernel contains them via the subreaper shim on Linux (terminals and process-layer AI CLIs), via the pipe-mode shim (process-layer AI CLIs) and process-group/session/token scanning (terminals) on macOS, and via job objects on Windows; the TypeScript kernel does not | flow-containment-posix, `crates/contain/tests/` |
 | D50 | API worker execution (`executeApiWorker`) | ops-workers.ts:45 | differs: reads the whole answer in one piece without streaming, omits attachments and extended-thinking options, fails on output-limit truncation, enforces `workerTimeoutSeconds`, and truncates/redacts provider error text to 300 chars | flow-api-worker, `api_worker.rs` tests |
 | D51 | compare Git-printed directory against known checkout path | git-run.ts (`sameGitPath`) | differs: compares filesystem identity by resolving the Git-printed path with realpath against the known realpath (`crates/kernel/src/orchestrator/git_run.rs:84` `same_path`), so Windows 8.3 short names and long names match; TS uses string normalization (drive case and separators), where short and long names do not match | `git_run_tests.rs` |
+| D52 | `delivery_events` rows of a non-successful run that ends normally | run-integration.ts / ops-scheduling.ts | differs: one row, not two (the "settled" flip row, identical to the previous one, is not written; `crates/kernel/src/orchestrator/finish.rs:307-308,328`, `runs.rs:178`); only `world/payroll.rs` reads the table and only for `PUBLISHED` | none |
 
 ## 5. MCP tools (`--mcp-stdio`)
 
