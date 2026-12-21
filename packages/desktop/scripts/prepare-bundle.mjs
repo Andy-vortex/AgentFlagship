@@ -1,4 +1,5 @@
 import { LICENSES_DIR, NOTICES_COPY, writeNpmLicenses } from '../../../scripts/npm-licenses.mjs';
+import { writeCrateLicenses } from '../../../scripts/crate-licenses.mjs';
 import { verifyVersion } from '../../../scripts/verify-version.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -77,6 +78,20 @@ export function prepareLicenseBundle(options = {}) {
   return { outDir, count, files: [...files, NOTICES_COPY] };
 }
 
+/**
+ * 先取齐各平台的 crate（cargo fetch --locked），再把 Rust 内核编进去的 crate 的许可汇总和
+ * Rust 标准库的版权说明写进 bundle/licenses/（N2）。登记表对不上时直接抛错，不静默跳过。
+ */
+export function prepareCrateLicenseBundle(options = {}) {
+  const root = options.repoRoot ?? repoRoot;
+  const outDir = options.outDir ?? path.join(bundleDir, LICENSES_DIR);
+  const runCmd = options.runCmd ?? run;
+  runCmd('cargo', ['fetch', '--locked'], root);
+  fs.mkdirSync(outDir, { recursive: true });
+  const { count, files } = writeCrateLicenses(root, outDir);
+  return { outDir, count, files };
+}
+
 export function prepareBundle() {
   const { version, channel } = verifyVersion(repoRoot);
 
@@ -123,6 +138,9 @@ export function prepareBundle() {
   // 4b. npm 依赖的许可与 NOTICE 汇总、THIRD-PARTY-NOTICES.md（在编内核之前，登记表对不上就早点失败）
   const licenses = prepareLicenseBundle();
 
+  // 4c. Rust 内核编进去的 crate 的许可汇总、Rust 标准库版权说明（同样在编内核之前）
+  const crateLicenses = prepareCrateLicenseBundle();
+
   // 5. 构建并拷贝 Rust 内核 release 二进制到 bundle/kernel/
   const { dstBin: rustKernelCheck } = prepareRustKernelBundle();
 
@@ -143,6 +161,7 @@ export function prepareBundle() {
   console.log(`  - kernel: ${rustKernelCheck}`);
   console.log(`  - ui:     ${uiIndexCheck}`);
   console.log(`  - licenses: ${licenses.outDir} (${licenses.count} npm packages)`);
+  console.log(`  - crate licenses: ${crateLicenses.outDir} (${crateLicenses.count} crates)`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -366,4 +367,25 @@ test('this checkout: every shipped npm package is registered, allowed and has it
   assert.ok(rendered.licenses.includes('@react-three/fiber@'));
   assert.ok(rendered.licenses.includes('vite@'));
   assert.ok(rendered.licenses.includes('tailwindcss@'));
+});
+
+// This sha256 pins the verbatim upstream LICENSE of pmndrs/react-three-fiber at tag v8.18.0
+// (without a trailing newline); update the tag, body, and sha256 together on upgrades.
+test('registry: the @react-three/fiber inline text is the upstream LICENSE file verbatim', () => {
+  const registryPath = path.join(import.meta.dirname, 'npm-licenses.json');
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+  const inline = registry.packages['@react-three/fiber']?.licenseText?.inline;
+  assert.equal(typeof inline, 'string');
+
+  const sep = inline.indexOf('\n\n');
+  assert.ok(sep > 0, 'expected header/body separator in @react-three/fiber inline text');
+  const header = inline.slice(0, sep);
+  const body = inline.slice(sep + 2);
+
+  assert.equal(
+    header,
+    'Upstream LICENSE of pmndrs/react-three-fiber at tag v8.18.0 (the npm package carries no licence file):',
+  );
+  const digest = createHash('sha256').update(body, 'utf8').digest('hex');
+  assert.equal(digest, '3be49993ceed3833bcba9ea89abeffa273e86a758c6d865a4500ee864cfa1996');
 });

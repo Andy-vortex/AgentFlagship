@@ -85,6 +85,9 @@ jobs:
       - run: pnpm typecheck
       - name: Build the Rust kernel (release)
         run: cargo build --release --locked -p agentflagship-kernel
+      # Every packaged platform's crates, so the crate licence check in pnpm test reads them offline.
+      - name: Fetch the Rust crates of every platform
+        run: cargo fetch --locked
       - run: pnpm test
       - run: pnpm build
       # macOS only: it mounts a real disk image with hdiutil. There is no Windows
@@ -327,6 +330,29 @@ jobs:
           else
             node scripts/npm-licenses.mjs --packaged packages/desktop/release/mac/AgentFlagship.app/Contents/Resources
           fi
+      - name: Verify packaged crate and Electron licence files (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          node scripts/crate-licenses.mjs --packaged packages/desktop/release/linux-unpacked/resources
+          node scripts/crate-licenses.mjs --electron packages/desktop/release/linux-unpacked
+      - name: Verify packaged crate and Electron licence files (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          node scripts/crate-licenses.mjs --packaged packages/desktop/release/win-unpacked/resources
+          node scripts/crate-licenses.mjs --electron packages/desktop/release/win-unpacked
+      - name: Verify packaged crate and Electron licence files (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -d packages/desktop/release/mac-arm64 ]; then
+            app=packages/desktop/release/mac-arm64/AgentFlagship.app
+          else
+            app=packages/desktop/release/mac/AgentFlagship.app
+          fi
+          node scripts/crate-licenses.mjs --packaged "$app/Contents/Resources"
+          node scripts/crate-licenses.mjs --electron "$app/Contents/Resources"
       - name: Verify packaged desktop app launch (Linux)
         if: runner.os == 'Linux'
         shell: bash
