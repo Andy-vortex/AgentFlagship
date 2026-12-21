@@ -893,10 +893,37 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def toolbar_rows(s):
+    """Rows the 3D toolbar's two groups take: 1 when they sit side by side (tops within 4 px), else 2."""
+    return s.page.evaluate("""() => {
+      const g = [...document.querySelectorAll('[data-testid="office3d"] .o3d-toolbar__main > .o3d-toolbar__group')];
+      if (g.length < 2) return 1;
+      return Math.abs(g[0].getBoundingClientRect().top - g[1].getBoundingClientRect().top) <= 4 ? 1 : 2;
+    }""")
+
+
+def toolbar_widths(s):
+    """Widths (px) of the 3D toolbar's groups, for the report."""
+    return s.page.evaluate("""() => [...document.querySelectorAll('[data-testid="office3d"] .o3d-toolbar__main > .o3d-toolbar__group')]
+      .map(g => Math.round(g.getBoundingClientRect().width))""")
+
+
+def toolbar_hits_help(s):
+    """True when a toolbar group overlaps the 「?」 button."""
+    return s.page.evaluate("""() => {
+      const h = document.querySelector('[data-testid="office3d-shortcuts-btn"]').getBoundingClientRect();
+      return [...document.querySelectorAll('[data-testid="office3d"] .o3d-toolbar__group')].some(g => {
+        const r = g.getBoundingClientRect();
+        return r.left < h.right && h.left < r.right && r.top < h.bottom && h.top < r.bottom;
+      });
+    }""")
+
+
 def scene_levels(s):
     """U1: the office at every level with 20 stand-in people (page switch __AO_OFFICE3D_LEVEL__). Positions and
     camera only: the new rooms' furniture is drawn by a later block."""
     def body(scene):
+        home = {}
         for level in range(7):
             close_stage(s)
             s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
@@ -904,13 +931,19 @@ def scene_levels(s):
             wait_3d(s, 2000)
             expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
             expect(tid(s, 'office3d-fallback')).to_have_count(0)
-            for zone, unlocked in (('meeting', 1), ('terrace', 4), ('lobby', 5)):
+            for zone, unlocked in (('meeting', 1), ('terrace', 4), ('lobby', 5), ('executive', 6)):
                 if zone == 'meeting':
                     expect(tid(s, 'office3d-zone-meeting')).to_have_count(1)
                     if level >= unlocked:
                         expect(tid(s, 'office3d-zone-meeting')).not_to_have_attribute('aria-disabled', 'true')
                 else:
                     expect(tid(s, 'office3d-zone-' + zone)).to_have_count(1 if level >= unlocked else 0)
+            rows = toolbar_rows(s)
+            print(f'office3d-levels L{level}: toolbar groups {toolbar_widths(s)} px, {rows} row(s)')
+            assert rows == 1, f'L{level}: the 3D toolbar wraps to {rows} rows at 1440'
+            expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'home')
+            s.page.wait_for_timeout(1000)
+            home[level] = float(tid(s, 'office3d').get_attribute('data-camera-distance'))
             s.shot(scene, f'office3d-level-{level}-light-1440')
             if level in (3, 6):
                 s.set_theme('dark')
@@ -924,8 +957,11 @@ def scene_levels(s):
                 s.page.keyboard.press('0')
                 expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'home')
                 s.size(1024, 768)
+                assert not toolbar_hits_help(s), 'L6 at 1024: a toolbar group runs under the ? button'
                 s.shot(scene, 'office3d-level-6-light-1024')
                 s.size(1440, 900)
+        print(f'office3d-levels home distances: {home}')
+        assert home[6] <= home[4] + 0.5, f'L6 default view should frame the main building like L4: {home}'
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-levels', body, console_ok=world_404)
@@ -954,7 +990,7 @@ def scene_wings(s):
     zone_shots = {1: (('3', 'meeting', 'collab'),), 2: (('4', 'lounge', 'lounge'),), 3: (('3', 'meeting', 'meeting'),),
                   4: (('6', 'terrace', 'terrace'),),
                   6: (('3', 'meeting', 'meeting'), ('4', 'lounge', 'lounge'), ('6', 'terrace', 'terrace'),
-                      ('7', 'lobby', 'lobby'), ('1', 'desks', 'desks'))}
+                      ('7', 'lobby', 'lobby'), ('1', 'desks', 'desks'), ('8', 'executive', 'executive'))}
     def body(scene):
         for level in range(7):
             wings_open(s, level)

@@ -238,7 +238,7 @@ test('levels: zones per level — the right set, inside the grid, disjoint, ever
     3: ['board', 'desks', 'lounge', 'meeting', 'shop'],
     4: ['board', 'desks', 'lounge', 'meeting', 'shop', 'terrace'],
     5: ['board', 'desks', 'lobby', 'lounge', 'meeting', 'shop', 'terrace'],
-    6: ['board', 'desks', 'lobby', 'lounge', 'meeting', 'shop', 'terrace'],
+    6: ['board', 'desks', 'executive', 'lobby', 'lounge', 'meeting', 'shop', 'terrace'],
   };
   const inBounds = (p: Vec2, b: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
     p.x >= b.minX - 1e-9 && p.x <= b.maxX + 1e-9 && p.z >= b.minZ - 1e-9 && p.z <= b.maxZ + 1e-9;

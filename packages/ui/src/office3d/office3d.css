@@ -148,6 +148,9 @@
 .o3d-toolbar__count { flex: none; padding: 0 6px; color: var(--ao-text-secondary); font-size: var(--ao-fs-body); white-space: nowrap; }
 .o3d-toolbar[data-compact-actions] .o3d-toolbar__label { display: none; }
 .o3d-toolbar[data-compact-actions] .o3d-toolbar__action { width: 28px; padding: 0; justify-content: center; }
+/* Middle widths: the two long actions show only their icons so the zone buttons stay on the first row. */
+.o3d-toolbar[data-short-actions] .o3d-toolbar__action--long .o3d-toolbar__label { display: none; }
+.o3d-toolbar[data-short-actions] .o3d-toolbar__action--long { width: 28px; padding: 0; justify-content: center; }
 .o3d-spacer { flex: 1; }
 
 /* ---------- name tags (frosted) ---------- */

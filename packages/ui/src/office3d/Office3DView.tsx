@@ -11,13 +11,17 @@ import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction
 import { NO_SEAT_HINTS, levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
+  TOOLBAR_DEFAULT_METRICS,
   activeCameraZone,
+  shownZoneLabels,
+  toolbarLayout,
   toolbarTopOffset,
   zoneButtonAriaLabel,
   zoneButtonLabel,
   zoneButtonShown,
   zoneDisabledTip,
   zoneDisabledTipId,
+  zoneGroupWidth,
 } from './scene/sceneContext.ts';
 import { lightAt } from './logic/lighting.ts';
 import { activePieces } from './logic/furniture.ts';
@@ -126,13 +130,18 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Panels and the card open below the toolbar, however many rows it wraps to (a narrow view has two):
   // --o3d-top on the view is the toolbar's bottom edge plus a gap (office3d.css).
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const [toolbarBottom, setToolbarBottom] = useState(0);
   useEffect(() => {
     const root = rootRef.current;
     const bar = toolbarRef.current;
     if (!root || !bar || typeof ResizeObserver === 'undefined') return;
     const sync = () => root.style.setProperty('--o3d-top', `${toolbarTopOffset(bar.offsetTop, bar.offsetHeight)}px`);
     sync();
-    const observer = new ResizeObserver(sync);
+    // The camera frames the room below the toolbar (CameraRig insetTop). A ResizeObserver reports once on observe().
+    const observer = new ResizeObserver(() => {
+      sync();
+      setToolbarBottom(toolbarTopOffset(bar.offsetTop, bar.offsetHeight));
+    });
     observer.observe(bar);
     return () => observer.disconnect();
   }, []);
@@ -364,7 +373,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const shownCount = shown.length;
   const empty = members.every(m => m.activity === 'absent');
-  const compactActions = viewWidth > 0 && viewWidth < TOOLBAR_COMPACT_ACTIONS_WIDTH;
+  // One toolbar row whenever the words can shorten enough (scene/sceneContext.ts toolbarLayout).
+  const zoneLabels = useMemo(() => shownZoneLabels(lockedZones), [lockedZones]);
+  const bar = toolbarLayout(Math.max(0, viewWidth - 24), { ...TOOLBAR_DEFAULT_METRICS, zonesWidth: zoneGroupWidth(zoneLabels) });
+  const compactActions = viewWidth > 0 && (viewWidth < TOOLBAR_COMPACT_ACTIONS_WIDTH || bar.actionLabels === 'icons');
+  const shortActions = viewWidth > 0 && !compactActions && bar.actionLabels === 'short';
 
   return (
     <div
@@ -399,6 +412,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               selectedId={openId ?? wardrobeMember}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET : 0}
+              insetTop={toolbarBottom}
               cameraCommand={cameraCommand}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
@@ -429,12 +443,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
 
       <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} />
-      <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined}>
+      <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined} data-short-actions={shortActions ? '' : undefined}>
         <div className="o3d-toolbar__main">
           <div className="o3d-toolbar__group">
             <span className="o3d-toolbar__count">{shownCount} 位成员</span>
             {!broken && (
-              <button type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-reset-view" aria-label="回到默认视角" aria-keyshortcuts="0" title="回到默认视角（0）"
+              <button type="button" className="o3d-btn o3d-toolbar__action o3d-toolbar__action--long" data-testid="office3d-reset-view" aria-label="回到默认视角" aria-keyshortcuts="0" title="回到默认视角（0）"
                 onClick={() => runShortcut({ kind: 'home' }, null)}>
                 <LocateFixed size={13} aria-hidden="true" /><span className="o3d-toolbar__label">回到默认视角</span>
               </button>
@@ -442,7 +456,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             {!broken && (
               <button
                 type="button"
-                className="o3d-btn o3d-toolbar__action"
+                className="o3d-btn o3d-toolbar__action o3d-toolbar__action--long"
                 data-testid="office3d-arrange-btn"
                 aria-label="布置办公室"
                 title="布置办公室"

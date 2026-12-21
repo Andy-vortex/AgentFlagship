@@ -32,14 +32,15 @@ test('shortcuts: every entry has keys, a shown label, a description and a known 
   for (const g of SHORTCUT_GROUPS) assert.ok(SHORTCUTS.some(s => s.group === g.id), `${g.id} is not empty`);
 });
 
-test('shortcuts: the list holds what the design names (0, 1–7, + / -, arrows, ?, Tab, Enter, Esc)', () => {
+test('shortcuts: the list holds what the design names (0, 1–8, + / -, arrows, ?, Tab, Enter, Esc)', () => {
   const press = (key: string, shiftKey = false) => shortcutFor({ key, shiftKey })?.action ?? null;
   assert.deepEqual(press('0'), { kind: 'home' });
   ZONE_IDS.forEach((zone, i) => {
     assert.deepEqual(press(String(i + 1)), { kind: 'zone', zone }, `key ${i + 1}`);
     assert.ok(SHORTCUTS.find(s => s.id === `zone-${zone}`)?.description.includes(ZONE_LABEL[zone]));
   });
-  assert.equal(press('8'), null);
+  assert.deepEqual(press('8'), { kind: 'zone', zone: 'executive' });
+  assert.equal(press('9'), null);
   assert.deepEqual(press('+', true), { kind: 'zoom', dir: 1 });
   assert.deepEqual(press('='), { kind: 'zoom', dir: 1 });
   assert.deepEqual(press('-'), { kind: 'zoom', dir: -1 });

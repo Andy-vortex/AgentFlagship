@@ -43,6 +43,8 @@ export interface OfficeCanvasProps {
   resetToken: number;
   /** Width covered by the card or panel on the right, in CSS pixels. */
   insetRight: number;
+  /** Height in CSS pixels covered by the toolbar at the top; the camera frames below it. */
+  insetTop?: number;
   /** Zone jump or keyboard camera move (CameraRig). */
   cameraCommand?: CameraCommand | null;
   /** Where the camera ended up after a move (CameraRig). */
@@ -422,7 +424,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} room={props.plan}
+      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />

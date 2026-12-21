@@ -275,7 +275,7 @@ test('toolbar pins ? button to top-right without orphan wrapping across 1024/128
   // Dock viewport widths -> approximate 3D toolbar inner width (dock panel minus 24px horizontal inset).
   const dockCases: ReadonlyArray<{ viewport: number; availableWidth: number; expectRows: 1 | 2; maxPanelTop: number }> = [
     { viewport: 1024, availableWidth: 500, expectRows: 2, maxPanelTop: 104 },
-    { viewport: 1280, availableWidth: 650, expectRows: 2, maxPanelTop: 104 },
+    { viewport: 1280, availableWidth: 650, expectRows: 1, maxPanelTop: 58 },
     { viewport: 1440, availableWidth: 780, expectRows: 1, maxPanelTop: 58 },
     { viewport: 1920, availableWidth: 1080, expectRows: 1, maxPanelTop: 58 },
   ];
