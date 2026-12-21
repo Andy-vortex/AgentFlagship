@@ -65,6 +65,12 @@ export interface OfficeMember {
   threadId?: string;
   /** Pending item that needs the user (approval, receipt, failed thread). */
   action?: DeskAction;
+  /** Title of the thread the line is about (trimmed), when there is one; for speech bubbles (logic/bubbles.ts). */
+  taskTitle?: string;
+  /** Display name of the one colleague this member waits for (the 「等 X 做完」 line). */
+  waitingFor?: string;
+  /** The supervisor is writing the plan (planStatus PLANNING). */
+  planning?: true;
 }
 
 const WORKING: ReadonlySet<ThreadNode['status']> = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
@@ -232,9 +238,11 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
 
     const signal = thread ? signals.byThread.get(thread.id) : undefined;
     if (signal?.action && thread) {
+      const taskTitle = trimmed(thread.title);
       members.push({ ...base, activity: 'waitingUser', ...(signal.action.type === 'thread' ? { phase: 'failed' as const } : {}),
         line: userActionLine(signal.action),
-        doing: `${quote(thread.title)}${signal.action.label}，需要你处理`, detail: null, threadId: thread.id, action: signal.action });
+        doing: `${quote(thread.title)}${signal.action.label}，需要你处理`, detail: null, threadId: thread.id, action: signal.action,
+        ...(taskTitle ? { taskTitle } : {}) });
       continue;
     }
     if (isSupervisor && approval) {
@@ -244,28 +252,33 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     }
     if (thread && WORKING.has(thread.status)) {
       const phase = PHASE_OF_THREAD[thread.status];
-      members.push({ ...base, activity: 'working', ...(phase ? { phase } : {}), line: trimmed(thread.title),
+      const taskTitle = trimmed(thread.title);
+      members.push({ ...base, activity: 'working', ...(phase ? { phase } : {}), line: taskTitle,
         doing: thread.status === 'REVIEWING' ? `${quote(thread.title)}做完了，在验收`
           : `${STATUS_WORD[thread.status] ?? '正在做'}${quote(thread.title)}`,
-        detail: trimmed(thread.latestLine), threadId: thread.id });
+        detail: trimmed(thread.latestLine), threadId: thread.id,
+        ...(taskTitle ? { taskTitle } : {}) });
       continue;
     }
     if (isSupervisor && planStatus === 'PLANNING') {
-      members.push({ ...base, activity: 'working', line: '在想方案', doing: '正在想方案', detail: null, threadId: thread?.id });
+      members.push({ ...base, activity: 'working', line: '在想方案', doing: '正在想方案', detail: null, threadId: thread?.id, planning: true });
       continue;
     }
     if (!thread && agent?.status === 'RUNNING' && trimmed(agent.currentTaskTitle)) {
       // Runtime overlay from the kernel for work outside the threads in view.
       const title = trimmed(agent.currentTaskTitle)!;
-      members.push({ ...base, activity: 'working', line: title, doing: `正在做${quote(title)}`, detail: null });
+      members.push({ ...base, activity: 'working', line: title, doing: `正在做${quote(title)}`, detail: null, taskTitle: title });
       continue;
     }
     if (thread?.status === 'PENDING') {
       const busy = threads.filter(t => t.agentId !== id && t.runId === thread.runId && t.status !== 'PENDING' && ACTIVE.has(t.status));
       const others = [...new Set(busy.map(t => known.get(t.agentId)?.displayName ?? t.agentName))];
       const line = others.length === 1 ? `等 ${others[0]} 做完` : '排队中';
+      const taskTitle = trimmed(thread.title);
       members.push({ ...base, activity: 'waitingColleague', line,
-        doing: `${quote(thread.title)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, detail: null, threadId: thread.id });
+        doing: `${quote(thread.title)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, detail: null, threadId: thread.id,
+        ...(taskTitle ? { taskTitle } : {}),
+        ...(others.length === 1 ? { waitingFor: others[0] } : {}) });
       continue;
     }
     // Same rule as the roster (utils/teamVoice.ts memberPresence): others still have work, the supervisor none.

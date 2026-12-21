@@ -882,3 +882,171 @@ export function anyOverlap(
   }
   return false;
 }
+
+export interface BubbleBox {
+  id: string;
+  memberId: string;
+  width: number;
+  height: number;
+}
+
+export interface BubblePlacement {
+  left: number;
+  top: number;
+  tier: 1 | 2;
+}
+
+export interface BubbleLayoutOptions {
+  viewWidth: number;
+  viewHeight: number;
+  obstacles?: readonly Rect[];
+  coinBands?: ReadonlyMap<string, number>;
+  gap?: number;
+  margin?: number;
+}
+
+const BUBBLE_MAX_LIFT = 24;
+const BUBBLE_BOTTOM_SLACK = 2;
+const BUBBLE_TAIL_INSET = 12;
+const BUBBLE_CORRIDOR_HALF = 6;
+
+/**
+ * Places speech bubbles directly above their own visible name tag in two strict tiers:
+ * - Tier 1: right above the speaker's anchor, clear of all name tags, coin bands, UI obstacles,
+ *   other bubbles, and with a clear vertical corridor from bubble bottom to own anchor.
+ * - Tier 2: same vertical/horizontal anchor bounds right above the speaker's own tag, allowed to
+ *   cover other members' name tags (painted above tags with pointer-events: none), but never
+ *   covering own tag, own coin band, UI obstacles, mood chips, or another bubble.
+ * Any bubble that fits neither tier is omitted rather than drifted onto someone else's tag.
+ */
+export function layoutBubbles(
+  boxes: readonly BubbleBox[],
+  tags: readonly TagPlacement[],
+  opts: BubbleLayoutOptions,
+): Map<string, BubblePlacement> {
+  const gap = opts.gap ?? DEFAULT_GAP;
+  const margin = opts.margin ?? DEFAULT_MARGIN;
+  const uiObstacles: readonly Rect[] = opts.obstacles ?? [];
+  const visibleTags = new Map<string, TagPlacement>();
+  const tagRects = new Map<string, Rect>();
+  const coinRects = new Map<string, Rect>();
+
+  for (const t of tags) {
+    if (!t.visible) continue;
+    visibleTags.set(t.id, t);
+    tagRects.set(t.id, { left: t.left, top: t.top, right: t.left + t.width, bottom: t.top + t.height });
+    const band = opts.coinBands?.get(t.id) ?? 0;
+    if (band > 0) {
+      coinRects.set(t.id, { left: t.left, top: t.top - band, right: t.left + t.width, bottom: t.top });
+    }
+  }
+
+  const out = new Map<string, BubblePlacement>();
+  const kept: Rect[] = [];
+
+  for (const b of boxes) {
+    const tag = visibleTags.get(b.memberId);
+    if (!tag) continue;
+    const band = opts.coinBands?.get(b.memberId) ?? 0;
+    const anchorX = tag.left + tag.width / 2;
+    const anchorY = tag.top - band - 2;
+    const ownTagRect = tagRects.get(b.memberId)!;
+    const ownCoinRect = coinRects.get(b.memberId) ?? null;
+
+    const minLeft = Math.ceil(Math.max(margin, anchorX + BUBBLE_TAIL_INSET - b.width));
+    const maxLeft = Math.floor(Math.min(opts.viewWidth - margin - b.width, anchorX - BUBBLE_TAIL_INSET));
+    const minBottom = Math.ceil(Math.max(margin + b.height, anchorY - BUBBLE_MAX_LIFT));
+    const maxBottom = Math.floor(Math.min(opts.viewHeight - margin, anchorY + BUBBLE_BOTTOM_SLACK, tag.top - band - gap));
+    if (minLeft > maxLeft || minBottom > maxBottom) continue;
+
+    const otherTags: Rect[] = [];
+    const otherCoins: Rect[] = [];
+    for (const [id, r] of tagRects) {
+      if (id !== b.memberId) otherTags.push(r);
+    }
+    for (const [id, r] of coinRects) {
+      if (id !== b.memberId) otherCoins.push(r);
+    }
+
+    const centred = Math.round(anchorX - b.width / 2);
+    const idealLeft = Math.max(minLeft, Math.min(maxLeft, centred));
+    const idealTop = Math.round(anchorY - b.height);
+    const baseTop = Math.min(maxBottom - b.height, Math.max(minBottom - b.height, idealTop));
+
+    const tops: number[] = [baseTop];
+    for (let bottom = maxBottom; bottom >= minBottom; bottom -= 2) {
+      const top = bottom - b.height;
+      if (top !== baseTop) tops.push(top);
+    }
+    const minTop = minBottom - b.height;
+    if (!tops.includes(minTop)) tops.push(minTop);
+
+    const lefts: number[] = [idealLeft];
+    for (let delta = 4; idealLeft - delta >= minLeft || idealLeft + delta <= maxLeft; delta += 4) {
+      if (idealLeft - delta >= minLeft) lefts.push(idealLeft - delta);
+      if (idealLeft + delta <= maxLeft) lefts.push(idealLeft + delta);
+    }
+    if (!lefts.includes(minLeft)) lefts.push(minLeft);
+    if (!lefts.includes(maxLeft)) lefts.push(maxLeft);
+
+    const fits = (left: number, top: number, tier: 1 | 2): boolean => {
+      const rect: Rect = { left, top, right: left + b.width, bottom: top + b.height };
+      if (
+        rect.left < margin
+        || rect.top < margin
+        || rect.right > opts.viewWidth - margin
+        || rect.bottom > opts.viewHeight - margin
+      ) {
+        return false;
+      }
+      if (rect.bottom > anchorY + BUBBLE_BOTTOM_SLACK) return false;
+      if (anchorY - rect.bottom > BUBBLE_MAX_LIFT) return false;
+      if (anchorX < rect.left + BUBBLE_TAIL_INSET || anchorX > rect.right - BUBBLE_TAIL_INSET) return false;
+      if (overlaps(ownTagRect, rect, gap)) return false;
+      if (ownCoinRect && overlaps(ownCoinRect, rect, gap)) return false;
+      if (uiObstacles.some(o => overlaps(o, rect, gap))) return false;
+      if (kept.some(k => overlaps(k, rect, gap))) return false;
+      if (tier === 1) {
+        if (otherTags.some(o => overlaps(o, rect, gap))) return false;
+        if (otherCoins.some(o => overlaps(o, rect, gap))) return false;
+        if (rect.bottom < anchorY) {
+          const corridor: Rect = {
+            left: anchorX - BUBBLE_CORRIDOR_HALF,
+            top: rect.bottom,
+            right: anchorX + BUBBLE_CORRIDOR_HALF,
+            bottom: anchorY,
+          };
+          if (otherTags.some(o => overlaps(o, corridor, 0))) return false;
+        }
+      }
+      return true;
+    };
+
+    const pick = (tier: 1 | 2): { left: number; top: number } | null => {
+      let best: { left: number; top: number; cost: number; lift: number } | null = null;
+      for (const top of tops) {
+        const lift = idealTop - top;
+        for (const left of lefts) {
+          const cost = Math.abs(left - centred) + 1.6 * Math.abs(lift);
+          if (best && (cost > best.cost || (cost === best.cost && (lift > best.lift || (lift === best.lift && left >= best.left))))) {
+            continue;
+          }
+          if (fits(left, top, tier)) best = { left, top, cost, lift };
+        }
+      }
+      return best ? { left: best.left, top: best.top } : null;
+    };
+
+    const chosenTier1 = pick(1);
+    const chosen = chosenTier1 ? { ...chosenTier1, tier: 1 as const } : (() => {
+      const t2 = pick(2);
+      return t2 ? { ...t2, tier: 2 as const } : null;
+    })();
+    if (!chosen) continue;
+
+    kept.push({ left: chosen.left, top: chosen.top, right: chosen.left + b.width, bottom: chosen.top + b.height });
+    out.set(b.id, chosen);
+  }
+
+  return out;
+}

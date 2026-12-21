@@ -7,7 +7,9 @@ import { getCliTheme } from '../../utils/cliTheme';
 import {
   TAG_PRIORITY,
   estimateRoomRect,
+  layoutBubbles,
   layoutTags,
+  type BubbleBox,
   type PreviousTag,
   type Rect,
   type TagInput,
@@ -17,7 +19,9 @@ import { lineBesideStatus, memberStatus, type OfficeMember } from '../logic/memb
 import type { MemberProfile } from '../logic/profile.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
 import { nameWithTool } from '../logic/profile.ts';
+import { useBubbles } from '../hooks/useBubbles.ts';
 import { Avatar } from './Avatar';
+import { Bubbles } from './Bubbles';
 import { StatusBadge } from './Lists';
 
 export interface TagLayerHandle {
@@ -105,14 +109,18 @@ function accessibleTagLabel(m: OfficeMember, profile: MemberProfile): string {
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
   { members, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
+  const bubbles = useBubbles(members);
+  const bubbleKey = `${bubbles.active.map(b => b.key).join(',')}|${bubbles.chips.map(c => `${c.memberId}:${c.mood}`).join(',')}`;
   const layer = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLButtonElement>());
   const leaders = useRef(new Map<string, SVGLineElement>());
   const sizes = useRef(new Map<string, Size>());
+  const bubbleNodes = useRef(new Map<string, HTMLDivElement>());
+  const bubbleSizes = useRef(new Map<string, { key: string; width: number; height: number }>());
   const previous = useRef(new Map<string, PreviousTag>());
   const hoveredIdRef = useRef<string | null>(null);
-  const stateRef = useRef({ members, selectedId, focusedId, getObstacles, getRoomRect });
-  stateRef.current = { members, selectedId, focusedId, getObstacles, getRoomRect };
+  const stateRef = useRef({ members, selectedId, focusedId, getObstacles, getRoomRect, bubbles });
+  stateRef.current = { members, selectedId, focusedId, getObstacles, getRoomRect, bubbles };
 
   const last = useRef('');
   const lastInput = useRef('');
@@ -137,6 +145,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       focusedId: curFocused,
       getObstacles: readObstacles,
       getRoomRect: readRoomRect,
+      bubbles: curBubbles,
     } = stateRef.current;
     const curHovered = hoveredIdRef.current;
 
@@ -203,6 +212,8 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     }
 
     const roomRect = readRoomRect?.() ?? estimateRoomRect(view.width, view.height, obstacles);
+    const activeBubbleKeys = curBubbles.active.map(b => b.key);
+    const chipKeys = curBubbles.chips.map(c => `${c.memberId}:${c.mood}`);
     const input = JSON.stringify([
       Math.round(view.width),
       Math.round(view.height),
@@ -212,6 +223,8 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       curFocused,
       curSelected,
       sized.map(t => [t.id, Math.round(t.x), Math.round(t.y), t.visible, t.width, t.height, t.compactWidth, t.minimalWidth, t.reserveTop, t.priority]),
+      activeBubbleKeys,
+      chipKeys,
     ]);
     if (input === lastInput.current) return;
     lastInput.current = input;
@@ -223,9 +236,13 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       obstacles,
       roomRect,
     });
-    const key = placements
-      .map(p => `${p.id}:${p.left}:${p.top}:${p.size}:${p.visible ? 1 : 0}:${p.layer}:${p.leader ? `${p.leader.x1},${p.leader.y1},${p.leader.x2},${p.leader.y2}` : ''}`)
-      .join('|');
+    const key = [
+      placements
+        .map(p => `${p.id}:${p.left}:${p.top}:${p.size}:${p.visible ? 1 : 0}:${p.layer}:${p.leader ? `${p.leader.x1},${p.leader.y1},${p.leader.x2},${p.leader.y2}` : ''}`)
+        .join('|'),
+      activeBubbleKeys.join(','),
+      chipKeys.join(','),
+    ].join('#');
     if (key === last.current) return;
     last.current = key;
 
@@ -258,6 +275,85 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         }
       }
     }
+
+    const tagById = new Map(placements.map(p => [p.id, p]));
+    const chipObstacles: Rect[] = [];
+    const shownNodes = new Set<string>();
+    const chipOverlap = 6;
+    const viewMargin = 8;
+
+    for (const c of curBubbles.chips) {
+      const id = `c:${c.memberId}:${c.mood}`;
+      const el = bubbleNodes.current.get(id);
+      if (!el) continue;
+      const tag = tagById.get(c.memberId);
+      if (!tag || !tag.visible) {
+        el.setAttribute('data-hidden', '');
+        continue;
+      }
+      let size = bubbleSizes.current.get(id);
+      if (!size || size.key !== c.mood) {
+        size = { key: c.mood, width: el.offsetWidth, height: el.offsetHeight };
+        bubbleSizes.current.set(id, size);
+      }
+      if (size.width <= 0 || size.height <= 0) {
+        el.setAttribute('data-hidden', '');
+        continue;
+      }
+      const maxChipLeft = Math.max(viewMargin, view.width - viewMargin - size.width);
+      const maxChipTop = Math.max(viewMargin, view.height - viewMargin - size.height);
+      const chipLeft = Math.max(viewMargin, Math.min(maxChipLeft, Math.round(tag.left + tag.width - size.width + chipOverlap)));
+      const chipTop = Math.max(viewMargin, Math.min(maxChipTop, Math.round(tag.top - size.height + chipOverlap)));
+      el.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
+      if (c.mood === 'lunch') el.setAttribute('aria-label', '午休中');
+      el.removeAttribute('data-hidden');
+      shownNodes.add(id);
+      chipObstacles.push({ left: chipLeft, top: chipTop, right: chipLeft + size.width, bottom: chipTop + size.height });
+    }
+
+    const boxes: BubbleBox[] = [];
+    const bubbleMemberById = new Map<string, string>();
+    for (const b of curBubbles.active) {
+      const id = `b:${b.key}`;
+      const el = bubbleNodes.current.get(id);
+      if (!el) continue;
+      const sizeKey = `${b.text}|${b.mood ?? ''}`;
+      let size = bubbleSizes.current.get(id);
+      if (!size || size.key !== sizeKey) {
+        size = { key: sizeKey, width: el.offsetWidth, height: el.offsetHeight };
+        bubbleSizes.current.set(id, size);
+      }
+      if (size.width > 0 && size.height > 0) {
+        boxes.push({ id, memberId: b.memberId, width: size.width, height: size.height });
+        bubbleMemberById.set(id, b.memberId);
+      }
+    }
+    const coinBands = new Map<string, number>();
+    if (reserved) {
+      for (const id of reserved) coinBands.set(id, COIN_BAND);
+    }
+    const bubblePos = layoutBubbles(boxes, placements, {
+      viewWidth: view.width,
+      viewHeight: view.height,
+      obstacles: chipObstacles.length > 0 ? [...obstacles, ...chipObstacles] : obstacles,
+      coinBands,
+    });
+    for (const [id, el] of bubbleNodes.current) {
+      if (shownNodes.has(id)) continue;
+      const pos = bubblePos.get(id);
+      const memberId = bubbleMemberById.get(id);
+      const tag = memberId ? tagById.get(memberId) : undefined;
+      if (pos && tag) {
+        const anchorX = tag.left + tag.width / 2;
+        el.style.transform = `translate3d(${pos.left}px, ${pos.top}px, 0)`;
+        el.style.setProperty('--o3d-bubble-tail-x', `${Math.round(anchorX - pos.left)}px`);
+        el.setAttribute('data-tier', String(pos.tier));
+        el.removeAttribute('data-hidden');
+      } else {
+        el.setAttribute('data-hidden', '');
+        el.removeAttribute('data-tier');
+      }
+    }
   }, []);
 
   const triggerRelayout = useCallback(() => {
@@ -268,17 +364,17 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
 
   useImperativeHandle(ref, () => ({ place }), [place]);
 
-  // Re-layout when selection, keyboard focus or member statuses change even if the 3D scene draws no new frame.
+  // Re-layout when selection, keyboard focus, member statuses or bubbles change even if the 3D scene draws no new frame.
   useEffect(() => {
     triggerRelayout();
-  }, [members, selectedId, focusedId, triggerRelayout]);
+  }, [members, selectedId, focusedId, bubbleKey, triggerRelayout]);
 
   // The toolbar wrapping to a second row, the strip growing, fonts arriving: lay out again with the last anchors.
   useEffect(() => {
     const root = layer.current?.parentElement;
     if (!root) return;
     const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
-    const onFonts = () => { sizes.current.clear(); triggerRelayout(); };
+    const onFonts = () => { sizes.current.clear(); bubbleSizes.current.clear(); triggerRelayout(); };
     fonts?.addEventListener?.('loadingdone', onFonts);
     if (typeof ResizeObserver === 'undefined') return () => fonts?.removeEventListener?.('loadingdone', onFonts);
     const observer = new ResizeObserver(triggerRelayout);
@@ -303,6 +399,14 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     hoveredIdRef.current = id;
     triggerRelayout();
   }, [triggerRelayout]);
+
+  const registerBubble = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) bubbleNodes.current.set(id, el);
+    else {
+      bubbleNodes.current.delete(id);
+      bubbleSizes.current.delete(id);
+    }
+  }, []);
 
   return (
     <div className="o3d-tags" aria-hidden="true" ref={layer}>
@@ -368,6 +472,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
           </button>
         );
       })}
+      <Bubbles active={bubbles.active} chips={bubbles.chips} register={registerBubble} />
     </div>
   );
 });
