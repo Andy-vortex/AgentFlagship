@@ -88,7 +88,7 @@ function downgradeToV8AndSeed(file: string): void {
     }
     db.exec("DELETE FROM sqlite_sequence WHERE name = 'world_ledger';");
     db.exec(readFileSync(path.join(repoRoot, 'crates', 'kernel', 'sql', '007_world.sql'), 'utf8'));
-    db.exec('DELETE FROM schema_migrations WHERE version = 9;');
+    db.exec('DELETE FROM schema_migrations WHERE version >= 9;');
     db.exec('PRAGMA user_version = 8;');
 
     const ledgerSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'world_ledger'").get() as { sql: string }).sql;
@@ -149,9 +149,15 @@ describe('database version 9 (world layout and ledger rebuild)', { skip }, () =>
     const kernel = await startKernel(t);
     await stopped(kernel);
     const file = dbFile(kernel.home);
-    assert.equal(userVersionOf(file), LATEST_SCHEMA_VERSION);
+    const latest = userVersionOf(file);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
     const steps = read(file, db => plain<{ version: number; name: string }>(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()));
-    assert.deepEqual([steps.at(-1)?.version, steps.at(-1)?.name], [9, 'world_layout_and_ledger_rebuild']);
+    assert.equal(steps.length, latest, 'schema_migrations records every version from 1 to latest');
+    steps.forEach((step, idx) => {
+      assert.equal(step.version, idx + 1, `migration version at index ${idx} is contiguous`);
+    });
+    const step9 = steps.find(s => s.version === 9);
+    assert.deepEqual([step9?.version, step9?.name], [9, 'world_layout_and_ledger_rebuild']);
     const objects = schemaOf(file).map(objectName);
     for (const obj of WORLD_V9_OBJECTS) assert.ok(objects.includes(obj), obj);
 

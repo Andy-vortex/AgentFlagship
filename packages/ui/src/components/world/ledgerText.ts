@@ -22,7 +22,7 @@ export interface LedgerTextContext {
 }
 
 export interface LedgerLine {
-  /** "小林 完成了《修登录页》，得 300 金币；其中金库 30" */
+  /** "小林 完成了《修登录页》，得 300 金币；其中金库 60" */
   title: string;
   /** "难度 3 档 · 返工 1 次，按 2 档发" or "个人钱包付款" */
   detail: string;
@@ -37,7 +37,7 @@ export interface LedgerLine {
   ids: string;
   /** The row's first line, who and why: "小林完成了《修登录页》", "Claude Code 买了蓝色棒球帽". */
   headline: string;
-  /** The row's second line, the money in full: "到手 270 · 进金库 30 · 共 300 金币", "花 60 金币". */
+  /** The row's second line, the money in full: "到手 240 · 进金库 60 · 共 300 金币", "花 60 金币". */
   money: string;
   /** What the right-hand number is: 到手 (the member's share), 进金库 (the treasury's), 共计 (gross), 花费. */
   amountLabel: string;
@@ -78,7 +78,7 @@ export function ledgerDelta(entry: Pick<LedgerEntry, 'kind' | 'gross' | 'memberD
   return entry.kind === 'purchase' ? -entry.gross : entry.gross;
 }
 
-/** The salary sentence (also for the payroll toast): "小林 完成了《修登录页》，得 300 金币；其中金库 30". */
+/** The salary sentence (also for the payroll toast): "小林 完成了《修登录页》，得 300 金币；其中金库 60". */
 export function salarySentence(name: string, salary: Pick<SalaryDetail, 'taskTitle'>, gross: number, treasuryShare: number, currency: string = DEFAULT_CURRENCY): string {
   const head = `${name} 完成了${taskName(salary.taskTitle)}，得 ${formatCoinAmount(gross, currency)}`;
   return treasuryShare > 0 ? `${head}；其中金库 ${formatCoins(treasuryShare)}` : head;

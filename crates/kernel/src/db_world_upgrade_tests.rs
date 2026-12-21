@@ -211,7 +211,7 @@ fn an_old_users_world_survives_the_upgrade_row_for_row() {
     };
 
     let opened = open_database(&dir).unwrap();
-    assert_eq!(opened.applied, vec![9]);
+    assert_eq!(opened.applied, (9..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
     let expected_backup = backup_path(&path, 8);
     assert_eq!(opened.backup.as_deref(), Some(expected_backup.as_path()));
     assert!(expected_backup.exists());
@@ -617,8 +617,8 @@ fn a_failing_step_leaves_the_previous_version_and_its_data() {
     assert_eq!(snap_after_fail.balances, snap_before.balances);
     assert_eq!(snap_after_fail.sequence, snap_before.sequence);
 
-    // Real migration still succeeds afterwards.
-    let applied = run_migrations(&conn, MIGRATIONS).unwrap();
+    // Real step 9 migration still succeeds afterwards.
+    let applied = run_migrations(&conn, &MIGRATIONS[..9]).unwrap();
     assert_eq!(applied, vec![9]);
     assert_eq!(user_version(&conn).unwrap(), 9);
 }
@@ -671,7 +671,7 @@ fn broken_child_rows_are_quarantined_and_the_rest_upgrades() {
     }
 
     let opened = open_database(&dir).unwrap();
-    assert_eq!(user_version(&opened.conn).unwrap(), 9);
+    assert_eq!(user_version(&opened.conn).unwrap(), LATEST_SCHEMA_VERSION);
     let q: Vec<(String, String, String)> = opened
         .conn
         .prepare("SELECT source_table, row_json, reason FROM world_quarantine ORDER BY id")
@@ -745,7 +745,7 @@ fn items_without_an_id_are_handled() {
     }
 
     let opened = open_database(&dir).unwrap();
-    assert_eq!(user_version(&opened.conn).unwrap(), 9);
+    assert_eq!(user_version(&opened.conn).unwrap(), LATEST_SCHEMA_VERSION);
     let q: Vec<(String, String, String)> = opened
         .conn
         .prepare("SELECT source_table, row_json, reason FROM world_quarantine ORDER BY id")
@@ -793,7 +793,7 @@ fn a_row_with_a_blob_is_quarantined_too() {
     }
 
     let opened = open_database(&dir).unwrap();
-    assert_eq!(user_version(&opened.conn).unwrap(), 9);
+    assert_eq!(user_version(&opened.conn).unwrap(), LATEST_SCHEMA_VERSION);
     let q: Vec<(String, String)> = opened
         .conn
         .prepare("SELECT source_table, row_json FROM world_quarantine ORDER BY id")

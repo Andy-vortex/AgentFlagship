@@ -21,11 +21,26 @@ import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, schemaOf, see
 const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
-const STEPS = [
+const STEPS_THROUGH_9 = [
   [1, 'baseline_v1_core_and_fts'], [2, 'v2_repo_code_index'], [3, 'v3_blueprints_and_context_packs'], [4, 'v4_token_efficiency_telemetry'],
   [5, 'delivery_ledger_and_stage_claims'], [6, 'consent_gates'], [7, 'world_profiles_and_ledger'], [8, 'local_folder_projects'],
   [9, 'world_layout_and_ledger_rebuild'],
 ] as const;
+
+function assertMigrationsThrough9(steps: Array<{ version: number; name: string }>, latestVersion: number): void {
+  assert.ok(latestVersion >= 9, `user_version ${latestVersion} must be >= 9`);
+  assert.equal(steps.length, latestVersion, 'one migration record per contiguous version from 1 to latest');
+  steps.forEach((step, idx) => {
+    assert.equal(step.version, idx + 1, `migration version at index ${idx} is contiguous`);
+  });
+  assert.deepEqual(
+    steps.slice(0, STEPS_THROUGH_9.length).map(m => [m.version, m.name]),
+    STEPS_THROUGH_9,
+  );
+  const step9 = steps.find(m => m.version === 9);
+  assert.ok(step9, 'step 9 is recorded');
+  assert.equal(step9.name, 'world_layout_and_ledger_rebuild');
+}
 
 const dataDir = (home: string) => path.join(home, '.agenthub');
 const dbFile = dbPath;
@@ -81,8 +96,9 @@ describe('database version 7', { skip }, () => {
     const to = Date.now();
     await stopped(kernel);
     const file = dbFile(kernel.home);
-    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
-    assert.deepEqual(migrations(file).map(m => [m.version, m.name]), STEPS);
+    const latest = userVersion(file);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
+    assertMigrationsThrough9(migrations(file), latest);
     const objects = names(schema(file));
     for (const object of V7_OBJECTS) assert.ok(objects.includes(object), object);
     for (const object of LOCAL_OBJECTS) assert.ok(objects.includes(object), object);
@@ -101,9 +117,10 @@ describe('database version 7', { skip }, () => {
     assert.ok(old.body.session.messages.some((m: { content: string }) => m.content === '旧版历史消息'));
     await stopped(kernel);
     const file = dbFile(kernel.home);
-    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
+    const latest = userVersion(file);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
     const steps = migrations(file);
-    assert.deepEqual(steps.map(m => [m.version, m.name]), STEPS);
+    assertMigrationsThrough9(steps, latest);
     assert.deepEqual(steps.slice(0, 4).map(m => m.applied_at), [0, 0, 0, 0], 'the records of the old steps are kept');
     for (const m of steps.slice(4)) assert.ok(m.applied_at >= from && m.applied_at <= to, `step ${m.version} applied now`);
     assert.deepEqual(oldRows(file), [
@@ -119,6 +136,7 @@ describe('database version 7', { skip }, () => {
     // Same objects as a database the kernel creates; the version 7 objects with the same SQL.
     const fresh = await startKernel(t);
     await stopped(fresh);
+    assert.equal(latest, userVersion(dbFile(fresh.home)), 'upgraded database reaches the same version as a new one');
     const upgraded = schema(file);
     const created = schema(dbFile(fresh.home));
     assert.deepEqual(names(upgraded), names(created), 'the same tables, indexes and triggers as a new database');
@@ -135,6 +153,7 @@ describe('database version 7', { skip }, () => {
     const sessionId = created.body.session.session.id;
     await stopped(first);
     const file = dbFile(first.home);
+    const latest = userVersion(file);
     const full = schema(file);
     const sessions = read(file, db => plain(db.prepare('SELECT * FROM sessions ORDER BY id').all()));
     const steps = migrations(file);
@@ -155,13 +174,15 @@ describe('database version 7', { skip }, () => {
     assert.equal(found.status, 200);
     assert.equal(found.body.session.session.title, '六版会话');
     await stopped(second);
-    assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
+    assert.equal(userVersion(file), latest);
     assert.deepEqual(schema(file), full, 'the schema is exactly the one of a new database');
     const after = migrations(file);
+    assertMigrationsThrough9(after, latest);
     assert.deepEqual(after.slice(0, 6), steps.slice(0, 6), 'steps 1..6 not run again');
-    assert.deepEqual([after[6].version, after[6].name], [7, 'world_profiles_and_ledger']);
-    assert.deepEqual([after[7].version, after[7].name], [8, 'local_folder_projects']);
-    assert.deepEqual([after[8].version, after[8].name], [9, 'world_layout_and_ledger_rebuild']);
+    const byVersion = (v: number) => after.find(m => m.version === v);
+    assert.deepEqual([byVersion(7)?.version, byVersion(7)?.name], [7, 'world_profiles_and_ledger']);
+    assert.deepEqual([byVersion(8)?.version, byVersion(8)?.name], [8, 'local_folder_projects']);
+    assert.deepEqual([byVersion(9)?.version, byVersion(9)?.name], [9, 'world_layout_and_ledger_rebuild']);
     assert.deepEqual(read(file, d => plain(d.prepare('SELECT * FROM sessions ORDER BY id').all())), sessions, 'sessions unchanged');
     startedWithin(file, from, to);
     assert.deepEqual(backups(first.home), ['history.db.schema-v6.bak']);
@@ -174,12 +195,14 @@ describe('database version 7', { skip }, () => {
     const first = await startKernel(t);
     await stopped(first);
     const file = dbFile(first.home);
+    const latest = userVersion(file);
+    assert.ok(latest >= LATEST_SCHEMA_VERSION);
     const before = { schema: schema(file), steps: migrations(file), world: worldProfile(file) };
     for (let round = 0; round < 2; round++) {
       const again = await restart(t, first);
       await stopped(again);
       assert.deepEqual({ schema: schema(file), steps: migrations(file), world: worldProfile(file) }, before, `restart ${round + 1}`);
-      assert.equal(userVersion(file), LATEST_SCHEMA_VERSION);
+      assert.equal(userVersion(file), latest);
       assert.deepEqual(backups(first.home), []);
     }
   });
@@ -187,28 +210,30 @@ describe('database version 7', { skip }, () => {
   it('a database above the latest version is refused: exit code 1, a message naming the version, history.db byte for byte as it was, no backup', async t => {
     const first = await startKernel(t);
     await stopped(first);
+    const futureVersion = userVersion(dbFile(first.home)) + 1;
     const db = new DatabaseSync(dbFile(first.home));
-    try { db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`); } finally { db.close(); }
+    try { db.exec(`PRAGMA user_version = ${futureVersion}`); } finally { db.close(); }
     assert.ok(!existsSync(dbFile(first.home) + '-wal'), 'no write-ahead log left before the start');
     const before = sha256(dbFile(first.home));
     await assert.rejects(restart(t, first), (error: Error & { exitCode?: number | null }) => {
       assert.match(error.message, /kernel exited before it was ready/);
       assert.equal(error.exitCode, 1, 'exit code 1 (process.md)');
-      assert.match(error.message, new RegExp(`数据库版本 ${LATEST_SCHEMA_VERSION + 1}`), 'the refusal names the version found');
+      assert.match(error.message, new RegExp(`数据库版本 ${futureVersion}`), 'the refusal names the version found');
       return true;
     });
     assert.equal(sha256(dbFile(first.home)), before, 'history.db is byte for byte as it was');
     // That no other file appears either (no -wal, no -shm) is the next case (ruling 11).
-    assert.equal(userVersion(dbFile(first.home)), LATEST_SCHEMA_VERSION + 1);
+    assert.equal(userVersion(dbFile(first.home)), futureVersion);
     assert.deepEqual(backups(first.home), [], 'no backup of a database it does not upgrade');
-    assert.ok(!existsSync(dbFile(first.home) + `.schema-v${LATEST_SCHEMA_VERSION + 1}.bak`));
+    assert.ok(!existsSync(dbFile(first.home) + `.schema-v${futureVersion}.bak`));
   });
 
   it('a database above the latest version is refused without opening it for writing: no file appears in the data folder (ruling 11)', async t => {
     const first = await startKernel(t);
     await first.stop();
+    const futureVersion = userVersion(dbPath(first.home)) + 1;
     const db = new DatabaseSync(dbPath(first.home));
-    try { db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`); } finally { db.close(); }
+    try { db.exec(`PRAGMA user_version = ${futureVersion}`); } finally { db.close(); }
     const folder = path.dirname(dbPath(first.home));
     const before = readdirSync(folder).sort();
     await assert.rejects(startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } }), /kernel exited before it was ready/);

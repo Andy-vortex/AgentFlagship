@@ -472,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn a_three_task_run_pays_each_task_once_with_ten_percent_to_the_treasury() {
+    fn a_three_task_run_pays_each_task_once_with_twenty_percent_to_the_treasury() {
         let conn = util::test_conn("world-payroll-run");
         let session = session(&conn);
         let tasks = vec![task("high", HIGH), task("medium", MEDIUM), task("low", LOW)];
