@@ -33,7 +33,7 @@ const purchases = (fx: ReturnType<typeof createFixtureWorld>) => fx.requests.fil
 test('buy → equip → the look changes at once → take it off (fake kernel, real client and store)', async () => {
   const { fx, api } = await install();
   const before = store().balances.members.claude;
-  assert.equal(before, 360, 'seeded: 270 + 90');
+  assert.equal(before, 320, 'seeded: 240 + 80');
   const cap = item('apparel.head.cap-blue');
   assert.deepEqual(shopItemStatus(store(), cap, 'claude'), { kind: 'buyable' });
 
@@ -135,8 +135,8 @@ async function refused(itemId: string, payer: typeof ME | { kind: 'treasury' } |
 test('purchase failures from the fake kernel, with the design’s extra lines', async () => {
   await install();
   const funds = await refused('furniture.sofa', { kind: 'treasury' }, 'INSUFFICIENT_FUNDS');
-  assert.match(funds.headline, /^购买失败：余额不够：余额 120，价格 600/);
-  assert.equal(funds.detail, '余额不够，还差 480 金币。');
+  assert.match(funds.headline, /^购买失败：余额不够：余额 240，价格 600/);
+  assert.equal(funds.detail, '余额不够，还差 360 金币。');
   const locked = await refused('room.expansion-2', { kind: 'treasury' }, 'ITEM_LOCKED');
   assert.match(locked.headline, /还没解锁/);
   assert.equal(locked.detail, '这件还没解锁：先买「第一次扩建」。');

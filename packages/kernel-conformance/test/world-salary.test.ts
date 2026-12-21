@@ -7,12 +7,12 @@ import {
 import { kernelFeatures, type EventSocket, type Kernel } from '../src/kernel.js';
 
 // Salaries (stage 3): a merged run pays each of its tasks once, at its tier less one per rework,
-// with 10% to the treasury; a run that is not merged pays nothing; saving a run again or restarting
+// with 20% to the treasury; a run that is not merged pays nothing; saving a run again or restarting
 // the kernel pays nothing more. The ledger is read through GET /api/world/ledger and the snapshot,
 // the payment is announced by one LEDGER_APPENDED.
 //
 // Rules: design/stage2-3-world-data.md 3.1 (tiers, rework count, amounts, idempotency, what is not
-// paid), world-rulings.md 2 (base pay 100, tiers 100/200/300, treasury gross×10/100 rounded down)
+// paid), world-rulings.md 2 (base pay 100, tiers 100/200/300, treasury gross×20/100 rounded down)
 // and 3 (only the member who delivered a task is paid), docs/kernel-contract/world-operations.json
 // (ledger query) and packages/shared/src/world.ts (LedgerEntry, WorldSnapshot.ledgerHead).
 //
@@ -43,11 +43,11 @@ interface Balances { treasury: number; members: Record<string, number> }
 interface Snapshot { balances: Balances; ledgerHead: number; inventory: unknown[]; catalogVersion: string }
 interface LedgerEvent { type: 'LEDGER_APPENDED'; entries: LedgerEntry[]; balances: Balances; acquired?: unknown[] }
 
-/** Design 3.1 point 5: gross = 100 × final tier; the treasury takes gross × 10 / 100 rounded down; the member the rest. */
+/** Design 3.1 point 5: gross = 100 × final tier; the treasury takes gross × 20 / 100 rounded down; the member the rest. */
 function pay(baseTier: number, reworkCount: number) {
   const finalTier = Math.max(1, baseTier - reworkCount);
   const gross = 100 * finalTier;
-  const treasury = Math.floor(gross * 10 / 100);
+  const treasury = Math.floor(gross * 20 / 100);
   return { finalTier, gross, treasury, member: gross - treasury };
 }
 
@@ -410,7 +410,7 @@ describe('salaries', { skip }, () => {
     return startFlowKernelOnCopy(t, folders);
   };
 
-  it('a merged run pays one salary per task: 300, 200 and 100 for the high, medium and low task, 10% of each to the treasury', () => {
+  it('a merged run pays one salary per task: 300, 200 and 100 for the high, medium and low task, 20% of each to the treasury', () => {
     const r = recordOf('tiers');
     assert.deepEqual(r.attempts, { high: 1, mid: 1, low: 1 }, 'no task was sent back');
     const entries = added(r);
@@ -427,11 +427,11 @@ describe('salaries', { skip }, () => {
     assert.deepEqual(r.after.ledger.filter(e => e.salary?.runId === consentRun), []);
   });
 
-  it('balances in GET /api/world are the ledger sums: the member 540, the treasury 60; ledgerHead is the newest id', () => {
+  it('balances in GET /api/world are the ledger sums: the member 480, the treasury 120; ledgerHead is the newest id', () => {
     const r = recordOf('tiers');
     assert.deepEqual(r.after.world.balances, sums(r.after.ledger));
-    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 60, members: { [WORKER]: 540 } });
-    assert.deepEqual(r.after.world.balances, { treasury: 60, members: { [WORKER]: 540 } });
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 120, members: { [WORKER]: 480 } });
+    assert.deepEqual(r.after.world.balances, { treasury: 120, members: { [WORKER]: 480 } });
     assert.equal(r.after.world.ledgerHead, Math.max(...r.after.ledger.map(e => e.id)));
     assert.deepEqual(r.after.world.inventory, []);
   });
@@ -460,7 +460,7 @@ describe('salaries', { skip }, () => {
     const entries = added(r);
     assertSalaries(entries, r.runId, sessionId, retryTasks, { retry: { base: 3, rework: 1 } });
     assert.equal(entries.length, 1);
-    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 20, members: { [WORKER]: 180 } });
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 40, members: { [WORKER]: 160 } });
   });
 
   it('a task the review sends back once is paid one tier lower; its dependent task, redone only because of it, is not', () => {
@@ -470,7 +470,7 @@ describe('salaries', { skip }, () => {
     const entries = added(r);
     assertSalaries(entries, r.runId, sessionId, reworkTasks, { first: { base: 3, rework: 1 }, next: { base: 3, rework: 0 } });
     assert.equal(entries.length, 2);
-    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 20 + 30, members: { [WORKER]: 180 + 270 } });
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 40 + 60, members: { [WORKER]: 160 + 240 } });
     assert.equal(r.ledgerEvents.length, 1);
   });
 
@@ -481,7 +481,7 @@ describe('salaries', { skip }, () => {
     const entries = added(r);
     assertSalaries(entries, r.runId, sessionId, twiceTasks, { twice: { base: 2, rework: 2 } });
     assert.equal(entries.length, 1);
-    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 10, members: { [WORKER]: 90 } });
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 20, members: { [WORKER]: 80 } });
   });
 
   it('a run the review blocks is not merged and pays nothing', () => {

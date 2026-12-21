@@ -64,7 +64,7 @@ test('fixture catalog: follows the catalog rules of the data draft (6.2)', () =>
   }
 });
 
-test('fixture payroll: tiers, rework floor, the 10% treasury share, one event per run', async () => {
+test('fixture payroll: tiers, rework floor, the 20% treasury share, one event per run', async () => {
   const { fx, api, events } = setup();
   const entries = fx.paySalaries('run-1', [
     { taskId: 't1', agentId: 'a', baseTier: 3 },
@@ -72,15 +72,15 @@ test('fixture payroll: tiers, rework floor, the 10% treasury share, one event pe
     { taskId: 't3', agentId: 'a', baseTier: 3, reworkCount: 1 },
   ]);
   assert.deepEqual(entries.map((e) => [e.gross, e.memberDelta, e.treasuryDelta, e.salary?.finalTier]), [
-    [300, 270, 30, 3], [100, 90, 10, 1], [200, 180, 20, 2],
+    [300, 240, 60, 3], [100, 80, 20, 1], [200, 160, 40, 2],
   ]);
   assert.equal(events.length, 1);
   assert.equal(events[0].type, 'LEDGER_APPENDED');
-  assert.deepEqual(events[0].type === 'LEDGER_APPENDED' && events[0].balances, { treasury: 60, members: { a: 450, b: 90 } });
+  assert.deepEqual(events[0].type === 'LEDGER_APPENDED' && events[0].balances, { treasury: 120, members: { a: 400, b: 80 } });
   assert.deepEqual(fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }]), [], 'same task twice: nothing');
   assert.equal(events.length, 1);
   const snap = value(await api.getWorld());
-  assert.deepEqual(snap.balances, { treasury: 60, members: { a: 450, b: 90 } });
+  assert.deepEqual(snap.balances, { treasury: 120, members: { a: 400, b: 80 } });
   assert.equal(snap.ledgerHead, 3, 'the highest ledger id in the snapshot');
 });
 
@@ -123,12 +123,12 @@ test('fixture member profile: fields, null restores default, validation, 404, re
 
 test('fixture purchase: the worked example of data draft 3.4', async () => {
   const { fx, api, events } = setup();
-  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]); // a: 270
+  fx.paySalaries('run-1', [{ taskId: 't', agentId: 'a', baseTier: 3 }]); // a: 240
   events.length = 0;
   const req = { itemId: 'apparel.top.hoodie-blue', payer: member('a'), requestId: 'req-00000001' };
   const first = value(await api.purchase(req));
   assert.equal(first.duplicate, false);
-  assert.equal(first.balances.members.a, 70);
+  assert.equal(first.balances.members.a, 40);
   assert.deepEqual([first.entry.kind, first.entry.memberDelta, first.entry.treasuryDelta, first.entry.purchase?.requestId], ['purchase', -200, 0, 'req-00000001']);
   assert.match(first.owned.id, /^own_[0-9a-f]{16}$/);
   assert.equal(first.owned.owner, 'member:a');
@@ -138,16 +138,16 @@ test('fixture purchase: the worked example of data draft 3.4', async () => {
   assert.equal(again.duplicate, true);
   assert.deepEqual(again.entry, first.entry);
   assert.equal(events.length, 1, 'a duplicate emits nothing');
-  assert.equal(value(await api.getWorld()).balances.members.a, 70);
+  assert.equal(value(await api.getWorld()).balances.members.a, 40);
   const hat = await api.purchase({ itemId: 'apparel.top.shirt-red', payer: member('a'), requestId: 'req-00000003' });
   assert.equal(code(hat), '409 INSUFFICIENT_FUNDS');
-  assert.equal(!hat.ok && hat.error.message, '余额 70，价格 120');
+  assert.equal(!hat.ok && hat.error.message, '余额 40，价格 120');
   assert.equal(code(await api.purchase({ ...req, itemId: 'apparel.top.shirt-red' })), '409 IDEMPOTENCY_KEY_REUSED');
 });
 
 test('fixture purchase: every refusal of data draft 3.4 and 4.2', async () => {
   const { fx, api } = setup();
-  fx.paySalaries('run-1', Array.from({ length: 100 }, (_, i) => ({ taskId: 't' + i, agentId: 'a', baseTier: 3 as const }))); // treasury 3000
+  fx.paySalaries('run-1', Array.from({ length: 50 }, (_, i) => ({ taskId: 't' + i, agentId: 'a', baseTier: 3 as const }))); // treasury 3000
   const buy = (itemId: string, payer: typeof treasury | ReturnType<typeof member>, requestId = 'r-' + Math.random().toString(36).slice(2, 12)) =>
     api.purchase({ itemId, payer, requestId });
   assert.equal(code(await buy('Bad Id', treasury)), '400 INVALID_PURCHASE');
