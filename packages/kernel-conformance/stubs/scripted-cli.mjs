@@ -9,7 +9,7 @@
 //   "reply":  { "text": "..." },
 //   "review": { "verdict": "PASS" | "NEEDS_REWORK" | "BLOCKED" },
 //   "workers": [{ "match": "text in the prompt", "write": { "file": "content" }, "lines": ["..."],
-//                 "exit": 0, "hang": false, "lineDelayMs": 30 }]
+//                 "exit": 0, "hang": false, "lineDelayMs": 30, "env": ["NAME"] }]
 // }
 // The supervisor speaks Claude's stream-json format (system, stream_event text deltas, assistant,
 // result), as the kernel reads it. Workers print plain text lines in their terminal.
@@ -198,6 +198,9 @@ async function worker(script) {
   const prompt = args.join(' ');
   const rule = (script.workers ?? []).find((w) => !w.match || prompt.includes(w.match)) ?? {};
   log({ event: 'worker', match: rule.match ?? null, ppid: process.ppid });
+  if (Array.isArray(rule.env) && rule.env.length) {
+    log({ event: 'env', match: rule.match ?? null, env: Object.fromEntries(rule.env.map((k) => [String(k), process.env[String(k)] ?? null])) });
+  }
   // The log's worker and exit lines let the test stop a worker that the kernel left running.
   process.on('exit', (code) => log({ event: 'exit', code }));
   for (const [file, content] of Object.entries(rule.write ?? {})) {
@@ -288,6 +291,10 @@ async function supervisorCli(script) {
   await SUPERVISOR_FORMATS[name](text, o);
   process.exitCode = given.exit ?? 0;
 }
+
+// Environment snapshot, opt-in (off when omitted): when a worker rule lists variable names in
+// `env: ["NAME"]`, the stub logs one extra `{ event: "env", match, env }` line containing only
+// those names mapped to their process.env values (or null when unset).
 
 // Answers in sequence, opt-in (added by block W10 for the salary tests; without these fields the
 // script is used exactly as before). The stub is a new process on every call, so it counts its own
