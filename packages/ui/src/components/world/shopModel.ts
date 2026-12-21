@@ -3,7 +3,7 @@
 // Money is never decided here: prices and balances come from the kernel (the world store), the state is
 // only a hint for the button, and whether a purchase goes through is the kernel's answer
 // (data draft 4.6 item 7, ruling 24). "还差 N" subtracts the kernel's price and balance, for display only.
-import type { ApparelSlot, CatalogCategory, OwnedItem, PurchaseResponse, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { EQUIPMENT_SLOTS, isApparelSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
 import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
@@ -22,10 +22,13 @@ export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },
 ];
 
-const SLOT_ORDER: readonly ApparelSlot[] = ['top', 'bottom', 'head', 'face', 'desk'];
-const SLOT_LABEL: Record<ApparelSlot, string> = { top: '上衣', bottom: '下装', head: '头饰', face: '眼镜', desk: '工位摆件' };
+const SLOT_ORDER: readonly EquipmentSlot[] = EQUIPMENT_SLOTS;
+const SLOT_LABEL: Record<EquipmentSlot, string> = {
+  top: '上衣', bottom: '下装', head: '头饰', face: '眼镜', desk: '工位摆件',
+  hand: '手持', chair: '椅子', monitor: '显示器', deskset: '桌面',
+};
 
-export function slotLabel(slot: ApparelSlot | undefined): string {
+export function slotLabel(slot: EquipmentSlot | undefined): string {
   return slot ? SLOT_LABEL[slot] : '';
 }
 
@@ -107,7 +110,7 @@ export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberI
   const hint = selectPurchaseHint(data as WorldData, item.id, payer);
   if (hint === 'retired') return { kind: 'retired' };
   if (hint === 'owned') {
-    const worn = payer.kind === 'member' && item.slot
+    const worn = payer.kind === 'member' && isApparelSlot(item.slot)
       ? data.members[payer.agentId]?.equipment[item.slot]?.itemId === item.id : false;
     return { kind: worn ? 'equipped' : 'owned' };
   }

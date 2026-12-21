@@ -10,9 +10,9 @@
 //!    so a retry always gets the first answer even when the item is now owned, retired or too dear;
 //! 3. the item: 404 `ITEM_NOT_FOUND`; a free item (the characters) 400 `INVALID_PURCHASE`;
 //! 4. a member payer must be a current member or have a profile or wallet: 404 `MEMBER_NOT_FOUND`;
-//! 5. 409 `ITEM_RETIRED`, `PAYER_MISMATCH`, `ITEM_LOCKED` (a required item the treasury does not
-//!    own), `ALREADY_OWNED` (non-stackable) / `OWNED_LIMIT` (stackable at `maxOwned`), counted per
-//!    owner, then `INSUFFICIENT_FUNDS` naming balance and price;
+//! 5. 409 `ITEM_RETIRED`, `ITEM_NOT_FOR_SALE`, `PAYER_MISMATCH`, `ITEM_LOCKED` (a required item the
+//!    treasury does not own), `ALREADY_OWNED` (non-stackable) / `OWNED_LIMIT` (stackable at
+//!    `maxOwned`), counted per owner, then `INSUFFICIENT_FUNDS` naming balance and price;
 //! 6. the ledger entry (`ledger::append`, the balance trigger takes the price in the same
 //!    statement and refuses an overdraft on its own) and the owned item.
 //!
@@ -142,6 +142,9 @@ fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: boo
     }
     if item.is_retired() {
         return Ok(Some(conflict("商品已下架".into(), "ITEM_RETIRED")));
+    }
+    if item.is_reward() {
+        return Ok(Some(conflict("这件是里程碑奖励，达成后自动发放，不能购买".into(), "ITEM_NOT_FOR_SALE")));
     }
     let payer_fits = match item.payer {
         Payer::Member => request.member.is_some(),
@@ -439,6 +442,28 @@ mod tests {
         let again = buy(&mut conn, &retired, &request(SHIRT, Some(WORKER), "req-before-retire"), true).unwrap();
         assert_eq!(again["entry"], owned["entry"]);
         assert_eq!(again["duplicate"], true);
+    }
+
+    #[test]
+    fn a_reward_item_is_never_sold() {
+        let mut conn = funded("world-purchase-reward");
+        let catalog = catalog::builtin().clone();
+        let owned = buy(&mut conn, &catalog, &request(SHIRT, Some(WORKER), "req-before-reward"), true).unwrap();
+        let mut rewarded = catalog.clone();
+        rewarded.items.iter_mut().find(|i| i.id == DUCK).unwrap().reward = Some(true);
+        rewarded.items.iter_mut().find(|i| i.id == SHIRT).unwrap().reward = Some(true);
+        let before = world_state(&conn);
+        assert_eq!(code(buy(&mut conn, &rewarded, &request(DUCK, Some(WORKER), "req-after-reward"), true)), (409, "ITEM_NOT_FOR_SALE"));
+        // ITEM_NOT_FOR_SALE comes before PAYER_MISMATCH.
+        assert_eq!(code(buy(&mut conn, &rewarded, &request(DUCK, None, "req-reward-wrong-payer"), true)), (409, "ITEM_NOT_FOR_SALE"));
+        assert_eq!(world_state(&conn), before);
+        // A retry of a purchase made before the item became a reward still answers the first response.
+        let again = buy(&mut conn, &rewarded, &request(SHIRT, Some(WORKER), "req-before-reward"), true).unwrap();
+        assert_eq!(again["entry"], owned["entry"]);
+        assert_eq!(again["duplicate"], true);
+        // ITEM_RETIRED comes before ITEM_NOT_FOR_SALE.
+        rewarded.items.iter_mut().find(|i| i.id == DUCK).unwrap().retired = Some(true);
+        assert_eq!(code(buy(&mut conn, &rewarded, &request(DUCK, Some(WORKER), "req-retired-reward"), true)), (409, "ITEM_RETIRED"));
     }
 
     #[test]

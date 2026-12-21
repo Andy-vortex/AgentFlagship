@@ -24,8 +24,16 @@ pub const CURRENCY_NAME: &str = "金币";
 const SOURCE: &str = include_str!("../../assets/world-catalog.json");
 
 /// How many items each category has in this version of the catalog (retired ones included).
-pub const EXPECTED_COUNTS: [(Category, usize); 5] =
-    [(Category::Character, 8), (Category::Apparel, 20), (Category::Furniture, 30), (Category::Decor, 10), (Category::Room, 4)];
+pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
+    (Category::Character, 8),
+    (Category::Apparel, 20),
+    (Category::Gear, 0),
+    (Category::Furniture, 30),
+    (Category::Decor, 10),
+    (Category::Room, 4),
+    (Category::Facility, 0),
+    (Category::Pet, 0),
+];
 
 /// Upper bound of every price (`WorldCatalogItem.price`).
 pub const MAX_PRICE: i64 = 100_000;
@@ -44,9 +52,12 @@ const MAX_FOOTPRINT_SIDE: u32 = 8;
 pub enum Category {
     Character,
     Apparel,
+    Gear,
     Furniture,
     Decor,
     Room,
+    Facility,
+    Pet,
 }
 
 impl Category {
@@ -54,30 +65,36 @@ impl Category {
         match self {
             Category::Character => "character",
             Category::Apparel => "apparel",
+            Category::Gear => "gear",
             Category::Furniture => "furniture",
             Category::Decor => "decor",
             Category::Room => "room",
+            Category::Facility => "facility",
+            Category::Pet => "pet",
         }
     }
 
-    /// Who pays for items of this category: characters are free, apparel is bought from a
-    /// member's wallet, everything else from the treasury.
+    /// Who pays for items of this category: characters are free, apparel and gear are bought from
+    /// a member's wallet, everything else from the treasury.
     pub fn payer(self) -> Payer {
         match self {
             Category::Character => Payer::Free,
-            Category::Apparel => Payer::Member,
-            Category::Furniture | Category::Decor | Category::Room => Payer::Treasury,
+            Category::Apparel | Category::Gear => Payer::Member,
+            Category::Furniture | Category::Decor | Category::Room | Category::Facility | Category::Pet => Payer::Treasury,
         }
     }
 
-    /// Allowed prices (world ruling 2).
+    /// Allowed prices (world ruling 2 and ext-rulings part 3 point 3).
     pub fn price_range(self) -> (i64, i64) {
         match self {
             Category::Character => (0, 0),
             Category::Apparel => (60, 400),
+            Category::Gear => (100, 800),
             Category::Furniture => (100, 1500),
             Category::Decor => (300, 2000),
             Category::Room => (2000, 10_000),
+            Category::Facility => (1500, 6000),
+            Category::Pet => (800, 3000),
         }
     }
 }
@@ -98,6 +115,67 @@ pub enum DecorSlot {
     Floor,
     Wall,
     Light,
+    Window,
+}
+
+/// `FurnitureZone`: where a piece of furniture belongs (the shop's filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Zone {
+    Work,
+    Lounge,
+    Pantry,
+    Decor,
+}
+
+/// `CatalogAvailability`: a seasonal item can be bought from `from` to `to`, both days included,
+/// by the local date; `from` after `to` runs over the new year.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Availability {
+    pub from: String,
+    pub to: String,
+}
+
+/// `MM-DD` of a day that exists in every year (so not 02-29), as (month, day).
+pub fn month_day(text: &str) -> Option<(u32, u32)> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b'-' {
+        return None;
+    }
+    if !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() || !bytes[3].is_ascii_digit() || !bytes[4].is_ascii_digit() {
+        return None;
+    }
+    let month: u32 = text[0..2].parse().ok()?;
+    let day: u32 = text[3..5].parse().ok()?;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28,
+        _ => return None,
+    };
+    if (1..=max_day).contains(&day) { Some((month, day)) } else { None }
+}
+
+impl Availability {
+    /// Whether the local date (month 1..=12, day 1..=31) falls in the season.
+    pub fn contains(&self, month: u32, day: u32) -> bool {
+        let (Some(from), Some(to)) = (month_day(&self.from), month_day(&self.to)) else {
+            return false;
+        };
+        let d = (month, day);
+        if from <= to { from <= d && d <= to } else { d >= from || d <= to }
+    }
+}
+
+/// `CatalogSet`: a group of items the shop shows together (no discount, bought one by one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSet {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +202,7 @@ pub struct Item {
     pub description: Option<String>,
     pub price: i64,
     pub payer: Payer,
-    /// An `ApparelSlot`; present exactly on apparel.
+    /// An `EquipmentSlot`; present on apparel and gear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +219,16 @@ pub struct Item {
     pub retired: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<Availability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decorative: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
 }
 
 impl Item {
@@ -153,20 +241,32 @@ impl Item {
         self.retired == Some(true)
     }
 
-    /// Can be bought at all: not free and not retired. Ownership, prerequisites and the balance
-    /// are the purchase's own checks.
+    pub fn is_reward(&self) -> bool {
+        self.reward == Some(true)
+    }
+
+    /// Can be bought at all: not free, not retired and not a milestone reward. Ownership,
+    /// prerequisites and the balance are the purchase's own checks.
     pub fn is_purchasable(&self) -> bool {
-        !self.is_free() && !self.is_retired()
+        !self.is_free() && !self.is_retired() && !self.is_reward()
+    }
+
+    /// The equipment slot of an apparel or gear item; `None` for every other category.
+    pub fn equipment_slot(&self) -> Option<&str> {
+        match self.category {
+            Category::Apparel | Category::Gear => self.slot.as_deref(),
+            _ => None,
+        }
     }
 
     /// The equipment slot of an apparel item; `None` for every other category.
     pub fn apparel_slot(&self) -> Option<&str> {
-        self.slot.as_deref()
+        if self.category == Category::Apparel { self.slot.as_deref() } else { None }
     }
 
     /// Whether the item can be equipped in `slot`.
     pub fn fits_slot(&self, slot: &str) -> bool {
-        self.apparel_slot() == Some(slot)
+        self.equipment_slot() == Some(slot)
     }
 
     /// Ids the treasury must own before this item can be bought (empty for most items).
@@ -188,6 +288,8 @@ pub struct Catalog {
     pub version: String,
     pub currency: Currency,
     pub items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sets: Option<Vec<CatalogSet>>,
 }
 
 impl Catalog {
@@ -306,6 +408,11 @@ fn tag_pattern() -> &'static Regex {
     pattern(&CELL, r"^[a-z0-9-]{1,24}$")
 }
 
+fn set_id_pattern() -> &'static Regex {
+    static CELL: OnceLock<Regex> = OnceLock::new();
+    pattern(&CELL, r"^[a-z0-9-]{1,32}$")
+}
+
 /// A display text: trimmed, not empty, within `max` characters, no control characters.
 fn text_problem(text: &str, max: usize) -> Option<String> {
     if text.trim().is_empty() {
@@ -323,6 +430,10 @@ fn text_problem(text: &str, max: usize) -> Option<String> {
 
 /// Every rule of the catalog; an empty list means the catalog is valid.
 pub fn check(catalog: &Catalog) -> Vec<String> {
+    check_with_counts(catalog, &EXPECTED_COUNTS)
+}
+
+fn check_with_counts(catalog: &Catalog, counts: &[(Category, usize)]) -> Vec<String> {
     let mut problems = Vec::new();
     if !version_pattern().is_match(&catalog.version) {
         problems.push(format!("version {:?} does not look like 2027.1", catalog.version));
@@ -345,6 +456,7 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
         }
         let id_prefix = match (&item.category, &item.slot) {
             (Category::Apparel, Some(slot)) => format!("apparel.{slot}."),
+            (Category::Gear, Some(slot)) => format!("gear.{slot}."),
             (category, _) => format!("{}.", category.as_str()),
         };
         if !id.starts_with(&id_prefix) {
@@ -369,7 +481,7 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
             problem(format!("the asset key {key:?} is used twice"));
         }
         let key_head = match item.category {
-            Category::Apparel => item.slot.clone().unwrap_or_default(),
+            Category::Apparel | Category::Gear => item.slot.clone().unwrap_or_default(),
             category => category.as_str().to_string(),
         };
         if key.split('.').next() != Some(key_head.as_str()) {
@@ -392,10 +504,13 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
         }
 
         match (item.category, item.slot.as_deref()) {
-            (Category::Apparel, Some(slot)) if validate::is_apparel_slot(slot) => {}
+            (Category::Apparel, Some(slot)) if validate::is_apparel_item_slot(slot) => {}
             (Category::Apparel, Some(slot)) => problem(format!("{slot:?} is not an apparel slot")),
             (Category::Apparel, None) => problem("apparel needs a slot".into()),
-            (_, Some(_)) => problem("only apparel has a slot".into()),
+            (Category::Gear, Some(slot)) if validate::is_gear_slot(slot) => {}
+            (Category::Gear, Some(slot)) => problem(format!("{slot:?} is not a gear slot")),
+            (Category::Gear, None) => problem("gear needs a slot".into()),
+            (_, Some(_)) => problem("only apparel and gear have a slot".into()),
             (_, None) => {}
         }
         if (item.category == Category::Decor) != item.decor_slot.is_some() {
@@ -445,6 +560,106 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
                 problem("a tag is listed twice".into());
             }
         }
+        if let Some(avail) = &item.availability {
+            if !matches!(item.category, Category::Apparel | Category::Gear | Category::Furniture | Category::Decor) {
+                problem("availability is only for apparel, gear, furniture and decor".into());
+            }
+            let from = month_day(&avail.from);
+            if from.is_none() {
+                problem(format!("availability {:?} is not a day of the year as MM-DD", avail.from));
+            }
+            let to = month_day(&avail.to);
+            if to.is_none() {
+                problem(format!("availability {:?} is not a day of the year as MM-DD", avail.to));
+            }
+            if from.is_some() && from == to {
+                problem("availability starts and ends on the same day".into());
+            }
+        }
+        if item.reward == Some(false) {
+            problem("reward is written only when true".into());
+        }
+        if item.is_reward() {
+            if !matches!(item.category, Category::Apparel | Category::Furniture | Category::Decor) {
+                problem("reward is only for apparel, furniture and decor".into());
+            }
+            if item.stackable {
+                problem("a reward item does not stack".into());
+            }
+            if item.requires.is_some() || item.availability.is_some() || item.sets.is_some() {
+                problem("a reward item has no requires, availability or sets".into());
+            }
+        }
+        if item.decorative == Some(false) {
+            problem("decorative is written only when true".into());
+        }
+        if item.decorative == Some(true) {
+            let allowed =
+                item.category == Category::Furniture || (item.category == Category::Apparel && item.slot.as_deref() == Some("desk"));
+            if !allowed {
+                problem("decorative is only for furniture and desk ornaments".into());
+            }
+        }
+        if item.zone.is_some() && item.category != Category::Furniture {
+            problem("zone is only for furniture".into());
+        }
+        if let Some(item_sets) = &item.sets {
+            if item_sets.is_empty() {
+                problem("sets is empty; leave it out instead".into());
+            }
+            if item_sets.iter().collect::<HashSet<_>>().len() != item_sets.len() {
+                problem("sets names a set twice".into());
+            }
+            if matches!(item.category, Category::Character | Category::Room) {
+                problem("characters and rooms are not in sets".into());
+            }
+        }
+    }
+
+    let mut defined_sets = HashSet::new();
+    if let Some(catalog_sets) = &catalog.sets {
+        if catalog_sets.is_empty() {
+            problems.push("sets is empty; leave it out instead".into());
+        }
+        let mut set_names = HashSet::new();
+        for set in catalog_sets {
+            if !set_id_pattern().is_match(&set.id) {
+                problems.push(format!("set {:?}: the id is not 1-32 of [a-z0-9-]", set.id));
+            }
+            if !defined_sets.insert(set.id.as_str()) {
+                problems.push(format!("set {}: the id is used twice", set.id));
+            }
+            if let Some(text) = text_problem(&set.name, 12) {
+                problems.push(format!("set {}: the name {text}", set.id));
+            }
+            if !set_names.insert(set.name.as_str()) {
+                problems.push(format!("set {}: the name {:?} is used twice", set.id, set.name));
+            }
+            if let Some(text) = set.description.as_deref().and_then(|d| text_problem(d, MAX_DESCRIPTION_CHARS)) {
+                problems.push(format!("set {}: the description {text}", set.id));
+            }
+        }
+    }
+    let mut set_counts: HashMap<&str, usize> = HashMap::new();
+    for item in &catalog.items {
+        if let Some(item_sets) = &item.sets {
+            let mut seen_for_item = HashSet::new();
+            for set_id in item_sets {
+                if !defined_sets.contains(set_id.as_str()) {
+                    problems.push(format!("{}: sets names {set_id}, which the catalog does not define", item.id));
+                } else if seen_for_item.insert(set_id.as_str()) {
+                    *set_counts.entry(set_id.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    if let Some(catalog_sets) = &catalog.sets {
+        let mut checked_sets = HashSet::new();
+        for set in catalog_sets {
+            if checked_sets.insert(set.id.as_str()) && set_counts.get(set.id.as_str()).copied().unwrap_or(0) < 2 {
+                problems.push(format!("set {}: fewer than two items are in it", set.id));
+            }
+        }
     }
 
     let by_id: HashMap<&str, &Item> = catalog.items.iter().map(|item| (item.id.as_str(), item)).collect();
@@ -452,13 +667,17 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
         for target in item.requires() {
             match by_id.get(target.as_str()) {
                 None => problems.push(format!("{}: requires {target}, which is not in the catalog", item.id)),
-                Some(required) if required.payer != Payer::Treasury => {
-                    problems.push(format!("{}: requires {target}, which the treasury does not buy", item.id))
+                Some(required) => {
+                    if required.is_reward() {
+                        problems.push(format!("{}: requires {target}, which is a reward", item.id));
+                    }
+                    if required.payer != Payer::Treasury {
+                        problems.push(format!("{}: requires {target}, which the treasury does not buy", item.id));
+                    }
+                    if required.is_retired() && !item.is_retired() {
+                        problems.push(format!("{}: requires {target}, which is retired", item.id));
+                    }
                 }
-                Some(required) if required.is_retired() && !item.is_retired() => {
-                    problems.push(format!("{}: requires {target}, which is retired", item.id))
-                }
-                Some(_) => {}
             }
         }
     }
@@ -475,7 +694,20 @@ pub fn check(catalog: &Catalog) -> Vec<String> {
         }
     }
 
-    for (category, expected) in EXPECTED_COUNTS {
+    for item in &catalog.items {
+        if item.category == Category::Facility
+            && !item.requires().iter().any(|r| by_id.get(r.as_str()).is_some_and(|t| t.category == Category::Room))
+        {
+            problems.push(format!("{}: a facility requires a room expansion", item.id));
+        }
+        if item.category == Category::Pet
+            && !item.requires().iter().any(|r| by_id.get(r.as_str()).is_some_and(|t| t.category == Category::Facility))
+        {
+            problems.push(format!("{}: a pet requires a facility", item.id));
+        }
+    }
+
+    for &(category, expected) in counts {
         let count = catalog.items.iter().filter(|item| item.category == category).count();
         if count != expected {
             problems.push(format!("{} items of category {}, expected {expected}", count, category.as_str()));
@@ -620,7 +852,7 @@ mod tests {
         assert_refused(&broken(|v| at(v, "furniture.books")["description"] = Value::Null), "is null");
         assert_refused(&broken(|v| at(v, "furniture.books")["price"] = "100".into()), "does not match WorldCatalog");
         assert_refused(&broken(|v| at(v, "furniture.books")["price"] = 100.5.into()), "does not match WorldCatalog");
-        assert_refused(&broken(|v| at(v, "furniture.books")["category"] = "pet".into()), "does not match WorldCatalog");
+        assert_refused(&broken(|v| at(v, "furniture.books")["category"] = "boss".into()), "does not match WorldCatalog");
         assert_refused(&broken(|v| at(v, "furniture.books")["payer"] = "boss".into()), "does not match WorldCatalog");
         assert_refused(&broken(|v| at(v, "decor.floor.wood")["decorSlot"] = "ceiling".into()), "does not match WorldCatalog");
         assert_refused(&broken(|v| at(v, "furniture.books")["maxOwned"] = (-1).into()), "does not match WorldCatalog");
@@ -690,7 +922,7 @@ mod tests {
 
     #[test]
     fn slots_belong_to_apparel_only() {
-        assert_refused(&broken(|v| at(v, "furniture.radio")["slot"] = "desk".into()), "only apparel has a slot");
+        assert_refused(&broken(|v| at(v, "furniture.radio")["slot"] = "desk".into()), "only apparel and gear have a slot");
         assert_refused(
             &broken(|v| at(v, "apparel.face.glasses-round").as_object_mut().unwrap().remove("slot").map(|_| ()).unwrap()),
             "apparel needs a slot",
@@ -848,5 +1080,384 @@ mod tests {
         let file = source_value();
         let file_ids: Vec<&str> = file["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(ids, file_ids);
+    }
+
+    fn with_items(extra: Vec<Value>, sets: Option<Value>) -> Vec<String> {
+        let mut value = source_value();
+        let mut counts = EXPECTED_COUNTS;
+        let items = value["items"].as_array_mut().unwrap();
+        for item in extra {
+            if let Some(cat_str) = item.get("category").and_then(Value::as_str)
+                && let Some((_, count)) = counts.iter_mut().find(|(c, _)| c.as_str() == cat_str)
+            {
+                *count += 1;
+            }
+            items.push(item);
+        }
+        if let Some(sets) = sets {
+            value["sets"] = sets;
+        }
+        match parse(&value.to_string()) {
+            Err(error) => vec![error],
+            Ok(catalog) => check_with_counts(&catalog, &counts),
+        }
+    }
+
+    fn join_problems(problems: Vec<String>) -> String {
+        assert!(!problems.is_empty(), "expected problems, got none");
+        problems.join("; ")
+    }
+
+    fn gear_item() -> Value {
+        serde_json::json!({
+            "id": "gear.chair.cushion",
+            "category": "gear",
+            "name": "工学坐垫",
+            "price": 120,
+            "payer": "member",
+            "slot": "chair",
+            "stackable": false,
+            "assetKey": "chair.cushion.default"
+        })
+    }
+
+    fn facility_item() -> Value {
+        serde_json::json!({
+            "id": "facility.tea-corner",
+            "category": "facility",
+            "name": "茶水角",
+            "price": 2500,
+            "payer": "treasury",
+            "stackable": false,
+            "requires": ["room.lounge"],
+            "assetKey": "facility.tea-corner.default"
+        })
+    }
+
+    fn pet_item() -> Value {
+        serde_json::json!({
+            "id": "pet.cat-orange",
+            "category": "pet",
+            "name": "橘猫",
+            "price": 1200,
+            "payer": "treasury",
+            "stackable": false,
+            "requires": ["facility.tea-corner"],
+            "assetKey": "pet.cat-orange.default"
+        })
+    }
+
+    #[test]
+    fn the_2027_1_items_pass_the_new_rules_unchanged() {
+        let loaded_catalog = load().unwrap();
+        assert!(check(loaded_catalog).is_empty());
+        assert_eq!(loaded_catalog.items.len(), 72);
+        assert!(loaded_catalog.sets.is_none());
+        for item in &loaded_catalog.items {
+            assert!(
+                item.availability.is_none()
+                    && item.sets.is_none()
+                    && item.reward.is_none()
+                    && item.decorative.is_none()
+                    && item.zone.is_none()
+            );
+        }
+        for cat in [Category::Gear, Category::Facility, Category::Pet] {
+            assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), 0);
+        }
+        assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
+        assert_eq!(serde_json::to_string(catalog()).unwrap(), serde_json::to_string(&source_value()).unwrap());
+    }
+
+    #[test]
+    fn gear_facility_and_pet_are_paid_and_priced_by_their_rules() {
+        assert_eq!(with_items(vec![gear_item(), facility_item(), pet_item()], None), Vec::<String>::new());
+
+        let mut bad = gear_item();
+        bad["payer"] = "treasury".into();
+        assert_refused(&join_problems(with_items(vec![bad], None)), "Gear is paid by Member, not Treasury");
+
+        let mut bad = facility_item();
+        bad["payer"] = "member".into();
+        assert_refused(&join_problems(with_items(vec![bad], None)), "Facility is paid by Treasury, not Member");
+
+        for (price, msg) in [(90, "the price 90 is outside 100..=800"), (810, "outside 100..=800")] {
+            let mut bad = gear_item();
+            bad["price"] = price.into();
+            assert_refused(&join_problems(with_items(vec![bad], None)), msg);
+        }
+        for price in [1490, 6010] {
+            let mut bad = facility_item();
+            bad["price"] = price.into();
+            assert_refused(&join_problems(with_items(vec![bad], None)), "outside 1500..=6000");
+        }
+        for price in [790, 3010] {
+            let mut bad = pet_item();
+            bad["price"] = price.into();
+            assert_refused(&join_problems(with_items(vec![facility_item(), bad], None)), "outside 800..=3000");
+        }
+    }
+
+    #[test]
+    fn slots_for_apparel_and_gear() {
+        let cup = serde_json::json!({
+            "id": "apparel.hand.cup",
+            "category": "apparel",
+            "name": "马克杯",
+            "price": 80,
+            "payer": "member",
+            "slot": "hand",
+            "stackable": false,
+            "assetKey": "hand.cup.default"
+        });
+        assert_eq!(with_items(vec![cup], None), Vec::<String>::new());
+
+        let mut no_slot = gear_item();
+        no_slot.as_object_mut().unwrap().remove("slot");
+        assert_refused(&join_problems(with_items(vec![no_slot], None)), "gear needs a slot");
+
+        let mut bad_gear_slot = gear_item();
+        bad_gear_slot["slot"] = "top".into();
+        assert_refused(&join_problems(with_items(vec![bad_gear_slot], None)), "\"top\" is not a gear slot");
+
+        assert_refused(&broken(|v| at(v, "apparel.top.shirt-red")["slot"] = "chair".into()), "\"chair\" is not an apparel slot");
+
+        let mut fac_slot = facility_item();
+        fac_slot["slot"] = "chair".into();
+        assert_refused(&join_problems(with_items(vec![fac_slot], None)), "only apparel and gear have a slot");
+
+        let mut bad_id = gear_item();
+        bad_id["id"] = "gear.cushion".into();
+        assert_refused(&join_problems(with_items(vec![bad_id], None)), "the id does not start with gear.chair.");
+
+        let mut bad_key = gear_item();
+        bad_key["assetKey"] = "gear.cushion.default".into();
+        assert_refused(&join_problems(with_items(vec![bad_key], None)), "does not start with \"chair\"");
+
+        let gear: Item = serde_json::from_value(gear_item()).unwrap();
+        assert!(gear.fits_slot("chair"));
+        assert!(gear.apparel_slot().is_none());
+        assert_eq!(gear.equipment_slot(), Some("chair"));
+    }
+
+    #[test]
+    fn decor_can_use_the_window() {
+        let sea = serde_json::json!({
+            "id": "decor.window.sea",
+            "category": "decor",
+            "name": "海景窗",
+            "price": 600,
+            "payer": "treasury",
+            "decorSlot": "window",
+            "stackable": false,
+            "assetKey": "decor.window.sea"
+        });
+        assert_eq!(with_items(vec![sea], None), Vec::<String>::new());
+        assert_refused(&broken(|v| at(v, "decor.floor.wood")["decorSlot"] = "door".into()), "does not match WorldCatalog");
+    }
+
+    #[test]
+    fn availability_is_a_season_of_month_days() {
+        let mut value = source_value();
+        at(&mut value, "furniture.radio")["availability"] = serde_json::json!({ "from": "12-01", "to": "01-15" });
+        assert!(parse_and_check(&value.to_string()).is_ok());
+
+        assert_refused(
+            &broken(|v| at(v, "room.open-plan")["availability"] = serde_json::json!({ "from": "12-01", "to": "01-15" })),
+            "availability is only for apparel, gear, furniture and decor",
+        );
+        for bad in ["13-01", "00-10", "02-29", "04-31", "12-32", "1-01", "12-1", "1201", "12/01"] {
+            assert_refused(
+                &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": bad, "to": "01-15" })),
+                "is not a day of the year as MM-DD",
+            );
+        }
+        assert_refused(
+            &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "05-01", "to": "05-01" })),
+            "availability starts and ends on the same day",
+        );
+        assert_refused(
+            &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "03-01", "to": "05-31", "year": 2027 })),
+            "unknown field",
+        );
+
+        let winter = Availability { from: "12-01".into(), to: "01-15".into() };
+        for (m, d) in [(12, 1), (12, 31), (1, 1), (1, 15)] {
+            assert!(winter.contains(m, d), "{m}-{d}");
+        }
+        for (m, d) in [(11, 30), (1, 16), (6, 1)] {
+            assert!(!winter.contains(m, d), "{m}-{d}");
+        }
+        let spring = Availability { from: "03-01".into(), to: "05-31".into() };
+        assert!(spring.contains(3, 1) && spring.contains(5, 31));
+        assert!(!spring.contains(2, 28) && !spring.contains(6, 1));
+        assert_eq!(month_day("02-28"), Some((2, 28)));
+        assert_eq!(month_day("02-29"), None);
+    }
+
+    #[test]
+    fn a_reward_item_is_shown_but_never_sold() {
+        let trophy = serde_json::json!({
+            "id": "apparel.desk.trophy-100",
+            "category": "apparel",
+            "name": "百次交付奖杯",
+            "price": 300,
+            "payer": "member",
+            "slot": "desk",
+            "stackable": false,
+            "reward": true,
+            "assetKey": "desk.trophy.hundred"
+        });
+        assert_eq!(with_items(vec![trophy.clone()], None), Vec::<String>::new());
+        let parsed: Item = serde_json::from_value(trophy.clone()).unwrap();
+        assert!(parsed.is_reward() && !parsed.is_purchasable());
+
+        assert_refused(&broken(|v| at(v, "furniture.radio")["reward"] = false.into()), "reward is written only when true");
+
+        let mut g = gear_item();
+        g["reward"] = true.into();
+        assert_refused(&join_problems(with_items(vec![g], None)), "reward is only for apparel, furniture and decor");
+        assert_refused(&broken(|v| at(v, "room.open-plan")["reward"] = true.into()), "reward is only for apparel, furniture and decor");
+        let mut f = facility_item();
+        f["reward"] = true.into();
+        assert_refused(&join_problems(with_items(vec![f], None)), "reward is only for apparel, furniture and decor");
+        let mut p = pet_item();
+        p["reward"] = true.into();
+        assert_refused(&join_problems(with_items(vec![facility_item(), p], None)), "reward is only for apparel, furniture and decor");
+        assert_refused(&broken(|v| at(v, "character.male-a")["reward"] = true.into()), "reward is only for apparel, furniture and decor");
+
+        assert_refused(&broken(|v| at(v, "furniture.books")["reward"] = true.into()), "a reward item does not stack");
+        assert_refused(
+            &broken(|v| {
+                at(v, "furniture.radio")["reward"] = true.into();
+                at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "03-01", "to": "05-31" });
+            }),
+            "a reward item has no requires, availability or sets",
+        );
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([{ "id": "s1", "name": "套装一" }]);
+                at(v, "furniture.radio")["reward"] = true.into();
+                at(v, "furniture.radio")["sets"] = serde_json::json!(["s1"]);
+            }),
+            "a reward item has no requires, availability or sets",
+        );
+        assert_refused(
+            &broken(|v| {
+                at(v, "furniture.radio")["reward"] = true.into();
+                at(v, "furniture.radio")["requires"] = serde_json::json!(["room.open-plan"]);
+            }),
+            "a reward item has no requires, availability or sets",
+        );
+        assert_refused(
+            &broken(|v| {
+                at(v, "furniture.radio")["reward"] = true.into();
+                at(v, "furniture.speaker")["requires"] = serde_json::json!(["furniture.radio"]);
+            }),
+            "which is a reward",
+        );
+    }
+
+    #[test]
+    fn decorative_and_zone_belong_to_furniture() {
+        let mut value = source_value();
+        at(&mut value, "furniture.radio")["decorative"] = true.into();
+        at(&mut value, "furniture.radio")["zone"] = "lounge".into();
+        at(&mut value, "apparel.desk.duck-yellow")["decorative"] = true.into();
+        assert!(parse_and_check(&value.to_string()).is_ok());
+
+        assert_refused(
+            &broken(|v| at(v, "apparel.top.shirt-red")["decorative"] = true.into()),
+            "decorative is only for furniture and desk ornaments",
+        );
+        assert_refused(&broken(|v| at(v, "furniture.radio")["decorative"] = false.into()), "decorative is written only when true");
+        assert_refused(&broken(|v| at(v, "decor.wall.mint")["zone"] = "decor".into()), "zone is only for furniture");
+        assert_refused(&broken(|v| at(v, "furniture.radio")["zone"] = "attic".into()), "does not match WorldCatalog");
+    }
+
+    #[test]
+    fn sets_are_defined_once_and_hold_two_items() {
+        let mut value = source_value();
+        value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }]);
+        at(&mut value, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
+        at(&mut value, "furniture.speaker")["sets"] = serde_json::json!(["cozy-lounge"]);
+        assert!(parse_and_check(&value.to_string()).is_ok());
+
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区" }]);
+                at(v, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
+            }),
+            "set cozy-lounge: fewer than two items are in it",
+        );
+        assert_refused(
+            &broken(|v| at(v, "furniture.radio")["sets"] = serde_json::json!(["nope"])),
+            "sets names nope, which the catalog does not define",
+        );
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([
+                    { "id": "cozy-lounge", "name": "温馨休息区" },
+                    { "id": "cozy-lounge", "name": "另一个" }
+                ]);
+            }),
+            "the id is used twice",
+        );
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([
+                    { "id": "a", "name": "套装甲" },
+                    { "id": "b", "name": "套装甲" }
+                ]);
+            }),
+            "set b: the name \"套装甲\" is used twice",
+        );
+        assert_refused(&broken(|v| v["sets"] = serde_json::json!([{ "id": "Cozy", "name": "温馨休息区" }])), "is not 1-32 of [a-z0-9-]");
+        assert_refused(
+            &broken(|v| v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "十三个字的套装名称超出限制" }])),
+            "the name is longer than 12 characters",
+        );
+        assert_refused(
+            &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": "x".repeat(81) }])),
+            "set a: the description is longer than 80 characters",
+        );
+        assert_refused(
+            &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": " 有空格 " }])),
+            "set a: the description has leading or trailing whitespace",
+        );
+        assert_refused(&broken(|v| v["sets"] = serde_json::json!([])), "sets is empty");
+        assert_refused(&broken(|v| at(v, "furniture.radio")["sets"] = serde_json::json!([])), "sets is empty; leave it out instead");
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲" }]);
+                at(v, "furniture.radio")["sets"] = serde_json::json!(["a", "a"]);
+                at(v, "furniture.speaker")["sets"] = serde_json::json!(["a"]);
+            }),
+            "sets names a set twice",
+        );
+        assert_refused(
+            &broken(|v| {
+                v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲" }]);
+                at(v, "room.open-plan")["sets"] = serde_json::json!(["a"]);
+                at(v, "furniture.radio")["sets"] = serde_json::json!(["a"]);
+            }),
+            "characters and rooms are not in sets",
+        );
+        assert_refused(&broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "extra": 1 }])), "unknown field");
+    }
+
+    #[test]
+    fn facilities_need_a_room_and_pets_a_facility() {
+        let mut fac_no_req = facility_item();
+        fac_no_req.as_object_mut().unwrap().remove("requires");
+        assert_refused(&join_problems(with_items(vec![fac_no_req], None)), "a facility requires a room expansion");
+
+        let mut fac_furn_req = facility_item();
+        fac_furn_req["requires"] = serde_json::json!(["furniture.radio"]);
+        assert_refused(&join_problems(with_items(vec![fac_furn_req], None)), "a facility requires a room expansion");
+
+        let mut pet_room_req = pet_item();
+        pet_room_req["requires"] = serde_json::json!(["room.lounge"]);
+        assert_refused(&join_problems(with_items(vec![pet_room_req], None)), "a pet requires a facility");
     }
 }

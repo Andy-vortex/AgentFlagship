@@ -145,7 +145,7 @@ test('purchase failures from the fake kernel, with the design’s extra lines', 
   const retired = await refused('apparel.head.beanie', ME, 'ITEM_RETIRED');
   assert.match(retired.headline, /已经下架/);
   assert.equal(retired.refreshCatalog, true, 'an out-of-date shop reads the catalog again');
-  assert.match((await refused('furniture.plant', ME, 'PAYER_MISMATCH')).hint, /服装由成员自己的钱包付/);
+  assert.equal((await refused('furniture.plant', ME, 'PAYER_MISMATCH')).hint, '服装和个人装备由成员自己的钱包付，家具、装修、扩建、设施和宠物由金库付。');
   assert.match((await refused('apparel.none', ME, 'ITEM_NOT_FOUND')).headline, /商店里没有这件商品/);
   assert.match((await refused('character.male-a', ME, 'INVALID_PURCHASE')).headline, /这次购买的内容无效/);
   assert.match((await refused('apparel.head.cap-blue', { kind: 'member', agentId: 'ghost' }, 'MEMBER_NOT_FOUND')).headline, /这个成员已经不存在/);
