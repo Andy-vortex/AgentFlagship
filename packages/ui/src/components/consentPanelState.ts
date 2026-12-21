@@ -36,10 +36,14 @@ export function initialCommandListState(workspacePath: string): CommandListState
  * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
  */
 export class WorkspaceCommandList {
+  private readonly api: CommandListApi;
+  private readonly onChange: (state: CommandListState) => void;
   private seq = 0;
   private current: CommandListState;
 
-  constructor(private readonly api: CommandListApi, private readonly onChange: (state: CommandListState) => void, workspacePath: string) {
+  constructor(api: CommandListApi, onChange: (state: CommandListState) => void, workspacePath: string) {
+    this.api = api;
+    this.onChange = onChange;
     this.current = initialCommandListState(workspacePath);
   }
 
@@ -121,12 +125,17 @@ export function initialSourceListState(): SourceListState {
  * 所以只有在没有别的请求还在进行时才采用回应；交错过就在全部结束后重新读一次。
  */
 export class ExternalSourceList {
+  private readonly api: SourceListApi;
+  private readonly onChange: (state: SourceListState) => void;
   private current = initialSourceListState();
   private inFlight = 0;
   private overlapped = false;
   private disposed = false;
 
-  constructor(private readonly api: SourceListApi, private readonly onChange: (state: SourceListState) => void) {}
+  constructor(api: SourceListApi, onChange: (state: SourceListState) => void) {
+    this.api = api;
+    this.onChange = onChange;
+  }
 
   get state(): SourceListState {
     return this.current;
