@@ -229,7 +229,15 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
     let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
     agents_updated(state, ask.supervisor).await;
-    let out = run_cli(state, &id, executable, args, live, &CliUsage { cwd: ask.workspace, limit, est_prompt, model }).await;
+    let out = run_cli(
+        state,
+        &id,
+        executable,
+        args,
+        live,
+        &CliUsage { cwd: ask.workspace, limit, est_prompt, model, prompt_chars: super::text::js_len(&prompt) },
+    )
+    .await;
     agents_updated(state, ask.supervisor).await;
     let out = out?;
     let text = super::cleaner::extract(&id, &out, &out, 28_000);
@@ -300,6 +308,15 @@ fn direct_cli_spec(
     Spec::new(executable, args).cwd(cwd).env(Env::Worker(env)).time_limit(limit).output(output).contain_subtree()
 }
 
+/// Recognises `SpawnError::CommandLineTooLong` separately from other spawn failures so `run_cli`
+/// can surface a plain-language notice and log `PROMPT_TOO_LONG` before falling back to planning.
+fn classify_spawn_error(err: process::SpawnError) -> Option<process::cmdline::TooLong> {
+    match err {
+        process::SpawnError::CommandLineTooLong(too_long) => Some(too_long),
+        _ => None,
+    }
+}
+
 pub(super) async fn run_cli(
     state: &Shared,
     id: &str,
@@ -322,7 +339,21 @@ pub(super) async fn run_cli(
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
     let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
     let spec = direct_cli_spec(executable, args, cwd, env, limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
-    let running = process::spawn_async(spec).await.ok()?;
+    let running = match process::spawn_async(spec).await {
+        Ok(running) => running,
+        Err(err) => {
+            if let Some(too_long) = classify_spawn_error(err) {
+                let msg = super::receipt::prompt_too_long_message(usage.prompt_chars);
+                live.terminal(&format!("\x1b[33m[任务说明太长]\x1b[0m {msg}，已改为先生成执行方案。\r\n"));
+                crate::logging::warn(
+                    "DIRECT",
+                    "主控提示词太长，未启动",
+                    json!({"code": super::receipt::PROMPT_TOO_LONG, "units": too_long.units, "limit": too_long.limit}),
+                );
+            }
+            return None;
+        }
+    };
     let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
     let (mut out_open, mut err_open) = (true, true);
@@ -415,6 +446,8 @@ pub(super) struct CliUsage<'a> {
     pub est_prompt: u64,
     /// The model it was recorded under (`effectiveModel`); the quota's model when none.
     pub model: Option<String>,
+    /// UTF-16 code-unit length of the prompt passed to the CLI (`js_len(&prompt)`).
+    pub prompt_chars: usize,
 }
 
 /// `tokens used` / `total tokens` and the number after it in Codex's output (`tokMatch` of
@@ -452,5 +485,12 @@ mod tests {
         assert_eq!(reported_total("Total tokens: 56"), Some(56));
         assert_eq!(reported_total("tokens used\n0"), None);
         assert_eq!(reported_total("没有数字"), None);
+    }
+
+    #[test]
+    fn direct_too_long_falls_back_without_starting() {
+        let too_long = process::cmdline::TooLong { units: 33_000, limit: 32_000 };
+        assert_eq!(classify_spawn_error(process::SpawnError::CommandLineTooLong(too_long)), Some(too_long));
+        assert_eq!(classify_spawn_error(process::SpawnError::Start(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))), None);
     }
 }

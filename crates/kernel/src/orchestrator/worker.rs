@@ -17,9 +17,10 @@ use super::Overlay;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
-use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, receipt_with};
-use super::text::{js_len, js_tail};
-use crate::pty::{Confirmation, PtySpec};
+use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, prompt_too_long_message, receipt_with};
+use super::text::{js_head, js_len, js_tail};
+use crate::process::cmdline::TooLong;
+use crate::pty::{Confirmation, PtyError, PtySpec};
 use crate::server::Shared;
 use crate::worktree::{Context, Worktrees};
 use crate::worktree_quarantine::{self, Kind, Target};
@@ -33,6 +34,36 @@ struct RunOutcome {
     exit: Exit,
     abandoned: Option<AbandonedInfo>,
     setup_failed: Option<String>,
+    prompt_chars: usize,
+    too_long: Option<TooLong>,
+}
+
+/// Bounds a spawn error message written to the worker terminal so a giant command line or OS
+/// diagnostic never floods the terminal log.
+fn spawn_error_line(e: &impl std::fmt::Display) -> String {
+    let text = e.to_string();
+    let total = js_len(&text);
+    if total > 500 { format!("{}…（已截断，原文共 {total} 字）", js_head(&text, 500)) } else { text }
+}
+
+/// Classification of a PTY spawn error, evaluated on the raw error text before truncation.
+enum SpawnFailure {
+    TooLong(TooLong),
+    Other(String),
+}
+
+fn classify_spawn_error(e: &PtyError, windows: bool) -> SpawnFailure {
+    match e {
+        PtyError::CommandLineTooLong(too_long) => SpawnFailure::TooLong(*too_long),
+        other => {
+            let raw = other.to_string();
+            if super::receipt::spawn_too_long(&raw, windows) {
+                SpawnFailure::TooLong(TooLong { units: 0, limit: 0 })
+            } else {
+                SpawnFailure::Other(spawn_error_line(&raw))
+            }
+        }
+    }
 }
 
 /// Maps a worker's attempt exit to the call evidence status (security audit #19: timeout wins
@@ -132,7 +163,7 @@ async fn execute(
 ) -> RunOutcome {
     let dir = ctx.execution_path.to_string_lossy().into_owned();
     if let Some(exit) = super::api_worker::execute(state, rt, job, thread, &dir, timeout_s, input).await {
-        return RunOutcome { exit, abandoned: None, setup_failed: None };
+        return RunOutcome { exit, abandoned: None, setup_failed: None, prompt_chars: 0, too_long: None };
     }
     let agent = &job.agent;
     let display = s(agent, "displayName");
@@ -144,12 +175,19 @@ async fn execute(
                 s(agent, "name")
             ),
         );
-        return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
+        return RunOutcome {
+            exit: Exit { code: Some(1), timed_out: false, started: false },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars: 0,
+            too_long: None,
+        };
     };
     let policy = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
     let id = s(agent, "id");
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
+    let prompt_chars = js_len(&text);
     let model = job.route["modelId"]
         .as_str()
         .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
@@ -163,25 +201,49 @@ async fn execute(
     rt.append(
         state,
         &format!(
-            "\x1b[36m[思考调度]\x1b[0m {} ({})\r\n\x1b[90m$ {program} {}<prompt ({} chars)>\x1b[0m\r\n",
+            "\x1b[36m[思考调度]\x1b[0m {} ({})\r\n\x1b[90m$ {program} {}<prompt ({prompt_chars} chars)>\x1b[0m\r\n",
             level.label(),
             level.as_str().to_uppercase(),
-            if preview.is_empty() { String::new() } else { format!("{preview} ") },
-            js_len(&text)
+            if preview.is_empty() { String::new() } else { format!("{preview} ") }
         ),
     );
     if rt.aborted_by_user.load(Ordering::SeqCst) {
-        return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
+        return RunOutcome {
+            exit: Exit { code: Some(1), timed_out: false, started: false },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars,
+            too_long: None,
+        };
     }
     env.push(("AGENT_OFFICE_ROLE".into(), Some("worker".into())));
     let mut spec = PtySpec::new(&rt.thread_id, &rt.session_id, exe, args, &dir);
     spec.env = env;
     let watched = match state.pty.create_watched(spec) {
         Ok((_, watched)) => Arc::new(watched),
-        Err(e) => {
-            rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {e}\r\n"));
-            return RunOutcome { exit: Exit { code: Some(1), timed_out: false, started: false }, abandoned: None, setup_failed: None };
-        }
+        Err(e) => match classify_spawn_error(&e, cfg!(windows)) {
+            SpawnFailure::TooLong(too_long) => {
+                let msg = prompt_too_long_message(prompt_chars);
+                rt.append(state, &format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"));
+                return RunOutcome {
+                    exit: Exit { code: Some(1), timed_out: false, started: false },
+                    abandoned: None,
+                    setup_failed: None,
+                    prompt_chars,
+                    too_long: Some(too_long),
+                };
+            }
+            SpawnFailure::Other(line) => {
+                rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"));
+                return RunOutcome {
+                    exit: Exit { code: Some(1), timed_out: false, started: false },
+                    abandoned: None,
+                    setup_failed: None,
+                    prompt_chars,
+                    too_long: None,
+                };
+            }
+        },
     };
     let target = Target {
         path: ctx.execution_path.clone(),
@@ -338,6 +400,8 @@ async fn execute(
         exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
         abandoned: abandoned_info,
         setup_failed: pty_exit.setup_failed.clone(),
+        prompt_chars,
+        too_long: None,
     }
 }
 
@@ -700,7 +764,13 @@ where
         prior: &prior,
         assistant: &assistant,
     };
-    let meta = ReceiptMeta { timeout_s, abandoned: run_outcome.abandoned, setup_failed: run_outcome.setup_failed };
+    let meta = ReceiptMeta {
+        timeout_s,
+        abandoned: run_outcome.abandoned,
+        setup_failed: run_outcome.setup_failed,
+        prompt_chars: run_outcome.prompt_chars,
+        too_long: run_outcome.too_long,
+    };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
@@ -809,3 +879,41 @@ where
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod spawn_error_tests {
+    use super::*;
+
+    #[test]
+    fn spawn_error_line_is_cut_at_500() {
+        let short = "a".repeat(499);
+        assert_eq!(spawn_error_line(&short), short);
+
+        let long = "x".repeat(40_000);
+        let cut = spawn_error_line(&long);
+        assert!(js_len(&cut) <= 540, "expected js_len <= 540, got {}", js_len(&cut));
+        assert!(cut.ends_with("原文共 40000 字）"), "unexpected suffix: {cut}");
+    }
+
+    #[test]
+    fn fallback_sees_os_error_206_before_the_cut() {
+        let raw = format!("无法启动进程: CreateProcessW `{}` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)", "a".repeat(40_000));
+        let err = PtyError::Spawn(raw);
+        assert!(
+            matches!(classify_spawn_error(&err, true), SpawnFailure::TooLong(_)),
+            "expected OS error 206 fallback to be recognised before truncation"
+        );
+        let plain = prompt_too_long_message(40_000);
+        assert!(js_len(&plain) <= 540, "expected plain message <= 540 units, got {}", js_len(&plain));
+    }
+
+    #[test]
+    fn a_short_os_error_206_is_not_a_long_prompt() {
+        let raw = "CreateProcessW `C:\\very\\long\\path\\tool.exe -p hi` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)";
+        let err = PtyError::Spawn(raw.to_string());
+        assert!(
+            matches!(classify_spawn_error(&err, true), SpawnFailure::Other(_)),
+            "short OS error 206 (long path) must not be misclassified as PROMPT_TOO_LONG"
+        );
+    }
+}

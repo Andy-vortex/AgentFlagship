@@ -290,6 +290,8 @@ export interface ExecutionReceipt {
   deliveryCheck?: DeliveryVerificationResult;
   /** 退出未确认到期后被隔离的工作区（仅在隔离时出现） */
   quarantine?: { path: string; reason: string; pids: number[] };
+  /** 失败原因码（仅在可归类的失败时出现）：PROMPT_TOO_LONG = 交给系统的命令行超过上限，成员未启动、不重试 */
+  failureCode?: 'PROMPT_TOO_LONG';
   /** 验收完成时间戳（毫秒） */
   verifiedAt: number;
 }

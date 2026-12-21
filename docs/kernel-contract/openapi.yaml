@@ -5335,6 +5335,9 @@ components:
             - "path"
             - "reason"
             - "pids"
+        failureCode:
+          enum:
+            - "PROMPT_TOO_LONG"
         verifiedAt:
           type: "number"
       required:

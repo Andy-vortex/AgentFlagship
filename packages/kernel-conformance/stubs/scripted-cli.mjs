@@ -197,7 +197,7 @@ async function spawnDescendants(specs) {
 async function worker(script) {
   const prompt = args.join(' ');
   const rule = (script.workers ?? []).find((w) => !w.match || prompt.includes(w.match)) ?? {};
-  log({ event: 'worker', match: rule.match ?? null, ppid: process.ppid });
+  log({ event: 'worker', match: rule.match ?? null, ppid: process.ppid, promptChars: prompt.length, execPath: process.execPath, script: process.argv[1] });
   if (Array.isArray(rule.env) && rule.env.length) {
     log({ event: 'env', match: rule.match ?? null, env: Object.fromEntries(rule.env.map((k) => [String(k), process.env[String(k)] ?? null])) });
   }

@@ -1131,6 +1131,9 @@
             "pids"
           ]
         },
+        "failureCode": {
+          "const": "PROMPT_TOO_LONG"
+        },
         "verifiedAt": {
           "type": "number"
         }

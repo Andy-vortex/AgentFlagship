@@ -249,7 +249,13 @@ async fn abandoned_lifecycle_waking_after_db_close_does_not_touch_db_or_emit_upd
                     }
                 };
                 let (code, abandoned) = finish_exit_confirmation(&state, &job.thread_id, confirm_gen, &target, &pty_exit).await;
-                RunOutcome { exit: Exit { code, timed_out: false, started: true }, abandoned, setup_failed: None }
+                RunOutcome {
+                    exit: Exit { code, timed_out: false, started: true },
+                    abandoned,
+                    setup_failed: None,
+                    prompt_chars: 0,
+                    too_long: None,
+                }
             }
         })
         .await;
@@ -300,7 +306,13 @@ async fn normal_lifecycle_exit_writes_db_telemetry_and_thread_updates() {
     lifecycle_with(&state, run_ref.clone(), job, |state, _rt, job, thread, ctx, _timeout_s, _prompt| async move {
         super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
         std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
-        RunOutcome { exit: Exit { code: Some(0), timed_out: false, started: true }, abandoned: None, setup_failed: None }
+        RunOutcome {
+            exit: Exit { code: Some(0), timed_out: false, started: true },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars: 0,
+            too_long: None,
+        }
     })
     .await;
 
@@ -343,7 +355,13 @@ async fn timed_out_attempt_records_exit_code_without_checkpoint_or_abort_wording
     mark_run_has_plan(&state, &run_id).await;
 
     lifecycle_with(&state, run_ref.clone(), job, |_state, _rt, _job, _thread, _ctx, _timeout_s, _prompt| async move {
-        RunOutcome { exit: Exit { code: Some(1), timed_out: true, started: true }, abandoned: None, setup_failed: None }
+        RunOutcome {
+            exit: Exit { code: Some(1), timed_out: true, started: true },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars: 0,
+            too_long: None,
+        }
     })
     .await;
 
@@ -376,7 +394,13 @@ async fn unknown_and_cancelled_exits_do_not_create_actionable_checkpoint() {
         let (_ws, _data_dir, state, run_ref, job, run_id, tid) = setup_lifecycle_fixture("worker-no-cp-unknown").await;
         mark_run_has_plan(&state, &run_id).await;
         lifecycle_with(&state, run_ref.clone(), job, |_state, _rt, _job, _thread, _ctx, _timeout_s, _prompt| async move {
-            RunOutcome { exit: Exit { code: None, timed_out: false, started: true }, abandoned: None, setup_failed: None }
+            RunOutcome {
+                exit: Exit { code: None, timed_out: false, started: true },
+                abandoned: None,
+                setup_failed: None,
+                prompt_chars: 0,
+                too_long: None,
+            }
         })
         .await;
         {
@@ -404,7 +428,13 @@ async fn unknown_and_cancelled_exits_do_not_create_actionable_checkpoint() {
         mark_run_has_plan(&state, &run_id).await;
         lifecycle_with(&state, run_ref.clone(), job, |_state, rt, _job, _thread, _ctx, _timeout_s, _prompt| async move {
             rt.aborted_by_user.store(true, Ordering::SeqCst);
-            RunOutcome { exit: Exit { code: Some(17), timed_out: false, started: true }, abandoned: None, setup_failed: None }
+            RunOutcome {
+                exit: Exit { code: Some(17), timed_out: false, started: true },
+                abandoned: None,
+                setup_failed: None,
+                prompt_chars: 0,
+                too_long: None,
+            }
         })
         .await;
         {
@@ -483,7 +513,13 @@ async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after
                     execute(&state, &rt, &job, &thread, &ctx, timeout_s, &prompt_input).await
                 } else {
                     std::fs::write(ctx.execution_path.join("b.txt"), "reworked\n").unwrap();
-                    RunOutcome { exit: Exit { code: Some(0), timed_out: false, started: true }, abandoned: None, setup_failed: None }
+                    RunOutcome {
+                        exit: Exit { code: Some(0), timed_out: false, started: true },
+                        abandoned: None,
+                        setup_failed: None,
+                        prompt_chars: 0,
+                        too_long: None,
+                    }
                 }
             }
         })
@@ -592,7 +628,13 @@ async fn abandoned_unconfirmed_exit_quarantines_worktree_and_fails_without_rewor
             );
             let pty_exit = crate::pty::PtyExit { code: Some(0), abandoned: true, survivors: vec![55667], ..Default::default() };
             let (code, abandoned) = finish_exit_confirmation(&state, &job.thread_id, confirm_gen, &target, &pty_exit).await;
-            RunOutcome { exit: Exit { code, timed_out: false, started: true }, abandoned, setup_failed: None }
+            RunOutcome {
+                exit: Exit { code, timed_out: false, started: true },
+                abandoned,
+                setup_failed: None,
+                prompt_chars: 0,
+                too_long: None,
+            }
         }
     })
     .await;

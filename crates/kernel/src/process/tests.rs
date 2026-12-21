@@ -993,3 +993,41 @@ async fn non_shim_batch_refuses_newline_arguments_and_quotes_safe_ones() {
     assert_eq!(finished.code, Some(0), "{finished:?}");
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "\"install\" \"a&b\"");
 }
+
+#[cfg(windows)]
+#[test]
+fn spawn_refuses_a_command_line_over_budget() {
+    let big = "a".repeat(33_000);
+    let spec = Spec::new(node_path().to_string_lossy().into_owned(), [big]);
+    let Err(err) = spawn(spec) else { panic!("expected CommandLineTooLong") };
+    assert!(matches!(err, SpawnError::CommandLineTooLong(_)), "expected CommandLineTooLong, got: {err:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn spawn_uses_std_quoting_budget_for_unspaced_program() {
+    let cmd_path = super::windows_cmd::cmd_exe(std::env::var_os("SystemRoot").as_deref());
+    let cmd_str = cmd_path.to_string_lossy().into_owned();
+    // Pick an input whose portable-pty length is exactly WINDOWS_COMMAND_LINE_BUDGET (32,000),
+    // so std::process::Command length is 32,002 (over budget by the 2 argv[0] quotes).
+    let base = super::cmdline::windows_command_line_units(&cmd_str, &["/c", "a"]);
+    let arg = format!("a{}", "a".repeat(super::cmdline::WINDOWS_COMMAND_LINE_BUDGET - base));
+    assert_eq!(super::cmdline::windows_command_line_units(&cmd_str, &["/c", arg.as_str()]), super::cmdline::WINDOWS_COMMAND_LINE_BUDGET);
+    assert_eq!(
+        super::cmdline::windows_std_command_line_units(&cmd_str, &["/c", arg.as_str()]),
+        super::cmdline::WINDOWS_COMMAND_LINE_BUDGET + 2
+    );
+
+    let spec = Spec::new(cmd_str, ["/c", arg.as_str()]);
+    match spawn_in(spec, &registry()) {
+        Err(SpawnError::CommandLineTooLong(too_long)) => {
+            assert_eq!(too_long.units, super::cmdline::WINDOWS_COMMAND_LINE_BUDGET + 2);
+            assert_eq!(too_long.limit, super::cmdline::WINDOWS_COMMAND_LINE_BUDGET);
+        }
+        Err(other) => panic!("expected CommandLineTooLong, got: {other:?}"),
+        Ok(running) => {
+            running.stop().await;
+            panic!("expected CommandLineTooLong under std quoting, but spawn succeeded");
+        }
+    }
+}

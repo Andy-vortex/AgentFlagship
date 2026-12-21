@@ -18,6 +18,7 @@ export const DEFAULT_FEATURES = ['exit-when-stdin-closes', 'world', 'process-con
 export const PLATFORM_RULES = {
   'flow-containment-posix.test.ts': { platforms: ['linux', 'darwin'] },
   'flow-containment-windows.test.ts': { platforms: ['win32'] },
+  'flow-long-prompt.test.ts': { platforms: ['win32'] },
   'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
 };
 
@@ -61,6 +62,7 @@ export const FILE_SECONDS = {
   'flow-containment-posix.test.ts': 1,
   'flow-containment-windows.test.ts': 35,
   'flow-containment.test.ts': 140,
+  'flow-long-prompt.test.ts': 165,
   'flow-delivery.test.ts': 55,
   'flow-insights.test.ts': 39,
   'flow-plan.test.ts': 6,
