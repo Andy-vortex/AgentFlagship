@@ -300,6 +300,25 @@ pub fn search(conn: &Connection, input: SearchInput) -> ApiResult<Value> {
     Ok(json!({ "total": results.len(), "results": results }))
 }
 
+/// Search tokens longer than this many characters stay out of the FTS phrase query, and only their
+/// first this many characters go into their LIKE pattern. A trigram phrase costs time in proportion
+/// to its length times every indexed position of its trigrams, a LIKE pattern in proportion to its
+/// length times the text it is tried on, and SQLite refuses LIKE patterns over 50,000 bytes.
+pub const LONG_TOKEN_CHARS: usize = 64;
+
+/// The FTS `MATCH` expression: the first ten tokens of three characters or more, minus the long ones.
+fn fts_expression(tokens: &[String]) -> Option<String> {
+    let kept: Vec<&String> =
+        tokens.iter().filter(|t| t.chars().count() >= 3).take(10).filter(|t| t.chars().count() <= LONG_TOKEN_CHARS).collect();
+    (!kept.is_empty()).then(|| kept.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" OR "))
+}
+
+/// The LIKE pattern of a token: the token, or its first `LONG_TOKEN_CHARS` characters.
+fn like_pattern(token: &str) -> String {
+    let head = token.char_indices().nth(LONG_TOKEN_CHARS).map_or(token, |(i, _)| &token[..i]);
+    format!("%{head}%")
+}
+
 /// `searchHistoryMessages`: the best matching messages with their session title, best first.
 pub fn messages(conn: &Connection, input: SearchInput) -> ApiResult<Vec<(Value, Option<String>)>> {
     let limit = (input.limit.floor() as i64).clamp(1, 30) as usize;
@@ -309,9 +328,7 @@ pub fn messages(conn: &Connection, input: SearchInput) -> ApiResult<Vec<(Value, 
         return Ok(Vec::new());
     }
     let mut fts_hits: Vec<String> = Vec::new();
-    let fts_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().count() >= 3).take(10).collect();
-    if !fts_tokens.is_empty() {
-        let expression = fts_tokens.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" OR ");
+    if let Some(expression) = fts_expression(&tokens) {
         // FTS problems fall back to LIKE and in-memory scoring, as in the TypeScript kernel.
         if let Ok(mut stmt) = conn.prepare("SELECT message_id FROM messages_fts WHERE messages_fts MATCH ? LIMIT 200")
             && let Ok(rows) = stmt.query_map([&expression], |r| r.get::<_, Option<String>>(0))
@@ -347,7 +364,7 @@ pub fn messages(conn: &Connection, input: SearchInput) -> ApiResult<Vec<(Value, 
         let mut or = Vec::new();
         for token in tokens.iter().take(12) {
             or.push("lower(m.content) LIKE ?".to_string());
-            binds.push(Sql::Text(format!("%{token}%")));
+            binds.push(Sql::Text(like_pattern(token)));
         }
         if !fts_hits.is_empty() {
             let list: Vec<&String> = fts_hits.iter().take(80).collect();
@@ -654,3 +671,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "history_fts_tests.rs"]
+mod fts_tests;
