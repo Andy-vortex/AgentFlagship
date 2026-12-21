@@ -195,15 +195,11 @@ pub async fn context(state: &Shared, session_id: &str, plan_id: &str) -> Result<
     let reviewer = s(&session, "supervisorAgentId").to_string();
     let workspace = s(&session, "workspacePath");
     let agents = state.agents(Some(reviewer.clone())).await.map_err(|e| e.message)?;
-    let owner = agents.iter().find(|a| a["id"] == reviewer.as_str());
-    // API reviewers need the provider router of stage 5, which the Rust kernel does not have.
-    let review_ready = owner.is_some_and(|o| {
-        o["kind"] != "api"
-            && reviewer == "claude"
-            && o["installed"] == true
-            && o["executablePath"].as_str().is_some_and(|p| !p.is_empty())
-            && policy["cliReviewByWorkspace"][workspace] == true
-    });
+    // The same rule as the batch review (`batch_review::pick_reviewer`, TS `teamContext`): an API
+    // supervisor with a usable provider, or the installed Claude CLI where this project allows it.
+    let owner = super::planner::find_agent(&agents, &reviewer).filter(|a| a["id"] == reviewer.as_str()).cloned();
+    let cli_allowed = policy["cliReviewByWorkspace"][workspace] == true;
+    let review_ready = super::batch_review::pick_reviewer(state, owner.as_ref(), cli_allowed).await.is_some();
     let plan = &card["planPayload"];
     let tasks = graph::validate(
         plan["proposedTasks"].as_array().unwrap_or(&vec![]),

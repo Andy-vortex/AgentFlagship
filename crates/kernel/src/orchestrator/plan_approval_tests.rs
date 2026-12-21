@@ -85,16 +85,21 @@ impl ApprovalFixture {
     }
 
     async fn insert_plan_card(&self, msg_id: &str, plan_payload: Value) -> String {
+        self.insert_plan_card_as(msg_id, "claude", plan_payload).await
+    }
+
+    async fn insert_plan_card_as(&self, msg_id: &str, sender: &str, plan_payload: Value) -> String {
         let sid = self.session_id.clone();
         let mid = msg_id.to_string();
+        let who = sender.to_string();
         let pp = plan_payload.to_string();
         self.state
             .db
             .call(move |conn| {
                 conn.execute(
                     "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, plan_payload_json, timestamp)
-                     VALUES (?1, ?2, 'claude', '主控', 'PLAN_APPROVAL_CARD', '方案', '[]', ?3, 10)",
-                    params![mid, sid, pp],
+                     VALUES (?1, ?2, ?4, '主控', 'PLAN_APPROVAL_CARD', '方案', '[]', ?3, 10)",
+                    params![mid, sid, pp, who],
                 )?;
                 Ok(())
             })
@@ -405,4 +410,147 @@ async fn dispatch_advice_approval_decline() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_advice_approval_change() {
     run_dispatch_advice_approval("change").await;
+}
+
+async fn add_api_supervisor(f: &ApprovalFixture, api_key: &str, is_verified: Option<bool>) -> String {
+    let secrets = f.state.secrets.clone();
+    let key = api_key.to_string();
+    let agent = f
+        .state
+        .db
+        .call(move |conn| {
+            repo::upsert_provider(
+                conn,
+                &secrets,
+                repo::ProviderInput {
+                    id: Some("prov_tq1".into()),
+                    name: "tq1".into(),
+                    kind: "openai-compatible".into(),
+                    base_url: "http://127.0.0.1:9".into(),
+                    api_key: key,
+                    models: Some(vec!["stub-model".into()]),
+                    selected_model: Some("stub-model".into()),
+                    is_verified,
+                },
+            )?;
+            repo::upsert_custom_agent(
+                conn,
+                repo::CustomAgentInput {
+                    id: None,
+                    name: "tq1-sup".into(),
+                    display_name: "TQ1 主控".into(),
+                    provider_id: "prov_tq1".into(),
+                    model_id: "stub-model".into(),
+                    system_prompt: None,
+                    role_tag: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+    agent["id"].as_str().unwrap().to_string()
+}
+
+async fn ready(f: &ApprovalFixture, supervisor: &str, cli_review: bool) -> bool {
+    if supervisor != "claude" {
+        let sid = f.session_id.clone();
+        let sup = supervisor.to_string();
+        f.state
+            .db
+            .call(move |conn| {
+                repo::update_session(
+                    conn,
+                    &sid,
+                    repo::SessionPatch { title: None, workspace_path: None, supervisor_agent_id: Some(sup), require_plan_approval: None },
+                )
+            })
+            .await
+            .unwrap();
+    }
+    let policy = json!({"cliReviewByWorkspace": { &f.workspace: cli_review }});
+    f.state.db.call(move |conn| super::store::save_policy(conn, &policy)).await.unwrap();
+    let task = json!({
+        "id": "api",
+        "agentId": "codex",
+        "targetFiles": ["a"],
+        "title": "api",
+        "role": "implement",
+        "executionSpec": "write a",
+        "writeScope": ["a"]
+    });
+    f.insert_plan_card_as(
+        &format!("msg_tq1_{supervisor}_{cli_review}"),
+        supervisor,
+        json!({
+            "planId": "p",
+            "status": "PENDING",
+            "revisionCount": 0,
+            "planMarkdown": "demo",
+            "proposedTasks": [task]
+        }),
+    )
+    .await;
+    teams::context(&f.state, &f.session_id, "p").await.unwrap().review_ready
+}
+
+// TS: orchestrator.ts teamContext reviewReady — API 主控有可用 Key 和模型时无需 CLI 授权即可复核
+#[tokio::test(flavor = "multi_thread")]
+async fn team_review_is_ready_for_an_api_supervisor_with_a_key_and_a_model() {
+    let f = ApprovalFixture::new().await;
+    let sup = add_api_supervisor(&f, "sk-tq1-test-key-0001", None).await;
+    assert!(ready(&f, &sup, false).await);
+    f.shutdown().await;
+}
+
+// TS: orchestrator.ts teamContext reviewReady — API 主控无可用 Key 时即使项目已授权 CLI 复核仍不可用
+#[tokio::test(flavor = "multi_thread")]
+async fn team_review_is_not_ready_for_an_api_supervisor_without_a_usable_key() {
+    let f = ApprovalFixture::new().await;
+    let sup = add_api_supervisor(&f, "", Some(true)).await;
+    assert!(!ready(&f, &sup, true).await);
+    f.shutdown().await;
+}
+
+// TS: orchestrator.ts teamContext reviewReady — Claude CLI 主控的复核可用性随项目 CLI 复核授权开关变化
+#[tokio::test(flavor = "multi_thread")]
+async fn team_review_for_the_claude_cli_follows_the_project_grant() {
+    let f = ApprovalFixture::new().await;
+    assert!(ready(&f, "claude", true).await);
+    f.shutdown().await;
+
+    let f = ApprovalFixture::new().await;
+    assert!(!ready(&f, "claude", false).await);
+    f.shutdown().await;
+}
+
+// TS: orchestrator.ts teamContext reviewReady — 非 Claude 的 CLI 主控即使项目授权 CLI 复核也不可用
+#[tokio::test(flavor = "multi_thread")]
+async fn team_review_is_not_ready_for_another_cli_supervisor() {
+    let f = ApprovalFixture::new().await;
+    assert!(!ready(&f, "codex", true).await);
+    f.shutdown().await;
+}
+
+// TS: orchestrator.ts teamContext reviewReady — 团队模板 review_ready 与批量复核 pick_reviewer 保持完全一致
+#[tokio::test(flavor = "multi_thread")]
+async fn team_review_ready_matches_the_batch_review_pick() {
+    async fn check(api: Option<(&str, Option<bool>)>, cli_sup: &str, cli_review: bool) {
+        let f = ApprovalFixture::new().await;
+        let sup = match api {
+            Some((key, verified)) => add_api_supervisor(&f, key, verified).await,
+            None => cli_sup.to_string(),
+        };
+        let is_ready = ready(&f, &sup, cli_review).await;
+        let agents = f.state.agents(Some(sup.clone())).await.unwrap();
+        let owner = super::planner::find_agent(&agents, &sup).filter(|a| a["id"] == sup.as_str()).cloned();
+        let picked = super::batch_review::pick_reviewer(&f.state, owner.as_ref(), cli_review).await.is_some();
+        assert_eq!(is_ready, picked, "sup={sup}, cli_review={cli_review}");
+        f.shutdown().await;
+    }
+
+    check(Some(("sk-tq1-test-key-0001", None)), "", false).await;
+    check(Some(("", Some(true))), "", true).await;
+    check(None, "claude", true).await;
+    check(None, "claude", false).await;
+    check(None, "codex", true).await;
 }
