@@ -463,23 +463,82 @@ async fn an_outsider_working_in_the_same_folder_is_left_alone() {
     assert!(outsider.0.try_wait().unwrap().is_none());
 }
 
+/// A helper that answers: it ignores the polite signals, says `ready` once that is set up, then
+/// writes one `pong` line for every line it reads, until its input closes.
+#[cfg(unix)]
+const ANSWERS: &str = r"process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});let b='';
+process.stdin.on('data',d=>{b+=d;let i;while((i=b.indexOf('\n'))>=0){b=b.slice(i+1);process.stdout.write('pong\n');}});
+process.stdout.write('ready\n');";
+
+/// A running [`ANSWERS`] helper, the test's own direct child (never reaped behind its back, so its
+/// pid cannot be reused while the test holds it). Dropping it ends it.
+#[cfg(unix)]
+struct Answering {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+#[cfg(unix)]
+impl Answering {
+    /// Starts the helper and returns once it said `ready`: from then on it runs node code.
+    fn start(dir: &Path) -> Answering {
+        let mut child = std::process::Command::new(node_path())
+            .arg("-e")
+            .arg(ANSWERS)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut helper = Answering { child, input, output };
+        assert_eq!(helper.line().as_deref(), Some("ready"), "the helper started");
+        helper
+    }
+
+    /// The next line the helper wrote; `None` once its output closed (it ended).
+    fn line(&mut self) -> Option<String> {
+        let mut text = String::new();
+        match std::io::BufRead::read_line(&mut self.output, &mut text) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(text.trim_end().to_string()),
+        }
+    }
+
+    /// Whether the helper still runs code, asked after the fact: a process that was sent `SIGKILL`
+    /// before this call cannot read the question and answer, its output closes instead. No clock.
+    fn answers(&mut self) -> bool {
+        use std::io::Write;
+        self.input.write_all(b"ping\n").is_ok() && self.input.flush().is_ok() && self.line().as_deref() == Some("pong")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Answering {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Design 5 (PID reuse): a descendant remembered from a scan is only signalled while its pid still
 /// names the same process. Here the remembered identity of a pid that "now belongs to someone
 /// else" is simulated with a start time that does not match: that process survives the forced
-/// step, while the same pid with its real start time is ended.
+/// step, while the same pid with its real start time is ended. Both helpers are checked by events,
+/// not by a time window: each says `ready` before the kill; afterwards the ended one's output
+/// closes, and the other answers a question asked only after the forced step was sent (a process
+/// sent `SIGKILL` runs no more of its own code, so it could not answer).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_remembered_descendant_whose_pid_was_reused_is_not_signalled() {
-    let family = Family::new("reuse");
-    let start = |label: &str| {
-        let mut command = std::process::Command::new(node_path());
-        command.arg(family.dir.join("g.js")).arg(family.dir.join(label)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        command.spawn().unwrap()
-    };
-    let (mut reused, mut real) = (start("reused.log"), start("real.log"));
-    let reused_id = contain::posix::identity_of(reused.id()).unwrap().unwrap();
-    let real_id = contain::posix::identity_of(real.id()).unwrap().unwrap();
-    let (_reused_watch, real_watch) = (Watched::new(reused.id()), Watched::new(real.id()));
+    let dir = crate::util::test_dir("reuse");
+    let (mut reused, mut real) = (Answering::start(&dir), Answering::start(&dir));
+    let reused_id = contain::posix::identity_of(reused.child.id()).unwrap().unwrap();
+    let real_id = contain::posix::identity_of(real.child.id()).unwrap().unwrap();
+    let real_watch = Watched::new(real.child.id());
     let mut command = std::process::Command::new(node_path());
     command.arg("-e").arg("setInterval(()=>{},1000)").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let (_child, tree) = start_contained(command).unwrap();
@@ -491,10 +550,10 @@ async fn a_remembered_descendant_whose_pid_was_reused_is_not_signalled() {
     tree.release();
     crate::containment::unregister_child(tree.pid());
     assert!(real_watch.gone().await, "the remembered process itself is ended");
-    assert!(still_growing(&family.dir.join("reused.log")).await, "a process that only shares the pid is not");
-    let _ = reused.kill();
-    let _ = reused.wait();
-    let _ = real.wait();
+    assert_eq!(real.line(), None, "its output closed");
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&real.child.wait().unwrap()), Some(9), "by the forced step");
+    assert!(reused.answers(), "a process that only shares the pid is not");
+    assert_eq!(contain::posix::identity_of(reused.child.id()).unwrap(), Some(reused_id), "and it is the same process");
     // Released: the child was reaped, the tree refuses to signal anything more.
     assert!(!tree.pause(true));
 }
