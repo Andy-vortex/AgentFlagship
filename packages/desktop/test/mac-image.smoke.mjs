@@ -13,7 +13,8 @@ import {
 
 test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后均卸载并清理', { skip: process.platform !== 'darwin' }, async (t) => {
   const dir = temporary(t);
-  const app = join(dir, 'AgentFlagship.app');
+  const imageRoot = join(dir, 'image-root');
+  const app = join(imageRoot, 'AgentFlagship.app');
   const dmg = join(dir, 'fixture.dmg');
   const local = join(dir, 'agentflagship-kernel');
   const wrongLocal = join(dir, 'wrong-kernel');
@@ -28,7 +29,13 @@ test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后
   mac.signApp(app);
   fs.copyFileSync(kernelBin, local);
   put(wrongLocal, 'tampered-kernel-binary');
-  execFileSync('hdiutil', ['create', '-srcfolder', app, '-format', 'UDZO', '-volname', 'AgentFlagship Test', dmg]);
+  // `hdiutil create -srcfolder` mounts and unmounts a scratch read-write volume
+  // internally, which intermittently fails with EBUSY on CI runners. `makehybrid`
+  // writes the HFS+ filesystem straight into the image without mounting, and
+  // `convert` produces the compressed UDZO with the checksum `hdiutil verify` needs.
+  const raw = join(dir, 'fixture-raw.dmg');
+  execFileSync('hdiutil', ['makehybrid', '-hfs', '-hfs-volume-name', 'AgentFlagship Test', '-o', raw, imageRoot]);
+  execFileSync('hdiutil', ['convert', raw, '-format', 'UDZO', '-o', dmg]);
 
   const before = fs.readdirSync(dir);
   await mac.verifyImage(dmg, version, local);
