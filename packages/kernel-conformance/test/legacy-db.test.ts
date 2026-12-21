@@ -432,6 +432,35 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
   };
   rewriteGitPointers(folders.root);
 
+  // Outer repo checks out text fixtures as LF (.gitattributes), while the frozen embedded git
+  // index files still hold the CRLF file sizes recorded on Windows. Refresh stat entries on
+  // worktrees whose tracked files match HEAD/index byte-for-byte so `git status` does not report
+  // false-positive modifications (never touching untracked files such as dirty's src/dirty.ts).
+  const refreshCleanIndex = (wtDir: string) => {
+    if (!existsSync(path.join(wtDir, '.git'))) return;
+    const diff = execFileSync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'diff', '--ignore-cr-at-eol'], { encoding: 'utf8', windowsHide: true });
+    if (diff.length === 0) {
+      execFileSync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'checkout', '--', '.'], { stdio: 'ignore', windowsHide: true });
+    }
+  };
+  for (const w of WORKSPACES) {
+    const dir = wsPath(folders.root, w);
+    execFileSync('git', ['-C', dir, 'config', 'core.autocrlf', 'false'], { stdio: 'ignore', windowsHide: true });
+    refreshCleanIndex(dir);
+  }
+  for (const entry of readdirSync(targetTmp, { withFileTypes: true })) {
+    if (entry.isDirectory()) refreshCleanIndex(path.join(targetTmp, entry.name, 'checkout'));
+  }
+  const threadWorktreesRoot = path.join(folders.home, '.agenthub', 'worktrees');
+  if (existsSync(threadWorktreesRoot)) {
+    for (const sess of readdirSync(threadWorktreesRoot, { withFileTypes: true })) {
+      if (!sess.isDirectory()) continue;
+      for (const thr of readdirSync(path.join(threadWorktreesRoot, sess.name), { withFileTypes: true })) {
+        if (thr.isDirectory()) refreshCleanIndex(path.join(threadWorktreesRoot, sess.name, thr.name));
+      }
+    }
+  }
+
   const db = new DatabaseSync(dbPath(folders.home));
   try {
     const rewriteValue = (v: string) => {
