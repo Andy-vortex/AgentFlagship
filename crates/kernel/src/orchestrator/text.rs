@@ -90,6 +90,50 @@ pub fn strip_ansi_and_control(raw: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Text waiting for its line feed. Only the newly arrived piece is searched, so a long line that
+/// arrives in many pieces costs time in proportion to its length, not its length squared.
+#[derive(Default)]
+pub struct LineBuffer {
+    text: String,
+    /// Counts every byte searched for `'\n'` or split into lines. If `push`'s internals ever
+    /// change, keep this counter honest so it reflects every byte actually scanned or split.
+    #[cfg(test)]
+    scanned: usize,
+}
+
+impl LineBuffer {
+    /// Appends `piece` and returns the lines it completed, without their line feeds; the
+    /// unfinished rest stays. Same result as splitting the whole buffered text on '\n' and
+    /// keeping the last part.
+    pub fn push(&mut self, piece: &str) -> Vec<String> {
+        #[cfg(test)]
+        {
+            self.scanned += piece.len();
+        }
+        let Some(last) = piece.rfind('\n') else {
+            self.text.push_str(piece);
+            return Vec::new();
+        };
+        self.text.push_str(&piece[..last]);
+        let done = std::mem::replace(&mut self.text, piece[last + 1..].to_string());
+        #[cfg(test)]
+        {
+            self.scanned += done.len();
+        }
+        done.split('\n').map(str::to_string).collect()
+    }
+
+    /// The unfinished rest, leaving the buffer empty.
+    pub fn take_rest(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
+
+    #[cfg(test)]
+    pub fn scanned(&self) -> usize {
+        self.scanned
+    }
+}
+
 /// The CSI part only (`estimateTokenCount` and the env-failure check use just that).
 pub fn strip_csi(raw: &str) -> String {
     CSI.replace_all(raw, "").into_owned()
@@ -362,5 +406,61 @@ mod tests {
         assert_eq!(estimate_tokens("中文"), 3);
         assert_eq!(estimate_tokens("中a"), 2);
         assert_eq!(estimate_tokens("\x1b[31m"), 0);
+    }
+
+    #[test]
+    fn line_buffer_matches_splitting_the_whole_text() {
+        let repeated = "x\n".repeat(50);
+        let samples = ["", "\n", "\n\n", "a", "a\n", "\na", "ab\ncd\n\nef", "终端\n✓😀\n尾", repeated.as_str()];
+        let check = |text: &str, chunks: &[&str]| {
+            let mut expected: Vec<String> = text.split('\n').map(str::to_string).collect();
+            let expected_rest = expected.pop().unwrap_or_default();
+            let mut buf = LineBuffer::default();
+            let mut got = Vec::new();
+            for chunk in chunks {
+                got.extend(buf.push(chunk));
+            }
+            assert_eq!(got, expected, "lines mismatch for {text:?} with chunks {chunks:?}");
+            assert_eq!(buf.take_rest(), expected_rest, "rest mismatch for {text:?} with chunks {chunks:?}");
+        };
+        for &text in &samples {
+            let mut bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            bounds.push(text.len());
+            for &i in &bounds {
+                check(text, &[&text[..i], &text[i..]]);
+            }
+            for (idx, &i) in bounds.iter().enumerate() {
+                for &j in &bounds[idx..] {
+                    check(text, &[&text[..i], &text[i..j], &text[j..]]);
+                }
+            }
+            let mut state: u64 = 0x5deece66d;
+            let mut chunks = Vec::new();
+            let mut pos = 0;
+            while pos < bounds.len() - 1 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let step = ((state >> 32) as usize % 7) + 1;
+                let next = (pos + step).min(bounds.len() - 1);
+                chunks.push(&text[bounds[pos]..bounds[next]]);
+                pos = next;
+            }
+            check(text, &chunks);
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_scanned_in_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut buf = LineBuffer::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert!(buf.push(&piece).is_empty());
+        }
+        let lines = buf.push("\n");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), TOTAL);
+        assert!(lines[0].bytes().all(|b| b == b'x'));
+        assert!(buf.scanned() >= TOTAL && buf.scanned() <= 2 * TOTAL + CHUNK, "scanned={}", buf.scanned());
     }
 }

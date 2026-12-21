@@ -92,19 +92,34 @@ fn members_are_found_by_id_alias_or_name() {
 }
 
 /// A planning CLI that writes more than the bound is stopped and the request fails.
-#[cfg(unix)]
 #[tokio::test]
 async fn an_endless_planning_output_is_cut_off() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = crate::util::test_dir("planner-bound");
-    let stub = dir.join("claude");
-    std::fs::write(&stub, "#!/usr/bin/env node\nconst c='x'.repeat(1<<20);(function w(){process.stdout.write(c,w)})();\n").unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(windows)]
+    let stub = {
+        let script = dir.join("endless.cjs");
+        std::fs::write(&script, "const c='x'.repeat(1<<20);(function w(){process.stdout.write(c,w)})();\n").unwrap();
+        let cmd = dir.join("claude.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\endless.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude");
+        std::fs::write(&sh, "#!/usr/bin/env node\nconst c='x'.repeat(1<<20);(function w(){process.stdout.write(c,w)})();\n").unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let probe = CliProbe { model: Mutex::new(String::new()), failure: Mutex::new(String::new()) };
     let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
-    let result = run_claude(cli, "goal", Duration::from_secs(60), &tx, &probe).await;
+    let result = run_claude_metered(cli, "goal", Duration::from_secs(60), &tx, &probe, None).await;
     assert_eq!(result, Err(PLANNER_OVERFLOW.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }

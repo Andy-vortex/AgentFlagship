@@ -5,11 +5,11 @@
 use serde_json::Value;
 
 use super::{Feed, ParsedTokens, crlf, opt_num, opt_str};
-use crate::orchestrator::text::{ThinkingFilter, js_trim, strip_ansi_and_control, strip_model_thinking_tags};
+use crate::orchestrator::text::{LineBuffer, ThinkingFilter, js_trim, strip_ansi_and_control, strip_model_thinking_tags};
 
 #[derive(Default)]
 pub struct OpenCodeParser {
-    line_buffer: String,
+    line_buffer: LineBuffer,
     current_step_texts: Vec<String>,
     last_step_raw_text: String,
     latest_non_empty_text: String,
@@ -24,9 +24,7 @@ pub struct OpenCodeParser {
 
 impl OpenCodeParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        self.line_buffer.push_str(&strip_ansi_and_control(raw));
-        let mut lines: Vec<String> = self.line_buffer.split('\n').map(str::to_string).collect();
-        self.line_buffer = lines.pop().unwrap_or_default();
+        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
         let mut out = Feed::default();
         for line in lines {
             let res = self.process_line(&line);
@@ -40,7 +38,7 @@ impl OpenCodeParser {
     }
 
     pub fn flush(&mut self) -> Feed {
-        let tail = std::mem::take(&mut self.line_buffer);
+        let tail = self.line_buffer.take_rest();
         let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
         let flushed = self.filter.flush();
         Feed { terminal: res.terminal, delta: format!("{}{flushed}", res.delta), reset: false, tokens: res.tokens }
@@ -275,5 +273,23 @@ mod tests {
         assert_eq!(parser.aggregated(), Some(ParsedTokens { input: Some(0), output: Some(4), total: Some(4) }));
         assert_eq!(parse_output("no events"), None);
         assert_eq!(parse_output(&lines(&[json!({"type":"step_start"})])), None);
+    }
+
+    #[test]
+    fn opencode_a_long_line_costs_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut parser = OpenCodeParser::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert_eq!(parser.feed(&piece), Feed::default());
+        }
+        let feed = parser.feed("\n");
+        let scanned = parser.line_buffer.scanned();
+        assert!((TOTAL..=2 * TOTAL + CHUNK).contains(&scanned), "scanned={scanned}");
+        assert_eq!(feed.delta, "");
+        assert_eq!(feed.terminal.len(), TOTAL + 2);
+        assert!(feed.terminal.ends_with("\r\n"));
+        assert!(feed.terminal[..TOTAL].bytes().all(|b| b == b'x'));
     }
 }
