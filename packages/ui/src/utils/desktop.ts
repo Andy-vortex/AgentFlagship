@@ -26,6 +26,7 @@ export interface AgentOfficeDesktopBridge {
   onMenuAction?: (cb: (action: DesktopMenuAction) => void) => () => void;
   getAppVersion?: () => Promise<string | null>;
   takeKernelNotice?: () => Promise<KernelNotice | null>;
+  retryKernel?: () => Promise<boolean>;
   onKernelStatus?: (cb: (notice: KernelNotice) => void) => () => void;
 }
 
