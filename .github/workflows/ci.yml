@@ -312,6 +312,21 @@ jobs:
           else
             node scripts/verify-packaged-kernel.mjs packages/desktop/release/mac
           fi
+      - name: Verify packaged licence files (Linux)
+        if: runner.os == 'Linux'
+        run: node scripts/npm-licenses.mjs --packaged packages/desktop/release/linux-unpacked/resources
+      - name: Verify packaged licence files (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/npm-licenses.mjs --packaged packages/desktop/release/win-unpacked/resources
+      - name: Verify packaged licence files (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -d packages/desktop/release/mac-arm64 ]; then
+            node scripts/npm-licenses.mjs --packaged packages/desktop/release/mac-arm64/AgentFlagship.app/Contents/Resources
+          else
+            node scripts/npm-licenses.mjs --packaged packages/desktop/release/mac/AgentFlagship.app/Contents/Resources
+          fi
       - name: Verify packaged desktop app launch (Linux)
         if: runner.os == 'Linux'
         shell: bash

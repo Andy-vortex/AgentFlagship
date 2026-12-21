@@ -48,6 +48,10 @@
       {
         "from": "bundle/ui",
         "to": "ui"
+      },
+      {
+        "from": "bundle/licenses",
+        "to": "licenses"
       }
     ],
     "npmRebuild": false,
