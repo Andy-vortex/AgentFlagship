@@ -32,6 +32,15 @@ export function initialCommandListState(workspacePath: string): CommandListState
 }
 
 /**
+ * What the panel may show for `workspacePath`: the held state only if it belongs to that
+ * workspace, otherwise an empty state for it. Deciding this while rendering means a workspace
+ * switch never commits a frame with the previous workspace's commands and their buttons.
+ */
+export function visibleCommandListState(state: CommandListState, workspacePath: string): CommandListState {
+  return state.workspacePath === workspacePath ? state : initialCommandListState(workspacePath);
+}
+
+/**
  * 读取和操作工作区命令列表。每次读取带序号，只采用最后一次发出的读取结果，
  * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
  */

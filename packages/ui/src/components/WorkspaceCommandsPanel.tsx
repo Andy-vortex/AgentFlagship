@@ -7,6 +7,7 @@ import {
 import { apiClient } from '../api/client';
 import {
   initialCommandListState,
+  visibleCommandListState,
   WorkspaceCommandList,
   type CommandListApi,
   type CommandListState,
@@ -131,7 +132,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
 
 /**
  * 当前工作区里写好的命令：第一次出现或内容变化时在这里等你确认。
- * 换工作区时换一个读取器：旧工作区还没回来的结果直接作废，列表先清空再读。
+ * 换工作区时换一个读取器：旧工作区还没回来的结果直接作废，列表先清空再读；渲染时只显示属于当前工作区的状态。
  */
 export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: CommandListApi }> = ({ workspacePath, api = defaultApi }) => {
   const [state, setState] = useState<CommandListState>(() => initialCommandListState(workspacePath));
@@ -146,7 +147,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: Com
 
   return (
     <WorkspaceCommandsView
-      state={state}
+      state={visibleCommandListState(state, workspacePath)}
       onRefresh={() => void list.current?.load()}
       onAct={(request, action) => void list.current?.act(request, action)}
     />

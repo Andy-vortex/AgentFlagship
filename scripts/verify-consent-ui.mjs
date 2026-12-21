@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
@@ -133,6 +134,48 @@ test('switching to an empty workspace clears the old list and ignores its late a
   assert.equal(list.state.workspacePath, '');
   assert.deepEqual(list.state.requests, [], 'late /a answer does not appear under an empty workspace');
   assert.ok(seen.every((s) => s.workspacePath !== '' || s.requests.length === 0));
+});
+
+test('visibleCommandListState keeps the held state for the same workspace and returns an empty state for another or empty workspace', () => {
+  const heldA = {
+    ...state.initialCommandListState('/a'),
+    loading: false,
+    requests: [cmd('a1', '/a', 'node only-in-a.cjs')],
+  };
+  assert.equal(state.visibleCommandListState(heldA, '/a'), heldA);
+  assert.deepEqual(state.visibleCommandListState(heldA, '/b'), state.initialCommandListState('/b'));
+  assert.deepEqual(state.visibleCommandListState(heldA, ''), state.initialCommandListState(''));
+});
+
+test('rendering visibleCommandListState for another or empty workspace hides old commands and approval buttons', () => {
+  const heldA = {
+    ...state.initialCommandListState('/a'),
+    loading: false,
+    requests: [cmd('a1', '/a', 'node only-in-a.cjs')],
+  };
+
+  const forB = renderCommands(state.visibleCommandListState(heldA, '/b'));
+  assert.doesNotMatch(forB, /only-in-a/);
+  assert.doesNotMatch(forB, /允许执行/);
+
+  const forEmpty = renderCommands(state.visibleCommandListState(heldA, ''));
+  assert.doesNotMatch(forEmpty, /only-in-a/);
+  assert.doesNotMatch(forEmpty, /允许执行/);
+
+  // Control: rendering for the matching workspace still shows the command and approval button.
+  const forA = renderCommands(state.visibleCommandListState(heldA, '/a'));
+  assert.match(forA, /only-in-a/);
+  assert.match(forA, /允许执行/);
+});
+
+// This repo has no DOM test harness that can re-render React components with updated props,
+// so the wiring from WorkspaceCommandsPanel to WorkspaceCommandsView is verified on the source file.
+test('WorkspaceCommandsPanel does not bypass visibleCommandListState when passing held state to WorkspaceCommandsView', () => {
+  const panelSource = readFileSync(new URL('../packages/ui/src/components/WorkspaceCommandsPanel.tsx', import.meta.url), 'utf8');
+  const wired = panelSource.match(/state=\{visibleCommandListState\(state, workspacePath\)\}/g) ?? [];
+  const bypassed = panelSource.match(/state=\{state\}/g) ?? [];
+  assert.equal(wired.length, 1);
+  assert.equal(bypassed.length, 0);
 });
 
 test('switching workspace while an action is in flight drops its late result and error and leaves the new workspace unblocked', async () => {
