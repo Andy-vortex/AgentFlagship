@@ -113,4 +113,4 @@ pnpm package:mac      # 一键打包 macOS .app 与 .dmg 安装镜像
 
 本项目自有代码采用 [MIT 许可证](./LICENSE)，版权归 19871017。允许使用、修改、分发和销售代码副本；分发副本或实质性部分时，请保留版权和许可声明。
 
-各家 CLI 的名称、品牌图标和 Logo 等商标归各自权利人所有；本项目的 MIT 许可不授予第三方商标使用权，也不表示这些厂商为本项目背书。第三方代码、依赖及素材遵循各自的许可：3D 办公室用到的 three.js 和 React Three Fiber 是普通的 npm 依赖，各带许可文件；`packages/ui/public/models/` 里的 8 个角色和 16 个家具模型是 Kenney 的 CC0 素材，逐个列在 [Kenney CC0 说明](./packages/ui/public/models/LICENSE-CC0.txt) 里。逐项清单和待处理事项见 [第三方内容说明](./THIRD-PARTY-NOTICES.md)。
+各家 CLI 的名称、品牌图标和 Logo 等商标归各自权利人所有；本项目的 MIT 许可不授予第三方商标使用权，也不表示这些厂商为本项目背书。第三方代码、依赖及素材遵循各自的许可：3D 办公室用到的 three.js 和 React Three Fiber 是普通的 npm 依赖，各带许可文件；`packages/ui/public/models/` 里的角色、配件和家具模型都是 Kenney 的 CC0 素材，逐个列在 [Kenney CC0 说明](./packages/ui/public/models/LICENSE-CC0.txt) 里。逐项清单和待处理事项见 [第三方内容说明](./THIRD-PARTY-NOTICES.md)。

@@ -2,7 +2,7 @@
 // the kernel at /api/office3d/diy-config) are read and written without changing their shape.
 import type { Office3DDiyConfig, Office3DDiyItem, Office3DLightingMode } from '@agent-office/shared';
 import type { AnchorName, Placement, RoomPlan } from './layout.ts';
-import { CHARACTER_MODELS } from './profile.ts';
+import { CHARACTER_MODELS, STAGED_CHARACTER_MODELS } from './profile.ts';
 import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 
 export type { Placement } from './layout.ts';
@@ -29,7 +29,89 @@ export const FURNITURE_MODELS = {
 
 export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS];
 
-const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]);
+/**
+ * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet. They are
+ * allow-listed for the loader but are not offered in the shop or room arrangement; block U4 / U12c moves
+ * them into FURNITURE_MODELS when it draws them. Must be empty by the final block (Z1).
+ */
+export const STAGED_FURNITURE_MODELS = {
+  bookcaseOpen: '/models/furniture/bookcaseOpen.glb',
+  bookcaseClosedWide: '/models/furniture/bookcaseClosedWide.glb',
+  loungeSofa: '/models/furniture/loungeSofa.glb',
+  loungeSofaLong: '/models/furniture/loungeSofaLong.glb',
+  loungeChair: '/models/furniture/loungeChair.glb',
+  loungeDesignChair: '/models/furniture/loungeDesignChair.glb',
+  tableCoffee: '/models/furniture/tableCoffee.glb',
+  tableRound: '/models/furniture/tableRound.glb',
+  tableCross: '/models/furniture/tableCross.glb',
+  sideTable: '/models/furniture/sideTable.glb',
+  stoolBar: '/models/furniture/stoolBar.glb',
+  kitchenCoffeeMachine: '/models/furniture/kitchenCoffeeMachine.glb',
+  kitchenFridge: '/models/furniture/kitchenFridge.glb',
+  kitchenMicrowave: '/models/furniture/kitchenMicrowave.glb',
+  pottedPlant: '/models/furniture/pottedPlant.glb',
+  plantSmall1: '/models/furniture/plantSmall1.glb',
+  radio: '/models/furniture/radio.glb',
+  cabinetTelevision: '/models/furniture/cabinetTelevision.glb',
+  lampSquareTable: '/models/furniture/lampSquareTable.glb',
+  lampSquareFloor: '/models/furniture/lampSquareFloor.glb',
+  chairDesk: '/models/furniture/chairDesk.glb',
+  televisionVintage: '/models/furniture/televisionVintage.glb',
+  bookcaseOpenLow: '/models/furniture/bookcaseOpenLow.glb',
+  bookcaseClosedDoors: '/models/furniture/bookcaseClosedDoors.glb',
+  bookcaseClosed: '/models/furniture/bookcaseClosed.glb',
+  loungeSofaCorner: '/models/furniture/loungeSofaCorner.glb',
+  loungeSofaOttoman: '/models/furniture/loungeSofaOttoman.glb',
+  loungeDesignSofa: '/models/furniture/loungeDesignSofa.glb',
+  loungeChairRelax: '/models/furniture/loungeChairRelax.glb',
+  chairRounded: '/models/furniture/chairRounded.glb',
+  tableCoffeeGlass: '/models/furniture/tableCoffeeGlass.glb',
+  tableCoffeeSquare: '/models/furniture/tableCoffeeSquare.glb',
+  tableCoffeeGlassSquare: '/models/furniture/tableCoffeeGlassSquare.glb',
+  tableCloth: '/models/furniture/tableCloth.glb',
+  bench: '/models/furniture/bench.glb',
+  benchCushion: '/models/furniture/benchCushion.glb',
+  sideTableDrawers: '/models/furniture/sideTableDrawers.glb',
+  speakerSmall: '/models/furniture/speakerSmall.glb',
+  kitchenBlender: '/models/furniture/kitchenBlender.glb',
+  toaster: '/models/furniture/toaster.glb',
+  kitchenCabinet: '/models/furniture/kitchenCabinet.glb',
+  kitchenFridgeSmall: '/models/furniture/kitchenFridgeSmall.glb',
+  stoolBarSquare: '/models/furniture/stoolBarSquare.glb',
+  cardboardBoxOpen: '/models/furniture/cardboardBoxOpen.glb',
+  cardboardBoxClosed: '/models/furniture/cardboardBoxClosed.glb',
+  pillow: '/models/furniture/pillow.glb',
+  pillowBlue: '/models/furniture/pillowBlue.glb',
+  pillowLong: '/models/furniture/pillowLong.glb',
+  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
+  rugSquare: '/models/furniture/rugSquare.glb',
+  rugRectangle: '/models/furniture/rugRectangle.glb',
+  rugRound: '/models/furniture/rugRound.glb',
+  rugDoormat: '/models/furniture/rugDoormat.glb',
+  plantSmall3: '/models/furniture/plantSmall3.glb',
+  chairCushion: '/models/furniture/chairCushion.glb',
+  chairModernCushion: '/models/furniture/chairModernCushion.glb',
+  chairModernFrameCushion: '/models/furniture/chairModernFrameCushion.glb',
+  deskCorner: '/models/furniture/deskCorner.glb',
+} as const;
+
+/**
+ * Face accessory models shipped (block WM1, Kenney Mini Characters 2.0, CC0) that no view uses yet. They are
+ * allow-listed for the loader but are not drawn or offered in dressing yet; block U12a moves them out when
+ * it draws them. Must be empty by the final block (Z1).
+ */
+export const STAGED_ACCESSORY_MODELS = [
+  '/models/characters/aid-sunglasses.glb',
+  '/models/characters/aid-mask.glb',
+] as const;
+
+const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([
+  ...Object.values(FURNITURE_MODELS),
+  ...Object.values(STAGED_FURNITURE_MODELS),
+  ...CHARACTER_MODELS,
+  ...STAGED_CHARACTER_MODELS,
+  ...STAGED_ACCESSORY_MODELS,
+]);
 /** Texture the character models reference next to themselves. */
 const ALLOWED_TEXTURES: ReadonlySet<string> = new Set(['/models/characters/Textures/colormap.png']);
 
