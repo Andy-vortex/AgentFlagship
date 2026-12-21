@@ -84,8 +84,8 @@ export const DEFAULT_FILE_SECONDS = 60;
 
 // Per-file wall-clock ceiling: 3x the worst windows-2025 time in FILE_SECONDS, clamped to
 // [120s, 1200s]. 120s leaves headroom for tsx + kernel cold start on fast files; 1200s (20 min)
-// caps the slowest suite files (e.g. world-salary.test.ts, world-persona.test.ts) while keeping
-// a hung file from burning a 45-minute CI job before the remaining files run.
+// is only the upper clamp: no listed file reaches it today (3x the slowest one stays well below),
+// and it keeps a future slow or hung file from burning a 45-minute CI job before the rest run.
 export const FILE_TIMEOUT_MULTIPLIER = 3;
 export const MIN_FILE_TIMEOUT_SECONDS = 120;
 export const MAX_FILE_TIMEOUT_SECONDS = 1200;

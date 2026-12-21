@@ -9,7 +9,7 @@
 ## 怎么启动，怎么知道端口和令牌
 
 - 桌面外壳（`packages/desktop/src/kernel-manager.ts`）从 3001 开始找一个空闲端口，通过环境变量 `PORT` 与 `--ready-file <路径>` 参数直接启动 Rust 内核二进制（无 Node IPC 通道；原 TypeScript 内核的 IPC 方式已于阶段 1 移除）。
-- 内核开始监听后把就绪消息 `{"type":"kernel-ready","port":…,"token":…}` 写入 `--ready-file`（仅本人可读）。桌面外壳读取后用令牌轮询 `GET /api/health`，最多等 15 秒。
+- 内核开始监听后把就绪消息 `{"type":"kernel-ready","port":…,"token":…}` 写入 `--ready-file`（仅本人可读）。桌面外壳读取后用令牌轮询 `GET /api/health`，从启动算起最多等 30 秒（`packages/desktop/src/kernel-launch.ts` 的 `readyTimeoutMs`）。
 - 其他启动方（例如一致性测试套件）同样通过 `--ready-file <路径>` 获取就绪消息。
 - 令牌每次启动都换新，不进环境变量。参数、环境变量、退出码和数据目录见 [`process.md`](./kernel-contract/process.md)。
 
