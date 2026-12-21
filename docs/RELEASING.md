@@ -6,7 +6,7 @@
 
 > **上游声明：v2.0.0 是最终开源版。** 以下清单保留供复核。最终版须在同一提交、全新临时仓库中以预置判定器完成 R1–R10 真实演练并逐题举证。提交发生变化，十题全部重跑；不得复用其他提交的测试、安装包或 CI。全量回归和双平台 CI 未通过，不打标签、不创建草稿、不发布。发布后仅本地自用。
 
-- [ ] 在干净分支同步根包、desktop、kernel、shared、ui 的版本，更新 README.md、README.en.md 的标题、版本说明链接、校验示例和下载直链、CHANGELOG 和 docs/releases 下的版本说明。运行 `pnpm install --frozen-lockfile`，依次执行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。核对版本说明和 MIT / 第三方声明。
+- [ ] 在干净分支同步根包、desktop、shared、ui 的 `package.json` 和 `crates/kernel/Cargo.toml` 的版本，更新 README.md、README.en.md 的标题、版本说明链接、校验示例和下载直链、CHANGELOG 和 docs/releases 下的版本说明。运行 `pnpm install --frozen-lockfile`，依次执行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。核对版本说明和 MIT / 第三方声明。
 - [ ] Apple Silicon 真机上执行 `pnpm --filter @agent-office/desktop test:mac-image`。隔离验证 Electron 启动与刷新、浏览器断线恢复；自有凭据的真实 CLI 仅在本地合成项目运行，不把用户数据放入 CI。
 - [ ] 提交，执行 `pnpm package:mac`、`pnpm verify:mac` 和 `node scripts/release.mjs prepare`。检查实际镜像中版本、提交、通道、只读挂载、临时安装及历史库恢复；校验文件位于 packages/desktop/release/SHA256SUMS。只做 ad hoc 签名，不做付费公证。
 - [ ] 先推送候选分支，核实同一 SHA 的 Ubuntu 与 macOS 两个 CI 任务全部成功、基线仍一致，才快进推送 main。main 同一提交双平台再次通过后在**同一提交**创建并推送附注标签。用正常的 gh 登录环境执行以下命令，不在隔离测试 HOME 下发布。
