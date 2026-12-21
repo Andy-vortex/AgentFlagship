@@ -10,8 +10,8 @@ import {
   type OfficePlan, type OfficeWorld, type PlanMember, type ZoneId,
 } from '../../src/office3d/logic/officePlan.ts';
 
-const T0: OfficeWorld = { hall: false };
-const HALL: OfficeWorld = { hall: true };
+const T0: OfficeWorld = { level: 0 };
+const HALL: OfficeWorld = { level: 1 };
 const MIX: readonly Activity[] = ['working', 'resting', 'waitingUser', 'waitingColleague', 'working', 'offline', 'resting'];
 
 const id = (i: number) => 'm' + String(i).padStart(2, '0');
@@ -47,15 +47,15 @@ test('the default mapping from the six activities to zones', () => {
 
 test('five zones on the 0.4 grid; the meeting zone only with the hall; zones do not overlap', () => {
   assert.equal(CELL, 0.4);
-  assert.deepEqual([...ZONE_IDS], ['desks', 'board', 'meeting', 'lounge', 'shop']);
+  assert.deepEqual([...ZONE_IDS], ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby']);
   for (const [world, rows] of [[T0, 2], [T0, 3], [T0, 4], [HALL, 4]] as const) {
     const plan = planOfficeRoom(world, rows);
     assert.equal(plan.gridCols * CELL, plan.halfW * 2);
     assert.ok(Math.abs(plan.gridRows * CELL - plan.halfD * 2) < 1e-9, 'the room is a whole number of cells');
     const ids = Object.keys(plan.zones).sort();
-    assert.deepEqual(ids, (world.hall ? ['board', 'desks', 'lounge', 'meeting', 'shop'] : ['board', 'desks', 'lounge', 'shop']));
-    assert.equal(plan.meeting === null, !world.hall);
-    assert.equal(zoneBounds(plan, 'meeting') === null, !world.hall);
+    assert.deepEqual(ids, (world.level >= 1 ? ['board', 'desks', 'lounge', 'meeting', 'shop'] : ['board', 'desks', 'lounge', 'shop']));
+    assert.equal(plan.meeting === null, !(world.level >= 1));
+    assert.equal(zoneBounds(plan, 'meeting') === null, !(world.level >= 1));
     const owner = new Map<string, ZoneId>();
     for (const z of Object.values(plan.zones)) {
       const c = z!.cells;
@@ -286,7 +286,7 @@ test('walks never cross a table: every route between two places, checked on a fi
           const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.02);
           for (let k = 0; k <= steps; k++) {
             const p = { x: a.x + ((b.x - a.x) * k) / steps, z: a.z + ((b.z - a.z) * k) / steps };
-            assert.notEqual(grid.at(p.x, p.z), OCCUPANCY.furniture, `${n}${world.hall ? ' hall' : ''}: ${JSON.stringify(p)} on the way from ${JSON.stringify([from.x, from.z])} to ${JSON.stringify([to.x, to.z])}`);
+            assert.notEqual(grid.at(p.x, p.z), OCCUPANCY.furniture, `${n}${world.level >= 1 ? ' hall' : ''}: ${JSON.stringify(p)} on the way from ${JSON.stringify([from.x, from.z])} to ${JSON.stringify([to.x, to.z])}`);
           }
         }
       }

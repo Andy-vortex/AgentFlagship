@@ -16,8 +16,8 @@ const PATTERN: readonly Activity[] = [
   'working', 'resting', 'working', 'waitingUser', 'resting', 'working',
   'working', 'waitingColleague', 'resting', 'working', 'offline', 'working', 'resting', 'working',
 ];
-const T0: OfficeWorld = { hall: false };
-const HALL: OfficeWorld = { hall: true };
+const T0: OfficeWorld = { level: 0 };
+const HALL: OfficeWorld = { level: 1 };
 
 interface Row { id: string; activity: Activity; phase?: Phase; isSupervisor?: boolean }
 

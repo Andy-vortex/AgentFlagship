@@ -61,6 +61,8 @@ const ZONE_BUTTON_LABELS: Readonly<Record<ZoneId, string>> = Object.freeze({
   meeting: '会议',
   lounge: '休息',
   shop: '商店区',
+  terrace: '露台',
+  lobby: '大堂',
 });
 
 const ZONE_ARIA_TARGETS: Readonly<Record<ZoneId, string>> = Object.freeze({
@@ -69,6 +71,8 @@ const ZONE_ARIA_TARGETS: Readonly<Record<ZoneId, string>> = Object.freeze({
   meeting: '会议区',
   lounge: '休息区',
   shop: '商店区',
+  terrace: '露台',
+  lobby: '大堂',
 });
 
 /** Button text for a camera zone shortcut (uses 「商店区」 so it never collides with the 「商店」 panel button). */
@@ -89,6 +93,11 @@ export function zoneDisabledTip(zone: ZoneId): string {
 /** Stable DOM id for the sr-only element describing why a camera zone button is locked. */
 export function zoneDisabledTipId(zone: ZoneId): string {
   return `office3d-zone-tip-${zone}`;
+}
+
+/** Zones whose toolbar button only appears once the room has them (the terrace and the lobby); the rest always show. */
+export function zoneButtonShown(zone: ZoneId, locked: boolean): boolean {
+  return !locked || (zone !== 'terrace' && zone !== 'lobby');
 }
 
 /**

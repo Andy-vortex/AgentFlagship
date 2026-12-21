@@ -8,12 +8,14 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
+import { NO_SEAT_HINTS, levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   activeCameraZone,
   toolbarTopOffset,
   zoneButtonAriaLabel,
   zoneButtonLabel,
+  zoneButtonShown,
   zoneDisabledTip,
   zoneDisabledTipId,
 } from './scene/sceneContext.ts';
@@ -139,10 +141,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
 
-  // Remembers the last seating, so people keep their desks while others come and go. Each member goes to
-  // the zone of their state (logic/members.ts zoneFor); a locked or full zone keeps them at their desk.
+  // The office grows with the room expansions the treasury bought (logic/officeWorld.ts); the screenshot
+  // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions once block R15 brings them.
+  const [levelSwitch] = useState(() => levelOverride(typeof window === 'undefined' ? undefined : window));
+  const worldStatus = useWorldStore(s => s.status);
+  const inventory = useWorldStore(s => s.inventory);
+  const officeWorld = useMemo(
+    () => (levelSwitch !== null ? { level: levelSwitch } : officeWorldOf(worldStatus, inventory)),
+    [levelSwitch, worldStatus, inventory],
+  );
   const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
-  const layout = useMemo(() => planner(null, members), [planner, members]);
+  const layout = useMemo(() => planner(officeWorld, members, NO_SEAT_HINTS), [planner, officeWorld, members]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
@@ -367,6 +376,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       data-camera-zone={cameraReport?.focus ?? 'home'}
       data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
       data-camera-distance={cameraReport?.distance}
+      data-office-level={layout.plan.level}
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
@@ -459,6 +469,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             <div className="o3d-toolbar__group" role="group" aria-label="看哪个区">
               {ZONE_IDS.map((zone, i) => {
                 const locked = lockedZones.has(zone);
+                if (!zoneButtonShown(zone, locked)) return null;
                 const label = zoneButtonLabel(zone);
                 const ariaLabel = zoneButtonAriaLabel(zone);
                 const disabledTip = locked ? zoneDisabledTip(zone) : undefined;
@@ -481,7 +492,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                   </button>
                 );
               })}
-              {ZONE_IDS.filter(zone => lockedZones.has(zone)).map(zone => (
+              {ZONE_IDS.filter(zone => lockedZones.has(zone) && zoneButtonShown(zone, true)).map(zone => (
                 <span key={zone} id={zoneDisabledTipId(zone)} className="o3d-sr">{zoneDisabledTip(zone)}</span>
               ))}
             </div>

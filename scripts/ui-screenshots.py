@@ -893,6 +893,42 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def scene_levels(s):
+    """U1: the office at every level with 20 stand-in people (page switch __AO_OFFICE3D_LEVEL__). Positions and
+    camera only: the new rooms' furniture is drawn by a later block."""
+    def body(scene):
+        for level in range(7):
+            close_stage(s)
+            s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
+            open_view(s, '3d')
+            wait_3d(s, 2000)
+            expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
+            expect(tid(s, 'office3d-fallback')).to_have_count(0)
+            for zone, unlocked in (('meeting', 1), ('terrace', 4), ('lobby', 5)):
+                if zone == 'meeting':
+                    expect(tid(s, 'office3d-zone-meeting')).to_have_count(1)
+                    if level >= unlocked:
+                        expect(tid(s, 'office3d-zone-meeting')).not_to_have_attribute('aria-disabled', 'true')
+                else:
+                    expect(tid(s, 'office3d-zone-' + zone)).to_have_count(1 if level >= unlocked else 0)
+            s.shot(scene, f'office3d-level-{level}-light-1440')
+            if level in (3, 6):
+                s.set_theme('dark')
+                s.shot(scene, f'office3d-level-{level}-dark-1440')
+                s.set_theme('light')
+            if level == 6:
+                tid(s, 'office3d').focus()
+                s.page.keyboard.press('7')
+                expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'lobby')
+                s.shot(scene, 'office3d-level-6-lobby-light-1440')
+                s.size(1024, 768)
+                s.shot(scene, 'office3d-level-6-light-1024')
+                s.size(1440, 900)
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-levels', body, console_ok=world_404)
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -934,6 +970,10 @@ with sync_playwright() as api:
             flat = Shots(browser, advice, None, clock + NO_WEBGL + 'window.__AO_OFFICE3D_TEAM__ = 8;', 'no-webgl'); pages.append(flat)
             scene_room(flat, 'office3d-fallback', fallback=True)
             flat.close()
+        if not only or 'office3d-levels' in only:
+            lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
+            scene_levels(lv)
+            lv.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
