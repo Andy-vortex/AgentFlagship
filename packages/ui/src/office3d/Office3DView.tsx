@@ -48,6 +48,7 @@ import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
+import { OfficeSounds } from './sound/OfficeSounds';
 import './office3d.css';
 
 /** Width the card and the arrange panel cover on the right (300 px wide + 12 px margin + a little air). */
@@ -417,6 +418,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </SceneErrorBoundary>
       )}
 
+      <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} />
       <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined}>
         <div className="o3d-toolbar__main">
           <div className="o3d-toolbar__group">

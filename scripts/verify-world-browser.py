@@ -11,6 +11,8 @@ P3c (check_p3c_polish): one name per view, the palette in Chinese, ledger rows i
 top bar, the maximized workspace window covering exactly the workspace, and Esc with nothing open closing the workspace.
 P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focus inside, close the top layer only
 on Escape and hand focus back; the command palette names members by their world name.
+WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
+synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
@@ -862,6 +864,124 @@ def check_p3c_polish(browser, url, tmp, out):
             page.close()
 
 
+def check_world_sound(browser, url, tmp, out):
+    """WU11: office sound defaults off with zero AudioContext created, preview creates one when enabled,
+    closing the toggle closes the context, and subsequent purchases stay silent."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script("""
+        window.__AO_WORLD_FIXTURE__ = true;
+        window.__AO_OFFICE3D_TEAM__ = 3;
+        window.__AO_AUDIO_LOG__ = { created: 0, closed: 0, oscillators: 0, sources: 0 };
+        (function () {
+          const Base = window.AudioContext || window.webkitAudioContext;
+          if (!Base) return;
+          class TrackedAudioContext extends Base {
+            constructor(...args) {
+              super(...args);
+              window.__AO_AUDIO_LOG__.created += 1;
+            }
+            createOscillator(...args) {
+              window.__AO_AUDIO_LOG__.oscillators += 1;
+              return super.createOscillator(...args);
+            }
+            createBufferSource(...args) {
+              window.__AO_AUDIO_LOG__.sources += 1;
+              return super.createBufferSource(...args);
+            }
+            close(...args) {
+              window.__AO_AUDIO_LOG__.closed += 1;
+              return super.close(...args);
+            }
+          }
+          window.AudioContext = TrackedAudioContext;
+          window.webkitAudioContext = TrackedAudioContext;
+        })();
+    """)
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded')
+        connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+
+        def audio_log():
+            return page.evaluate('() => window.__AO_AUDIO_LOG__')
+
+        def buy_item(tab_id, item_id):
+            if page.get_by_test_id('shop-panel').count() == 0:
+                page.get_by_test_id('office3d-shop-btn').click()
+                expect(page.get_by_test_id('shop-panel')).to_be_visible()
+            page.get_by_test_id(f'shop-tab-{tab_id}').click()
+            item = page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+            expect(item).to_be_visible()
+            item.get_by_test_id('shop-buy').click()
+            expect(item.get_by_test_id('shop-confirm')).to_be_visible()
+            item.get_by_test_id('shop-confirm-buy').click()
+            expect(item.get_by_test_id('shop-result')).to_be_visible()
+
+        page.get_by_test_id('view-tab-3d').click()
+        expect(page.get_by_test_id('office3d-shop-btn')).to_be_visible()
+        buy_item('furniture', 'furniture.plant')
+        assert audio_log()['created'] == 0, audio_log()
+
+        page.keyboard.press('Control+,')
+        page.get_by_test_id('settings-tab-worldOffice').click()
+        toggle = page.get_by_test_id('world-sound-toggle')
+        volume = page.get_by_test_id('world-sound-volume')
+        preview = page.get_by_test_id('world-sound-preview')
+        expect(toggle).to_be_visible()
+        expect(toggle).not_to_be_checked()
+        expect(volume).to_be_disabled()
+        expect(preview).to_be_disabled()
+
+        toggle.click()
+        expect(toggle).to_be_checked()
+        expect(volume).to_be_enabled()
+        expect(preview).to_be_enabled()
+        saved = page.evaluate("() => JSON.parse(localStorage.getItem('ao.world.sound') || 'null')")
+        assert saved and saved.get('on') is True, saved
+
+        page.emulate_media(color_scheme='light')
+        page.wait_for_timeout(150)
+        page.screenshot(path=str(out / 'world-sound-settings-light.png'))
+        page.emulate_media(color_scheme='dark')
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(out / 'world-sound-settings-dark.png'))
+        page.emulate_media(color_scheme='light')
+
+        preview.click()
+        page.wait_for_function(
+            '() => window.__AO_AUDIO_LOG__.created === 1 && window.__AO_AUDIO_LOG__.oscillators >= 1',
+            timeout=2000,
+        )
+
+        page.keyboard.press('Escape')
+        expect(toggle).to_have_count(0)
+
+        buy_item('apparel', 'apparel.head.cap-blue')
+        page.wait_for_timeout(1000)
+        assert audio_log()['created'] == 1, audio_log()
+
+        page.keyboard.press('Control+,')
+        page.get_by_test_id('settings-tab-worldOffice').click()
+        expect(toggle).to_be_checked()
+        toggle.click()
+        expect(toggle).not_to_be_checked()
+        assert audio_log()['closed'] >= 1, audio_log()
+
+        page.keyboard.press('Escape')
+        expect(toggle).to_have_count(0)
+
+        buy_item('apparel', 'apparel.desk.cactus')
+        assert audio_log()['created'] == 1, audio_log()
+        assert not errors, errors
+        print('PASS world sound: default off (0 AudioContext), preview synthesizes, toggle off closes', flush=True)
+    finally:
+        page.close()
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -1164,6 +1284,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_world_dialogs(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
         check_p3c_polish(browser, url, tmp, out)
+        check_world_sound(browser, url, tmp, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)
