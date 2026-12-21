@@ -16,6 +16,11 @@
       "import": "./src/world.ts",
       "default": "./src/world.ts"
     },
+    "./org": {
+      "types": "./src/org.ts",
+      "import": "./src/org.ts",
+      "default": "./src/org.ts"
+    },
     "./protocol": {
       "types": "./src/protocol.ts",
       "import": "./src/protocol.ts",
