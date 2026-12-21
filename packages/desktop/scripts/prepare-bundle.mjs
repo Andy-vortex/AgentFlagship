@@ -1,3 +1,4 @@
+import { LICENSES_DIR, NOTICES_COPY, writeNpmLicenses } from '../../../scripts/npm-licenses.mjs';
 import { verifyVersion } from '../../../scripts/verify-version.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -63,6 +64,19 @@ export function prepareRustKernelBundle(options = {}) {
   return { srcBin, dstBin, binName };
 }
 
+/**
+ * 把随应用分发的 npm 依赖的许可汇总、NOTICE 汇总和 THIRD-PARTY-NOTICES.md 写进 bundle/licenses/（N1）。
+ * 有没登记的依赖、许可不在白名单里等问题时直接抛错，不静默跳过。
+ */
+export function prepareLicenseBundle(options = {}) {
+  const root = options.repoRoot ?? repoRoot;
+  const outDir = options.outDir ?? path.join(bundleDir, LICENSES_DIR);
+  fs.mkdirSync(outDir, { recursive: true });
+  const { count, files } = writeNpmLicenses(root, outDir);
+  fs.copyFileSync(path.join(root, NOTICES_COPY), path.join(outDir, NOTICES_COPY));
+  return { outDir, count, files: [...files, NOTICES_COPY] };
+}
+
 export function prepareBundle() {
   const { version, channel } = verifyVersion(repoRoot);
 
@@ -106,6 +120,9 @@ export function prepareBundle() {
   fs.mkdirSync(bundleKernelDir, { recursive: true });
   fs.mkdirSync(bundleUiDir, { recursive: true });
 
+  // 4b. npm 依赖的许可与 NOTICE 汇总、THIRD-PARTY-NOTICES.md（在编内核之前，登记表对不上就早点失败）
+  const licenses = prepareLicenseBundle();
+
   // 5. 构建并拷贝 Rust 内核 release 二进制到 bundle/kernel/
   const { dstBin: rustKernelCheck } = prepareRustKernelBundle();
 
@@ -125,6 +142,7 @@ export function prepareBundle() {
   console.log('[prepare-bundle] 独立桌面运行资源组装完成:');
   console.log(`  - kernel: ${rustKernelCheck}`);
   console.log(`  - ui:     ${uiIndexCheck}`);
+  console.log(`  - licenses: ${licenses.outDir} (${licenses.count} npm packages)`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

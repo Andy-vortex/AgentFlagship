@@ -2,7 +2,7 @@
 
 本文列出仓库里**不是通过 npm 安装**的第三方或来源需要说明的内容：每项写明路径、是什么、许可和来源。按提交 `cc87b8a` 核对（2026-12-17）；第 1、2 节在 3D 办公室重写时按新的目录内容更新。“来源未能从仓库内确认”表示仓库里的文件、许可文本和 Git 历史都不足以说明它从哪里来；这里不做猜测。
 
-项目自有代码采用 [MIT 许可证](./LICENSE)（版权归 19871017）。npm 依赖各自带有许可文件，随依赖一起安装，不在本文范围内。
+项目自有代码采用 [MIT 许可证](./LICENSE)（版权归 19871017）。npm 依赖不在本文逐项列出：随应用分发的 npm 包（`packages/ui`、`packages/shared`、`packages/desktop` 的运行依赖及其传递依赖，外加把自身代码编进产物的构建工具）登记在 `scripts/npm-licenses.json`；打包时由 `scripts/npm-licenses.mjs` 从 `node_modules` 汇总各包自带的许可全文和 NOTICE，放进安装包的 `licenses/` 目录（`THIRD-PARTY-NPM-LICENSES.txt`、`NOTICE.txt`），本文件也一起放在那里。
 
 ## 1. 3D 办公室（已不含内置第三方引擎）
 
@@ -212,11 +212,11 @@ SOFTWARE.
 5. **`promo-video/` 的素材**仍是上面已删除文件的副本（该工程独立，本次未动）；处理方式相同，另需核对 Remotion 的许可条款是否适用。
 6. ~~Magpie 的出处~~：引擎已删除，不再随仓库和安装包分发。
 7. **CLI 图标**：记录出处，或换成纯文字或中性图形，以减少商标风险。
-8. **随包附带本文件**：桌面安装包目前只附带项目自己的 MIT 许可文件。
+8. ~~随包附带本文件~~：安装包的 `licenses/` 目录现在附带本文件和 npm 依赖的许可、NOTICE 汇总（N1）。Rust 内核用到的 crate 的许可汇总、Electron / Chromium 自带许可文件的核对还没有做。
 
 ## English
 
-This file lists the non-npm items in the repository whose licence or origin needs stating, checked at commit `cc87b8a`; sections 1 and 2 were updated with the 3D office rewrite. Project code is MIT (Copyright 19871017); npm dependencies carry their own licences.
+This file lists the non-npm items in the repository whose licence or origin needs stating, checked at commit `cc87b8a`; sections 1 and 2 were updated with the 3D office rewrite. Project code is MIT (Copyright 19871017). npm packages shipped in the app are registered in `scripts/npm-licenses.json`; packaging collects their licence texts and NOTICE files into `licenses/` in the installer, next to a copy of this file.
 
 - **3D office**: the bundled third-party scene script (Magpie, MIT, origin not established), its bridge and its licence file were removed when the fork rewrote the 3D view. The new office is the project's own code on top of the npm packages `three` and `@react-three/fiber` (MIT), which carry their own licences. `@react-three/drei` is not used.
 - **3D models** (`packages/ui/public/models/`): Kenney CC0 characters, face accessories and furniture models, all byte-identical to the official kenney.nl zips and listed by name in `LICENSE-CC0.txt` (a CC0 summary, not the full legal code) and in `ASSETS.json`. Some are shipped for later blocks and not drawn yet. The nine furniture models and the 13 `concept-refs` images whose origin could not be established were deleted earlier. The office loads models only from its allow-list.
