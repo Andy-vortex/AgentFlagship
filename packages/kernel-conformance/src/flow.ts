@@ -66,6 +66,8 @@ export interface WorkerRule {
   spawn?: WorkerSpawnRule[];
   /** Relative path under test root (or absolute path) to wait for before exiting. */
   waitForFile?: string;
+  /** Names of environment variables the worker stub logs ({ event: 'env' }) with their values, null when unset. */
+  env?: string[];
   /** The n-th call this rule answers runs with attempts[n] laid over the rule (see scripted-cli.mjs). */
   attempts?: Array<Omit<WorkerRule, 'match' | 'attempts'>>;
 }
