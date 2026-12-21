@@ -7,18 +7,27 @@ use crate::orchestrator::git_run;
 
 #[cfg(test)]
 use super::CrashPoint;
-use super::helpers::{classify_target, io_err, is_initial_phase, join_rel, prune_empty_dirs, rel_beside, validate_journal_names};
+use super::helpers::{
+    classify_target, collect_residual_temp_ops, io_err, is_initial_phase, join_rel, prune_empty_dirs, rel_beside, validate_journal_names,
+};
 use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
 
 impl Writer {
-    /// Explicit rollback (never called from Drop). Returns the list of paths that could not be
-    /// restored (if non-empty, journal stays `RollingBack` for `recover`).
+    /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
+    /// could not be restored or still has residual temp files (if non-empty, journal stays
+    /// `RollingBack` for `recover`).
     pub(super) fn rollback(
         &self,
         ctx: &mut JournalCtx<'_>,
         reason: &str,
         initial_unrestored: Option<String>,
-    ) -> Result<Vec<String>, WritebackError> {
+        not_restored: &mut Vec<String>,
+    ) -> Result<(), WritebackError> {
+        if let Some(p) = initial_unrestored
+            && !not_restored.contains(&p)
+        {
+            not_restored.push(p);
+        }
         if !validate_journal_names(ctx.journal) {
             return Err(WritebackError::Journal("invalid registered names in journal".into()));
         }
@@ -26,14 +35,9 @@ impl Writer {
         ctx.journal.outcome = Some(reason.to_string());
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack", e))?;
 
-        let mut not_restored: Vec<String> = Vec::new();
-        if let Some(p) = initial_unrestored {
-            not_restored.push(p);
-        }
-
         // Normalize any in-flight operation (e.g. M3..M4, D1..D2, A2..A3) before restoring.
         let mut norm_state = RecoverLists::default();
-        self.cleanup_registered_in_rollback(ctx, &mut norm_state, &mut not_restored);
+        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored);
 
         for k in (0..ctx.journal.ops.len()).rev() {
             let rel = ctx.journal.ops[k].path.clone();
@@ -79,7 +83,10 @@ impl Writer {
         }
 
         // Final cleanup of registered tmp/rtmp and old (respecting P2: never delete old while T is absent).
-        self.cleanup_registered_in_rollback(ctx, &mut norm_state, &mut not_restored);
+        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored);
+
+        // Verify no registered tmp/rtmp/old remains on disk before writing a terminal state.
+        collect_residual_temp_ops(ctx.journal, not_restored);
 
         if not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
@@ -88,7 +95,7 @@ impl Writer {
             ctx.journal.outcome = Some(reason.to_string());
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RolledBack", e))?;
         }
-        Ok(not_restored)
+        Ok(())
     }
 
     fn cleanup_registered_in_rollback(&self, ctx: &mut JournalCtx<'_>, state: &mut RecoverLists, not_restored: &mut Vec<String>) {
@@ -111,7 +118,9 @@ impl Writer {
                     self.fire_place(k, &target);
                     match self.place_no_clobber(k, rel_dir, &old_path, &target) {
                         Ok(()) => {
-                            let _ = self.retry_io(k, || fs::remove_file(&old_path));
+                            if self.retry_io(k, || fs::remove_file(&old_path)).is_err() && !not_restored.contains(&rel) {
+                                not_restored.push(rel.clone());
+                            }
                         }
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             if self.normalize_t_and_o(ctx, k, state).is_err() && !not_restored.contains(&rel) {
@@ -131,8 +140,12 @@ impl Writer {
                     not_restored.push(p.clone());
                 }
             }
-            let _ = self.remove_registered_file(ctx, k, &tmp_path);
-            let _ = self.remove_registered_file(ctx, k, &rtmp_path);
+            if self.remove_registered_file(ctx, k, &tmp_path).is_err() && !not_restored.contains(&rel) {
+                not_restored.push(rel.clone());
+            }
+            if self.remove_registered_file(ctx, k, &rtmp_path).is_err() && !not_restored.contains(&rel) {
+                not_restored.push(rel.clone());
+            }
         }
     }
 
@@ -225,8 +238,11 @@ impl Writer {
                     self.fire_place(k, &target);
                     match self.place_no_clobber(k, rel_dir, &old_path, &target) {
                         Ok(()) => {
-                            let _ = self.retry_io(k, || fs::remove_file(&old_path));
-                            state.tmp_removed.push(rel_beside(&rel, &old_name));
+                            if self.retry_io(k, || fs::remove_file(&old_path)).is_ok() {
+                                state.tmp_removed.push(rel_beside(&rel, &old_name));
+                            } else if !state.not_restored.contains(&rel) {
+                                state.not_restored.push(rel.clone());
+                            }
                         }
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             // T appeared concurrently -> handle as N2 / N3.
@@ -326,12 +342,26 @@ impl Writer {
             }
 
             if !switched_to_restore {
-                ctx.journal.state = JournalState::Recovered;
-                ctx.journal.outcome = Some("forward".to_string());
-                journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write recovered forward", e))?;
+                collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
+                if state.not_restored.is_empty() {
+                    ctx.journal.state = JournalState::Recovered;
+                    ctx.journal.outcome = Some("forward".to_string());
+                    journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write recovered forward", e))?;
+                    return Ok(Recovered {
+                        id: ctx.journal.id.clone(),
+                        forward: true,
+                        completed: state.completed,
+                        restored: state.restored,
+                        kept_user: state.kept_user,
+                        not_restored: state.not_restored,
+                        tmp_removed: state.tmp_removed,
+                        rescued: state.rescued,
+                    });
+                }
+                journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write unfinished forward", e))?;
                 return Ok(Recovered {
                     id: ctx.journal.id.clone(),
-                    forward: true,
+                    forward: false,
                     completed: state.completed,
                     restored: state.restored,
                     kept_user: state.kept_user,
@@ -360,8 +390,11 @@ impl Writer {
                 self.fire_place(k, &target);
                 match self.place_no_clobber(k, rel_dir, &old_path, &target) {
                     Ok(()) => {
-                        let _ = self.retry_io(k, || fs::remove_file(&old_path));
-                        state.tmp_removed.push(rel_beside(&rel, &old_name));
+                        if self.retry_io(k, || fs::remove_file(&old_path)).is_ok() {
+                            state.tmp_removed.push(rel_beside(&rel, &old_name));
+                        } else if !state.not_restored.contains(&rel) {
+                            state.not_restored.push(rel);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         self.normalize_t_and_o(&mut ctx, k, &mut state)?;
@@ -443,6 +476,7 @@ impl Writer {
             }
         }
 
+        collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
         if state.not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
             prune_empty_dirs(&ctx.journal.root, &created);

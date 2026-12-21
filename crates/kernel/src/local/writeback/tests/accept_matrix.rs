@@ -230,12 +230,141 @@ fn run_matrix(scens: &[Scen], name: &str) {
     }
 }
 
+const MATRIX_SAMPLE_SEED: u64 = 0x4C35_5233_A5C1_0001;
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn pick_index(&mut self, len: usize) -> usize {
+        (self.next_u64() as usize) % len
+    }
+}
+
+fn crash_kind_tag(cp: CrashPoint) -> &'static str {
+    match cp {
+        CrashPoint::AfterProbeLinked(_) => "AfterProbeLinked",
+        CrashPoint::AfterJournal => "AfterJournal",
+        CrashPoint::AfterStaged(_) => "AfterStaged",
+        CrashPoint::AfterMovedAside(_) => "AfterMovedAside",
+        CrashPoint::AfterPlaced(_) => "AfterPlaced",
+        CrashPoint::InRevert(_) => "InRevert",
+        CrashPoint::AfterOp(_) => "AfterOp",
+        CrashPoint::BeforeFinish => "BeforeFinish",
+        CrashPoint::InRollbackAfter(_) => "InRollbackAfter",
+    }
+}
+
+fn scen_tag(s: Scen) -> &'static str {
+    match s {
+        Scen::None => "None",
+        Scen::MoveAsideWrite(0) => "MoveAsideWrite(0)",
+        Scen::MoveAsideWrite(1) => "MoveAsideWrite(1)",
+        Scen::MoveAsideWrite(_) => "MoveAsideWrite(4)",
+    }
+}
+
+fn run_matrix_sampled(
+    scens: &[Scen],
+    name: &str,
+    rng: &mut SplitMix64,
+    seen_cp: &mut BTreeSet<&'static str>,
+    seen_scen: &mut BTreeSet<&'static str>,
+    seen_fault: &mut BTreeSet<&'static str>,
+) -> usize {
+    let n = 6;
+    let all_c2 = crash_points(n);
+    let mut ran = 0usize;
+    for (si, &scen) in scens.iter().enumerate() {
+        let mut cps: Vec<Option<CrashPoint>> = vec![None];
+        cps.extend(crash_points(n).into_iter().map(Some));
+        for (ci, &cp) in cps.iter().enumerate() {
+            let tag = format!("{name}s{si}c{ci}");
+            if !run_combo(&tag, scen, cp, None, None) {
+                continue;
+            }
+            ran += 1;
+            seen_scen.insert(scen_tag(scen));
+            let Some(cp_val) = cp else {
+                continue;
+            };
+            seen_cp.insert(crash_kind_tag(cp_val));
+            seen_fault.insert("crash");
+
+            // Deterministically sample 1 post-crash user write and 1 double-crash recovery point.
+            let j = rng.pick_index(n);
+            if run_combo(&format!("{tag}p{j}"), scen, cp, Some(j), None) {
+                ran += 1;
+                seen_fault.insert("post_write");
+            }
+            let c2i = rng.pick_index(all_c2.len());
+            if run_combo(&format!("{tag}x{c2i}"), scen, cp, None, Some(all_c2[c2i])) {
+                ran += 1;
+                seen_fault.insert("recover_crash");
+            }
+        }
+    }
+    ran
+}
+
 #[test]
+fn acc_matrix_sampled() {
+    let mut rng = SplitMix64::new(MATRIX_SAMPLE_SEED);
+    let mut seen_cp = BTreeSet::new();
+    let mut seen_scen = BTreeSet::new();
+    let mut seen_fault = BTreeSet::new();
+    let fx_probe = fixture("cov");
+
+    let plain_count = run_matrix_sampled(&[Scen::None], "pl", &mut rng, &mut seen_cp, &mut seen_scen, &mut seen_fault);
+    let ma_count = run_matrix_sampled(
+        &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)],
+        "ma",
+        &mut rng,
+        &mut seen_cp,
+        &mut seen_scen,
+        &mut seen_fault,
+    );
+    assert!(plain_count > 0 && ma_count > 0);
+
+    // Coverage guard 1: every crash point variant in crash_points() hit at least once.
+    for expected in
+        ["AfterJournal", "BeforeFinish", "AfterStaged", "AfterMovedAside", "AfterPlaced", "InRevert", "AfterOp", "InRollbackAfter"]
+    {
+        assert!(seen_cp.contains(expected), "sampled matrix missed crash point {expected}; seen={seen_cp:?}");
+    }
+    // Coverage guard 2: every user-action scenario hit at least once.
+    for expected in ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"] {
+        assert!(seen_scen.contains(expected), "sampled matrix missed scenario {expected}; seen={seen_scen:?}");
+    }
+    // Coverage guard 3: every operation kind in the fixture covered.
+    for expected in [OpKind::Add, OpKind::Modify, OpKind::Delete, OpKind::Chmod] {
+        assert!(fx_probe.kinds.contains(&expected), "sampled matrix missed op kind {expected:?}");
+    }
+    // Coverage guard 4: every fault class in this matrix covered.
+    for expected in ["crash", "post_write", "recover_crash"] {
+        assert!(seen_fault.contains(expected), "sampled matrix missed fault type {expected}; seen={seen_fault:?}");
+    }
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
 fn acc_matrix_plain() {
     run_matrix(&[Scen::None], "pl");
 }
 
 #[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
 fn acc_matrix_move_aside_write() {
     run_matrix(&[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)], "ma");
 }

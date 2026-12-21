@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -382,15 +383,47 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
             return false;
         }
     }
-    for op in &journal.ops {
+    let mut op_parents = BTreeSet::new();
+    for (idx, op) in journal.ops.iter().enumerate() {
         if is_unsafe_path(&op.path) {
             return false;
         }
         if !is_valid_tmp_name(&op.tmp, ".tmp") || !is_valid_tmp_name(&op.rtmp, ".tmp") || !is_valid_tmp_name(&op.old, ".old") {
             return false;
         }
+        if let Some(ref pre) = op.pre
+            && pre != &format!("pre/{idx}")
+        {
+            return false;
+        }
+        if let Some(ref post) = op.post
+            && post != &format!("new/{idx}")
+        {
+            return false;
+        }
+        for pr in parent_rels(&op.path) {
+            op_parents.insert(pr);
+        }
+    }
+    for dir in journal.planned_dirs.iter().chain(journal.created_dirs.iter()) {
+        if is_unsafe_path(dir) || !op_parents.contains(dir) {
+            return false;
+        }
     }
     true
+}
+
+pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Vec<String>) {
+    for op in &journal.ops {
+        let target = join_rel(&journal.root, &op.path);
+        let parent = target.parent().unwrap_or(&journal.root);
+        let has_residual = fs::symlink_metadata(parent.join(&op.tmp)).is_ok()
+            || fs::symlink_metadata(parent.join(&op.rtmp)).is_ok()
+            || fs::symlink_metadata(parent.join(&op.old)).is_ok();
+        if has_residual && !not_restored.contains(&op.path) {
+            not_restored.push(op.path.clone());
+        }
+    }
 }
 
 pub(super) fn is_initial_phase(phase: Phase) -> bool {

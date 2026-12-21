@@ -26,8 +26,9 @@ use crate::{fsutil, util, workspace_files};
 
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
-    check_parents_live, cleanup_stage_dirs, dir_depth, fresh_probe_names, fresh_temp_names, io_err, is_hard_linked, is_unsafe_path,
-    is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, prune_empty_dirs,
+    check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, dir_depth, fresh_probe_names, fresh_temp_names, io_err,
+    is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, prune_empty_dirs,
+    validate_journal_names,
 };
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
@@ -97,6 +98,9 @@ pub(crate) type FailAttemptHook = Arc<dyn Fn(usize, u32) -> Option<io::Error> + 
 pub(crate) type DirPredHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[cfg(test)]
+pub(crate) type ProbeLinkHook = Arc<dyn Fn(&str, &Path) + Send + Sync>;
+
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
     pub crash: Option<CrashPoint>,
@@ -104,6 +108,7 @@ pub(crate) struct TestHooks {
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
     pub before_place: Option<PathHook>,
+    pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
     pub fail_attempt: Option<FailAttemptHook>,
@@ -153,13 +158,13 @@ pub(crate) enum RefusalReason {
     BadRequest(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Conflict {
     pub path: String,
     pub reason: ConflictReason,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConflictReason {
     Changed,
     AlreadyExists,
@@ -190,6 +195,11 @@ pub(crate) enum WritebackError {
         error: io::Error,
     },
     Journal(String),
+    Unfinished {
+        conflicts: Vec<Conflict>,
+        cause: Option<String>,
+        not_restored: Vec<String>,
+    },
     #[cfg(test)]
     InjectedCrash(CrashPoint),
 }
@@ -286,6 +296,16 @@ impl Writer {
     fn fire_place(&self, _op: usize, _target: &Path) {}
 
     #[cfg(test)]
+    fn fire_probe_link(&self, rel_dir: &str, dst_path: &Path) {
+        if let Some(ref f) = self.hooks.before_probe_link {
+            f(rel_dir, dst_path);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_probe_link(&self, _rel_dir: &str, _dst_path: &Path) {}
+
+    #[cfg(test)]
     fn injected_attempt_error(&self, op: usize, attempt: u32) -> Option<io::Error> {
         self.hooks.fail_attempt.as_ref().and_then(|f| f(op, attempt))
     }
@@ -355,6 +375,7 @@ impl Writer {
                 cleanup_stage_dirs(jdir, None);
                 return Err(io_err("create hard-link probe", e));
             }
+            self.fire_probe_link(&probe.dir, &dst_path);
             let link_res = if self.force_no_hard_links(&probe.dir) {
                 Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"))
             } else {
@@ -366,12 +387,20 @@ impl Writer {
                     self.maybe_crash(CrashPoint::AfterProbeLinked(idx))?;
                     #[cfg(not(test))]
                     let _ = idx;
-                    let _ = fs::remove_file(&dst_path);
-                    let _ = fs::remove_file(&src_path);
+                    if let Err(e) = self.retry_io_raw(|| fs::remove_file(&dst_path)) {
+                        let _ = self.retry_io_raw(|| fs::remove_file(&src_path));
+                        return Err(io_err("remove hard-link probe dst", e));
+                    }
+                    if let Err(e) = self.retry_io_raw(|| fs::remove_file(&src_path)) {
+                        return Err(io_err("remove hard-link probe src", e));
+                    }
                 }
                 Err(err) => {
-                    let _ = fs::remove_file(&dst_path);
-                    let _ = fs::remove_file(&src_path);
+                    // Only remove `src` which we created via create_new; never remove `dst`
+                    // because hard_link failed (e.g. AlreadyExists means another file owns `dst`).
+                    if let Err(rm_err) = self.retry_io_raw(|| fs::remove_file(&src_path)) {
+                        return Err(io_err("remove hard-link probe src", rm_err));
+                    }
                     cleanup_stage_dirs(jdir, None);
                     if links_unsupported(&err) {
                         return Ok(Some(Refusal {
@@ -609,44 +638,121 @@ impl Writer {
 
             // Create any planned parent directories for this op, shallowest first.
             if let Err(err) = self.ensure_planned_parents(&mut ctx, &path) {
-                let _ = self.rollback(&mut ctx, "io", None)?;
-                return Err(err);
+                let cause = format!("{err:?}");
+                return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err));
             }
 
             match self.execute_op(&mut ctx, k, Direction::Forward) {
                 Ok(StepResult::Done) => {}
                 Ok(StepResult::Conflict) => {
-                    let _not_restored = self.rollback(&mut ctx, "changedBeforeRename", None)?;
-                    return Ok(Outcome::Conflicts(vec![Conflict { path, reason: ConflictReason::ChangedBeforeRename }]));
+                    let conflicts = vec![Conflict { path, reason: ConflictReason::ChangedBeforeRename }];
+                    return self.rollback_then_return(
+                        &mut ctx,
+                        "changedBeforeRename",
+                        None,
+                        conflicts.clone(),
+                        None,
+                        Ok(Outcome::Conflicts(conflicts)),
+                    );
                 }
                 Ok(StepResult::Busy { putback_failed }) => {
                     let initial_unrestored = if putback_failed { Some(path.clone()) } else { None };
-                    let not_restored = self.rollback(&mut ctx, "busy", initial_unrestored)?;
-                    return Ok(Outcome::Busy { busy: vec![path], not_restored });
+                    let cause = format!("busy: {path}");
+                    return self.rollback_then_return(
+                        &mut ctx,
+                        "busy",
+                        initial_unrestored,
+                        Vec::new(),
+                        Some(cause),
+                        Ok(Outcome::Busy { busy: vec![path], not_restored: Vec::new() }),
+                    );
                 }
                 Err(WritebackError::Io { context, error }) => {
-                    let _ = self.rollback(&mut ctx, "io", None)?;
-                    return Err(WritebackError::Io { context, error });
+                    let cause = format!("{context}: {error}");
+                    return self.rollback_then_return(
+                        &mut ctx,
+                        "io",
+                        None,
+                        Vec::new(),
+                        Some(cause),
+                        Err(WritebackError::Io { context, error }),
+                    );
                 }
-                Err(other) => return Err(other),
+                #[cfg(test)]
+                Err(WritebackError::InjectedCrash(cp)) => return Err(WritebackError::InjectedCrash(cp)),
+                Err(other) => {
+                    let cause = format!("{other:?}");
+                    return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(other));
+                }
             }
         }
 
         // Step 4: Finalize.
         for parent in &touched_parents {
-            sync_dir(parent).map_err(|e| io_err("sync touched parent", e))?;
+            if let Err(e) = sync_dir(parent) {
+                let not_restored = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
+                return Err(WritebackError::Unfinished {
+                    conflicts: Vec::new(),
+                    cause: Some(format!("sync touched parent: {e}")),
+                    not_restored,
+                });
+            }
         }
         #[cfg(test)]
         self.maybe_crash(CrashPoint::BeforeFinish)?;
 
         ctx.journal.state = JournalState::Applied;
         ctx.journal.outcome = Some("forward".to_string());
-        journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write applied journal", e))?;
+        if let Err(e) = journal::write(ctx.jdir, ctx.journal) {
+            let not_restored = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
+            return Err(WritebackError::Unfinished {
+                conflicts: Vec::new(),
+                cause: Some(format!("write applied journal: {e}")),
+                not_restored,
+            });
+        }
 
         prune_empty_dirs(&ctx.journal.root, &req.prune_dirs);
 
         let paths = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
         Ok(Outcome::Applied(UndoRecord { id: req.id.clone(), dir: jdir, paths }))
+    }
+
+    /// Run rollback and enforce the invariant: `apply` returns `on_clean_rollback` ONLY when the
+    /// journal reached a final state (`RolledBack`); otherwise it returns `WritebackError::Unfinished`
+    /// carrying the conflicts, original cause, and all paths not guaranteed to be back at old content.
+    fn rollback_then_return(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        reason: &str,
+        initial_unrestored: Option<String>,
+        conflicts: Vec<Conflict>,
+        cause: Option<String>,
+        on_clean_rollback: Result<Outcome, WritebackError>,
+    ) -> Result<Outcome, WritebackError> {
+        let mut not_restored = Vec::new();
+        match self.rollback(ctx, reason, initial_unrestored, &mut not_restored) {
+            Ok(()) if not_restored.is_empty() && ctx.journal.state == JournalState::RolledBack => on_clean_rollback,
+            Ok(()) => {
+                collect_residual_temp_ops(ctx.journal, &mut not_restored);
+                Err(WritebackError::Unfinished { conflicts, cause, not_restored })
+            }
+            #[cfg(test)]
+            Err(WritebackError::InjectedCrash(cp)) => Err(WritebackError::InjectedCrash(cp)),
+            Err(rb_err) => {
+                for op in &ctx.journal.ops {
+                    if op.status != OpStatus::RolledBack && !not_restored.contains(&op.path) {
+                        not_restored.push(op.path.clone());
+                    }
+                }
+                collect_residual_temp_ops(ctx.journal, &mut not_restored);
+                let combined_cause = match cause {
+                    Some(c) => Some(format!("{c}; rollback failed: {rb_err:?}")),
+                    None => Some(format!("rollback failed: {rb_err:?}")),
+                };
+                Err(WritebackError::Unfinished { conflicts, cause: combined_cause, not_restored })
+            }
+        }
     }
 
     fn validate_request(&self, journal_root: &Path, req: &Request) -> (Option<PathBuf>, Vec<Refusal>) {
@@ -845,6 +951,12 @@ impl Writer {
             }
         }
 
+        for dir in &req.prune_dirs {
+            if is_unsafe_path(dir) {
+                refusals.push(Refusal { path: dir.clone(), reason: RefusalReason::UnsafePath });
+            }
+        }
+
         (real_root, refusals)
     }
 }
@@ -852,6 +964,9 @@ impl Writer {
 /// Build the reverse `Request` for a finished write-back (`Applied`, or `Recovered` with outcome `"forward"`).
 pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, WritebackError> {
     let journal = journal::read(record_dir).map_err(|e| WritebackError::Journal(format!("read journal: {e}")))?;
+    if !validate_journal_names(&journal) {
+        return Err(WritebackError::Journal("invalid registered names in journal".into()));
+    }
     let can_undo = journal.state == JournalState::Applied
         || (journal.state == JournalState::Recovered && journal.outcome.as_deref() == Some("forward"));
     if !can_undo {

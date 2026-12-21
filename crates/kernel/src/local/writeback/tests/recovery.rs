@@ -453,8 +453,16 @@ fn busy_on_m3_and_putback_keeps_old_file_for_recover() {
         ..Default::default()
     };
 
-    let out = writer(hooks).apply(&data, &req).unwrap();
-    assert_eq!(out, Outcome::Busy { busy: vec!["b.txt".into()], not_restored: vec!["b.txt".into()] });
+    // L5-R3 ruling A: non-final journal (RollingBack) must return Err(WritebackError::Unfinished).
+    let err = writer(hooks).apply(&data, &req).unwrap_err();
+    match err {
+        WritebackError::Unfinished { conflicts, cause, not_restored } => {
+            assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+            assert!(cause.is_some(), "expected busy cause");
+            assert_eq!(not_restored, vec!["b.txt".to_string()]);
+        }
+        other => panic!("expected Unfinished, got {other:?}"),
+    }
     let j = journal::read(&data.join("wb_p3c")).unwrap();
     assert_eq!(j.state, JournalState::RollingBack);
     assert!(!root.join("b.txt").exists());

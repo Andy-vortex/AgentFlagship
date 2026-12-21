@@ -136,14 +136,8 @@ impl Writer {
                 let busy = is_busy_error(&err);
                 // Put O back to T (P2: never delete O while T is absent).
                 let putback_failed = match self.place_no_clobber(k, rel_dir, &old_path, &target) {
-                    Ok(()) => {
-                        let _ = self.retry_io(k, || fs::remove_file(&old_path));
-                        false
-                    }
-                    Err(e2) if e2.kind() == io::ErrorKind::AlreadyExists => {
-                        let _ = self.remove_registered_file(ctx, k, &old_path);
-                        false
-                    }
+                    Ok(()) => self.retry_io(k, || fs::remove_file(&old_path)).is_err(),
+                    Err(e2) if e2.kind() == io::ErrorKind::AlreadyExists => self.remove_registered_file(ctx, k, &old_path).is_err(),
                     Err(_) => true,
                 };
                 let _ = self.remove_registered_file(ctx, k, &stage_path);
