@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, WORKER, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
-import { isTypeScriptKernel, startKernel, type EventSocket } from '../src/kernel.js';
+import { startKernel, type EventSocket } from '../src/kernel.js';
 
 // The project workbench across sessions and restarts, through HTTP and WebSocket only (moved from
 // the TypeScript kernel's workbench unit tests): open tabs, the active session and drafts survive a
@@ -12,10 +12,6 @@ import { isTypeScriptKernel, startKernel, type EventSocket } from '../src/kernel
 // stale revision, pending approvals are listed per project without the plan text, stop-all stops
 // only its own session, a reviewed candidate of a background project is listed as a merge without
 // being merged, and the first selection stays fixed until the user switches.
-
-// New black-box cases are required of the Rust kernel only (skipped when explicitly running
-// against this repository's TypeScript kernel via AO_KERNEL_MODE=ts).
-const skip = !isTypeScriptKernel() ? false : 'new black-box case, required of the Rust kernel only';
 
 const SECRET_PLAN = 'unique-body-must-not-leak';
 const OFFLINE = 'aider';
@@ -40,7 +36,7 @@ interface Project { path: string; lastSessionId: string; sessions: number; activ
   merges: Array<{ sessionId: string; runId: string; candidate: string }> }
 interface Board { activeSessionId: string; tabs: string[]; projects: Project[] }
 
-describe('project workbench', { skip }, () => {
+describe('project workbench', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let home: string;
@@ -279,7 +275,7 @@ describe('project workbench', { skip }, () => {
   });
 });
 
-describe('workbench: the first selection', { skip }, () => {
+describe('workbench: the first selection', () => {
   it('stays fixed when another project gets a session before the first switch', { timeout: 120_000 }, async t => {
     const first = await startKernel(t);
     // The app's first load pins the session it shows.

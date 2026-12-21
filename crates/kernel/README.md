@@ -9,10 +9,9 @@ work trees with cross-platform process-tree containment (`crates/contain`), exit
 work-tree quarantine, serves `--mcp-stdio`, and runs full orchestration (planning, API and CLI
 workers, read-back and `oxc_parser` delivery verification, live terminal parsing and answer
 cleaning, usage/cost accounting and project insights, lock-file preflight and diff integrity
-blocks, atomic finish ordering, and recovery). It is now the default kernel the desktop app and
-conformance suite start; the TypeScript kernel (`packages/kernel`) remains available as a
-transition fallback (`AF_DESKTOP_KERNEL=ts` / `AO_KERNEL_MODE=ts`) until removal. The interface
-both must follow is in [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the
+blocks, atomic finish ordering, and recovery). It is the sole kernel the desktop app and
+conformance suite start (the legacy TypeScript kernel `packages/kernel` was removed in D1). The
+interface it follows is in [`docs/kernel-contract`](../../docs/kernel-contract/README.md); the
 conformance suite in `packages/kernel-conformance` checks it from the outside.
 
 ## Build, run, test
@@ -23,7 +22,7 @@ target/release/agentflagship-kernel --ready-file <path> [--exit-when-stdin-close
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test -p agentflagship-kernel
-pnpm test:kernel-rs        # conformance files listed in docs/kernel-contract/rust-kernel-progress.json
+pnpm test:kernel-rs        # runs every conformance file in packages/kernel-conformance/test/
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. Environment variables and arguments are the

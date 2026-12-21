@@ -107,7 +107,7 @@ test('desktop packaging guard rejects package and release-note drift', t => {
   const write = (file, value) => writeFileSync(join(root, file), value);
   const pkg = JSON.stringify({ version: '1.5.0' });
   write('package.json', pkg);
-  for (const name of ['desktop', 'kernel', 'shared', 'ui']) {
+  for (const name of ['desktop', 'shared', 'ui']) {
     mkdirSync(join(root, 'packages', name), { recursive: true });
     write('packages/' + name + '/package.json', pkg);
   }
@@ -127,8 +127,5 @@ test('desktop packaging guard rejects package and release-note drift', t => {
   write('docs/releases/v1.5.0.md', '# AgentFlagship v1.5.0-rc.1 build');
   assert.throws(() => verifyVersion(root), /版本说明标题/);
   write('docs/releases/v1.5.0.md', '# AgentFlagship v1.5.0 stable');
-  assert.deepEqual(verifyVersion(root), { version: '1.5.0', channel: 'stable' });
-  // After D1 removes packages/kernel, version verification still passes against desktop/shared/ui + Cargo.toml.
-  rmSync(join(root, 'packages/kernel'), { recursive: true, force: true });
   assert.deepEqual(verifyVersion(root), { version: '1.5.0', channel: 'stable' });
 });

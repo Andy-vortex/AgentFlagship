@@ -1,0 +1,81 @@
+{
+  "workspace": "D:\\af-fixture\\af-conformance-Nmh7Z1\\project",
+  "basic": {
+    "id": "sess_59c60732",
+    "masked": "sk-c****6789"
+  },
+  "more": {
+    "sessionId": "sess_72e800d1",
+    "otherSessionId": "sess_b94c6163",
+    "messageId": "msg_ee3da406-2",
+    "attachment": {
+      "id": "att_ddeef1e3",
+      "filename": "att_ddeef1e3_cross-kernel.txt",
+      "originalName": "cross-kernel.txt"
+    },
+    "draftRevision": 1,
+    "skillId": "skill_8a6c9b4292",
+    "importedSkillId": "skill_eef2024db9",
+    "pluginId": "skill:global:skill_8a6c9b4292",
+    "agentName": "cross-kernel-agent",
+    "contextPackId": "pack_a6e9c3fd-16f",
+    "repo": {
+      "fileCount": 2,
+      "symbolCount": 3,
+      "edgeCount": 1
+    },
+    "office": [
+      {
+        "id": "lamp-1",
+        "name": "跨内核台灯",
+        "shape": "floor_lamp",
+        "x": 1,
+        "y": 0,
+        "z": 0.2,
+        "sx": 1,
+        "sy": 2,
+        "sz": 1,
+        "rotationY": 0.5,
+        "color": "#336699",
+        "material": "neon",
+        "animation": "float",
+        "visible": true
+      }
+    ],
+    "tabs": [
+      "D:\\af-fixture\\af-conformance-Nmh7Z1\\project"
+    ]
+  },
+  "counts": {
+    "app_settings": 6,
+    "attachments": 1,
+    "context_packs": 1,
+    "custom_agents": 1,
+    "delivery_events": 0,
+    "dispatch_transcripts": 0,
+    "external_source_consents": 1,
+    "messages": 4,
+    "messages_fts": 4,
+    "project_blueprints": 1,
+    "project_memories": 2,
+    "providers": 2,
+    "repo_edges": 1,
+    "repo_files": 2,
+    "repo_symbols": 3,
+    "repo_symbols_fts": 3,
+    "schema_migrations": 6,
+    "sessions": 4,
+    "stage_offers": 0,
+    "task_token_telemetry": 0,
+    "thread_nodes": 0,
+    "workspace_command_approvals": 0
+  },
+  "settingKinds": [
+    "cli_model_overrides",
+    "model_routing_policy",
+    "office3d_diy_config",
+    "plugins",
+    "workbench"
+  ],
+  "skillMtimeSeconds": 1797791996
+}

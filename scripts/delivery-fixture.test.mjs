@@ -114,14 +114,8 @@ test('prepareIsolatedBin installs only requested CLI stubs first on PATH', () =>
   }
 });
 
-test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover process or ready dir', async (t) => {
-  let binPath;
-  try {
-    binPath = resolveRustKernelBin();
-  } catch {
-    t.skip('Rust release binary not built; covered by verify-desk-browser CI job');
-    return;
-  }
+test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover process or ready dir', async () => {
+  const binPath = resolveRustKernelBin();
 
   const homeDir = mkdtempSync(path.join(tmpdir(), 'af-browser-selftest-'));
   const workspace = path.join(homeDir, 'last-seat');
@@ -186,13 +180,8 @@ test('syncCrowdStubs grows and shrinks isolated CLI stubs cleanly', () => {
   }
 });
 
-test('Rust fixture RC control channel and STATES scenario self-test', async (t) => {
-  try {
-    resolveRustKernelBin();
-  } catch {
-    t.skip('Rust release binary not built; covered by verify-desk-browser CI job');
-    return;
-  }
+test('Rust fixture RC control channel and STATES scenario self-test', async () => {
+  resolveRustKernelBin();
 
   const runFixture = async (scenario, fn) => {
     const homeDir = mkdtempSync(path.join(tmpdir(), 'af-browser-ctrl-'));
@@ -205,16 +194,28 @@ test('Rust fixture RC control channel and STATES scenario self-test', async (t) 
       TEMP: homeDir,
       TMP: homeDir,
       TMPDIR: homeDir,
-      AF_FIXTURE_KERNEL: 'rust',
     };
     const proc = spawn(
       process.execPath,
-      ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs', 'scripts/delivery-fixture.mts', String(port), scenario],
+      [
+        '--experimental-strip-types',
+        'scripts/delivery-fixture.mts',
+        String(port),
+        scenario,
+        '--exit-when-stdin-closes',
+      ],
       { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
     );
     const waiters = [];
+    let sawStopped = false;
+    let ready = false;
     const rl = createInterface({ input: proc.stdout });
+    const rlClosed = new Promise((resolve) => rl.once('close', resolve));
+    const procExited = new Promise((resolve) =>
+      proc.once('exit', (code, signal) => resolve({ code, signal })),
+    );
     rl.on('line', (line) => {
+      if (line === 'AF_STOPPED') sawStopped = true;
       for (let i = waiters.length - 1; i >= 0; i--) {
         if (waiters[i].match(line)) {
           const [w] = waiters.splice(i, 1);
@@ -234,8 +235,11 @@ test('Rust fixture RC control channel and STATES scenario self-test', async (t) 
           }
         });
       });
+    let bodyErr;
+    let cleanupErr;
     try {
       await waitLine('AF_READY');
+      ready = true;
       const token = readFileSync(path.join(homeDir, 'fixture-session'), 'utf8').trim();
       const getJson = async (apiPath) => {
         const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, {
@@ -245,14 +249,78 @@ test('Rust fixture RC control channel and STATES scenario self-test', async (t) 
         return res.json();
       };
       await fn({ proc, waitLine, getJson });
+    } catch (err) {
+      bodyErr = err;
     } finally {
-      if (proc.exitCode === null) {
-        const exited = new Promise((resolve) => proc.once('exit', resolve));
-        proc.kill('SIGTERM');
-        await exited;
+      try {
+        const exitedBeforeReady = !ready && (proc.exitCode !== null || proc.signalCode !== null);
+        if (!exitedBeforeReady) {
+          if (proc.exitCode === null && proc.signalCode === null) {
+            const stoppedLine = sawStopped ? Promise.resolve('AF_STOPPED') : waitLine('AF_STOPPED').catch(() => {});
+            proc.stdin.end();
+            let timer;
+            const timeout = new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+                  try {
+                    process.kill(proc.pid, 'SIGKILL');
+                  } catch {
+                    // ignore
+                  }
+                }
+                reject(new Error(`夹具在 60 秒内没有正常收尾 (${scenario})`));
+              }, 60_000);
+            });
+            try {
+              await Promise.race([procExited, timeout]);
+            } finally {
+              clearTimeout(timer);
+            }
+            let drainTimer;
+            await Promise.race([
+              Promise.all([stoppedLine, rlClosed]),
+              new Promise((r) => {
+                drainTimer = setTimeout(r, 2000);
+              }),
+            ]).finally(() => clearTimeout(drainTimer));
+          } else {
+            let drainTimer;
+            await Promise.race([
+              rlClosed,
+              new Promise((r) => {
+                drainTimer = setTimeout(r, 2000);
+              }),
+            ]).finally(() => clearTimeout(drainTimer));
+          }
+          assert.equal(
+            proc.exitCode,
+            0,
+            `fixture (${scenario}) exited with code ${proc.exitCode} (signal ${proc.signalCode})`,
+          );
+          assert.equal(sawStopped, true, `fixture (${scenario}) exited without printing AF_STOPPED`);
+        }
+      } catch (err) {
+        cleanupErr = err;
+      } finally {
+        rl.close();
+        try {
+          rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        } catch (err) {
+          if (!cleanupErr) cleanupErr = err;
+        }
       }
-      rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
+    if (bodyErr) {
+      if (cleanupErr) {
+        if (bodyErr instanceof Error && bodyErr.cause === undefined) {
+          bodyErr.cause = cleanupErr;
+        } else if (bodyErr instanceof Error) {
+          bodyErr.message += ` (cleanup error: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)})`;
+        }
+      }
+      throw bodyErr;
+    }
+    if (cleanupErr) throw cleanupErr;
     assert.equal(existsSync(homeDir), false);
   };
 

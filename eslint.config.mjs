@@ -14,14 +14,6 @@ const eslintRecommended = Object.fromEntries(
 // terminal escape codes from CLI output, or rejecting control characters in paths.
 // no-control-regex stays on everywhere else; add a file here only for the same reasons.
 const controlCharacterFiles = [
-  'packages/kernel/src/scanner/cli-installer.ts',
-  'packages/kernel/src/scanner/model-quota-tracker.ts',
-  'packages/kernel/src/supervisor/cli-output-cleaner.ts',
-  'packages/kernel/src/supervisor/ops-prompts.ts',
-  'packages/kernel/src/supervisor/ops-receipts.ts',
-  'packages/kernel/src/supervisor/orchestration-support.ts',
-  'packages/kernel/src/supervisor/readback.ts',
-  'packages/kernel/src/supervisor/task-graph.ts',
   'packages/ui/src/components/ChatFormatting.tsx',
   'packages/ui/src/components/InspectorPane.tsx',
   'packages/ui/src/store/useOfficeStore.ts',

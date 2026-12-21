@@ -1,5 +1,5 @@
 {
-  "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by packages/kernel/test/kernel-contract-drift.test.ts.",
+  "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by scripts/contract/drift.test.mjs, scripts/contract/checks.mts, and packages/kernel-conformance/test/contract-coverage.test.ts.",
   "routes": {},
   "successNotReached": {},
   "serverEvents": {},

@@ -1,0 +1,134 @@
+{
+  "origRoot": "D:\\af-fixture\\af-conformance-1J5114",
+  "origHome": "D:\\af-fixture\\af-conformance-1J5114\\home",
+  "origTmp": "D:\\af-fixture\\af-conformance-1J5114\\tmp",
+  "candidateDirs": [
+    "agentoffice-run-QUcPuQ",
+    "agentoffice-run-aU82QC",
+    "agentoffice-run-fVQT1W"
+  ],
+  "driven": {
+    "merged": {
+      "sessionId": "sess_a66295c0",
+      "planId": "plan_361f5b88",
+      "runId": "run_plan_361f5b88",
+      "messageId": "msg_06f7f6a6-2",
+      "gated": {
+        "sessionId": "sess_a66295c0",
+        "planId": "plan_9f96e185",
+        "runId": "run_plan_9f96e185",
+        "messageId": "msg_b5b2904d-2"
+      }
+    },
+    "rework": {
+      "sessionId": "sess_895db34c",
+      "planId": "plan_ce458151",
+      "runId": "run_plan_ce458151",
+      "messageId": "msg_40a3b5de-7"
+    },
+    "gate": {
+      "sessionId": "sess_73ffbbb5",
+      "planId": "plan_b040633c",
+      "runId": "run_plan_b040633c",
+      "messageId": "msg_8755e685-0",
+      "request": {
+        "id": "6101dd52-35f5-4057-a0a1-11588199caf0",
+        "contentHash": "b7ffd1c67c25c5b56665166d0da9b48ab0bdecbfd6ee737f849528f67db8ad9d"
+      }
+    },
+    "pending": {
+      "sessionId": "sess_68190f22",
+      "planId": "plan_de8ec455",
+      "runId": "run_plan_de8ec455",
+      "messageId": "msg_3782a48c-4"
+    },
+    "reviewing": {
+      "sessionId": "sess_9e8ec15b",
+      "planId": "plan_0a9eeaff",
+      "runId": "run_plan_0a9eeaff",
+      "messageId": "msg_acca46f3-b"
+    },
+    "second": {
+      "sessionId": "sess_5e5da5ed",
+      "planId": "plan_2bffb23d",
+      "runId": "run_plan_2bffb23d",
+      "messageId": "msg_6ce3fe89-4"
+    },
+    "dirty": {
+      "sessionId": "sess_5a3782d2",
+      "planId": "plan_6f7584e1",
+      "runId": "run_plan_6f7584e1",
+      "messageId": "msg_f05ea297-c"
+    },
+    "rested": {
+      "sess_a66295c0": [],
+      "sess_895db34c": [
+        {
+          "runId": "run_plan_ce458151",
+          "phase": "BLOCKED",
+          "actions": [
+            "dismiss"
+          ],
+          "tasks": [
+            [
+              "rework",
+              "pending"
+            ]
+          ]
+        }
+      ],
+      "sess_73ffbbb5": [],
+      "sess_68190f22": [],
+      "sess_9e8ec15b": [],
+      "sess_5e5da5ed": [],
+      "sess_5a3782d2": []
+    },
+    "threads": {
+      "sess_a66295c0": [
+        [
+          "thr_e9e3e728-8275-4ecf-b4b4-63eb1b871dfa",
+          "DONE"
+        ],
+        [
+          "thr_738812e5-d89d-4161-87a0-a894193e5507",
+          "DONE"
+        ]
+      ],
+      "sess_895db34c": [
+        [
+          "thr_a8e0ca8d-dfe2-4a4c-898c-8a5f048bb589",
+          "FAILED"
+        ]
+      ],
+      "sess_73ffbbb5": [
+        [
+          "thr_1aa4cede-1a8b-4bff-8dd0-86163105af88",
+          "DONE"
+        ]
+      ],
+      "sess_68190f22": [],
+      "sess_9e8ec15b": [
+        [
+          "thr_dfc2f3ee-09f2-4557-ab43-924cfeeba1b8",
+          "DONE"
+        ]
+      ],
+      "sess_5e5da5ed": [
+        [
+          "thr_6968d46a-d370-4ab2-9c7c-e75aa231494e",
+          "DONE"
+        ],
+        [
+          "thr_2cbc8a9d-fa25-4b77-8ae6-8318cdaa8266",
+          "RUNNING"
+        ]
+      ],
+      "sess_5a3782d2": [
+        [
+          "thr_7b872407-3ba3-48d6-8172-36798380cb4d",
+          "RUNNING"
+        ]
+      ]
+    }
+  }
+}

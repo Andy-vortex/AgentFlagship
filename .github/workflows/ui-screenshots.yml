@@ -20,6 +20,7 @@ on:
       - 'scripts/ui-screenshots.py'
       - 'scripts/ui-screenshots-world.mts'
       - 'scripts/delivery-fixture.mts'
+      - 'scripts/delivery-fixture-rust.mts'
       - 'scripts/browser_session.py'
       - '.github/workflows/ui-screenshots.yml'
   workflow_dispatch:
@@ -40,6 +41,7 @@ jobs:
       GIT_AUTHOR_EMAIL: ci@example.invalid
       GIT_COMMITTER_NAME: AgentFlagship CI
       GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
     steps:
       - id: names
         run: echo "artifact=ui-screenshots-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
@@ -54,6 +56,21 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
       - name: Build the UI
         run: pnpm --filter "@agent-office/ui..." build
       - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)

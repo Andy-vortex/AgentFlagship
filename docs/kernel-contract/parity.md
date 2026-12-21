@@ -1,5 +1,7 @@
 # Parity ledger: TypeScript kernel → Rust kernel
 
+> **Migration baseline:** The TypeScript side is frozen at commit `5cd67ea` (the TypeScript kernel `packages/kernel` was removed in D1, so the TypeScript column no longer changes). This ledger still appends intentional or fixed Rust behavioural differences relative to that baseline.
+
 Every behaviour of the TypeScript kernel (`packages/kernel`) a user of the desktop app depends on,
 and whether the Rust kernel (`crates/kernel`) has it. It decides what the switch of the desktop
 app to the Rust kernel can lose. Built by walking the TypeScript sources, not from memory: every

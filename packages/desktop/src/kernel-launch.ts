@@ -1,15 +1,13 @@
 /**
- * 怎么启动内核、怎么知道它就绪、怎么关掉它。两种实现：
+ * 怎么启动 Rust 内核、怎么知道它就绪、怎么关掉它：
  *
- * - `rust`（默认）：直接执行 Rust 内核二进制，带 `--ready-file`、`--exit-when-stdin-closes`；
- *   就绪看 ready 文件，关闭时先关 stdin 让内核自己收尾（子进程组、数据库、收容），
- *   最多等 10 秒再强杀。Windows 上 `kill()` 就是 TerminateProcess，内核的清理一步都不会跑，
- *   所以这条路径绝不先发信号。
- * - `ts`（显式回退）：用 Node 跑 `packages/kernel` 的 JS 入口，经 Node IPC 收 `kernel-ready`，
- *   关闭时 SIGTERM，3 秒后 SIGKILL。行为与抽出之前的 kernel-manager.ts 相同。
+ * - 直接执行 Rust 内核二进制，带 `--ready-file`、`--exit-when-stdin-closes`；
+ * - 就绪看 ready 文件，再轮询 `/api/health`；
+ * - 关闭时先关 stdin 让内核自己收尾（子进程组、数据库、收容），最多等 10 秒再强杀。
+ *   Windows 上 `kill()` 就是 TerminateProcess，内核的清理一步都不会跑，所以绝不先发信号。
  *
- * 选择开关是环境变量 `AF_DESKTOP_KERNEL=ts|rust`（不设即 `rust`），保留到删除 TS 内核为止。
- * 崩溃自动重启的策略在 kernel-restart.ts，两条路径共用。
+ * 历史过渡开关 `AF_DESKTOP_KERNEL` 已随 TS 内核移除而下线：显式设为 `ts` 或其他非法值会报错，
+ * 避免静默忽略。崩溃自动重启的策略在 kernel-restart.ts。
  *
  * 本文件不 import electron，也不 import 本包的其他模块，node:test 可以直接加载。
  */
@@ -20,9 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-export type KernelMode = 'ts' | 'rust';
-
-/** 过渡开关：选哪个内核 */
+/** 历史过渡开关（TS 内核已移除，仅用于显式设为 ts 时报错并从子进程环境剥离） */
 export const KERNEL_MODE_ENV = 'AF_DESKTOP_KERNEL';
 /** 开发态显式指定 Rust 内核二进制（调试用） */
 export const KERNEL_BIN_ENV = 'AF_KERNEL_BIN';
@@ -34,16 +30,18 @@ export interface KernelStartResult {
 }
 
 export type KernelLogLevel = 'INFO' | 'WARN' | 'ERROR';
-/** 写 desktop-kernel.log 的回调；scope 与抽出前相同（SPAWN/STDOUT/STDERR/EXIT/BOOT/READY/TIMEOUT），Rust 另有 STOP */
+/** 写 desktop-kernel.log 的回调（SPAWN/STDOUT/STDERR/EXIT/BOOT/READY/TIMEOUT/STOP） */
 export type KernelLogSink = (level: KernelLogLevel, scope: string, message: string, detail?: unknown) => void;
 
-/** 读开关。不设或为空时是 `rust`；其他值报错，免得拼错时悄悄落回默认值。 */
-export function resolveKernelMode(env: NodeJS.ProcessEnv = process.env): KernelMode {
+/** 校验历史过渡开关：未设置、空值或 rust 放行；显式设为 ts 时明确报错（TS 内核已移除），不静默忽略。 */
+export function resolveKernelMode(env: NodeJS.ProcessEnv = process.env): 'rust' {
   const raw = env[KERNEL_MODE_ENV];
   const value = (raw ?? '').trim().toLowerCase();
   if (value === '' || value === 'rust') return 'rust';
-  if (value === 'ts') return 'ts';
-  throw new Error(`环境变量 ${KERNEL_MODE_ENV} 只能是 ts 或 rust，当前为 "${raw}"`);
+  if (value === 'ts') {
+    throw new Error(`TS 内核已移除，请取消设置环境变量 ${KERNEL_MODE_ENV}（当前为 "${raw}"）`);
+  }
+  throw new Error(`环境变量 ${KERNEL_MODE_ENV} 只能留空或设为 rust（TS 内核已移除），当前为 "${raw}"`);
 }
 
 // ---------------------------------------------------------------------------
@@ -143,16 +141,14 @@ export interface KernelTimings {
 }
 
 /**
- * 就绪时限：TS 保持 15 秒；Rust 放宽到 30 秒（Windows 负载下冷启动实测约 9–10.5 秒，且杀软首次扫描可能更慢，15 秒余量太小）。
- * 关闭：TS 是 SIGTERM 后 3 秒 SIGKILL；Rust 是关 stdin 后最多 10 秒，POSIX 上 8 秒时补一次 SIGTERM。
+ * 就绪时限 30 秒（Windows 负载下冷启动实测约 9–10.5 秒，且杀软首次扫描可能更慢）。
+ * 关闭：关 stdin 后最多 10 秒，POSIX 上 8 秒时补一次 SIGTERM。
  */
-export function defaultKernelTimings(mode: KernelMode, platform: NodeJS.Platform = process.platform): KernelTimings {
-  const shared = { healthPollMs: 150, healthRequestTimeoutMs: 600, readyFilePollMs: 50 };
-  if (mode === 'ts') {
-    return { ...shared, readyTimeoutMs: 15_000, stopGraceMs: 3000, stopSigtermAtMs: null, killWaitMs: 0 };
-  }
+export function defaultKernelTimings(platform: NodeJS.Platform = process.platform): KernelTimings {
   return {
-    ...shared,
+    healthPollMs: 150,
+    healthRequestTimeoutMs: 600,
+    readyFilePollMs: 50,
     readyTimeoutMs: 30_000,
     stopGraceMs: 10_000,
     stopSigtermAtMs: platform === 'win32' ? null : 8000,
@@ -164,9 +160,8 @@ export function defaultKernelTimings(mode: KernelMode, platform: NodeJS.Platform
 // 启动计划
 
 export interface KernelSpawnPlan {
-  mode: KernelMode;
   command: string;
-  /** Rust 路径不含 `--ready-file`、`--exit-when-stdin-closes`，由启动器追加 */
+  /** 不含 `--ready-file`、`--exit-when-stdin-closes`，由启动器追加 */
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -174,46 +169,10 @@ export interface KernelSpawnPlan {
   logDetail: Record<string, unknown>;
 }
 
-export interface NodeRuntimeChoice {
-  command: string;
-  extraEnv: Record<string, string>;
-}
-
-/** TS 内核：与抽出前的 kernel-manager.ts 逐项相同 */
-export function buildTsKernelPlan(input: {
-  kernelEntry: string;
-  packaged: boolean;
-  port: number;
-  shellEnv: NodeJS.ProcessEnv;
-  nodeRuntime: NodeRuntimeChoice;
-  workspaceDir: string;
-  uiDistDir?: string;
-}): KernelSpawnPlan {
-  const { kernelEntry, packaged, port, shellEnv, nodeRuntime, workspaceDir, uiDistDir } = input;
-  const env: NodeJS.ProcessEnv = {
-    ...shellEnv,
-    ...nodeRuntime.extraEnv,
-    HOST: '127.0.0.1',
-    PORT: String(port),
-    AGENT_OFFICE_WORKSPACE: workspaceDir,
-    ...(uiDistDir ? { AGENT_OFFICE_UI_DIST: uiDistDir } : {}),
-  };
-  // Dev workspace exports shared TypeScript sources; the packaged bundle exports compiled JS.
-  const args = packaged ? [kernelEntry] : ['--import', 'tsx', kernelEntry];
-  return {
-    mode: 'ts',
-    command: nodeRuntime.command,
-    args,
-    cwd: path.dirname(path.dirname(kernelEntry)),
-    env,
-    logDetail: { command: nodeRuntime.command, kernelEntry, uiDistDir: uiDistDir ?? null, workspaceDir },
-  };
-}
-
 /**
  * Rust 内核：直接执行二进制，不需要 Node（内核在 Windows 上以 `node <script>` 启动 npm 装的 CLI，
- * 所以 PATH 里仍要有 Node，这一点与 TS 相同，靠 shellEnv 的 PATH）。
- * 开关变量和 ELECTRON_RUN_AS_NODE 不传给内核，免得再传到 worker。
+ * 所以 PATH 里仍要有 Node，靠 shellEnv 的 PATH）。
+ * 历史开关变量和 ELECTRON_RUN_AS_NODE 不传给内核，免得再传到 worker。
  */
 export function buildRustKernelPlan(input: {
   bin: string;
@@ -234,7 +193,6 @@ export function buildRustKernelPlan(input: {
   delete env[KERNEL_MODE_ENV];
   delete env[KERNEL_BIN_ENV];
   return {
-    mode: 'rust',
     command: bin,
     args: [],
     cwd: path.dirname(bin),
@@ -243,12 +201,12 @@ export function buildRustKernelPlan(input: {
   };
 }
 
-/** spawn 选项：子进程一律不弹窗口；TS 带 IPC 通道，Rust 要 stdin 管道 */
+/** spawn 选项：子进程一律不弹窗口，带 stdin 管道用于优雅停机 */
 export function kernelSpawnOptions(plan: KernelSpawnPlan): SpawnOptions {
   return {
     cwd: plan.cwd,
     env: plan.env,
-    stdio: plan.mode === 'ts' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   };
 }
@@ -260,17 +218,14 @@ export function rustKernelBinaryName(platform: NodeJS.Platform = process.platfor
   return platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
 }
 
-/**
- * 打包后二进制所在的资源子目录。过渡期（两个内核都进包）是 `kernel-rs`；
- * 删除 TS 内核（D1）时改名为 `kernel`。最终位置由 S3（prepare-bundle 和 extraResources）定，改动只改这里。
- */
-export const PACKAGED_RUST_KERNEL_DIR = 'kernel-rs';
+/** 打包后 Rust 内核二进制所在的资源子目录（resources/kernel/） */
+export const PACKAGED_RUST_KERNEL_DIR = 'kernel';
 
 export type RustKernelBinaryResolution = { bin: string } | { error: string };
 
 /**
  * 找 Rust 内核二进制：
- * - 打包态：`<resourcesPath>/kernel-rs/agentflagship-kernel[.exe]`，不看 AF_KERNEL_BIN。
+ * - 打包态：`<resourcesPath>/kernel/agentflagship-kernel[.exe]`，不看 AF_KERNEL_BIN。
  * - 开发态：`AF_KERNEL_BIN`（显式覆盖，相对路径按 cwd 解析；指定了却不存在就报错，不再往下找），
  *   否则 `<repoRoot>/target/release/agentflagship-kernel[.exe]`。
  *   不回退到 `target/debug`，免得拿到旧版本而不自知。
@@ -391,8 +346,8 @@ export type KernelStopOutcome =
 
 export interface KernelLauncherOptions {
   log: KernelLogSink;
-  /** 覆盖某条路径的时限（测试用） */
-  timings?: Partial<Record<KernelMode, Partial<KernelTimings>>>;
+  /** 覆盖时限（测试用） */
+  timings?: Partial<KernelTimings>;
   /** Rust ready 目录的上级，默认系统临时目录 */
   tmpDir?: string;
   platform?: NodeJS.Platform;
@@ -401,9 +356,8 @@ export interface KernelLauncherOptions {
 }
 
 export interface KernelStartRequest {
-  mode: KernelMode;
   preferredPort: number;
-  /** 端口选定后生成启动计划；mode 必须与 request.mode 一致 */
+  /** 端口选定后生成启动计划 */
   plan: (port: number) => KernelSpawnPlan;
 }
 
@@ -414,7 +368,7 @@ function removeDirTree(dir: string): void {
 }
 
 /**
- * 管一个内核子进程的生命周期。对外接口与抽出前的 KernelProcessManager 相同
+ * 管一个 Rust 内核子进程的生命周期。对外接口与 KernelProcessManager 相同
  * （start/stop/getSessionToken/getPort/getRecentLogs/onUnexpectedExit），只是退出回调给原始的 code/signal。
  */
 export class KernelLauncher {
@@ -423,7 +377,6 @@ export class KernelLauncher {
 
   private readonly options: KernelLauncherOptions;
   private child: ChildProcess | null = null;
-  private childMode: KernelMode = 'rust';
   private readyDir: string | null = null;
   private managed = false;
   private sessionToken?: string;
@@ -435,8 +388,8 @@ export class KernelLauncher {
     this.options = options;
   }
 
-  timings(mode: KernelMode): KernelTimings {
-    return { ...defaultKernelTimings(mode, this.options.platform), ...this.options.timings?.[mode] };
+  timings(): KernelTimings {
+    return { ...defaultKernelTimings(this.options.platform), ...this.options.timings };
   }
 
   getSessionToken(): string {
@@ -486,7 +439,6 @@ export class KernelLauncher {
 
   async start(request: KernelStartRequest): Promise<KernelStartResult> {
     const port = await findAvailablePort(request.preferredPort);
-    if (request.mode === 'ts') return this.startOnPort(request, port);
     try {
       return await this.startOnPort(request, port);
     } catch (error) {
@@ -499,27 +451,19 @@ export class KernelLauncher {
   }
 
   private async startOnPort(request: KernelStartRequest, port: number): Promise<KernelStartResult> {
-    const { mode } = request;
     const plan = request.plan(port);
-    if (plan.mode !== mode) throw new Error(`启动计划的内核类型 ${plan.mode} 与开关 ${mode} 不符`);
-    const timings = this.timings(mode);
+    const timings = this.timings();
     const log = this.options.log;
 
-    const args = [...plan.args];
-    let readyDir: string | null = null;
-    let readyFile = '';
-    if (mode === 'rust') {
-      // 私有目录：POSIX 下 mkdtemp 建的是 0700；Windows 下 %TEMP% 在用户目录里，靠 ACL。
-      readyDir = fs.mkdtempSync(path.join(this.options.tmpDir ?? os.tmpdir(), 'af-ready-'));
-      readyFile = path.join(readyDir, 'ready.json');
-      args.push('--ready-file', readyFile, '--exit-when-stdin-closes');
-    }
+    // 私有目录：POSIX 下 mkdtemp 建的是 0700；Windows 下 %TEMP% 在用户目录里，靠 ACL。
+    const readyDir = fs.mkdtempSync(path.join(this.options.tmpDir ?? os.tmpdir(), 'af-ready-'));
+    const readyFile = path.join(readyDir, 'ready.json');
+    const args = [...plan.args, '--ready-file', readyFile, '--exit-when-stdin-closes'];
 
     this.recentLogs = [];
     log('INFO', 'SPAWN', `启动调度内核 port=${port}`, plan.logDetail);
     const child = spawn(plan.command, args, kernelSpawnOptions(plan));
     this.child = child;
-    this.childMode = mode;
     this.readyDir = readyDir;
     this.managed = true;
     this.activePort = port;
@@ -531,19 +475,10 @@ export class KernelLauncher {
     this.sessionToken = undefined;
     child.on('error', (error: NodeJS.ErrnoException) => {
       spawnErrorCode = error?.code ?? 'UNKNOWN';
-      earlyExitError = mode === 'ts' ? '内核子进程启动失败' : `内核子进程启动失败（${spawnErrorCode}）`;
+      earlyExitError = `内核子进程启动失败（${spawnErrorCode}）`;
     });
-    if (mode === 'ts') {
-      child.once('message', (message: { type?: string; port?: number; token?: string }) => {
-        if (child === this.child && message?.type === 'kernel-ready' && message.port === port &&
-            isValidSessionToken(message.token)) {
-          this.sessionToken = message.token;
-        }
-      });
-    } else {
-      // 内核先退出时管道会断，关 stdin 的写端报 EPIPE；这里吞掉，退出由 exit 事件处理。
-      child.stdin?.on('error', () => {});
-    }
+    // 内核先退出时管道会断，关 stdin 的写端报 EPIPE；这里吞掉，退出由 exit 事件处理。
+    child.stdin?.on('error', () => {});
     child.stdout?.on('data', (buf: Buffer) => {
       this.appendLog('STDOUT', buf.toString('utf8'));
     });
@@ -551,7 +486,7 @@ export class KernelLauncher {
       this.appendLog('STDERR', buf.toString('utf8'));
     });
     child.once('exit', (code, signal) => {
-      if (mode === 'rust') this.discardReadyDir(readyDir, '内核退出');
+      this.discardReadyDir(readyDir, '内核退出');
       if (this.child !== child) return;
       const wasReady = this.readyChild === child;
       this.readyChild = null;
@@ -570,31 +505,27 @@ export class KernelLauncher {
 
     const fail = (message: string, options: { timedOut?: boolean; bindFailed?: boolean } = {}): KernelStartError => {
       const tail = this.getRecentLogs();
-      const hint = mode === 'rust'
-        ? describeRustStartFailure({ tail, spawnErrorCode, timedOut: options.timedOut })
-        : null;
+      const hint = describeRustStartFailure({ tail, spawnErrorCode, timedOut: options.timedOut });
       return new KernelStartError(
         `${hint ? `${hint}\n` : ''}${message}${tail ? `\n${tail}` : ''}`,
         options.bindFailed ?? false,
       );
     };
 
-    // 等内核报到（TS：IPC；Rust：ready 文件），再轮询 /api/health 就绪
+    // 等内核写出 ready 文件，再轮询 /api/health 就绪
     const deadline = Date.now() + timings.readyTimeoutMs;
     while (Date.now() < deadline) {
       if (earlyExitError) {
-        // Rust：提示和端口重试都看 stderr 的最后几行，先等管道读完（最多 1 秒）。
-        if (mode === 'rust') await Promise.race([streamsClosed, sleep(1000)]);
+        // 提示和端口重试都看 stderr 的最后几行，先等管道读完（最多 1 秒）。
+        await Promise.race([streamsClosed, sleep(1000)]);
         const tail = this.getRecentLogs();
         log('ERROR', 'BOOT', earlyExitError, tail);
-        if (mode === 'rust') {
-          // 只有 spawn 失败（没有 exit）时子进程还挂在这里；清掉，免得 stop() 去等一个不存在的进程。
-          if (this.child === child) this.child = null;
-          this.discardReadyDir(readyDir, '启动失败');
-        }
-        throw fail(earlyExitError, { bindFailed: mode === 'rust' && tail.includes(RUST_BIND_FAILURE_MARK) });
+        // 只有 spawn 失败（没有 exit）时子进程还挂在这里；清掉，免得 stop() 去等一个不存在的进程。
+        if (this.child === child) this.child = null;
+        this.discardReadyDir(readyDir, '启动失败');
+        throw fail(earlyExitError, { bindFailed: tail.includes(RUST_BIND_FAILURE_MARK) });
       }
-      if (mode === 'rust' && !this.sessionToken && this.child === child) {
+      if (!this.sessionToken && this.child === child) {
         const ready = readReadyFile(readyFile, port);
         if (ready.state === 'ready') {
           this.sessionToken = ready.token;
@@ -617,7 +548,7 @@ export class KernelLauncher {
           managed: true,
         };
       }
-      await sleep(mode === 'rust' && !this.sessionToken ? timings.readyFilePollMs : timings.healthPollMs);
+      await sleep(!this.sessionToken ? timings.readyFilePollMs : timings.healthPollMs);
     }
 
     await this.stop();
@@ -629,18 +560,16 @@ export class KernelLauncher {
   async stop(): Promise<KernelStopOutcome> {
     this.sessionToken = undefined;
     const proc = this.child;
-    const mode = this.childMode;
     const readyDir = this.readyDir;
     this.managed = false;
     this.readyChild = null;
     this.child = null;
     if (!proc || proc.killed || proc.exitCode !== null) {
-      if (mode === 'rust') this.discardReadyDir(readyDir, '停止');
+      this.discardReadyDir(readyDir, '停止');
       return { how: 'not-running' };
     }
-    if (mode === 'ts') return stopBySignal(proc, this.timings('ts'));
 
-    const outcome = await stopByClosingStdin(proc, this.timings('rust'));
+    const outcome = await stopByClosingStdin(proc, this.timings());
     this.discardReadyDir(readyDir, '停止');
     this.options.log(
       outcome.how === 'killed' ? 'WARN' : 'INFO',
@@ -650,40 +579,6 @@ export class KernelLauncher {
     );
     return outcome;
   }
-}
-
-/** TS：SIGTERM，到点 SIGKILL 后立即返回（与抽出前相同） */
-function stopBySignal(proc: ChildProcess, timings: KernelTimings): Promise<KernelStopOutcome> {
-  const startedAt = Date.now();
-  return new Promise<KernelStopOutcome>((resolve) => {
-    let settled = false;
-    const finish = (how: 'exited' | 'killed', code: number | null, signal: NodeJS.Signals | null) => {
-      if (settled) return;
-      settled = true;
-      resolve({ how, code, signal, elapsedMs: Date.now() - startedAt });
-    };
-
-    const forceTimer = setTimeout(() => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-      finish('killed', null, null);
-    }, timings.stopGraceMs);
-
-    proc.once('exit', (code, signal) => {
-      clearTimeout(forceTimer);
-      finish('exited', code, signal);
-    });
-
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      clearTimeout(forceTimer);
-      finish('exited', null, null);
-    }
-  });
 }
 
 /**

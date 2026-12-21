@@ -1,6 +1,6 @@
 # AgentFlagship 开发规范（SPEC.md）
 
-> **核对范围**：2026-12-17 按提交 `cc87b8a`（分支 `rust/stage1-kernel-contract`，即上游 `eb275b6` 加上本 fork 的修复）逐节对照代码改写。标「设计意图」的段落写的是目标，不是对当前行为的描述；其余段落描述代码的实际行为。
+> **核对范围**：2026-12-17 按提交 `cc87b8a`（分支 `rust/stage1-kernel-contract`，即上游 `eb275b6` 加上本 fork 的修复）逐节对照代码改写。标「设计意图」的段落写的是目标，不是对当前行为的描述；其余段落描述该基线提交时的行为（注：文中 `packages/kernel` 指向的 TypeScript 内核已于阶段 1 移除，现行内核为 `crates/kernel` 的 Rust 实现）。
 >
 > 内核的对外接口（HTTP、WebSocket、MCP、进程参数、数据目录）以 [`docs/kernel-contract/`](./docs/kernel-contract/README.md) 为准，本文只做概述。入门见 [`docs/INTERFACE.md`](./docs/INTERFACE.md)。
 
@@ -27,7 +27,7 @@ pnpm workspace，`pnpm-workspace.yaml` 收录 `packages/*`，共 5 个子包：
 ```text
 packages/
 ├── shared/              # 前后端共用的协议与类型（protocol.ts、store-types.ts、consent.ts 等）
-├── kernel/              # Node.js/TypeScript 内核：HTTP + WebSocket 网关、调度、数据库
+├── kernel/              # （已于阶段 1 移除）原 Node.js/TypeScript 内核；现由 crates/kernel 的 Rust 内核替代
 │   └── src/
 │       ├── index.ts         # 入口：服务模式或 --mcp-stdio 模式
 │       ├── server.ts        # Hono HTTP 路由 + ws WebSocket 网关
@@ -47,7 +47,7 @@ packages/
 └── kernel-conformance/  # 从外部按接口契约检查任意内核的测试包，另含基准测试
 ```
 
-`packages/kernel` 不引入浏览器或 Electron 依赖。仓库里另有 `examples/last-seat`（示例项目）、`scripts/`（检查、发布、调度实验脚本）和 `promo-video/`（宣传视频工程，不在 workspace 内，不参与构建）。
+内核（现为 `crates/kernel`，原 `packages/kernel` 已于阶段 1 移除）不引入浏览器或 Electron 依赖。仓库里另有 `examples/last-seat`（示例项目）、`scripts/`（检查、发布、调度实验脚本）和 `promo-video/`（宣传视频工程，不在 workspace 内，不参与构建）。
 
 ## 3. 核心模块
 

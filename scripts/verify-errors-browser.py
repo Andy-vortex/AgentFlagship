@@ -25,10 +25,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}/'
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
-    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
-    proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+    if os.environ.get('AF_KERNEL_BIN'):
+        env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
+    proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
                             stdout=subprocess.PIPE, text=True)
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])

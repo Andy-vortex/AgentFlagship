@@ -1441,7 +1441,16 @@ async function seedScenario(
   }
 }
 
-export async function runRustFixture(port: string, scenario: string): Promise<void> {
+export interface RunRustFixtureOptions {
+  exitWhenStdinCloses?: boolean;
+}
+
+export async function runRustFixture(
+  port: string | number,
+  scenario: string,
+  options: RunRustFixtureOptions = {},
+): Promise<void> {
+  const exitWhenStdinCloses = Boolean(options.exitWhenStdinCloses);
   const home = realpathSync(homedir());
   if (!/^af-browser-/.test(path.basename(home)) || !port) {
     throw new Error('仅供隔离的浏览器测试调用');
@@ -1485,7 +1494,7 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
     scriptedClis,
   });
 
-  let stopping = false;
+  let shutdownPromise: Promise<void> | undefined;
   let mcpChild: ChildProcess | undefined;
   const stopMcp = async () => {
     if (!mcpChild || mcpChild.exitCode !== null || mcpChild.signalCode !== null) return;
@@ -1508,12 +1517,21 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
     await exited;
     clearTimeout(timer);
   };
-  const shutdown = async (exitCode: number) => {
-    if (stopping) return;
-    stopping = true;
-    await stopMcp();
-    await kernel.stop();
-    process.exit(exitCode);
+  const shutdown = (exitCode: number) => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      await stopMcp();
+      await kernel.stop();
+      if (exitWhenStdinCloses) {
+        await new Promise<void>((resolve) => {
+          process.stdout.write('AF_STOPPED\n', () => resolve());
+        });
+        process.exitCode = exitCode;
+        return;
+      }
+      process.exit(exitCode);
+    })();
+    return shutdownPromise;
   };
   process.on('SIGTERM', () => {
     void shutdown(0);
@@ -1522,10 +1540,12 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
     void shutdown(0);
   });
 
+  let stdinHandledByReadline = false;
   try {
     await seedScenario(kernel, home, workspace, scenario);
     writeFileSync(path.join(home, 'fixture-session'), kernel.token, { mode: 0o600, flag: 'wx' });
     if (scenario === 'CROWD' || scenario === 'HISTORY' || scenario === 'RC') {
+      stdinHandledByReadline = true;
       let cachedSessionId = '';
       let seq = 0;
       const getSessionId = async () => {
@@ -1601,8 +1621,14 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
             void shutdown(1);
           });
       });
+      if (exitWhenStdinCloses) {
+        rl.once('close', () => {
+          chain = chain.then(() => shutdown(0));
+        });
+      }
     }
     if (scenario === 'PLUGINS') {
+      stdinHandledByReadline = true;
       // Spawn a real isolated `--mcp-stdio` child process sharing the same temporary HOME/DB.
       const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
       if (boot.status !== 200) throw new Error(`PLUGINS GET /api/bootstrap failed (${boot.status})`);
@@ -1687,8 +1713,25 @@ export async function runRustFixture(port: string, scenario: string): Promise<vo
             void shutdown(1);
           });
       });
+      if (exitWhenStdinCloses) {
+        rl.once('close', () => {
+          chain = chain.then(() => shutdown(0));
+        });
+      }
     }
     console.log('AF_READY');
+    if (exitWhenStdinCloses && !stdinHandledByReadline) {
+      const onStdinEnd = () => {
+        void shutdown(0);
+      };
+      if (process.stdin.readableEnded || process.stdin.destroyed) {
+        onStdinEnd();
+      } else {
+        process.stdin.once('end', onStdinEnd);
+        process.stdin.once('close', onStdinEnd);
+        process.stdin.resume();
+      }
+    }
   } catch (err) {
     await kernel.stop();
     throw err;

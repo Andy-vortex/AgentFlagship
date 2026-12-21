@@ -159,7 +159,6 @@ const env = homeDir => {
   // The fixture insists on a home folder named af-browser-*; it splits on '/', so give it forward slashes.
   const homeArg = homeDir.split(path.sep).join('/');
   const extra = {
-    ...(process.env.AF_FIXTURE_KERNEL ? { AF_FIXTURE_KERNEL: process.env.AF_FIXTURE_KERNEL } : {}),
     ...(process.env.AF_KERNEL_BIN ? { AF_KERNEL_BIN: process.env.AF_KERNEL_BIN } : {}),
   };
   return process.platform === 'win32'
@@ -170,7 +169,7 @@ const env = homeDir => {
 /** One isolated fixture kernel in its own af-browser-* home; `ready` resolves once it prints AF_READY. */
 async function startKernel(homeDir, scenario) {
   const port = await freePort();
-  const proc = spawn(process.execPath, ['--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+  const proc = spawn(process.execPath, ['--experimental-strip-types',
     'scripts/delivery-fixture.mts', String(port), scenario], { cwd: root, env: env(homeDir), stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const waiters = [];
   const lines = createInterface({ input: proc.stdout });
@@ -391,9 +390,7 @@ try {
   await clickTab(second, '3d');
   const setPeople = async n => {
     writeFileSync(path.join(crowdHome, 'crowd-size'), String(n));
-    if (process.env.AF_FIXTURE_KERNEL !== 'ts') {
-      await crowd.sendControl(`CROWD ${n}`, `CROWD_SYNCED ${n}`);
-    }
+    await crowd.sendControl(`CROWD ${n}`, `CROWD_SYNCED ${n}`);
     const res = await fetch(crowd.url + 'api/agents/scan', { method: 'POST', headers: { Authorization: 'Bearer ' + second.token } });
     if (!res.ok) throw new Error(`POST /api/agents/scan answered ${res.status}`);
     await res.arrayBuffer();

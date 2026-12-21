@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
@@ -32,7 +32,6 @@ export function verifyVersion(root = fileURLToPath(new URL('../', import.meta.ur
   const { version } = JSON.parse(read('package.json'));
   const channel = buildChannel(version);
   const jsPackages = ['desktop', 'shared', 'ui'];
-  if (existsSync(resolve(root, 'packages/kernel/package.json'))) jsPackages.splice(1, 0, 'kernel');
   for (const name of jsPackages) {
     const file = 'packages/' + name + '/package.json';
     assert.equal(JSON.parse(read(file)).version, version, file + ' 版本与根包不一致');

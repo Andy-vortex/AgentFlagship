@@ -15,7 +15,13 @@ export class TypeSchemas {
   /** Places where the type gave no information (any / unknown), for the README's weak-spot list. */
   readonly opaque = new Set<string>();
 
-  constructor(private readonly checker: ts.TypeChecker, private readonly refPrefix: string) {}
+  private readonly checker: ts.TypeChecker;
+  private readonly refPrefix: string;
+
+  constructor(checker: ts.TypeChecker, refPrefix: string) {
+    this.checker = checker;
+    this.refPrefix = refPrefix;
+  }
 
   schema(type: ts.Type, where: string): JsonSchema {
     return this.convert(type, where, 0);

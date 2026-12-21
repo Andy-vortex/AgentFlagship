@@ -6,13 +6,14 @@ import {
 
 const CJK = /[\u4e00-\u9fff]/;
 
-// Every code the kernel sends today (packages/kernel/src: errorJson, fail, UploadRejectedError, onError), with its status.
+// Every code the Rust kernel sends today (crates/kernel/src: ApiError::new/not_found/conflict/bad_request, too_large), with its status.
 const KERNEL_CODES: Array<[string, number, string]> = [
   ['SESSION_NOT_FOUND', 404, '会话不存在'], ['MESSAGE_NOT_FOUND', 404, '未找到对应历史消息'],
   ['MEMORY_NOT_FOUND', 404, '记忆条目不存在'], ['SKILL_NOT_FOUND', 404, 'Skill 不存在'],
   ['PROVIDER_NOT_FOUND', 404, '服务商不存在'], ['CUSTOM_AGENT_NOT_FOUND', 404, '自定义成员不存在'],
   ['LOCAL_RELAY_NOT_FOUND', 404, '未找到可导入的本地中转通道或端点配置'], ['EXTERNAL_SOURCE_NOT_FOUND', 404, '没有这个来源'],
   ['WORKSPACE_COMMANDS_NOT_FOUND', 404, '没有这条记录'], ['WORKSPACE_COMMANDS_CHANGED', 409, '命令内容已经变化，请刷新后重新查看'],
+  ['WORKSPACE_COMMAND_HIDDEN_CHARACTERS', 400, '工作区命令包含隐藏控制字符'], ['PAYLOAD_TOO_LARGE', 413, '请求内容过大'],
   ['FILE_NOT_FOUND', 404, '文件不存在或无法读取'], ['PATH_FORBIDDEN', 403, '禁止越权访问工作区之外的路径'],
   ['WORKSPACE_FORBIDDEN', 403, '只能访问已打开的项目目录'], ['SENSITIVE_FILE_BLOCKED', 403, '安全策略禁止读取敏感配置文件'],
   ['FILE_TOO_LARGE', 403, '资产文件超过 10MB 预览上限'], ['UNSUPPORTED_ASSET_TYPE', 403, '仅允许预览图片、SVG、HTML 或 PDF 资产文件'],
@@ -128,25 +129,37 @@ test('errors: kernel text stays plain text (no markup interpretation here)', () 
 test('errors: every error code the kernel source can send is in the copy table', async () => {
   const { readdirSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const root = new URL('../../kernel/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const root = new URL('../../../crates/kernel/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(join(dir, entry.name));
-      else if (entry.name.endsWith('.ts')) files.push(join(dir, entry.name));
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.rs')) {
+        files.push(full);
+      }
     }
   };
   walk(root);
   const codes = new Set<string>();
   const patterns = [
-    /errorJson\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
-    /fail\(\s*c\s*,\s*\d{3}\s*,[^\n]*?,\s*'([A-Z][A-Z0-9_]+)'\s*\)/g,
-    /UploadRejectedError\(\s*\d{3}\s*,\s*'([A-Z][A-Z0-9_]+)'/g,
-    /code:\s*'([A-Z][A-Z0-9_]+)'/g,
+    /ApiError::(?:new|not_found|conflict)\([^;]*?Some\("([A-Z][A-Z0-9_]+)"\)/g,
+    /ApiError::bad_request\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /too_large\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /code:\s*Some\("([A-Z][A-Z0-9_]+)"/g,
   ];
+  // Codes that cannot reach the UI:
+  // - SYMBOL_NOT_FOUND: only returned by GET /api/repo/symbol/body (crates/kernel/src/code_index/routes.rs:183),
+  //   which is used by the MCP tool `read_symbol_body` and never called from packages/ui/src.
+  const unreachableInUi = new Set(['SYMBOL_NOT_FOUND']);
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    for (const pattern of patterns) for (const m of text.matchAll(pattern)) codes.add(m[1]);
+    for (const pattern of patterns) {
+      for (const m of text.matchAll(pattern)) {
+        if (!unreachableInUi.has(m[1])) codes.add(m[1]);
+      }
+    }
   }
   assert.ok(codes.size >= 20, 'found ' + codes.size + ' codes; the scan patterns are out of date');
   for (const code of codes) {

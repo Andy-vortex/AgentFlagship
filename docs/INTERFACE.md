@@ -4,13 +4,13 @@
 
 ## 内核是什么
 
-内核（`packages/kernel`）是桌面应用背后的本地服务进程：保存会话和设置，调度 AI CLI 与 API 模型，管理 Git 工作树，并通过回环地址上的 HTTP 和 WebSocket 把这些能力交给界面。它还能以 `--mcp-stdio` 模式作为 MCP 服务，供主控 CLI 调用。
+内核（`crates/kernel`，原 TypeScript 内核 `packages/kernel` 已于阶段 1 移除）是桌面应用背后的本地服务进程：保存会话和设置，调度 AI CLI 与 API 模型，管理 Git 工作树，并通过回环地址上的 HTTP 和 WebSocket 把这些能力交给界面。它还能以 `--mcp-stdio` 模式作为 MCP 服务，供主控 CLI 调用。
 
 ## 怎么启动，怎么知道端口和令牌
 
-- 桌面外壳（`packages/desktop/src/kernel-manager.ts`）从 3001 开始找一个空闲端口，通过环境变量 `PORT` 传给内核，并用带 IPC 通道的子进程启动它。
-- 内核开始监听后发出一条就绪消息 `{"type":"kernel-ready","port":…,"token":…}`。桌面外壳从 IPC 收到它，再用令牌轮询 `GET /api/health`，最多等 15 秒。
-- 不是 Node 父进程的启动方（例如测试套件）传 `--ready-file <路径>`，内核把同样的消息写进这个文件（仅本人可读）。
+- 桌面外壳（`packages/desktop/src/kernel-manager.ts`）从 3001 开始找一个空闲端口，通过环境变量 `PORT` 与 `--ready-file <路径>` 参数直接启动 Rust 内核二进制（无 Node IPC 通道；原 TypeScript 内核的 IPC 方式已于阶段 1 移除）。
+- 内核开始监听后把就绪消息 `{"type":"kernel-ready","port":…,"token":…}` 写入 `--ready-file`（仅本人可读）。桌面外壳读取后用令牌轮询 `GET /api/health`，从启动算起最多等 30 秒（`packages/desktop/src/kernel-launch.ts` 的 `readyTimeoutMs`）。
+- 其他启动方（例如一致性测试套件）同样通过 `--ready-file <路径>` 获取就绪消息。
 - 令牌每次启动都换新，不进环境变量。参数、环境变量、退出码和数据目录见 [`process.md`](./kernel-contract/process.md)。
 
 ## 客户端怎么认证
@@ -67,7 +67,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 `packages/kernel-conformance` 只从外部检查内核：经 HTTP、WebSocket 和 stdio，不导入内核源码。
 
 ```sh
-pnpm --filter @agent-office/kernel-conformance test                                 # 检查本仓库的 TypeScript 内核
+pnpm test:kernel-rs                                                                     # 检查本仓库的 Rust 内核
 AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conformance test  # 检查另一个内核程序
 ```
 
@@ -77,4 +77,4 @@ AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conforman
 
 ## English
 
-This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT`, and reads `{"type":"kernel-ready","port","token"}` over IPC (other launchers pass `--ready-file`). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 85 operations (84 under `/api` plus the static UI); count them with the `grep` above. There are 16 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 1; a client must not pair silently with a different version (the current UI does not check yet). Check any kernel with `pnpm --filter @agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.
+This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel (`crates/kernel`; the former TypeScript kernel in `packages/kernel` was removed in Stage 1) is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT` along with `--ready-file <path>`, and reads `{"type":"kernel-ready","port","token"}` from that file (there is no Node IPC channel). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 85 operations (84 under `/api` plus the static UI); count them with the `grep` above. There are 16 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 1; a client must not pair silently with a different version (the current UI does not check yet). Check any kernel with `pnpm --filter @agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.

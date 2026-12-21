@@ -23,7 +23,7 @@ function makeTempDir(t) {
   return dir;
 }
 
-function writeFakeBundle(baseDir, { subdir = 'kernel-rs', includeBin = true, includeUi = true, executable = true, nested = '' } = {}) {
+function writeFakeBundle(baseDir, { subdir = 'kernel', includeBin = true, includeUi = true, executable = true, nested = '' } = {}) {
   const resDir = nested ? path.join(baseDir, nested) : baseDir;
   if (includeBin) {
     const binDir = path.join(resDir, subdir);
@@ -141,7 +141,7 @@ test('resolvePackagedLayout：支持 bundle、unpacked/resources 与 macOS .app 
 
   const bundle = path.join(root, 'bundle');
   writeFakeBundle(bundle);
-  assert.equal(resolvePackagedLayout(bundle).kernelSubdir, 'kernel-rs');
+  assert.equal(resolvePackagedLayout(bundle).kernelSubdir, 'kernel');
 
   const unpacked = path.join(root, 'win-unpacked');
   writeFakeBundle(unpacked, { nested: 'resources' });
@@ -203,7 +203,7 @@ test('verifyPackagedKernel：假 bundle + 替身内核全流程通过，异常�
 
 test('prepareRustKernelBundle：调用 cargo build --release --locked 并拷贝二进制，失败不静默跳过', (t) => {
   const root = makeTempDir(t);
-  const outDir = path.join(root, 'bundle', 'kernel-rs');
+  const outDir = path.join(root, 'bundle', 'kernel');
   const binName = kernelBinaryName();
   const builtPath = path.join(root, 'target', 'release', binName);
 

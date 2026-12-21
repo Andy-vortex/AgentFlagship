@@ -9,9 +9,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp, sync_
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
- for key in ('AF_FIXTURE_KERNEL','AF_KERNEL_BIN'):
-  if os.environ.get(key): env[key]=os.environ[key]
- proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs','scripts/delivery-fixture.mts',str(port),'RC'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+ if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN']=os.environ['AF_KERNEL_BIN']
+ proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types','scripts/delivery-fixture.mts',str(port),'RC'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
  try:
   assert any(line.startswith('AF_READY') for line in proc.stdout)
   url=f'http://127.0.0.1:{port}/'

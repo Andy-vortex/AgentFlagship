@@ -6,6 +6,7 @@ dist
 playwright-report
 test-results
 *.db
+!packages/kernel-conformance/fixtures/ts-kernel-schema-v6-5cd67ea/**/history.db
 *.db-shm
 *.db-wal
 *.sqlite*

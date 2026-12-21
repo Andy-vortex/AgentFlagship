@@ -62,7 +62,7 @@ export function resolvePackagedLayout(targetDir, options = {}) {
 
   let matched = null;
   for (const resDir of candidates) {
-    for (const sub of ['kernel-rs', 'kernel']) {
+    for (const sub of ['kernel']) {
       const binPath = path.join(resDir, sub, binName);
       searchedBins.push(binPath);
       if (fs.existsSync(binPath) && fs.statSync(binPath).isFile()) {

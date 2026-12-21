@@ -56,6 +56,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   EXTERNAL_SOURCE_NOT_FOUND: { reason: '没有这个配置来源', hint: REFRESH },
   WORKSPACE_COMMANDS_NOT_FOUND: { reason: '这条命令记录已经不存在', hint: REFRESH },
   WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
+  WORKSPACE_COMMAND_HIDDEN_CHARACTERS: { reason: '命令里包含隐藏控制字符，已拒绝执行', hint: '请检查项目里的命令脚本，去掉不可见字符后再试。' },
+  PAYLOAD_TOO_LARGE: { reason: '提交的内容太大', hint: '精简或拆分内容后再试。' },
   FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },
   PATH_FORBIDDEN: { reason: '路径在项目目录之外，不允许访问', hint: '只能打开当前项目里的文件。' },
   WORKSPACE_FORBIDDEN: { reason: '只能访问已经打开的项目目录', hint: '先打开这个项目，再试一次。' },

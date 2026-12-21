@@ -7,9 +7,9 @@ import { checkClientMessage, checkResponse, checkServerEvent, operation, package
 import { upgrade, type WsConnection } from './ws-client.js';
 
 /**
- * Every binary name the TypeScript kernel's CLI scanner looks for. Each gets a stub that sits first
- * on PATH, so a scan finds the stub even where a real CLI is installed in a folder the scanner adds
- * on its own (/usr/local/bin, /opt/homebrew/bin).
+ * Every binary name the Rust kernel's CLI scanner looks for (see crates/kernel/src/cli.rs).
+ * Each gets a stub that sits first on PATH, so a scan finds the stub even where a real CLI is
+ * installed in a folder the scanner adds on its own (/usr/local/bin, /opt/homebrew/bin).
  */
 export const STUB_CLI_NAMES = ['claude', 'codex', 'opencode', 'aider', 'agy', 'grok', 'cursor-agent', 'agent', 'codebuddy', 'cbc',
   'gemini', 'qwen', 'kimi', 'copilot', 'goose', 'amp', 'droid', 'kiro-cli', 'kiro', 'q', 'cline', 'kilo', 'kilocode', 'vibe',
@@ -17,9 +17,8 @@ export const STUB_CLI_NAMES = ['claude', 'codex', 'opencode', 'aider', 'agy', 'g
 
 const stubScript = path.join(packageDir, 'stubs', 'stub-cli.mjs');
 const scriptedStub = path.join(packageDir, 'stubs', 'scripted-cli.mjs');
-const tsDefaultCommand = [process.execPath, '--import', 'tsx', path.join(repoRoot, 'packages', 'kernel', 'src', 'index.ts')];
 
-/** Optional features supported by this repository's default Rust kernel. */
+/** Optional features supported by this repository's Rust kernel. */
 export const DEFAULT_RUST_FEATURES = ['exit-when-stdin-closes', 'world', 'process-containment'] as const;
 
 export function rustKernelBinaryPath(platform: NodeJS.Platform = process.platform): string {
@@ -27,36 +26,24 @@ export function rustKernelBinaryPath(platform: NodeJS.Platform = process.platfor
   return path.join(repoRoot, 'target', 'release', name);
 }
 
-/** True when the suite was explicitly pointed back to this repo's TypeScript kernel via AO_KERNEL_MODE=ts. */
-export function isTypeScriptKernel(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.AO_KERNEL_CMD) return false;
-  const raw = env.AO_KERNEL_MODE;
-  const mode = (raw ?? '').trim().toLowerCase();
-  if (mode === '' || mode === 'rust') return false;
-  if (mode === 'ts') return true;
-  throw new Error(`AO_KERNEL_MODE must be "rust" or "ts", got ${JSON.stringify(raw)}`);
-}
-
 /**
  * Optional features advertised by the kernel under test.
  * - Explicit AO_KERNEL_FEATURES always wins (comma-separated).
  * - Otherwise, the default Rust kernel advertises DEFAULT_RUST_FEATURES.
- * - Explicit TypeScript fallback (AO_KERNEL_MODE=ts) or an external AO_KERNEL_CMD without
- *   AO_KERNEL_FEATURES advertises none.
+ * - An external AO_KERNEL_CMD without AO_KERNEL_FEATURES advertises none.
  */
 export function kernelFeatures(env: NodeJS.ProcessEnv = process.env): string[] {
   if (env.AO_KERNEL_FEATURES !== undefined) {
     return env.AO_KERNEL_FEATURES.split(',').map(f => f.trim()).filter(Boolean);
   }
-  if (env.AO_KERNEL_CMD || isTypeScriptKernel(env)) return [];
+  if (env.AO_KERNEL_CMD) return [];
   return [...DEFAULT_RUST_FEATURES];
 }
 
 /**
  * The command that starts a kernel:
  * 1. AO_KERNEL_CMD (JSON array of argv),
- * 2. AO_KERNEL_MODE=ts -> this repo's TypeScript kernel (transition fallback until D1),
- * 3. Default (or AO_KERNEL_MODE=rust) -> <repo>/target/release/agentflagship-kernel[.exe].
+ * 2. Default -> <repo>/target/release/agentflagship-kernel[.exe].
  */
 export function kernelCommand(): { argv: string[]; cwd?: string } {
   const raw = process.env.AO_KERNEL_CMD;
@@ -65,15 +52,12 @@ export function kernelCommand(): { argv: string[]; cwd?: string } {
     if (!Array.isArray(argv) || !argv.length || argv.some(a => typeof a !== 'string')) {
       throw new Error('AO_KERNEL_CMD must be a JSON array of strings, for example ["/path/to/kernel"]');
     }
-    return { argv: argv as string[], cwd: process.env.AO_KERNEL_CWD || undefined };
-  }
-  if (isTypeScriptKernel()) {
-    return { argv: tsDefaultCommand, cwd: path.join(repoRoot, 'packages', 'kernel') };
+    return { argv: argv as string[] };
   }
   const bin = rustKernelBinaryPath();
   if (!existsSync(bin)) {
     throw new Error(
-      `Rust kernel release binary not found: ${bin}. Build it first with: cargo build --release -p agentflagship-kernel (or set AO_KERNEL_MODE=ts to run against the TypeScript kernel).`,
+      `Rust kernel release binary not found: ${bin}. Build it first with: cargo build --release -p agentflagship-kernel.`,
     );
   }
   return { argv: [bin] };
@@ -176,8 +160,6 @@ export interface Kernel {
   output(): string;
   /** Closes the kernel's stdin; only with StartOptions.stdinPipe. */
   closeStdin(): void;
-  /** Closes the Node IPC channel to the kernel (its parent went away); only with StartOptions.ipc. */
-  disconnect(): void;
   /** Resolves with the exit code once the process has ended. */
   exited: Promise<number | null>;
   api<T = unknown>(key: string, options?: ApiOptions): Promise<ApiResult<T>>;
@@ -190,20 +172,20 @@ export interface StartOptions {
   env?: Record<string, string>;
   /** Reuse a previous kernel's folders (restart on an existing database). */
   reuse?: { root: string; home: string; workspace: string };
+  /** When reusing an externally created root folder, stop all kernels in it and remove it on test teardown. */
+  ownsRoot?: boolean;
   /** How often to look for the ready file; the benchmark uses a short interval. */
   readyPollMs?: number;
   /** CLI names that run the scripted stub (see stubs/scripted-cli.mjs) instead of the plain one. */
   scripted?: readonly string[];
   /** Called with the new root folder before the kernel starts, to prepare the workspace or the bin folder. */
   prepare?: (folders: { root: string; home: string; workspace: string; bin: string }) => void;
-  /** Start this command instead of kernelCommand() (the cross-kernel database test starts two kernels). */
+  /** Start this command instead of kernelCommand(). */
   command?: { argv: string[]; cwd?: string };
   /** Arguments added after --ready-file. */
   args?: string[];
   /** Give the kernel a stdin pipe the test can close (see Kernel.closeStdin). */
   stdinPipe?: boolean;
-  /** Start the kernel with a Node IPC channel, as the desktop app starts the TypeScript kernel (see Kernel.disconnect). */
-  ipc?: boolean;
 }
 
 let readyCounter = 0;
@@ -220,6 +202,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     mkdirSync(home);
     mkdirSync(workspace);
     writeFileSync(path.join(workspace, 'README.md'), '# fixture\n');
+  }
+  if (!options.reuse || options.ownsRoot) {
     // After hooks run in the order they were added, and one that fails skips the rest. So this
     // one stops every kernel of the folder first (a restart may have added one): on Windows a
     // running kernel's open database and working folder cannot be removed, and a kernel left
@@ -256,23 +240,17 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     ...options.env,
   };
   // Windows has no SIGTERM: kill() ends the kernel at once, and what it started keeps running and
-  // keeps the test folder in use. So on Windows any non-TS kernel that advertises
-  // exit-when-stdin-closes (including the default Rust kernel) runs with it, and stop() closes its
-  // stdin: the clean stop SIGTERM gives on POSIX. Elsewhere, or for another command, nothing changes.
-  const tsFallback = isTypeScriptKernel();
-  const stdinStop = process.platform === 'win32' && !options.command && !tsFallback &&
+  // keeps the test folder in use. So on Windows a kernel that advertises exit-when-stdin-closes
+  // (including the default Rust kernel) runs with it, and stop() closes its stdin: the clean stop
+  // SIGTERM gives on POSIX.
+  const stdinStop = process.platform === 'win32' && !options.command &&
     kernelFeatures().includes('exit-when-stdin-closes');
   const args = [...(options.args ?? [])];
   if (stdinStop && !args.includes('--exit-when-stdin-closes')) args.push('--exit-when-stdin-closes');
   const stdinPipe = options.stdinPipe || stdinStop;
-  // This repository's TypeScript kernel (AO_KERNEL_MODE=ts) stops cleanly when its IPC channel
-  // closes, as the desktop app stops it; on Windows that is its only clean stop, so it gets one.
-  // Under --dev-ui the TypeScript kernel ignores IPC disconnect on purpose, so skip IPC there.
-  const ipcStop = process.platform === 'win32' && !options.command && tsFallback && !args.includes('--dev-ui');
-  const useIpcStop = process.platform === 'win32' && (ipcStop || Boolean(options.ipc)) && !args.includes('--dev-ui');
   const spawnedAt = performance.now();
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
-    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(options.ipc || ipcStop ? ['ipc' as const] : [])], windowsHide: true,
+    cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
@@ -353,10 +331,9 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const stop = async () => {
     for (const s of sockets) await s.close();
     if (alive) {
-      // Windows has no SIGTERM (see above): a kernel there is stopped cleanly only by closing its
-      // stdin, when it was started to exit on that, or (this repository's kernel) its IPC channel.
+      // Windows has no SIGTERM (see above): a kernel there is stopped cleanly by closing its
+      // stdin when it was started with --exit-when-stdin-closes.
       if (process.platform === 'win32' && stdinPipe && args.includes('--exit-when-stdin-closes')) child.stdin?.end();
-      else if (useIpcStop && child.connected) child.disconnect();
       else child.kill('SIGTERM');
       const timer = setTimeout(() => {
         if (alive) child.kill('SIGKILL');
@@ -379,7 +356,6 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,
     output: () => output,
     closeStdin: () => { child.stdin?.end(); },
-    disconnect: () => { if (child.connected) child.disconnect(); },
     exited,
     stop,
     async api<T = unknown>(key: string, opts: ApiOptions = {}): Promise<ApiResult<T>> {

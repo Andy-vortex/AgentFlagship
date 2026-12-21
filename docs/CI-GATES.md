@@ -36,9 +36,8 @@
 
 ## Rust 内核的接口测试
 
-- `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再按 `docs/kernel-contract/rust-kernel-progress.json` 逐个运行接口测试文件。
-- 文件标为 `pass` 的必须全部通过；标为 `not-yet` 的写明了还缺什么，它们不能全部通过——如果某个 `not-yet` 文件已经全部通过，检查会失败，提醒把它改成 `pass`。测试目录里新加的文件也必须登记，否则失败。
-- 不要为了通过检查把 `pass` 改回 `not-yet`；评审时注意这个文件的变化。
+- `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
+- 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 
 ## 依赖审计与白名单

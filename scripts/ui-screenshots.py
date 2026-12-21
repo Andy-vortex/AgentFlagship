@@ -138,9 +138,8 @@ def drain(stream):
 
 def node_env(home):
     env = dict(HOME=home, TMPDIR=home, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
-    for key in ('AF_FIXTURE_KERNEL', 'AF_KERNEL_BIN'):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    if os.environ.get('AF_KERNEL_BIN'):
+        env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
     return env
 
 
@@ -152,7 +151,7 @@ class Kernel:
         self.tmp = tempfile.mkdtemp(prefix='af-browser-', dir='/tmp')
         self.port = free_port()
         self.url = f'http://127.0.0.1:{self.port}/'
-        self.proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+        self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                                       'scripts/delivery-fixture.mts', str(self.port), scenario], cwd=root,
                                      stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
         assert any(line.startswith('AF_READY') for line in self.proc.stdout), 'fixture kernel ' + scenario + ' did not start'
@@ -174,7 +173,7 @@ class World:
 
     def __init__(self):
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
-        self.proc = subprocess.Popen([shutil.which('node'), '--import', './packages/kernel/node_modules/tsx/dist/loader.mjs',
+        self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                                       'scripts/ui-screenshots-world.mts', AGENTS], cwd=root, stdout=subprocess.PIPE, text=True,
                                      env=node_env(self.tmp))
         line = self.proc.stdout.readline()
@@ -904,9 +903,8 @@ with sync_playwright() as api:
     report['browser_version'] = browser.version
     try:
         advice = Kernel('ADVICE'); kernels.append(advice)
-        is_ts = os.environ.get('AF_FIXTURE_KERNEL') == 'ts'
         clock = f'window.__AO_OFFICE3D_CLOCK__ = {CLOCK};'
-        # On the Rust kernel, prefer its real `/api/world` routes for all scenes that do not require
+        # Prefer the Rust kernel's real `/api/world` routes for all scenes that do not require
         # synthetic treasury funding or on-demand payroll injection; keep `ui-screenshots-world.mts`
         # only for the 5 funded/payroll scenes (ledger, shop, arrange-panel, payroll-toast, milestone-banner).
         real_world_scenes = (
@@ -915,28 +913,18 @@ with sync_playwright() as api:
         )
         funded_world_scenes = (scene_ledger, scene_shop, scene_arrange, scene_payroll, scene_milestone)
         funded_scene_names = {'ledger', 'shop', 'arrange-panel', 'payroll-toast', 'milestone-banner'}
-        if is_ts:
+        main = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'real-world-20')
+        pages.append(main)
+        for scene in real_world_scenes:
+            scene(main)
+        main.close()
+        if not only or (only & funded_scene_names):
             world = World()
-            main = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'world-20')
-            pages.append(main)
-            for scene in (scene_matrix, scene_wallet, scene_ledger, scene_profile, scene_rename, scene_palette, scene_settings,
-                          scene_roster, scene_floating, scene_shop, scene_wardrobe, scene_arrange, scene_payroll, scene_milestone,
-                          scene_exit_confirmation):
-                scene(main)
-            main.close()
-        else:
-            main = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'real-world-20')
-            pages.append(main)
-            for scene in real_world_scenes:
-                scene(main)
-            main.close()
-            if not only or (only & funded_scene_names):
-                world = World()
-                funded = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'funded-world-20')
-                pages.append(funded)
-                for scene in funded_world_scenes:
-                    scene(funded)
-                funded.close()
+            funded = Shots(browser, advice, world, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'funded-world-20')
+            pages.append(funded)
+            for scene in funded_world_scenes:
+                scene(funded)
+            funded.close()
 
         if not only or 'office3d-empty' in only:
             empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)

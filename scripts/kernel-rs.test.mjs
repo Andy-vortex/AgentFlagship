@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import {
   MAX_FILE_TIMEOUT_SECONDS,
   MIN_FILE_TIMEOUT_SECONDS,
   fileTimeoutSeconds,
+  listSuiteFiles,
   parseShard,
   runCommandWithTimeout,
   shardFiles,
@@ -18,9 +20,7 @@ import {
 } from './kernel-rs.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const listed = Object.keys(
-  JSON.parse(readFileSync(path.join(root, 'docs', 'kernel-contract', 'rust-kernel-progress.json'), 'utf8')).files,
-);
+const listed = listSuiteFiles(path.join(root, 'packages', 'kernel-conformance'));
 
 function assertExactCover(files, count, weights) {
   const parts = Array.from({ length: count }, (_, i) => shardFiles(files, i + 1, count, weights));
@@ -110,7 +110,7 @@ test('fileTimeoutSeconds applies floor, multiplier, fallback, and ceiling', () =
   assert.equal(fileTimeoutSeconds('shutdown-idle-connection.test.ts'), MIN_FILE_TIMEOUT_SECONDS);
   assert.equal(fileTimeoutSeconds('flow-checkpoint.test.ts'), FILE_SECONDS['flow-checkpoint.test.ts'] * FILE_TIMEOUT_MULTIPLIER);
   assert.equal(fileTimeoutSeconds('unlisted-new.test.ts'), DEFAULT_FILE_SECONDS * FILE_TIMEOUT_MULTIPLIER);
-  assert.equal(fileTimeoutSeconds('cross-kernel-db.test.ts'), MAX_FILE_TIMEOUT_SECONDS);
+  assert.equal(fileTimeoutSeconds('huge.test.ts', { 'huge.test.ts': 600 }), MAX_FILE_TIMEOUT_SECONDS);
   for (const file of listed) {
     const limit = fileTimeoutSeconds(file);
     assert.ok(limit >= MIN_FILE_TIMEOUT_SECONDS && limit <= MAX_FILE_TIMEOUT_SECONDS, `${file}: ${limit}`);
@@ -153,4 +153,30 @@ test('runCommandWithTimeout terminates a hanging child process tree and resolves
     }
   }
   assert.equal(alive, false, `grandchild pid ${childPid} should be terminated with the process tree`);
+});
+
+test('runner reports TIMEOUT on a hanging test file, continues to the next passing file, and exits 1', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-timeout-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  mkdirSync(path.join(dir, 'test'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'test', '01-hang.test.ts'),
+    "import test from 'node:test';\ntest('hangs forever', async () => { await new Promise(() => { setInterval(() => {}, 60_000); }); });\n",
+  );
+  writeFileSync(
+    path.join(dir, 'test', '02-pass.test.ts'),
+    "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest('passes normally', () => { assert.equal(1 + 1, 2); });\n",
+  );
+  const script = path.join(root, 'scripts', 'kernel-rs.mjs');
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const res = spawnSync(
+    process.execPath,
+    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', dir, '--timeout-ms', '1500'],
+    { encoding: 'utf8', env: childEnv, timeout: 30_000, windowsHide: true },
+  );
+  assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /^TIMEOUT\s+01-hang\.test\.ts: timed out after/m);
+  assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
 });

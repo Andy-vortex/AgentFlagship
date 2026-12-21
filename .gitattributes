@@ -24,3 +24,6 @@
 *.zip binary
 *.gz binary
 *.pdf binary
+
+# Conformance fixture databases, keys, and embedded git objects: never convert line endings.
+packages/kernel-conformance/fixtures/** -text

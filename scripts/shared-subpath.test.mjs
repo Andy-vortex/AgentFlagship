@@ -10,7 +10,6 @@ const selfRel = path.relative(repoRoot, fileURLToPath(import.meta.url)).replace(
 const SCAN_ROOTS = [
   'packages/ui',
   'packages/desktop',
-  'packages/kernel',
   'packages/kernel-conformance',
   'scripts',
 ];
@@ -28,10 +27,6 @@ const ALLOWLIST = new Map([
   [
     'packages/kernel-conformance/test/independence.test.ts',
     'Contains a string-literal sample (`require(\'../../shared/src/protocol\')`) to self-test its own forbidden-import regex; not an actual import.',
-  ],
-  [
-    'scripts/contract/generate.mts',
-    'The contract generator is a root-level script, not a workspace package: the root has no dependency on @agent-office/shared, so the package name does not resolve from there. It reads the route and error-code tables straight from the source.',
   ],
   [
     selfRel,

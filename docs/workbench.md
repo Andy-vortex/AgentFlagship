@@ -15,7 +15,7 @@
 
 ## 自测复现
 
-按 README 安装依赖后执行 pnpm --filter @agent-office/kernel exec tsx --test test/workbench.test.ts test/local-access.test.ts。双仓库测试共用一个内核，把两个成员拦在同一同步点后才放行写入同名文件。Git、SQLite、HTTP 和测试脚本真实运行，模型为本地替身。另执行 pnpm build，再用装有 Playwright 和 Chrome 的 Python 运行 python3 scripts/verify-workbench-browser.py /tmp/af-workbench-evidence。该测试用合成待办，实启两次内核、换端口，核对标签、草稿、附件和跳转，不联系外部模型。
+按 README 安装依赖后执行 `node scripts/kernel-rs.mjs --only workbench.test.ts` 与 `node scripts/kernel-rs.mjs --only access.test.ts`。双仓库测试共用一个内核，把两个成员拦在同一同步点后才放行写入同名文件。Git、SQLite、HTTP 和测试脚本真实运行，模型为本地替身。另执行 pnpm build，再用装有 Playwright 和 Chrome 的 Python 运行 python3 scripts/verify-workbench-browser.py /tmp/af-workbench-evidence。该测试用合成待办，实启两次内核、换端口，核对标签、草稿、附件和跳转，不联系外部模型。
 
 ## English
 

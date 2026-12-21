@@ -4,7 +4,7 @@ How a kernel is started, tells its launcher that it is ready, stores data, and s
 
 ## Launch
 
-The desktop app runs `node [--import tsx] packages/kernel/dist/index.js` (dev: `src/index.ts`) with `cwd` set to the kernel package folder and `stdio: ['ignore', 'pipe', 'pipe', 'ipc']`. A kernel in another language is started directly. The Rust kernel (`crates/kernel`, built with `cargo build --release -p agentflagship-kernel`) is started as `target/release/agentflagship-kernel[.exe] --ready-file <path> [--exit-when-stdin-closes]`, with any `cwd`; it has no Node IPC channel, so its launcher must use `--ready-file`. The desktop app still starts the TypeScript kernel.
+The desktop app starts the Rust kernel binary directly (`crates/kernel`, built with `cargo build --release -p agentflagship-kernel`, packaged under `resources/kernel/agentflagship-kernel[.exe]` or run in development from `target/release/agentflagship-kernel[.exe]` / `AF_KERNEL_BIN`) as `<kernel> --ready-file <path> [--exit-when-stdin-closes]`, with any `cwd`. It has no Node IPC channel, so the desktop launcher uses `--ready-file` (the former TypeScript kernel in `packages/kernel`, launched via `node` with an IPC channel, was removed in Stage 1).
 
 ### Arguments
 
