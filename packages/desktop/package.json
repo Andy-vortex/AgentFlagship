@@ -15,7 +15,7 @@
     "package:dir": "pnpm run prepare:bundle && electron-builder --dir",
     "package:mac": "node scripts/package-mac.mjs",
     "verify:mac": "node scripts/package-mac.mjs --verify",
-    "test:mac-image": "node --test test/mac-image.smoke.mjs",
+    "test:mac-image": "node --test --test-concurrency=1 test/mac-image.probe.tmp.mjs",
     "test": "node --experimental-strip-types --test test/*.test.mjs"
   },
   "devDependencies": {
