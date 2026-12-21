@@ -445,7 +445,7 @@ const referenceWork = (rounds = 4800): number => {
   return checksum;
 };
 
-test('U-P4a1: performance — 200 layouts of 20 members stay within relative speed budget', () => {
+test('U-P4a1: performance — 200 layouts of 20 members stay within relative speed budget', t => {
   const { dock, obstacles, roomRect, tags } = make20In560();
   // Warm up JIT for both the reference workload and layoutTags before timing.
   let prev = new Map<string, PreviousTag>();
@@ -482,6 +482,7 @@ test('U-P4a1: performance — 200 layouts of 20 members stay within relative spe
   const detail = pairs
     .map((p, i) => `#${i + 1}: layout=${p.layoutMs.toFixed(1)}ms ref=${p.refMs.toFixed(1)}ms ratio=${p.ratio.toFixed(3)}`)
     .join('; ');
+  t.diagnostic(`U-P4a1 perf ratio: best=${bestRatio.toFixed(3)} budget=${MAX_RATIO} (${detail})`);
   assert.ok(
     bestRatio < MAX_RATIO,
     `200 runs of 20 tags best ratio ${bestRatio.toFixed(3)} >= budget ${MAX_RATIO} (${detail})`,
