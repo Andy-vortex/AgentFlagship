@@ -171,7 +171,15 @@ pub async fn fast_inference(
     let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
     agents_updated(state, supervisor_id).await;
     let mut live = Live::quiet(state, session_id);
-    let out = run_cli(state, &id, executable, args, &mut live, &CliUsage { cwd: workspace, limit, est_prompt, model }).await;
+    let out = run_cli(
+        state,
+        &id,
+        executable,
+        args,
+        &mut live,
+        &CliUsage { cwd: workspace, limit, est_prompt, model, prompt_chars: js_len(&prompt) },
+    )
+    .await;
     agents_updated(state, supervisor_id).await;
     let text = super::cleaner::extract(&id, &out?, "", 1200);
     (!text.is_empty()).then_some(text)

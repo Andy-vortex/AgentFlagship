@@ -217,6 +217,7 @@ pub type PtyEvents = Arc<dyn Fn(PtyEvent) + Send + Sync>;
 #[derive(Debug)]
 pub enum PtyError {
     Exists,
+    CommandLineTooLong(crate::process::cmdline::TooLong),
     Spawn(String),
 }
 
@@ -224,6 +225,7 @@ impl std::fmt::Display for PtyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PtyError::Exists => write!(f, "这个终端已经在运行"),
+            PtyError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
             PtyError::Spawn(message) => write!(f, "{message}"),
         }
     }
@@ -397,6 +399,23 @@ impl PtyManager {
             };
         args.extend(spec.args.iter().map(OsString::from));
         let plan = containment::begin(program.clone(), args.clone()).map_err(|e| PtyError::Spawn(format!("无法准备进程收容: {e}")))?;
+        #[cfg(windows)]
+        {
+            let check = |p: &OsString, a: &[OsString]| -> Result<(), crate::process::cmdline::TooLong> {
+                let prog_str = p.to_string_lossy();
+                let args_owned: Vec<String> = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+                let arg_refs: Vec<&str> = args_owned.iter().map(String::as_str).collect();
+                crate::process::cmdline::check_windows(&prog_str, &arg_refs)
+            };
+            // Check the shim command line first (longest in production builds); also check
+            // `(program, args)` directly so `#[cfg(test)]` builds—where `containment::shim_launch`
+            // passes the real argv via `AF_KERNEL_TEST_SHIM_ARGV`—still enforce the budget.
+            let over = plan.shim().and_then(|shim| check(&shim.program, &shim.args).err()).or_else(|| check(&program, &args).err());
+            if let Some(too_long) = over {
+                plan.abandon();
+                return Err(PtyError::CommandLineTooLong(too_long));
+            }
+        }
         let mut command = match plan.shim() {
             Some(shim) => {
                 let mut command = CommandBuilder::new(&shim.program);

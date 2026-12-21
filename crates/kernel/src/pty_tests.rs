@@ -1119,3 +1119,14 @@ async fn stop_enters_stop_unconfirmed_until_the_forced_kill_lands() {
     assert_eq!(*confirm_rx.borrow(), Confirmation::Confirmed);
     assert!(alive.is_empty(), "leader {leader_pid} should no longer be alive: {alive:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn pty_refuses_a_command_line_over_budget() {
+    let (manager, _, _, _) = manager();
+    let big = "a".repeat(33_000);
+    let spec = node("t-too-long", "process.exit(0)", &[&big]);
+    let err = manager.create(spec).expect_err("expected CommandLineTooLong");
+    assert!(matches!(err, PtyError::CommandLineTooLong(_)), "expected CommandLineTooLong, got: {err:?}");
+    assert_eq!(manager.running(), 0);
+}

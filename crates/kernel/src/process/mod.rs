@@ -20,6 +20,7 @@
 //!   quietly; they never panic or reach the caller as anything but `false`/end of output.
 //! - Every running child is in a `Registry`; kernel shutdown stops them all within its deadline.
 
+pub mod cmdline;
 pub mod env;
 pub mod group;
 pub mod output;
@@ -204,6 +205,7 @@ impl PipeShimFallback {
 pub enum SpawnError {
     Resolve(ResolveError),
     Quote(windows_cmd::QuoteError),
+    CommandLineTooLong(cmdline::TooLong),
     Start(std::io::Error),
 }
 
@@ -212,6 +214,7 @@ impl std::fmt::Display for SpawnError {
         match self {
             SpawnError::Resolve(e) => e.fmt(f),
             SpawnError::Quote(e) => e.fmt(f),
+            SpawnError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
             SpawnError::Start(e) => write!(f, "无法启动进程: {e}"),
         }
     }
@@ -896,6 +899,25 @@ fn abandon(tree: Arc<Tree>) {
 fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
     let child_env = child_env(&spec.env);
     let launch = launch_for(&spec.program, &child_env).map_err(SpawnError::Resolve)?;
+    #[cfg(windows)]
+    match &launch {
+        Launch::Direct(path) => {
+            let program = path.to_string_lossy();
+            let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
+            cmdline::check_windows_std(&program, &args).map_err(SpawnError::CommandLineTooLong)?;
+        }
+        Launch::Node { node, script } => {
+            let program = node.to_string_lossy();
+            let script_str = script.to_string_lossy();
+            let mut args = Vec::with_capacity(spec.args.len() + 1);
+            args.push(script_str.as_ref());
+            args.extend(spec.args.iter().map(String::as_str));
+            cmdline::check_windows_std(&program, &args).map_err(SpawnError::CommandLineTooLong)?;
+        }
+        // `Launch::Batch` goes through `windows_cmd::command_line` which refuses line breaks and
+        // shell metacharacters (`windows_cmd.rs:26-38`), so prompt-bearing CLI calls never reach it.
+        Launch::Batch(_) => {}
+    }
     #[cfg(unix)]
     if spec.contain_subtree {
         let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
