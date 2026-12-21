@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use serde_json::json;
 
 use super::parse::{Feed, ParsedTokens, Stream};
-use super::text::{ThinkingFilter, js_tail, js_trim, strip_ansi_and_control};
+use super::text::{LineBuffer, ThinkingFilter, js_tail, js_trim, strip_ansi_and_control};
 use super::worker_tap::Worker;
 use crate::pty::PtyExit;
 use crate::server::{AppState, Shared};
@@ -46,7 +46,7 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
 /// The unparsed CLIs' line filter (`genericLineBuffer` and `genericThinkingFilter`).
 #[derive(Default)]
 struct Lines {
-    buffer: String,
+    buffer: LineBuffer,
     filter: ThinkingFilter,
 }
 
@@ -95,9 +95,7 @@ fn keep_tail(answer: &mut String) {
 impl Lines {
     /// The kept lines of one piece of output (`onData` of the generic CLIs).
     fn feed(&mut self, raw: &str) -> String {
-        self.buffer.push_str(&strip_ansi_and_control(raw));
-        let mut lines: Vec<String> = self.buffer.split('\n').map(str::to_string).collect();
-        self.buffer = lines.pop().unwrap_or_default();
+        let lines = self.buffer.push(&strip_ansi_and_control(raw));
         let mut kept = String::new();
         for line in lines {
             let t = js_trim(&line);
@@ -111,7 +109,7 @@ impl Lines {
 
     /// The end of the output: the last unfinished line, unless it looks like a banner.
     fn flush(&mut self) -> String {
-        let tail = std::mem::take(&mut self.buffer);
+        let tail = self.buffer.take_rest();
         let tail = js_trim(&tail);
         let piece = if !tail.is_empty() && !tail.starts_with('[') { tail } else { "" };
         format!("{piece}{}", self.filter.flush())
@@ -359,5 +357,22 @@ mod tests {
         assistant_text("live-exited");
         assert!(!lock(&STALE_EXITS).contains("live-exited"));
         lock(&STALE_EXITS).remove("live-stale");
+    }
+
+    #[test]
+    fn lines_a_long_line_costs_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut lines = Lines::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert_eq!(lines.feed(&piece), "");
+        }
+        let kept = lines.feed("\n");
+        let scanned = lines.buffer.scanned();
+        assert!((TOTAL..=2 * TOTAL + CHUNK).contains(&scanned), "scanned={scanned}");
+        assert_eq!(kept.len(), TOTAL + 1);
+        assert!(kept.ends_with('\n'));
+        assert!(kept[..TOTAL].bytes().all(|b| b == b'x'));
     }
 }

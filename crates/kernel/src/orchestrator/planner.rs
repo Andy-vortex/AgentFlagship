@@ -346,7 +346,6 @@ struct Cli<'a> {
     system: Option<&'a str>,
 }
 
-/// [`run_claude_metered`] without a usage meter.
 /// Builds the process spec for a planning or review Claude CLI invocation.
 /// Requests full-subtree containment so Linux runs it through the pipe-mode shim (ruling M2).
 fn claude_spec(
@@ -363,11 +362,6 @@ fn claude_spec(
         spec = spec.with_stdin();
     }
     spec
-}
-
-#[cfg(all(test, unix))]
-async fn run_claude(cli: Cli<'_>, prompt: &str, limit: Duration, out: &mpsc::Sender<Stream>, probe: &CliProbe) -> Result<String, String> {
-    run_claude_metered(cli, prompt, limit, out, probe, None).await
 }
 
 /// One tool-free Claude CLI planning request, its usage recorded for `meter`'s agent. `Err` holds

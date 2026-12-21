@@ -3,7 +3,7 @@
 //! of the last `codex` section is the answer.
 
 use super::Feed;
-use crate::orchestrator::text::{ThinkingFilter, js_trim, js_trim_end, strip_ansi_and_control, strip_model_thinking_tags};
+use crate::orchestrator::text::{LineBuffer, ThinkingFilter, js_trim, js_trim_end, strip_ansi_and_control, strip_model_thinking_tags};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Section {
@@ -18,7 +18,7 @@ enum Section {
 
 #[derive(Default)]
 pub struct CodexLiveParser {
-    line_buffer: String,
+    line_buffer: LineBuffer,
     section: Section,
     started_answer: bool,
     assistant_accum: String,
@@ -27,15 +27,13 @@ pub struct CodexLiveParser {
 
 impl CodexLiveParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        self.line_buffer.push_str(&strip_ansi_and_control(raw));
-        let mut lines: Vec<String> = self.line_buffer.split('\n').map(str::to_string).collect();
-        self.line_buffer = lines.pop().unwrap_or_default();
+        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
         let delta: String = lines.iter().map(|line| self.process_line(line)).collect();
         Feed { terminal: raw.to_string(), delta, ..Feed::default() }
     }
 
     pub fn flush(&mut self) -> Feed {
-        let tail = std::mem::take(&mut self.line_buffer);
+        let tail = self.line_buffer.take_rest();
         let line_delta = if tail.is_empty() { String::new() } else { self.process_line(&tail) };
         let flushed = self.filter.flush();
         self.assistant_accum.push_str(&flushed);
@@ -129,5 +127,23 @@ mod tests {
         let mut timeout = CodexLiveParser::default();
         timeout.feed("codex\n部分\n[超时保护] 停\n[AgentOffice 执行完成]\n");
         assert_eq!(timeout.final_text(), "部分");
+    }
+
+    #[test]
+    fn codex_live_a_long_line_costs_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut parser = CodexLiveParser::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            let feed = parser.feed(&piece);
+            assert_eq!(feed.delta, "");
+            assert_eq!(feed.terminal.len(), CHUNK);
+        }
+        let feed = parser.feed("\n");
+        let scanned = parser.line_buffer.scanned();
+        assert!((TOTAL..=2 * TOTAL + CHUNK).contains(&scanned), "scanned={scanned}");
+        assert_eq!(feed.delta, "");
+        assert_eq!(feed.terminal, "\n");
     }
 }

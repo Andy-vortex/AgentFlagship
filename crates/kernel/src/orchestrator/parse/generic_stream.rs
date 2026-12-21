@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{Feed, ParsedTokens, crlf, is_js_object, num, opt_str};
 use crate::orchestrator::claude_stream::truthy;
 use crate::orchestrator::text::{
-    ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
+    LineBuffer, ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
 };
 
 static LOG_LEVEL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:warning|warn|info|error):\s+"));
@@ -20,7 +20,7 @@ static FETCHING_MODELS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^Fetching av
 
 #[derive(Default)]
 pub struct GenericStreamParser {
-    line_buffer: String,
+    line_buffer: LineBuffer,
     saw_json_event: bool,
     saw_delta_in_turn: bool,
     assistant_accum: String,
@@ -64,9 +64,7 @@ fn first_present<'a>(values: &[&'a Value]) -> &'a Value {
 
 impl GenericStreamParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        self.line_buffer.push_str(&strip_ansi_and_control(raw));
-        let mut lines: Vec<String> = self.line_buffer.split('\n').map(str::to_string).collect();
-        self.line_buffer = lines.pop().unwrap_or_default();
+        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
         let mut out = Feed::default();
         let mut deltas: Vec<String> = Vec::new();
         for line in lines {
@@ -88,7 +86,7 @@ impl GenericStreamParser {
     }
 
     pub fn flush(&mut self) -> Feed {
-        let tail = std::mem::take(&mut self.line_buffer);
+        let tail = self.line_buffer.take_rest();
         let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
         let flushed = self.filter.flush();
         let mut reset = res.reset;
@@ -504,5 +502,25 @@ mod tests {
         let (_, feed) =
             run(&[json!({"type":"usage","usage":{"input_tokens":2,"prompt_tokens":9,"cache_read_tokens":1,"completion_tokens":4}})]);
         assert_eq!(feed.tokens, Some(ParsedTokens { input: Some(3), output: Some(4), total: Some(7) }));
+    }
+
+    #[test]
+    fn generic_stream_a_long_line_costs_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut parser = GenericStreamParser::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert_eq!(parser.feed(&piece), Feed::default());
+        }
+        let feed = parser.feed("\n");
+        let scanned = parser.line_buffer.scanned();
+        assert!((TOTAL..=2 * TOTAL + CHUNK).contains(&scanned), "scanned={scanned}");
+        assert_eq!(feed.terminal.len(), TOTAL + 2);
+        assert!(feed.terminal.ends_with("\r\n"));
+        assert!(feed.terminal[..TOTAL].bytes().all(|b| b == b'x'));
+        assert_eq!(feed.delta.len(), TOTAL + 1);
+        assert!(feed.delta.ends_with('\n'));
+        assert!(feed.delta[..TOTAL].bytes().all(|b| b == b'x'));
     }
 }

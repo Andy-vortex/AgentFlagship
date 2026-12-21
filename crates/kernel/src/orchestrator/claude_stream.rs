@@ -9,7 +9,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::text::{ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags};
+use super::text::{
+    LineBuffer, ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
+};
 
 /// Token figures a stream reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub struct Feed {
 
 #[derive(Default)]
 pub struct ClaudeStreamParser {
-    line_buffer: String,
+    line_buffer: LineBuffer,
     saw_json_event: bool,
     saw_delta_in_turn: bool,
     saw_thinking_in_turn: bool,
@@ -58,9 +60,7 @@ fn num(value: &Value) -> i64 {
 
 impl ClaudeStreamParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        self.line_buffer.push_str(&strip_ansi_and_control(raw));
-        let mut lines: Vec<String> = self.line_buffer.split('\n').map(str::to_string).collect();
-        self.line_buffer = lines.pop().unwrap_or_default();
+        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
         let mut out = Feed::default();
         let mut deltas: Vec<String> = Vec::new();
         for line in lines {
@@ -82,7 +82,7 @@ impl ClaudeStreamParser {
     }
 
     pub fn flush(&mut self) -> Feed {
-        let tail = std::mem::take(&mut self.line_buffer);
+        let tail = self.line_buffer.take_rest();
         let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
         let flushed = self.filter.flush();
         let mut reset = res.reset;
@@ -550,5 +550,23 @@ mod tests {
         let outcome = read_planning_result(&ok, Some(0), false, true, false);
         assert!(outcome.text.is_none());
         assert_eq!(outcome.error.as_deref(), Some("规划已取消。"));
+    }
+
+    #[test]
+    fn claude_stream_a_long_line_costs_linear_work() {
+        const TOTAL: usize = 256 * 1024;
+        const CHUNK: usize = 512;
+        let piece = "x".repeat(CHUNK);
+        let mut parser = ClaudeStreamParser::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert_eq!(parser.feed(&piece), Feed::default());
+        }
+        let feed = parser.feed("\n");
+        let scanned = parser.line_buffer.scanned();
+        assert!((TOTAL..=2 * TOTAL + CHUNK).contains(&scanned), "scanned={scanned}");
+        assert_eq!(feed.delta, "");
+        assert_eq!(feed.terminal.len(), TOTAL + 2);
+        assert!(feed.terminal.ends_with("\r\n"));
+        assert!(feed.terminal[..TOTAL].bytes().all(|b| b == b'x'));
     }
 }
