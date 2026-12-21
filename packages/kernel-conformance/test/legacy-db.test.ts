@@ -486,18 +486,18 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
     }
     for (const row of db.prepare('SELECT id, workspace_key, source, commands_json, status, content_hash FROM workspace_command_approvals WHERE workspace_key IS NOT NULL').all() as Array<{ id: string; workspace_key: string; source: string; commands_json: string; status: string; content_hash: string }>) {
       const next = rewriteValue(row.workspace_key);
+      const pairs = (JSON.parse(row.commands_json) as Array<{ name: string; command: string }>).map(c => [c.name, c.command]);
+      const hashFor = (workspaceKey: string) => createHash('sha256')
+        .update(JSON.stringify(['agentoffice-workspace-commands/v1', workspaceKey, row.source, pairs])).digest('hex');
+      // Before touching the row: this formula must reproduce the hash the TS kernel itself stored for
+      // the original path. Only then is recomputing it for the relocated path a faithful move of the
+      // user's approval rather than a hash this test made up.
+      assert.equal(hashFor(row.workspace_key), row.content_hash, `approval ${row.id}: the hash stored by the TS kernel`);
       if (next !== row.workspace_key) {
         // command_hash binds workspace_key; recompute it for already-approved rows so resumed runs
         // keep their pre-switch approval after relocation (pending rows keep their frozen hash for
         // the gate-request assertion).
-        let nextHash = row.content_hash;
-        if (row.status === 'approved') {
-          const cmds = JSON.parse(row.commands_json) as Array<{ name: string; command: string }>;
-          const pairs = cmds.map(c => [c.name, c.command]);
-          nextHash = createHash('sha256')
-            .update(JSON.stringify(['agentoffice-workspace-commands/v1', next, row.source, pairs]))
-            .digest('hex');
-        }
+        const nextHash = row.status === 'approved' ? hashFor(next) : row.content_hash;
         db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, nextHash, row.id);
       }
     }
