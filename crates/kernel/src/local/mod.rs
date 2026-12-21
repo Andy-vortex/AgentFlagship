@@ -4,6 +4,7 @@
 //! Git commands run in. Nothing calls it yet: the orchestrator is wired in later blocks.
 
 pub mod registry;
+pub mod scan;
 
 #[cfg(test)]
 mod tests;
