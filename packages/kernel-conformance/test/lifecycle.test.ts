@@ -92,6 +92,7 @@ describe('process and data directory', () => {
       for (const table of ['external_source_consents', 'workspace_command_approvals']) assert.ok(tables.includes(table), table);
       for (const table of world) assert.equal(tables.includes(table), true, table);
       assert.ok(tables.includes('local_projects'), 'local_projects');
+      assert.ok(tables.includes('world_quarantine'), 'world_quarantine');
     } finally { db.close(); }
     const second = await startKernel(t, { reuse: { root: first.root, home: first.home, workspace: first.workspace } });
     const found = await second.api<any>('GET /api/sessions/{id}', { params: { id } });

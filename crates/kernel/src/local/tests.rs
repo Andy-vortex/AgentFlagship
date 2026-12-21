@@ -49,7 +49,8 @@ fn migrated_to(k: usize) -> Connection {
 fn version_8_adds_exactly_the_local_projects_objects_and_leaves_version_7_untouched() {
     let before = full_schema(&migrated_to(7));
     let conn = Connection::open_in_memory().unwrap();
-    db::run_migrations(&conn, db::MIGRATIONS).unwrap();
+    // this test is about step 8 only
+    db::run_migrations(&conn, &db::MIGRATIONS[..8]).unwrap();
     let after = full_schema(&conn);
     for object in &before {
         assert!(after.contains(object), "a version 7 object changed or vanished: {object:?}");
@@ -107,7 +108,8 @@ fn a_failing_local_step_leaves_version_7() {
     assert_eq!(full_schema(&conn), before, "no local_projects table or index is left");
     let recorded: i64 = conn.query_row("SELECT count(*) FROM schema_migrations WHERE version = 8", [], |r| r.get(0)).unwrap();
     assert_eq!(recorded, 0);
-    assert_eq!(db::run_migrations(&conn, db::MIGRATIONS).unwrap(), [8], "the real step still applies afterwards");
+    // this test is about step 8 only
+    assert_eq!(db::run_migrations(&conn, &db::MIGRATIONS[..8]).unwrap(), [8], "the real step still applies afterwards");
 }
 
 // L1: T4 - opening a version 7 database takes one backup and upgrades to version 8 keeping existing data.
@@ -128,7 +130,7 @@ fn a_version_7_database_is_backed_up_once_and_upgraded_keeping_its_data() {
 
     let opened = db::open_database(&dir).unwrap();
     assert_eq!(opened.previous_version, Some(7));
-    assert_eq!(opened.applied, [8]);
+    assert_eq!(opened.applied, (8..=db::LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
     let expected_backup = db::backup_path(&path, 7);
     assert_eq!(opened.backup.as_deref(), Some(expected_backup.as_path()));
     let title: String = opened.conn.query_row("SELECT title FROM sessions WHERE id = 's7'", [], |r| r.get(0)).unwrap();
@@ -145,7 +147,7 @@ fn a_version_7_database_is_backed_up_once_and_upgraded_keeping_its_data() {
     drop(copy);
 
     let again = db::open_database(&dir).unwrap();
-    assert_eq!(again.previous_version, Some(8));
+    assert_eq!(again.previous_version, Some(db::LATEST_SCHEMA_VERSION));
     assert!(again.applied.is_empty());
     assert!(again.backup.is_none());
     let bak_count =

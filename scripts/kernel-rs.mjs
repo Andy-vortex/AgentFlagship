@@ -75,6 +75,7 @@ export const FILE_SECONDS = {
   'world-catalog.test.ts': 42,
   'world-economy.test.ts': 150,
   'world-migration.test.ts': 46,
+  'world-migration-layout.test.ts': 60,
   'world-persona.test.ts': 169,
   'world-profile.test.ts': 116,
   'world-salary.test.ts': 190,

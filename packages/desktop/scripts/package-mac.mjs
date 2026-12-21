@@ -20,7 +20,7 @@ const appName = `${build.productName}.app`;
 const dmg = join(output, `${build.productName}-${version}-${process.arch}.dmg`);
 const run = (command, args) => execFileSync(command, args, { cwd: desktop, stdio: 'inherit', windowsHide: true });
 
-export const EXPECTED_SCHEMA_VERSION = 8;
+export const EXPECTED_SCHEMA_VERSION = 9;
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_STOP_TIMEOUT_MS = 10_000;
 const POSIX_SIGTERM_AT_MS = 8_000;

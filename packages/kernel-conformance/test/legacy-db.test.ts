@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
 import { kernelFeatures, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
 // Frozen TypeScript-kernel (schema v6) fixtures generated at commit 5cd67ea before D1 removed
 // packages/kernel. Each test copies a fixture into a fresh temp directory (never mutating the
@@ -125,6 +125,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.deepEqual(splitV7(after).base, before, 'every version 6 object is unchanged');
     assert.deepEqual(splitV7(after).added, V7_OBJECTS, 'exactly the version 7 objects were added');
     assert.deepEqual(splitV7(after).local, LOCAL_OBJECTS, 'exactly the local folder objects were added');
+    assert.deepEqual(splitV7(after).world9, WORLD_V9_OBJECTS, 'exactly the version 9 world objects were added');
     const upgraded = rows(folders.home);
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
     assert.deepEqual(rustSteps.map(({ version, name }) => ({ version, name })), RUST_ONLY_STEPS);
@@ -142,6 +143,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.deepEqual(splitV7(schema(other.home)).base, legacySchema, 'the same schema apart from version 7');
     assert.deepEqual(splitV7(schema(other.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
     assert.deepEqual(splitV7(schema(other.home)).local, LOCAL_OBJECTS);
+    assert.deepEqual(splitV7(schema(other.home)).world9, WORLD_V9_OBJECTS);
     assert.deepEqual(splitV7(legacySchema).added, []);
   });
 });
@@ -279,10 +281,11 @@ const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_a
 
 function checkWorldUpgraded(home: string): void {
   assert.equal(userVersion(home), LATEST_SCHEMA_VERSION);
-  const world = rows(home, V7_TABLES);
+  const allWorldTables = [...V7_TABLES, ...WORLD_V9_TABLES];
+  const world = rows(home, allWorldTables);
   assert.ok(existsSync(dbPath(home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   assert.equal(world.world_profile.length, 1, 'the upgrade writes the office profile');
-  for (const table of V7_TABLES.filter(name => name !== 'world_profile')) assert.deepEqual(world[table], [], `${table} starts empty`);
+  for (const table of allWorldTables.filter(name => name !== 'world_profile')) assert.deepEqual(world[table], [], `${table} starts empty`);
 }
 
 describe('legacy TS v6 database: drafts, uploads, skills, settings, code index', () => {
@@ -730,10 +733,11 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     assert.deepEqual(splitV7(schema(kernel.home)).base, schema(frozenTsHome), 'the same schema apart from version 7');
     assert.deepEqual(splitV7(schema(kernel.home)).added, V7_OBJECTS, 'exactly the version 7 objects are extra');
     assert.deepEqual(splitV7(schema(kernel.home)).local, LOCAL_OBJECTS);
+    assert.deepEqual(splitV7(schema(kernel.home)).world9, WORLD_V9_OBJECTS);
     assert.ok(existsSync(dbPath(kernel.home) + '.schema-v4.bak'), 'the Rust kernel backed up the version 4 database');
     const ca = contents(frozenTsHome);
     const cb = contents(kernel.home);
-    const world = V7_TABLES.filter(name => !name.startsWith('sqlite_'));
+    const world = [...V7_TABLES.filter(name => !name.startsWith('sqlite_')), ...WORLD_V9_TABLES];
     assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, 'local_projects'].sort(), 'the only extra tables are the world tables and local_projects');
     const rustSteps = cb.schema_migrations.filter(row => !ca.schema_migrations.includes(row)).map(row => JSON.parse(String(row)));
     assert.deepEqual(rustSteps, RUST_ONLY_STEPS);

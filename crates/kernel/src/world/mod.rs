@@ -1,6 +1,6 @@
 //! The small world (stages 2 and 3): the office's name, member profiles, the coin ledger with its
-//! balances, the built-in catalog, purchases and equipment. Data lives in the version 7 tables of
-//! `history.db` (sql/007_world.sql); amounts are whole coins.
+//! balances, the built-in catalog, purchases and equipment. Data lives in the world tables of
+//! `history.db` (sql/007_world.sql and sql/009_world_*.sql); amounts are whole coins.
 //!
 //! Hook points outside this folder, all placed once by the skeleton:
 //! - `main.rs`: `world::events::start`, then `world::check_at_start` (the start-up check with
@@ -169,7 +169,7 @@ fn check_and_back_pay(conn: &mut Connection) -> ApiResult<Startup> {
     Ok(Startup { balances, inventory, back_paid })
 }
 
-/// When salaries started (the moment of the upgrade to version 7); runs merged earlier are never
+/// When salaries started (the moment of the upgrade to version 7, carried through version 9); runs merged earlier are never
 /// paid. `None` only if the profile row is missing.
 pub fn economy_started_at(conn: &Connection) -> ApiResult<Option<i64>> {
     Ok(conn.query_row("SELECT economy_started_at FROM world_profile WHERE id = 1", [], |r| r.get(0)).optional()?)
@@ -192,8 +192,8 @@ mod tests {
         assert!(conn.is_autocommit(), "the transaction is closed");
 
         conn.execute(
-            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-             VALUES ('salary:r:t', 'salary', 'codex', 200, 180, 20, 'r', 't', 2, 0, 2, 1)",
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES ('salary:r:t', 'salary', 'codex', 200, 180, 20, 'r', 't', 2, 0, 2, 1, 10)",
             [],
         )
         .unwrap();
@@ -231,7 +231,7 @@ mod tests {
             .unwrap();
         let orphan = startup(&mut healthy).unwrap();
         assert_eq!(orphan.balances, ledger::Reconciled::Consistent);
-        assert_eq!(orphan.inventory, vec!["owned item own_00000000000000ff has no purchase entry".to_string()]);
+        assert_eq!(orphan.inventory, vec!["owned item own_00000000000000ff has no purchase or reward entry".to_string()]);
         assert!(ledger_corrupt());
         let mut fresh = util::test_conn("world-startup-fresh");
         startup(&mut fresh).unwrap();
@@ -250,8 +250,8 @@ mod tests {
         let dir = util::test_dir("world-startup-locked");
         let mut conn = crate::db::open_database(&dir).unwrap().conn;
         conn.execute(
-            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-             VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1, 10)",
             [],
         )
         .unwrap();

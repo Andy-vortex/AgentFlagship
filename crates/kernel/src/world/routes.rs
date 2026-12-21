@@ -428,8 +428,8 @@ mod tests {
             .call(|conn| {
                 for (i, agent) in ["codex", "claude", "codex"].into_iter().enumerate() {
                     conn.execute(
-                        "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-                         VALUES (?, 'salary', ?, 100, 90, 10, 'r', 't', 1, 0, 1, 1)",
+                        "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+                         VALUES (?, 'salary', ?, 100, 90, 10, 'r', 't', 1, 0, 1, 1, 10)",
                         rusqlite::params![format!("salary:r:{i}"), agent],
                     )?;
                 }
@@ -529,8 +529,8 @@ mod tests {
             .db
             .call(|conn| {
                 conn.execute(
-                    "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-                     VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+                    "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+                     VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1, 10)",
                     [],
                 )?;
                 Ok(())
