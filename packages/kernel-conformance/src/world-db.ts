@@ -45,11 +45,29 @@ export function schema(home: string): string[] {
 export const objectName = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
 
 /** crates/kernel/src/db.rs LATEST_SCHEMA_VERSION. */
-export const LATEST_SCHEMA_VERSION = 8;
+export const LATEST_SCHEMA_VERSION = 9;
 /** The schema_migrations steps only the Rust kernel has (after the TypeScript kernel's six), as (version, name). */
-export const RUST_ONLY_STEPS = [{ version: 7, name: 'world_profiles_and_ledger' }, { version: 8, name: 'local_folder_projects' }];
+export const RUST_ONLY_STEPS = [
+  { version: 7, name: 'world_profiles_and_ledger' },
+  { version: 8, name: 'local_folder_projects' },
+  { version: 9, name: 'world_layout_and_ledger_rebuild' },
+];
 /** Schema version 8 (local folder projects, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
 export const LOCAL_OBJECTS = ['index | sqlite_autoindex_local_projects_1', 'index | sqlite_autoindex_local_projects_2', 'table | local_projects'];
+/** Schema version 9 (world layout, milestones and quarantine, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
+export const WORLD_V9_OBJECTS = [
+  'index | sqlite_autoindex_world_decor_choice_1',
+  'index | sqlite_autoindex_world_decor_choice_2',
+  'index | sqlite_autoindex_world_milestones_1',
+  'index | sqlite_autoindex_world_placements_1',
+  'table | world_decor_choice',
+  'table | world_layout_meta',
+  'table | world_milestones',
+  'table | world_placements',
+  'table | world_quarantine',
+];
+/** The tables of WORLD_V9_OBJECTS. */
+export const WORLD_V9_TABLES = WORLD_V9_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
 
 /**
  * Schema versions 7 (the small world) and 8 (local folder projects) exist only in the Rust kernel;
@@ -81,18 +99,34 @@ export const V7_OBJECTS = [
 ];
 /** The tables of V7_OBJECTS, sqlite_sequence included. */
 export const V7_TABLES = V7_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
-/** The six world tables, in an order that drops a table before the one it refers to. */
-export const WORLD_TABLES = ['member_equipment', 'member_profiles', 'world_owned_items', 'world_balances', 'world_ledger', 'world_profile'];
+/** The world tables, in an order that drops a table before the one it refers to. */
+export const WORLD_TABLES = [
+  'member_equipment',
+  'member_profiles',
+  'world_placements',
+  'world_decor_choice',
+  'world_owned_items',
+  'world_balances',
+  'world_ledger',
+  'world_profile',
+  'world_milestones',
+  'world_layout_meta',
+  'world_quarantine',
+];
 
 /**
  * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
- * and `added`), and the version 8 local-folder object names (`local`).
+ * and `added`), the version 8 local-folder object names (`local`), and the version 9 world object
+ * names (`world9`).
  */
-export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[] } {
+export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[] } {
   const v7 = rows.filter(row => V7_OBJECTS.includes(objectName(row)));
   const local = rows.filter(row => LOCAL_OBJECTS.includes(objectName(row))).map(objectName);
-  const base = rows.filter(row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)));
-  return { base, v7, added: v7.map(objectName), local };
+  const world9 = rows.filter(row => WORLD_V9_OBJECTS.includes(objectName(row))).map(objectName);
+  const base = rows.filter(
+    row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)),
+  );
+  return { base, v7, added: v7.map(objectName), local, world9 };
 }
 
 /**

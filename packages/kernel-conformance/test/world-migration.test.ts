@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES, WORLD_V9_OBJECTS } from '../src/world-db.js';
 
 // Database migrations to the latest version (7 for the world, 8 for local folder projects), as
 // docs/kernel-contract/process.md ("SQLite database") and the design's section 2 describe it: a
@@ -24,6 +24,7 @@ const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not l
 const STEPS = [
   [1, 'baseline_v1_core_and_fts'], [2, 'v2_repo_code_index'], [3, 'v3_blueprints_and_context_packs'], [4, 'v4_token_efficiency_telemetry'],
   [5, 'delivery_ledger_and_stage_claims'], [6, 'consent_gates'], [7, 'world_profiles_and_ledger'], [8, 'local_folder_projects'],
+  [9, 'world_layout_and_ledger_rebuild'],
 ] as const;
 
 const dataDir = (home: string) => path.join(home, '.agenthub');
@@ -85,6 +86,7 @@ describe('database version 7', { skip }, () => {
     const objects = names(schema(file));
     for (const object of V7_OBJECTS) assert.ok(objects.includes(object), object);
     for (const object of LOCAL_OBJECTS) assert.ok(objects.includes(object), object);
+    for (const object of WORLD_V9_OBJECTS) assert.ok(objects.includes(object), object);
     startedWithin(file, from, to);
     assert.deepEqual(backups(kernel.home), [], 'a fresh database gets no backup');
   });
@@ -141,8 +143,7 @@ describe('database version 7', { skip }, () => {
       for (const table of WORLD_TABLES) db.exec(`DROP TABLE ${table}`);
       db.exec('DROP TABLE local_projects');
       db.exec(`DELETE FROM sqlite_sequence WHERE name IN (${WORLD_TABLES.map(n => `'${n}'`).join(', ')})`);
-      db.exec('DELETE FROM schema_migrations WHERE version = 7');
-      db.exec(`DELETE FROM schema_migrations WHERE version = ${LATEST_SCHEMA_VERSION}`);
+      db.exec('DELETE FROM schema_migrations WHERE version >= 7');
       db.exec('PRAGMA user_version = 6');
     } finally { db.close(); }
     assert.ok(!names(schema(file)).some(n => n.startsWith('table | world_') || n.startsWith('table | member_')), 'the world tables are gone');
@@ -159,7 +160,8 @@ describe('database version 7', { skip }, () => {
     const after = migrations(file);
     assert.deepEqual(after.slice(0, 6), steps.slice(0, 6), 'steps 1..6 not run again');
     assert.deepEqual([after[6].version, after[6].name], [7, 'world_profiles_and_ledger']);
-    assert.deepEqual([after[7].version, after[7].name], [LATEST_SCHEMA_VERSION, 'local_folder_projects']);
+    assert.deepEqual([after[7].version, after[7].name], [8, 'local_folder_projects']);
+    assert.deepEqual([after[8].version, after[8].name], [9, 'world_layout_and_ledger_rebuild']);
     assert.deepEqual(read(file, d => plain(d.prepare('SELECT * FROM sessions ORDER BY id').all())), sessions, 'sessions unchanged');
     startedWithin(file, from, to);
     assert.deepEqual(backups(first.home), ['history.db.schema-v6.bak']);

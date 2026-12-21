@@ -61,31 +61,34 @@ pub struct NewEntry<'a> {
 
 /// Appends one entry in the caller's transaction; the trigger moves the balances in the same
 /// statement. `Some` with the new id when it was written, `None` when an entry with that key
-/// already exists (nothing changed). An overdraft or a broken CHECK is an error and changes
+/// already exists (nothing changed). A salary records the treasury share in force when it is
+/// written (`treasury_pct`). An overdraft or a broken CHECK is an error and changes
 /// nothing. Does not note the entry for `LEDGER_APPENDED`: the caller does that
 /// (`events::note_appended`) once it knows its own work will not be rolled back to a savepoint.
 pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>> {
-    let (kind, run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, item_id, request_json) = match &entry.detail {
-        Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier } => (
-            "salary",
-            Some(*run_id),
-            Some(*task_id),
-            Some(*session_id),
-            Some(*task_title),
-            Some(*base_tier),
-            Some(*rework_count),
-            Some(*final_tier),
-            None,
-            None,
-        ),
-        Detail::Purchase { item_id, request_json } => {
-            ("purchase", None, None, None, None, None, None, None, Some(*item_id), Some(*request_json))
-        }
-    };
+    let (kind, run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, item_id, request_json, treasury_pct) =
+        match &entry.detail {
+            Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier } => (
+                "salary",
+                Some(*run_id),
+                Some(*task_id),
+                Some(*session_id),
+                Some(*task_title),
+                Some(*base_tier),
+                Some(*rework_count),
+                Some(*final_tier),
+                None,
+                None,
+                Some(super::payroll::TREASURY_PERCENT),
+            ),
+            Detail::Purchase { item_id, request_json } => {
+                ("purchase", None, None, None, None, None, None, None, Some(*item_id), Some(*request_json), None)
+            }
+        };
     let written = conn.execute(
         "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, session_id, task_title,
-                                   base_tier, rework_count, final_tier, item_id, request_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                   base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             entry.entry_key,
             kind,
@@ -102,7 +105,8 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
             final_tier,
             item_id,
             request_json,
-            entry.created_at
+            entry.created_at,
+            treasury_pct
         ],
     )?;
     if written == 0 {
@@ -240,44 +244,46 @@ pub fn owned_by_entry(conn: &Connection, ledger_id: i64) -> ApiResult<Option<Val
         .optional()?)
 }
 
-/// Checks that purchases and owned items match one to one: every purchase entry has exactly one
-/// owned item, of its item, owned by the account that paid (`member:<agentId>`, or `treasury`
-/// when no member paid), and every owned item belongs to a purchase entry. Purchases write both in
+/// Checks that purchases, rewards and owned items match one to one: every purchase or reward
+/// entry has exactly one owned item, of its item, owned by the account that paid or received it
+/// (`member:<agentId>`, or `treasury` when `agent_id` is NULL), and every owned item belongs to a
+/// purchase or reward entry (bonus entries never own an item). Purchases and rewards write both in
 /// one transaction, so a mismatch means the file was edited by hand. Returns one line per problem
 /// (empty when consistent); changes nothing.
 pub fn check_inventory(conn: &Connection) -> ApiResult<Vec<String>> {
     let mut problems = Vec::new();
     let mut stmt = conn.prepare(
-        "SELECT l.id, l.item_id, coalesce('member:' || l.agent_id, 'treasury'), count(o.id), min(o.item_id), min(o.owner), max(o.item_id), max(o.owner)
+        "SELECT l.id, l.kind, l.item_id, coalesce('member:' || l.agent_id, 'treasury'), count(o.id), min(o.item_id), min(o.owner), max(o.item_id), max(o.owner)
          FROM world_ledger l LEFT JOIN world_owned_items o ON o.ledger_id = l.id
-         WHERE l.kind = 'purchase' GROUP BY l.id ORDER BY l.id",
+         WHERE l.kind IN ('purchase', 'reward') GROUP BY l.id ORDER BY l.id",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, Option<String>>(4)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
             r.get::<_, Option<String>>(5)?,
             r.get::<_, Option<String>>(6)?,
             r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
         ))
     })?;
     for row in rows {
-        let (id, item, payer, count, min_item, min_owner, max_item, max_owner) = row?;
+        let (id, kind, item, payer, count, min_item, min_owner, max_item, max_owner) = row?;
         if count != 1 {
-            problems.push(format!("purchase {id} has {count} owned items"));
+            problems.push(format!("{kind} {id} has {count} owned items"));
         } else if min_item != item || max_item != item || min_owner.as_deref() != Some(payer.as_str()) || max_owner != min_owner {
-            problems.push(format!("purchase {id} and its owned item disagree on item or owner"));
+            problems.push(format!("{kind} {id} and its owned item disagree on item or owner"));
         }
     }
     let mut stmt = conn.prepare(
         "SELECT o.id FROM world_owned_items o LEFT JOIN world_ledger l ON l.id = o.ledger_id
-         WHERE l.id IS NULL OR l.kind != 'purchase' ORDER BY o.id",
+         WHERE l.id IS NULL OR l.kind NOT IN ('purchase', 'reward') ORDER BY o.id",
     )?;
     for orphan in stmt.query_map([], |r| r.get::<_, String>(0))? {
-        problems.push(format!("owned item {} has no purchase entry", orphan?));
+        problems.push(format!("owned item {} has no purchase or reward entry", orphan?));
     }
     Ok(problems)
 }
@@ -479,8 +485,8 @@ mod tests {
     fn salary(conn: &Connection, key: &str, agent: &str, gross: i64) {
         let treasury = gross / 10;
         conn.execute(
-            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-             VALUES (?, 'salary', ?, ?, ?, ?, 'r', 't', 1, 0, 1, 1)",
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES (?, 'salary', ?, ?, ?, ?, 'r', 't', 1, 0, 1, 1, 10)",
             rusqlite::params![key, agent, gross, gross - treasury, treasury],
         )
         .unwrap();
@@ -796,5 +802,93 @@ mod tests {
         assert_eq!(event["entries"][0]["purchase"]["ownedId"], "own_00000000000000aa");
         // 30 + 10 + 20 + 10 in salaries, less the 50 the purchase took.
         assert_eq!(event["balances"]["treasury"], 20);
+    }
+
+    #[test]
+    fn reward_and_bonus_entries_are_checked_at_start_up() {
+        let conn = util::test_conn("world-ledger-reward-bonus");
+        // Bonus (treasury +200) and two rewards (treasury and member:codex) with matching owned items.
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, milestone_id, created_at)
+             VALUES ('milestone:m1:bonus', 'bonus', NULL, 200, 0, 200, 'm1', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, milestone_id, created_at)
+             VALUES ('milestone:m2:reward:treasury', 'reward', NULL, 100, 0, 0, 'furniture.books', 'm2', 2)",
+            [],
+        )
+        .unwrap();
+        let reward_treasury_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at)
+             VALUES ('own_00000000000000a1', 'furniture.books', 'treasury', ?, 2)",
+            [reward_treasury_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, milestone_id, created_at)
+             VALUES ('milestone:m2:reward:codex', 'reward', 'codex', 70, 0, 0, 'apparel.desk.duck-yellow', 'm2', 3)",
+            [],
+        )
+        .unwrap();
+        let reward_codex_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at)
+             VALUES ('own_00000000000000a2', 'apparel.desk.duck-yellow', 'member:codex', ?, 3)",
+            [reward_codex_id],
+        )
+        .unwrap();
+        assert!(check_inventory(&conn).unwrap().is_empty());
+        assert_eq!(reconcile(&conn).unwrap(), Reconciled::Consistent);
+
+        // A reward with no owned item is reported.
+        conn.execute(
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, milestone_id, created_at)
+             VALUES ('milestone:m3:reward:codex', 'reward', 'codex', 70, 0, 0, 'apparel.desk.duck-yellow', 'm3', 4)",
+            [],
+        )
+        .unwrap();
+        let missing_id = conn.last_insert_rowid();
+        assert_eq!(check_inventory(&conn).unwrap(), vec![format!("reward {missing_id} has 0 owned items")]);
+
+        // An owned item attached to a bonus entry is an orphan.
+        let conn2 = util::test_conn("world-ledger-bonus-item");
+        conn2
+            .execute(
+                "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, milestone_id, created_at)
+                 VALUES ('milestone:m1:bonus', 'bonus', NULL, 200, 0, 200, 'm1', 1)",
+                [],
+            )
+            .unwrap();
+        let bonus_id = conn2.last_insert_rowid();
+        conn2
+            .execute(
+                "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at)
+                 VALUES ('own_00000000000000b1', 'furniture.books', 'treasury', ?, 1)",
+                [bonus_id],
+            )
+            .unwrap();
+        assert_eq!(check_inventory(&conn2).unwrap(), vec!["owned item own_00000000000000b1 has no purchase or reward entry".to_string()]);
+
+        // A reward whose owned item has the wrong owner is reported.
+        let conn3 = util::test_conn("world-ledger-reward-mismatch");
+        conn3
+            .execute(
+                "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, milestone_id, created_at)
+                 VALUES ('milestone:m4:reward:codex', 'reward', 'codex', 70, 0, 0, 'apparel.desk.duck-yellow', 'm4', 1)",
+                [],
+            )
+            .unwrap();
+        let mismatch_id = conn3.last_insert_rowid();
+        conn3
+            .execute(
+                "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at)
+                 VALUES ('own_00000000000000c1', 'apparel.desk.duck-yellow', 'treasury', ?, 1)",
+                [mismatch_id],
+            )
+            .unwrap();
+        assert_eq!(check_inventory(&conn3).unwrap(), vec![format!("reward {mismatch_id} and its owned item disagree on item or owner")]);
     }
 }

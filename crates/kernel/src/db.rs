@@ -1,6 +1,6 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
 //! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
-//! and then to this kernel's own versions 7 and 8, and used only from one dedicated thread so a slow
+//! and then to this kernel's own versions 7 to 9, and used only from one dedicated thread so a slow
 //! query never blocks the async server.
 
 use std::fs;
@@ -17,8 +17,8 @@ use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
 /// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
-/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world) and 8 (local folder projects) exist only here.
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects) and 9 (the world's layout and ledger rebuild) exist only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 pub struct Migration {
     pub version: i64,
@@ -64,6 +64,8 @@ fn v7(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn v8(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(include_str!("../sql/008_local_projects.sql"))
 }
+#[path = "db_world_upgrade.rs"]
+mod world_upgrade;
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, name: "baseline_v1_core_and_fts", up: v1 },
@@ -74,6 +76,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 6, name: "consent_gates", up: v6 },
     Migration { version: 7, name: "world_profiles_and_ledger", up: v7 },
     Migration { version: 8, name: "local_folder_projects", up: v8 },
+    Migration { version: 9, name: "world_layout_and_ledger_rebuild", up: world_upgrade::up },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
@@ -1001,8 +1004,8 @@ mod tests {
         let treasury = gross * 10 / 100;
         conn.execute(
             &format!(
-                "{verb} INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-                 VALUES (?, 'salary', ?, ?, ?, ?, 'run_1', 't1', 1, 0, 1, 1)"
+                "{verb} INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+                 VALUES (?, 'salary', ?, ?, ?, ?, 'run_1', 't1', 1, 0, 1, 1, 10)"
             ),
             params![key, agent, gross, gross - treasury, treasury],
         )
@@ -1040,7 +1043,7 @@ mod tests {
 
     #[test]
     fn ledger_trigger_opens_and_adds_to_accounts() {
-        let conn = migrated_to(7);
+        let conn = migrated_to(LATEST_SCHEMA_VERSION);
         salary(&conn, "salary:run_1:t1", "codex", 300).unwrap();
         assert_eq!(balances(&conn), [("member:codex".to_string(), 270), ("treasury".to_string(), 30)]);
         salary(&conn, "salary:run_1:t2", "codex", 100).unwrap();
@@ -1090,7 +1093,7 @@ mod tests {
 
     #[test]
     fn ledger_is_append_only() {
-        let conn = migrated_to(7);
+        let conn = migrated_to(LATEST_SCHEMA_VERSION);
         salary(&conn, "salary:run_1:t1", "codex", 100).unwrap();
         purchase(&conn, "INSERT", "purchase:req-1", Some("codex"), 50).unwrap();
         let rows = ledger_rows(&conn);
@@ -1134,7 +1137,7 @@ mod tests {
 
     #[test]
     fn balances_never_go_negative() {
-        let conn = migrated_to(7);
+        let conn = migrated_to(LATEST_SCHEMA_VERSION);
         salary(&conn, "salary:run_1:t1", "codex", 100).unwrap();
         // The conflict clause of the outer INSERT cannot turn the refusal into a skipped row.
         for verb in ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE", "INSERT OR FAIL", "INSERT OR ROLLBACK"] {
@@ -1164,37 +1167,37 @@ mod tests {
 
     #[test]
     fn ledger_check_constraints() {
-        let conn = migrated_to(7);
+        let conn = migrated_to(LATEST_SCHEMA_VERSION);
         let insert = |sql: &str| {
-            conn.execute(&format!("INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, item_id, request_json, created_at) VALUES {sql}"), [])
+            conn.execute(&format!("INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct) VALUES {sql}"), [])
         };
         // A salary whose parts do not add up to the gross.
-        rejected_with(insert("('a', 'salary', 'codex', 100, 90, 9, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('a', 'salary', 'codex', 100, 90, 9, 'r', 't', 1, 0, 1, NULL, NULL, 1, 10)"), "CHECK constraint failed");
         // A salary that takes money away.
-        rejected_with(insert("('b', 'salary', 'codex', 100, 110, -10, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('b', 'salary', 'codex', 100, 110, -10, 'r', 't', 1, 0, 1, NULL, NULL, 1, 10)"), "CHECK constraint failed");
         // A salary without its basis or payee.
-        rejected_with(insert("('c', 'salary', 'codex', 100, 90, 10, 'r', 't', NULL, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
-        rejected_with(insert("('d', 'salary', NULL, 100, 90, 10, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('c', 'salary', 'codex', 100, 90, 10, 'r', 't', NULL, 0, 1, NULL, NULL, 1, 10)"), "CHECK constraint failed");
+        rejected_with(insert("('d', 'salary', NULL, 100, 90, 10, 'r', 't', 1, 0, 1, NULL, NULL, 1, 10)"), "CHECK constraint failed");
         // Tiers outside 1..3.
-        rejected_with(insert("('e', 'salary', 'codex', 400, 360, 40, 'r', 't', 4, 0, 4, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('e', 'salary', 'codex', 400, 360, 40, 'r', 't', 4, 0, 4, NULL, NULL, 1, 10)"), "CHECK constraint failed");
         // A purchase that charges both sides.
         rejected_with(
-            insert("('f', 'purchase', 'codex', 100, -100, -100, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1)"),
+            insert("('f', 'purchase', 'codex', 100, -100, -100, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1, NULL)"),
             "CHECK constraint failed",
         );
         // A treasury purchase charged to a member, and one without its item.
         rejected_with(
-            insert("('g', 'purchase', NULL, 100, -100, 0, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1)"),
+            insert("('g', 'purchase', NULL, 100, -100, 0, NULL, NULL, NULL, NULL, NULL, 'i', '{}', 1, NULL)"),
             "CHECK constraint failed",
         );
         rejected_with(
-            insert("('h', 'purchase', NULL, 100, 0, -100, NULL, NULL, NULL, NULL, NULL, NULL, '{}', 1)"),
+            insert("('h', 'purchase', NULL, 100, 0, -100, NULL, NULL, NULL, NULL, NULL, NULL, '{}', 1, NULL)"),
             "CHECK constraint failed",
         );
         // Nothing for nothing, and unknown kinds (there is no 'grant').
-        rejected_with(insert("('i', 'salary', 'codex', 0, 0, 0, 'r', 't', 1, 0, 1, NULL, NULL, 1)"), "CHECK constraint failed");
+        rejected_with(insert("('i', 'salary', 'codex', 0, 0, 0, 'r', 't', 1, 0, 1, NULL, NULL, 1, 10)"), "CHECK constraint failed");
         rejected_with(
-            insert("('j', 'grant', NULL, 1000, 0, 1000, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            insert("('j', 'grant', NULL, 1000, 0, 1000, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL)"),
             "CHECK constraint failed",
         );
         let entries: i64 = conn.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap();
@@ -1204,7 +1207,7 @@ mod tests {
 
     #[test]
     fn equipment_slots_and_owners_are_checked() {
-        let conn = migrated_to(7);
+        let conn = migrated_to(LATEST_SCHEMA_VERSION);
         salary(&conn, "salary:run_1:t1", "codex", 300).unwrap();
         purchase(&conn, "INSERT", "purchase:hoodie", Some("codex"), 200).unwrap();
         conn.execute("INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES ('own_0000000000000001', 'apparel.top.hoodie-blue', 'member:codex', 2, 1)", [])

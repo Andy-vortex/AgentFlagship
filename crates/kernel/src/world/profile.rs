@@ -362,8 +362,8 @@ mod tests {
 
     fn salary(conn: &Connection, agent: &str) {
         conn.execute(
-            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-             VALUES (?, 'salary', ?, 100, 90, 10, 'r', 't', 1, 0, 1, 1)",
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES (?, 'salary', ?, 100, 90, 10, 'r', 't', 1, 0, 1, 1, 10)",
             params![format!("salary:r:{agent}"), agent],
         )
         .unwrap();
@@ -695,8 +695,8 @@ mod tests {
         let conn = util::test_conn("member-profile-equipment");
         // The built-in catalog has no item yet, so a slot whose item it lacks is left out.
         conn.execute(
-            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at)
-             VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1)",
+            "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, base_tier, rework_count, final_tier, created_at, treasury_pct)
+             VALUES ('salary:r:t', 'salary', 'codex', 300, 270, 30, 'r', 't', 3, 0, 3, 1, 10)",
             [],
         )
         .unwrap();
