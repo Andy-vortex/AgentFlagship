@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -448,4 +449,36 @@ test('this checkout: every crate of the kernel is registered, allowed and has it
   const stdPath = rustStdCopyrightPath();
   const stdHtml = fs.readFileSync(stdPath, 'utf8');
   assert.ok(stdHtml.includes('Copyright notices for The Rust Standard Library'));
+});
+
+// Both sha256 digests pin the verbatim upstream LICENSE files from oxc-project/oxc
+// (836fe9d51c11981162461216f37a067fc14441a7) and oxc-project/oxc-index-vec
+// (398e7357fdf40cc9e363b9269ba7e3c0abe6ca77); update the commit, body, and sha256 together on oxc upgrades.
+test('registry: the oxc shared texts are the upstream LICENSE files verbatim', () => {
+  const registryPath = path.join(import.meta.dirname, 'crate-licenses.json');
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+
+  assert.deepEqual(Object.keys(registry.sharedTexts), ['oxc', 'oxc-index-vec']);
+
+  const expected = {
+    oxc: {
+      header: 'Upstream LICENSE of oxc-project/oxc at 836fe9d51c11981162461216f37a067fc14441a7 (the crate package carries no licence file):',
+      sha256: '95ced5ecf1133fbf41d409b5555c86c344f83f3b019926057ddbc07cfdcc27b3',
+    },
+    'oxc-index-vec': {
+      header: 'Upstream LICENSE of oxc-project/oxc-index-vec at 398e7357fdf40cc9e363b9269ba7e3c0abe6ca77 (the crate package carries no licence file):',
+      sha256: '95ced5ecf1133fbf41d409b5555c86c344f83f3b019926057ddbc07cfdcc27b3',
+    },
+  };
+
+  for (const [key, spec] of Object.entries(expected)) {
+    const text = registry.sharedTexts[key];
+    const sep = text.indexOf('\n\n');
+    assert.ok(sep > 0, `expected header/body separator in sharedTexts.${key}`);
+    const header = text.slice(0, sep);
+    const body = text.slice(sep + 2);
+    assert.equal(header, spec.header);
+    const digest = createHash('sha256').update(body, 'utf8').digest('hex');
+    assert.equal(digest, spec.sha256);
+  }
 });
