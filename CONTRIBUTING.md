@@ -7,7 +7,7 @@
 ## 怎么提交改动
 
 - **一个 PR 只做一件事**，拆成小的提交，每个提交说清楚为什么改。不要顺带重排无关文件。
-- **行为修复先写一个失败的测试**，再改代码；重构前先在原实现上运行特征测试。沿用项目现有的测试方式（`node:test` 经 `tsx` 运行，真实 Git 工作树、临时目录和临时数据库），不引入新的测试框架。参见 [模块划分](./docs/ARCHITECTURE.md)。
+- **行为修复先写一个失败的测试**，再改代码；重构前先在原实现上运行特征测试。沿用项目现有的测试方式（Rust 内核用 `cargo test`，黑盒与脚本测试用 `node:test` 经 `tsx` 运行，真实 Git 工作树、临时目录和临时数据库），不引入新的测试框架。参见 [模块划分](./docs/ARCHITECTURE.md)。
 - **不要绕过检查**：不要为了通过而放宽预算、授权、合入检查或 lint 告警上限（见 [CI 检查说明](./docs/CI-GATES.md)）。
 - **PR 描述按模板的三个标题写**：「改动目的与范围」「验证证据」「风险与恢复」（`.github/pull_request_template.md`）。
 - **写明只在哪个系统上验证过。** CI 会在 Linux、macOS、Windows 上跑，但界面、桌面外壳和真实 CLI 只能在本机验证；列出你没测过的系统和场景。明确区分模拟数据、真实 CLI 运行和未验证项。
@@ -16,7 +16,7 @@
 
 ## 本地检查
 
-工具版本：Node.js 24.18.0（`.node-version`，CI 也用它；`package.json` 的 `engines` 另允许 22.13 以上的 22.x），pnpm 12.16.1（`package.json` 的 `packageManager`），以及 Git。在仓库根目录依次运行，和 CI 的步骤一致：
+工具版本：Node.js 24.18.0（`.node-version`，CI 也用它；`package.json` 的 `engines` 另允许 22.13 以上的 22.x），pnpm 12.16.1（`package.json` 的 `packageManager`），Rust（版本见 `rust-toolchain.toml`），以及 Git。在仓库根目录依次运行，和 CI 的步骤一致：
 
 ```sh
 pnpm install --frozen-lockfile
@@ -39,4 +39,4 @@ pnpm build
 
 ## English
 
-This fork accepts changes; every pull request is reviewed by the maintainer, `@Andy-vortex`, before merge. Keep commits small and one purpose per pull request. For a behaviour fix, add a failing test first, using the existing `node:test` style with real Git worktrees and temporary directories. Fill in the pull request template's three headings (purpose and scope, verification evidence, risk and recovery). Use Node.js 24.18.0 and pnpm 12.16.1 and run `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`, as CI does on Linux, macOS and Windows; `pnpm test` already includes the kernel contract drift guard and requires a release build of the default Rust kernel (`cargo build --release -p agentflagship-kernel`), while the full black-box conformance suite (`pnpm test:kernel-rs` / `pnpm test:conformance`, defaulting to Rust) runs in the `rust-kernel-conformance` CI job and the benchmark (`pnpm --filter @agent-office/kernel-conformance bench --out <path>`) is opt-in. State which OS you verified on and what you did not test. Never put secrets, databases, raw logs, private paths, private code or binaries in a pull request. Report security issues privately as described in the security policy, and record the origin and licence of any third-party asset in `THIRD-PARTY-NOTICES.md`.
+This fork accepts changes; every pull request is reviewed by the maintainer, `@Andy-vortex`, before merge. Keep commits small and one purpose per pull request. For a behaviour fix, add a failing test first, using the existing `cargo test` (Rust kernel) and `node:test` (black-box and scripts) styles with real Git worktrees and temporary directories. Fill in the pull request template's three headings (purpose and scope, verification evidence, risk and recovery). Use Node.js 24.18.0, pnpm 12.16.1 and Rust (pinned in `rust-toolchain.toml`) and run `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`, as CI does on Linux, macOS and Windows; `pnpm test` already includes the kernel contract drift guard and requires a release build of the default Rust kernel (`cargo build --release -p agentflagship-kernel`), while the full black-box conformance suite (`pnpm test:kernel-rs` / `pnpm test:conformance`, defaulting to Rust) runs in the `rust-kernel-conformance` CI job and the benchmark (`pnpm --filter @agent-office/kernel-conformance bench --out <path>`) is opt-in. State which OS you verified on and what you did not test. Never put secrets, databases, raw logs, private paths, private code or binaries in a pull request. Report security issues privately as described in the security policy, and record the origin and licence of any third-party asset in `THIRD-PARTY-NOTICES.md`.

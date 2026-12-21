@@ -1,6 +1,6 @@
 # AgentFlagship 开发规范（SPEC.md）
 
-> **核对范围**：2026-12-17 按提交 `cc87b8a`（分支 `rust/stage1-kernel-contract`，即上游 `eb275b6` 加上本 fork 的修复）逐节对照代码改写。标「设计意图」的段落写的是目标，不是对当前行为的描述；其余段落描述该基线提交时的行为（注：文中 `packages/kernel` 指向的 TypeScript 内核已于阶段 1 移除，现行内核为 `crates/kernel` 的 Rust 实现）。
+> **核对范围**：2026-12-17 按提交 `cc87b8a`（分支 `rust/stage1-kernel-contract`，即上游 `eb275b6` 加上本 fork 的修复）逐节对照代码改写；§2、§3.1–3.3、§4 已于 D2 按 `6d34a31` 对照 Rust 内核改写，其余段落仍是 `cc87b8a` 的核对。标「设计意图」的段落写的是目标，不是对当前行为的描述；其余段落描述对应基线提交时的行为（原 `packages/kernel` 指向的 TypeScript 内核已于 D1 移除，基准 `5cd67ea`，现行内核为 `crates/kernel` 的 Rust 实现）。
 >
 > 内核的对外接口（HTTP、WebSocket、MCP、进程参数、数据目录）以 [`docs/kernel-contract/`](./docs/kernel-contract/README.md) 为准，本文只做概述。入门见 [`docs/INTERFACE.md`](./docs/INTERFACE.md)。
 
@@ -22,59 +22,59 @@
 
 ## 2. 仓库结构
 
-pnpm workspace，`pnpm-workspace.yaml` 收录 `packages/*`，共 5 个子包：
+pnpm workspace，`pnpm-workspace.yaml` 收录 `packages/*`，共 4 个子包；另有 Cargo 工作区 `crates/`（`kernel`、`contain`）：
 
 ```text
 packages/
 ├── shared/              # 前后端共用的协议与类型（protocol.ts、store-types.ts、consent.ts 等）
-├── kernel/              # （已于阶段 1 移除）原 Node.js/TypeScript 内核；现由 crates/kernel 的 Rust 内核替代
-│   └── src/
-│       ├── index.ts         # 入口：服务模式或 --mcp-stdio 模式
-│       ├── server.ts        # Hono HTTP 路由 + ws WebSocket 网关
-│       ├── local-access.ts  # 会话令牌、Host/Origin 校验
-│       ├── consent-routes.ts, fatal-exit.ts, ready-file.ts, ui-csp.ts
-│       ├── db/              # node:sqlite 数据库、迁移、密钥加密、用户同意记录
-│       ├── uploads/         # 附件流式落盘与大小限制
-│       ├── scanner/         # CLI 扫描、安装策略、其他工具配置的读取（需同意）
-│       ├── pty/             # 伪终端、Git 工作树、执行成员环境变量
-│       ├── mcp/             # 主控 MCP 服务、插件（Skill/MCP）授权
-│       ├── supervisor/      # 规划、派工、回读、检查、回执、恢复
-│       ├── providers/       # 第三方模型 API（Vercel AI SDK）
-│       ├── indexer/         # 代码索引、项目蓝图、上下文包
-│       └── utils/           # 日志、文件权限、工作区边界
 ├── ui/                  # React + Vite 界面
 ├── desktop/             # Electron 外壳：启动内核、重启策略、preload 桥
-└── kernel-conformance/  # 从外部按接口契约检查任意内核的测试包，另含基准测试
+└── kernel-conformance/  # 从外部按接口契约检查内核的测试包，另含基准测试
+
+crates/
+├── kernel/              # Rust 内核（agentflagship-kernel）
+│   └── src/
+│       ├── main.rs, server.rs, access.rs  # 启动、ready 文件、关机时限、HTTP/WS 管线、令牌与来源校验
+│       ├── db.rs, repo/, history.rs       # rusqlite 数据库、迁移（sql/*.sql）、仓储与历史检索
+│       ├── uploads.rs, secret.rs, fsutil.rs # 附件流式上传、API Key 加密（afsec:v1:）、权限收紧
+│       ├── cli.rs, install.rs, sources.rs # CLI 扫描、安装分类、外部工具来源清单与同意读取
+│       ├── process/, pty.rs, worktree.rs  # 子进程与环境净化、portable-pty 终端、Git 工作树
+│       ├── containment.rs, consent.rs     # 进程树收容接入、工作区命令与本地中转授权
+│       ├── mcp/                           # --mcp-stdio 换行分隔 JSON-RPC 服务与插件授权
+│       ├── orchestrator/                  # 规划、派工、回读、验收、回执、退出确认、恢复
+│       ├── code_index/, world/            # 代码索引与上下文包、小世界（Rust 独有）
+│       └── providers/, relays/, ui.rs, logging.rs # 模型调用、本地中转、静态界面 CSP、日志轮换与打码
+└── contain/             # 跨平台进程树收容库（隔离 OS FFI 与 unsafe 代码）
 ```
 
 内核（现为 `crates/kernel`，原 `packages/kernel` 已于阶段 1 移除）不引入浏览器或 Electron 依赖。仓库里另有 `examples/last-seat`（示例项目）、`scripts/`（检查、发布、调度实验脚本）和 `promo-video/`（宣传视频工程，不在 workspace 内，不参与构建）。
 
 ## 3. 核心模块
 
-### 3.1 数据库与本机存储（`kernel/src/db`、`uploads`）
+### 3.1 数据库与本机存储（`crates/kernel/src/db.rs`、`uploads.rs`）
 
-- 使用 Node.js 自带的 `node:sqlite`。数据文件是 `~/.agenthub/history.db`（`os.homedir()` 下的 `.agenthub`），WAL 模式。
-- 结构版本记在 `PRAGMA user_version`，当前为 **6**；每一步迁移单独成事务，并记录在 `schema_migrations` 表。版本 6 新增两张用户同意表。完整的表清单和各版本内容见 [`process.md` 的 SQLite 一节](./docs/kernel-contract/process.md#sqlite-database)，以 `database.ts` 里的 `SCHEMA_MIGRATIONS` 为准。
-- 主要表：`sessions`（会话、工作目录、主控、是否需要确认方案；`plan_status` 取 `IDLE`/`PLANNING`/`AWAITING_PLAN_APPROVAL`/`EXECUTING`/`COMPLETED`）、`messages`（类型 `USER_TEXT`/`SUPERVISOR_PLAN`/`PLAN_APPROVAL_CARD`/`THREAD_CARD`/`EXECUTION_FEEDBACK`/`SYSTEM_EVENT`，带全文索引）、`thread_nodes`（状态 `PENDING`/`DISPATCHING`/`RUNNING`/`REVIEWING`/`REWORKING`/`DONE`/`FAILED`）、`attachments`、`project_memories`、`providers`、`custom_agents`、`app_settings`，以及代码索引、交付记录和同意记录等表。
+- 使用 `rusqlite` 自带 SQLite（含 FTS5）。数据文件位于数据目录下的 `history.db`（默认 `~/.agenthub/history.db`，主目录解析见 [`process.md`](./docs/kernel-contract/process.md)），WAL 模式，busy timeout 5 秒。
+- 结构版本记在 `PRAGMA user_version`，当前为 **7**（版本 7 新增小世界六张表）；每一步迁移单独成事务，并记录在 `schema_migrations` 表。完整的表清单和各版本内容见 [`process.md` 的 SQLite 一节](./docs/kernel-contract/process.md#sqlite-database)，迁移 DDL 以 `crates/kernel/sql/*.sql` 为准（后加的列由 `db.rs` 的 `ensure_column` 补齐）。
+- 主要表：`sessions`（会话、工作目录、主控、是否需要确认方案；`plan_status` 取 `IDLE`/`PLANNING`/`AWAITING_PLAN_APPROVAL`/`EXECUTING`/`COMPLETED`）、`messages`（类型 `USER_TEXT`/`SUPERVISOR_PLAN`/`PLAN_APPROVAL_CARD`/`THREAD_CARD`/`EXECUTION_FEEDBACK`/`SYSTEM_EVENT`，带全文索引）、`thread_nodes`（状态 `PENDING`/`DISPATCHING`/`RUNNING`/`REVIEWING`/`REWORKING`/`DONE`/`FAILED`）、`attachments`、`project_memories`、`providers`、`custom_agents`、`app_settings`，以及代码索引、交付记录、同意记录和小世界等表。
 - 服务商 API Key 加密保存（`afsec:v1:`，AES-256-GCM），主密钥是同目录的 `secret.key`。详见 [`docs/SECRETS.md`](./docs/SECRETS.md)。
-- 附件流式写入 `~/.agenthub/uploads/<会话ID>/`。单个文件不超过 25 MB，一次最多 10 个文件、合计不超过 50 MB（`uploads/multipart-stream.ts`），超出返回 413。
-- 主控是本机 CLI 时，提示词里给出附件的本机路径；主控是 API 模型时，`providers/provider-router.ts` 把图片转成 base64 数据随请求发送。
-- 第一次在已有数据库上启动 1.7.0 及以后的版本时，内核先用 `VACUUM INTO` 生成 `history.db.pre-1.7.0.bak`；以后不再生成，也不修改它（`db/workbench-backup.ts`）。
+- 附件流式写入 `~/.agenthub/uploads/<会话ID>/`。单个文件不超过 25 MB，一次最多 10 个文件、合计不超过 50 MB（`crates/kernel/src/uploads.rs:15-17`），超出返回 413。
+- 主控是本机 CLI 时，提示词里给出附件的本机路径；主控或执行成员是 API 模型时，只收到文字，不发送附件内容。
+- 每次数据库结构升级前，Rust 内核先生成 `history.db.schema-v<N>.bak` 备份（[`process.md`](./docs/kernel-contract/process.md#sqlite-database)）；`history.db.pre-1.7.0.bak` 是旧版 TypeScript 内核（已于 D1 移除，基准 `5cd67ea`）时代可能留下的旧文件，Rust 内核从不生成、也不修改它。
 
-### 3.2 主控、MCP 工具与方案确认（`kernel/src/mcp`、`supervisor`）
+### 3.2 主控、MCP 工具与方案确认（`crates/kernel/src/mcp/`、`orchestrator/`）
 
-- **主控**：每个会话选一名成员当主控，可以是本机 CLI 或配置的 API 成员。各 CLI 的规划调用参数在 `supervisor/ops-planning.ts`。当前只在 Claude Code 主控的调用里传入 `--mcp-config`，指向 `~/.agenthub/mcp/supervisor-mcp.json`，由它以 `--mcp-stdio` 启动内核的 MCP 服务。
-- **执行成员不挂主控工具**：派出去干活的 CLI 不带 MCP 配置，以 `AGENT_OFFICE_ROLE=worker` 启动，环境变量里去掉内核自己的变量（`pty/worker-env.ts`）。各 CLI 的非交互参数在 `supervisor/orchestration-support.ts` 的 `buildPurifiedCliArgs`，例如 Claude Code 用 `--permission-mode acceptEdits`，Codex CLI 用 `exec --sandbox workspace-write`。
-- **尝试次数**：每个任务最多尝试 6 次，含第一次（`supervisor/repair.ts` 的 `MAX_DELIVERY_ATTEMPTS`）。
-- **方案确认**：会话开启“方案确认”（默认开启）时，主控提交方案后会话进入 `AWAITING_PLAN_APPROVAL`；用户确认（`POST /api/sessions/{id}/plan/approve`）、提出修改（`plan/revise`）或取消（`plan/cancel`）。关闭时方案整理完直接派发。每阶段最多 12 项任务（`supervisor/planning-json.ts`），默认并行 3 项，可设 1–6 项（`supervisor/task-graph.ts`）。
-- **MCP 工具（11 个）**：`match_and_load_skill`、`propose_execution_plan`、`dispatch_worker`、`inspect_and_verify`、`search_conversation_history`、`read_history_message`、`get_repo_map`、`find_symbol`、`read_symbol_body`、`find_references`、`get_project_blueprint`。输入定义见 [`mcp-tools.json`](./docs/kernel-contract/mcp-tools.json)。每个项目初始全部关闭，按项目授权，每次调用都重新检查（[`docs/plugins.md`](./docs/plugins.md)）。
-- **验收与合入**：内核在工作树里回读改动、核对 Git 快照，运行检查。检查命令来自项目自己的文件（目前是可信基础提交里 `package.json` 的 `scripts`），每组命令按内容哈希单独征得用户同意，内容一变就重新询问；未同意时本轮停下、保留候选，原因记为 `CHECK_PERMISSION`（[`process.md` 的 User consent 一节](./docs/kernel-contract/process.md#user-consent)）。合入只做快进（`git merge --ff-only`，`pty/run-integration.ts`），并要求原仓库、分支、提交和授权都对得上。
-- **`@` 点名**：消息里的 `@成员名` 跳过主控规划，直接派给该成员（`supervisor/ops-directives.ts`）。
+- **主控**：每个会话选一名成员当主控，可以是本机 CLI 或配置的 API 成员。规划调用参数在 `orchestrator/planner.rs`（无工具规划时传入 `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`，`:400-402`）；带工具直答调用参数在 `orchestrator/direct.rs:249`，当前只在 Claude Code 主控的调用里传入 `--mcp-config`，指向 `~/.agenthub/mcp/supervisor-mcp.json`，由它以 `--mcp-stdio` 启动内核的 MCP 服务。
+- **执行成员不挂主控工具**：派出去干活的 CLI 不带 MCP 配置，以 `AGENT_OFFICE_ROLE=worker` 启动，环境变量里去掉内核自己的变量（`process/env.rs:20`）。各 CLI 的非交互参数在 `orchestrator/receipt.rs` 的 `cli_args`（`:27-68`），例如 Claude Code 用 `--permission-mode acceptEdits`，Codex CLI 用 `exec ... --sandbox workspace-write`。
+- **尝试次数**：每个任务最多尝试 6 次，含第一次（`orchestrator/managed.rs:24` 的 `MAX_ATTEMPTS`）。
+- **方案确认**：会话开启“方案确认”（默认开启）时，主控提交方案后会话进入 `AWAITING_PLAN_APPROVAL`；用户确认（`POST /api/sessions/{id}/plan/approve`）、提出修改（`plan/revise`）或取消（`plan/cancel`）。关闭时方案整理完直接派发。每阶段最多 12 项任务（`orchestrator/plan_json.rs:104,120-121`、`orchestrator/graph.rs:129`），默认并行 3 项，可设 1–6 项（`orchestrator/routing.rs:109`、`orchestrator/managed.rs:306`）。
+- **MCP 工具（11 个）**：`match_and_load_skill`、`propose_execution_plan`、`dispatch_worker`、`inspect_and_verify`、`search_conversation_history`、`read_history_message`、`get_repo_map`、`find_symbol`、`read_symbol_body`、`find_references`、`get_project_blueprint`。输入定义见 [`mcp-tools.json`](./docs/kernel-contract/mcp-tools.json)。每个项目初始全部关闭，按项目授权，每次调用都重新检查（[`docs/plugins.md`](./docs/plugins.md)）。其中 `propose_execution_plan` 只在清单里，Rust 内核在授权检查后回答错误、不做规划（方案请从主对话提交，见 [`open-questions.md`](./docs/kernel-contract/open-questions.md)）。
+- **验收与合入**：内核在工作树里回读改动、核对 Git 快照，运行检查。检查命令来自项目自己的文件（目前是可信基础提交里 `package.json` 的 `scripts`），每组命令按内容哈希单独征得用户同意，内容一变就重新询问；未同意时本轮停下、保留候选，原因记为 `CHECK_PERMISSION`（[`process.md` 的 User consent 一节](./docs/kernel-contract/process.md#user-consent)）。合入只做快进（`git merge --ff-only`，`orchestrator/git_run.rs:555,596`），并要求原仓库、分支、提交和授权都对得上。
+- **`@` 点名**：消息里的 `@成员名` 跳过主控规划，直接派给该成员（`orchestrator/mention.rs:1`）。
 
-### 3.3 CLI 扫描与安装（`kernel/src/scanner`）
+### 3.3 CLI 扫描与安装（`crates/kernel/src/cli.rs`、`install.rs`、`sources.rs`）
 
-- **扫描**：在 `PATH` 和一组常见目录里找固定清单上的可执行文件，Windows 上用 `where`；找到后运行 `<程序> --version`（3 秒超时）。清单和目录见 [`process.md` 的 CLIs 一节](./docs/kernel-contract/process.md#clis-the-kernel-scans-and-runs)。
-- **安装**：内置安装命令先分类（`scanner/install-policy.ts`）。只有普通的包管理器安装（npm、pnpm、brew、pip、uv tool、winget）会在用户点“确认安装”后由内核不经 shell 运行，10 分钟超时；其余命令（下载脚本再执行、需要 sudo 等）只显示出来，让用户自己在终端里运行后重新扫描。
+- **扫描**：在 `PATH` 和一组常见目录里找固定清单上的可执行文件，Windows 上直接扫 `PATH` 各目录和 `%APPDATA%\npm`，不起 `where.exe`（`cli.rs:501-542`）；找到后运行 `<程序> --version`（3 秒超时）。清单和目录见 [`process.md` 的 CLIs 一节](./docs/kernel-contract/process.md#clis-the-kernel-scans-and-runs)。
+- **安装**：内置安装命令先分类（`install.rs:84-85`、`cli.rs:339-370`）。只有普通的包管理器安装（`npm`、`pnpm`、`brew`、`pip`/`pip3`、`uv tool`）会在用户点“确认安装”后由内核不经 shell 运行，10 分钟超时；其余命令（含 `winget`、下载脚本再执行、需要 sudo 等）只显示出来，让用户自己在终端里运行后重新扫描。
 - **其他工具的配置**：读取其他 AI 工具的本机配置（用于本地中转、模型名探测）必须先在设置里按来源逐个同意；不同意时内核不打开这些文件。
 
 ### 3.4 界面（`packages/ui`）
@@ -92,7 +92,7 @@ packages/
 
 ## 4. 验收标准（当前可运行的检查）
 
-1. `pnpm install --frozen-lockfile` 后，`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build` 全部通过（CI 在三个系统上运行这四步）。
+1. `pnpm install --frozen-lockfile` 后，`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build` 全部通过（CI 在三个系统上运行这四步，并在 `pnpm test` 之前编译 Rust 内核发布版，`pnpm test` 里有脚本测试要用它）。
 2. `pnpm dev` 同时启动内核（`--dev-ui`，端口 3001）和 Vite 界面（端口 5173）；`pnpm dev:desktop` 构建并启动桌面版。
 3. 重启后，会话、消息、附件引用、线程状态和回执从数据库恢复；运行中被中断的任务不会自动重跑，等用户在“上次执行中断”卡片里处理。
-4. 内核接口与 [`docs/kernel-contract/`](./docs/kernel-contract/README.md) 一致：`pnpm test` 里的契约漂移检查和 `pnpm --filter @agent-office/kernel-conformance test` 负责核对。
+4. 内核接口与 [`docs/kernel-contract/`](./docs/kernel-contract/README.md) 一致：`pnpm test` 里的契约漂移检查、`pnpm test:kernel-rs` 和 `pnpm --filter @agent-office/kernel-conformance test` 负责核对。

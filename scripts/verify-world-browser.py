@@ -23,7 +23,7 @@ out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏和左栏撑破' * 3  # 84 characters
 # The Rust kernel serves the eight `x-kernel: rust-only` /api/world routes (docs/kernel-contract/README.md,
-# world-operations.json), whereas the TS kernel returns 404. The *-hidden checks below verify how the UI
+# world-operations.json), whereas the former TS kernel returned 404. The *-hidden checks below verify how the UI
 # degrades when a kernel has no world routes, so on Rust they simulate that 404 at the browser route layer.
 SIMULATE_NO_WORLD = True
 
