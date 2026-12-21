@@ -1,6 +1,6 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
 //! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
-//! and then to this kernel's own version 7, and used only from one dedicated thread so a slow
+//! and then to this kernel's own versions 7 and 8, and used only from one dedicated thread so a slow
 //! query never blocks the async server.
 
 use std::fs;
@@ -17,8 +17,8 @@ use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
 /// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
-/// (`LATEST_SCHEMA_VERSION` there is 6); version 7 (the small world) exists only here.
-pub const LATEST_SCHEMA_VERSION: i64 = 7;
+/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world) and 8 (local folder projects) exist only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 8;
 
 pub struct Migration {
     pub version: i64,
@@ -60,6 +60,10 @@ fn v7(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("INSERT OR IGNORE INTO world_profile (id, economy_started_at, updated_at) VALUES (1, ?, ?)", params![now, now])?;
     Ok(())
 }
+/// Local folder projects: the registry of folders that are not Git repositories. Re-entrant.
+pub(crate) fn v8(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(include_str!("../sql/008_local_projects.sql"))
+}
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, name: "baseline_v1_core_and_fts", up: v1 },
@@ -69,6 +73,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 5, name: "delivery_ledger_and_stage_claims", up: v5 },
     Migration { version: 6, name: "consent_gates", up: v6 },
     Migration { version: 7, name: "world_profiles_and_ledger", up: v7 },
+    Migration { version: 8, name: "local_folder_projects", up: v8 },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
@@ -554,11 +559,11 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_reaches_version_7_with_every_step_recorded() {
+    fn fresh_database_reaches_the_latest_version_with_every_step_recorded() {
         let conn = migrated_to(0);
         let applied = run_migrations(&conn, MIGRATIONS).unwrap();
-        assert_eq!(applied, [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(user_version(&conn).unwrap(), 7);
+        assert_eq!(applied, (1..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
+        assert_eq!(user_version(&conn).unwrap(), LATEST_SCHEMA_VERSION);
         let rows: Vec<(i64, String)> = conn
             .prepare("SELECT version, name FROM schema_migrations ORDER BY version")
             .unwrap()
@@ -580,6 +585,7 @@ mod tests {
             "world_balances",
             "world_owned_items",
             "member_equipment",
+            "local_projects",
         ] {
             assert!(schema(&conn).iter().any(|(_, name, _)| name == table), "{table}");
         }
@@ -597,9 +603,9 @@ mod tests {
 
     #[test]
     fn every_intermediate_version_migrates_to_the_same_schema_and_keeps_data() {
-        let fresh = migrated_to(7);
+        let fresh = migrated_to(LATEST_SCHEMA_VERSION);
         let reference = schema(&fresh);
-        for start in 1..=6 {
+        for start in 1..LATEST_SCHEMA_VERSION {
             let conn = migrated_to(start);
             assert_eq!(user_version(&conn).unwrap(), start);
             conn.execute(
@@ -613,8 +619,8 @@ mod tests {
             )
             .unwrap();
             let applied = run_migrations(&conn, MIGRATIONS).unwrap();
-            assert_eq!(applied, ((start + 1)..=7).collect::<Vec<_>>(), "from {start}");
-            assert_eq!(user_version(&conn).unwrap(), 7);
+            assert_eq!(applied, ((start + 1)..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>(), "from {start}");
+            assert_eq!(user_version(&conn).unwrap(), LATEST_SCHEMA_VERSION);
             assert_eq!(schema(&conn), reference, "schema after migrating from {start}");
             let hits: i64 =
                 conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '迁移前'", [], |r| r.get(0)).unwrap();
@@ -643,13 +649,13 @@ mod tests {
         let path = dir.join("history.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 8;").unwrap();
+            conn.execute_batch(&format!("CREATE TABLE future (x); PRAGMA user_version = {};", LATEST_SCHEMA_VERSION + 1)).unwrap();
         }
         let before = fs::read(&path).unwrap();
         let error = open_database(&dir).err().expect("must refuse");
-        assert!(matches!(error, OpenError::Newer { found: 8 }));
+        assert!(matches!(error, OpenError::Newer { found } if found == LATEST_SCHEMA_VERSION + 1));
         assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(!backup_path(&path, 8).exists());
+        assert!(!backup_path(&path, LATEST_SCHEMA_VERSION + 1).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -659,7 +665,7 @@ mod tests {
         names
     }
 
-    /// Ruling 11: the version is read from the header, so a WAL database above version 7 is refused
+    /// Ruling 11: the version is read from the header, so a WAL database above the latest version is refused
     /// without a `-wal` or `-shm` file (a read-only SQLite connection leaves both behind).
     #[test]
     fn a_newer_wal_database_is_refused_without_any_new_file() {
@@ -669,13 +675,13 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             configure(&conn).unwrap();
             run_migrations(&conn, MIGRATIONS).unwrap();
-            conn.execute_batch("PRAGMA user_version = 8;").unwrap();
+            conn.execute_batch(&format!("PRAGMA user_version = {};", LATEST_SCHEMA_VERSION + 1)).unwrap();
         }
         let names = names_in(&dir);
         assert_eq!(names, ["history.db"], "the closing connection removed its -wal and -shm");
         let before = fs::read(&path).unwrap();
         let error = open_database(&dir).err().expect("must refuse");
-        assert!(matches!(error, OpenError::Newer { found: 8 }), "{error}");
+        assert!(matches!(error, OpenError::Newer { found } if found == LATEST_SCHEMA_VERSION + 1), "{error}");
         assert_eq!(names_in(&dir), names);
         assert_eq!(fs::read(&path).unwrap(), before);
         fs::remove_dir_all(&dir).unwrap();
@@ -841,7 +847,7 @@ mod tests {
         }
         let opened = open_database(&dir).unwrap();
         assert_eq!(opened.previous_version, Some(4));
-        assert_eq!(opened.applied, [5, 6, 7]);
+        assert_eq!(opened.applied, (5..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
         let backup = backup_path(&path, 4);
         assert_eq!(opened.backup.as_deref(), Some(backup.as_path()));
         drop(opened);
@@ -857,7 +863,7 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let again = open_database(&dir).unwrap();
-        assert_eq!(again.previous_version, Some(7));
+        assert_eq!(again.previous_version, Some(LATEST_SCHEMA_VERSION));
         assert!(again.backup.is_none() && again.applied.is_empty());
         let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!(names.iter().filter(|n| n.ends_with(".bak")).count(), 1, "{names:?}");
@@ -866,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_6_database_is_backed_up_and_upgraded_to_7_keeping_its_data() {
+    fn a_version_6_database_is_backed_up_and_upgraded_keeping_its_data() {
         let dir = util::test_dir("backup6");
         let path = dir.join("history.db");
         {
@@ -880,7 +886,7 @@ mod tests {
         }
         let opened = open_database(&dir).unwrap();
         assert_eq!(opened.previous_version, Some(6));
-        assert_eq!(opened.applied, [7]);
+        assert_eq!(opened.applied, (7..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
         let backup = backup_path(&path, 6);
         assert_eq!(opened.backup.as_deref(), Some(backup.as_path()));
         let title: String = opened.conn.query_row("SELECT title FROM sessions WHERE id = 's6'", [], |r| r.get(0)).unwrap();
@@ -927,7 +933,11 @@ mod tests {
         assert_eq!(full_schema(&conn), before, "no world table, index or trigger is left");
         let recorded: i64 = conn.query_row("SELECT count(*) FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
         assert_eq!(recorded, 0);
-        assert_eq!(run_migrations(&conn, MIGRATIONS).unwrap(), [7], "the real step still applies afterwards");
+        assert_eq!(
+            run_migrations(&conn, MIGRATIONS).unwrap(),
+            (7..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>(),
+            "the real step still applies afterwards"
+        );
     }
 
     static ONCE_ONLY_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -971,8 +981,11 @@ mod tests {
         let (a, b) = (open(), open());
         run_migrations(&a, &MIGRATIONS[..6]).unwrap();
         let mut stamp = 0;
-        let a_applied = migrate(&a, MIGRATIONS, &mut |_| {
-            assert_eq!(run_migrations(&b, MIGRATIONS).unwrap(), [7]);
+        let a_applied = migrate(&a, MIGRATIONS, &mut |version| {
+            if version != 7 {
+                return;
+            }
+            assert_eq!(run_migrations(&b, MIGRATIONS).unwrap(), (7..=LATEST_SCHEMA_VERSION).collect::<Vec<_>>());
             stamp = b.query_row("SELECT applied_at FROM schema_migrations WHERE version = 7", [], |r| r.get(0)).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(5));
         })

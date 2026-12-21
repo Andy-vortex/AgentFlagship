@@ -54,8 +54,8 @@ crates/
 ### 3.1 数据库与本机存储（`crates/kernel/src/db.rs`、`uploads.rs`）
 
 - 使用 `rusqlite` 自带 SQLite（含 FTS5）。数据文件位于数据目录下的 `history.db`（默认 `~/.agenthub/history.db`，主目录解析见 [`process.md`](./docs/kernel-contract/process.md)），WAL 模式，busy timeout 5 秒。
-- 结构版本记在 `PRAGMA user_version`，当前为 **7**（版本 7 新增小世界六张表）；每一步迁移单独成事务，并记录在 `schema_migrations` 表。完整的表清单和各版本内容见 [`process.md` 的 SQLite 一节](./docs/kernel-contract/process.md#sqlite-database)，迁移 DDL 以 `crates/kernel/sql/*.sql` 为准（后加的列由 `db.rs` 的 `ensure_column` 补齐）。
-- 主要表：`sessions`（会话、工作目录、主控、是否需要确认方案；`plan_status` 取 `IDLE`/`PLANNING`/`AWAITING_PLAN_APPROVAL`/`EXECUTING`/`COMPLETED`）、`messages`（类型 `USER_TEXT`/`SUPERVISOR_PLAN`/`PLAN_APPROVAL_CARD`/`THREAD_CARD`/`EXECUTION_FEEDBACK`/`SYSTEM_EVENT`，带全文索引）、`thread_nodes`（状态 `PENDING`/`DISPATCHING`/`RUNNING`/`REVIEWING`/`REWORKING`/`DONE`/`FAILED`）、`attachments`、`project_memories`、`providers`、`custom_agents`、`app_settings`，以及代码索引、交付记录、同意记录和小世界等表。
+- 结构版本记在 `PRAGMA user_version`，当前为 **8**（版本 7 新增小世界六张表，版本 8 新增本地文件夹项目登记表 `local_projects`）；每一步迁移单独成事务，并记录在 `schema_migrations` 表。完整的表清单和各版本内容见 [`process.md` 的 SQLite 一节](./docs/kernel-contract/process.md#sqlite-database)，迁移 DDL 以 `crates/kernel/sql/*.sql` 为准（后加的列由 `db.rs` 的 `ensure_column` 补齐）。
+- 主要表：`sessions`（会话、工作目录、主控、是否需要确认方案；`plan_status` 取 `IDLE`/`PLANNING`/`AWAITING_PLAN_APPROVAL`/`EXECUTING`/`COMPLETED`）、`messages`（类型 `USER_TEXT`/`SUPERVISOR_PLAN`/`PLAN_APPROVAL_CARD`/`THREAD_CARD`/`EXECUTION_FEEDBACK`/`SYSTEM_EVENT`，带全文索引）、`thread_nodes`（状态 `PENDING`/`DISPATCHING`/`RUNNING`/`REVIEWING`/`REWORKING`/`DONE`/`FAILED`）、`attachments`、`project_memories`、`providers`、`custom_agents`、`app_settings`，以及代码索引、交付记录、同意记录、小世界和本地文件夹项目登记等表。
 - 服务商 API Key 加密保存（`afsec:v1:`，AES-256-GCM），主密钥是同目录的 `secret.key`。详见 [`docs/SECRETS.md`](./docs/SECRETS.md)。
 - 附件流式写入 `~/.agenthub/uploads/<会话ID>/`。单个文件不超过 25 MB，一次最多 10 个文件、合计不超过 50 MB（`crates/kernel/src/uploads.rs:15-17`），超出返回 413。
 - 主控是本机 CLI 时，提示词里给出附件的本机路径；主控或执行成员是 API 模型时，只收到文字，不发送附件内容。
