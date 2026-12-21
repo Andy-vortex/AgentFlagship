@@ -882,3 +882,97 @@ export function anyOverlap(
   }
   return false;
 }
+
+export interface BubbleBox {
+  id: string;
+  memberId: string;
+  width: number;
+  height: number;
+}
+
+export interface BubbleLayoutOptions {
+  viewWidth: number;
+  viewHeight: number;
+  obstacles?: readonly Rect[];
+  coinBands?: ReadonlyMap<string, number>;
+  gap?: number;
+  margin?: number;
+}
+
+/**
+ * Places speech bubbles and mood chips above visible name tags using `layoutTags`.
+ * Name tags, payday coin bands, and UI controls are treated as obstacles; any bubble that cannot
+ * fit without overlapping them (or another bubble) within the view margin is omitted.
+ */
+export function layoutBubbles(
+  boxes: readonly BubbleBox[],
+  tags: readonly TagPlacement[],
+  opts: BubbleLayoutOptions,
+): Map<string, { left: number; top: number }> {
+  const gap = opts.gap ?? DEFAULT_GAP;
+  const margin = opts.margin ?? DEFAULT_MARGIN;
+  const visibleTags = new Map<string, TagPlacement>();
+  const allObstacles: Rect[] = [...(opts.obstacles ?? [])];
+
+  for (const t of tags) {
+    if (!t.visible) continue;
+    visibleTags.set(t.id, t);
+    allObstacles.push({ left: t.left, top: t.top, right: t.left + t.width, bottom: t.top + t.height });
+    const band = opts.coinBands?.get(t.id) ?? 0;
+    if (band > 0) {
+      allObstacles.push({ left: t.left, top: t.top - band, right: t.left + t.width, bottom: t.top });
+    }
+  }
+
+  const inputs: TagInput[] = [];
+  for (const b of boxes) {
+    const tag = visibleTags.get(b.memberId);
+    if (!tag) continue;
+    const band = opts.coinBands?.get(b.memberId) ?? 0;
+    inputs.push({
+      id: b.id,
+      x: tag.left + tag.width / 2,
+      y: tag.top - band - 2,
+      width: b.width,
+      height: b.height,
+      compactWidth: b.width,
+      compactHeight: b.height,
+      minimalWidth: b.width,
+      minimalHeight: b.height,
+      visible: true,
+      priority: TAG_PRIORITY.normal,
+    });
+  }
+
+  const out = new Map<string, { left: number; top: number }>();
+  if (inputs.length === 0) return out;
+
+  const placements = layoutTags(inputs, {
+    viewWidth: opts.viewWidth,
+    viewHeight: opts.viewHeight,
+    obstacles: allObstacles,
+    gap,
+    margin,
+    maxAnchorDistance: { full: 40, short: 40, minimal: 40 },
+  });
+
+  const kept: Rect[] = [];
+  for (const p of placements) {
+    if (!p.visible || p.layer !== 0) continue;
+    const rect: Rect = { left: p.left, top: p.top, right: p.left + p.width, bottom: p.top + p.height };
+    if (
+      rect.left < margin
+      || rect.top < margin
+      || rect.right > opts.viewWidth - margin
+      || rect.bottom > opts.viewHeight - margin
+    ) {
+      continue;
+    }
+    if (allObstacles.some(o => overlaps(o, rect, gap))) continue;
+    if (kept.some(k => overlaps(k, rect, gap))) continue;
+    kept.push(rect);
+    out.set(p.id, { left: p.left, top: p.top });
+  }
+
+  return out;
+}

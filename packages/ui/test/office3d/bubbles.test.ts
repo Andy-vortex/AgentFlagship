@@ -1,0 +1,423 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  BUBBLE_MS,
+  EMPTY_BUBBLES,
+  LUNCH,
+  MAX_BUBBLES,
+  MAX_CHIPS,
+  MOOD,
+  SPEAK_GAP_MS,
+  expireBubbles,
+  factsBetween,
+  lunchFacts,
+  moodOfKind,
+  offerBubbles,
+  persistentMoods,
+  salaryFacts,
+  sayOverride,
+  type BubbleOffer,
+  type MoodKey,
+} from '../../src/office3d/logic/bubbles.ts';
+import { STATUS_ICON, type Activity, type OfficeMember, type Phase } from '../../src/office3d/logic/members.ts';
+import { layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
+import { voiceLine } from '../../src/office3d/logic/voice.ts';
+
+function member(id: string, activity: Activity, extra: Partial<OfficeMember> = {}): OfficeMember {
+  return {
+    id,
+    mentionName: id,
+    toolName: id.toUpperCase(),
+    isSupervisor: false,
+    activity,
+    line: null,
+    doing: '',
+    detail: null,
+    ...extra,
+  };
+}
+
+function makeTag(id: string, left: number, top: number, width = 140, height = 36, visible = true): TagPlacement {
+  return {
+    id,
+    left,
+    top,
+    width,
+    height,
+    lift: 0,
+    shift: 0,
+    visible,
+    size: 'full',
+    compact: false,
+    layer: 0,
+    leader: null,
+  };
+}
+
+function rectsOverlap(a: Rect, b: Rect, gap = 0): boolean {
+  return a.left < b.right + gap && b.left < a.right + gap && a.top < b.bottom + gap && b.top < a.bottom + gap;
+}
+
+test('facts: nothing on the first look, nothing around a dropped connection', () => {
+  const working = [member('a', 'working', { taskTitle: '登录页' })];
+  const resting = [member('a', 'resting')];
+  const offline = [member('a', 'offline')];
+  assert.deepEqual(factsBetween(null, working), []);
+  assert.deepEqual(factsBetween(offline, working), []);
+  assert.deepEqual(factsBetween(resting, offline), []);
+  assert.deepEqual(factsBetween([member('a', 'resting'), member('b', 'offline')], [member('a', 'working', { taskTitle: '登录页' }), member('b', 'resting')]), []);
+});
+
+test('facts: each change of state gives its own fact', () => {
+  const approvalAction = { type: 'approval' as const, sessionId: 's', messageId: 'm', key: 'k', label: '待审批', detail: 'd' };
+  const receiptAction = { type: 'receipt' as const, sessionId: 's', runId: 'r', key: 'k', label: '待合入', detail: 'd' };
+  const threadAction = { type: 'thread' as const, sessionId: 's', threadId: 't', key: 'k', label: '执行异常', detail: 'd' };
+
+  assert.deepEqual(
+    factsBetween([member('a', 'resting')], [member('a', 'working', { taskTitle: '登录页' })]),
+    [{ memberId: 'a', fact: { kind: 'start', title: '登录页' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reviewing', taskTitle: '登录页' })]),
+    [{ memberId: 'a', fact: { kind: 'review', title: '登录页' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })]),
+    [{ memberId: 'a', fact: { kind: 'rework', title: '登录页' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'waitingUser', { phase: 'failed', taskTitle: '登录页', action: threadAction })]),
+    [{ memberId: 'a', fact: { kind: 'failed', title: '登录页' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: approvalAction })]),
+    [{ memberId: 'a', fact: { kind: 'approval' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: receiptAction, taskTitle: '支付接口' })]),
+    [{ memberId: 'a', fact: { kind: 'receipt', title: '支付接口' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'resting')], [member('a', 'waitingColleague', { waitingFor: 'Codex CLI', taskTitle: '后续' })]),
+    [{ memberId: 'a', fact: { kind: 'waitNamed', name: 'Codex CLI' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('lead', 'resting', { isSupervisor: true })], [member('lead', 'waitingColleague', { isSupervisor: true })]),
+    [{ memberId: 'lead', fact: { kind: 'waitTeam' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'resting')], [member('a', 'waitingColleague', { taskTitle: '排队任务' })]),
+    [{ memberId: 'a', fact: { kind: 'waitQueue' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'resting')], [member('a', 'resting'), member('b', 'resting')]),
+    [{ memberId: 'b', fact: { kind: 'arrive' } }],
+  );
+  assert.deepEqual(
+    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { taskTitle: '登录页' })]),
+    [],
+  );
+  // reworking -> working (no phase): previous activity was already working, so no new `start` fact.
+  assert.deepEqual(
+    factsBetween(
+      [member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })],
+      [member('a', 'working', { taskTitle: '登录页' })],
+    ),
+    [],
+  );
+});
+
+test('facts: no title, no line', () => {
+  const receiptAction = { type: 'receipt' as const, sessionId: 's', runId: 'r', key: 'k', label: '待合入', detail: 'd' };
+  const threadAction = { type: 'thread' as const, sessionId: 's', threadId: 't', key: 'k', label: '执行异常', detail: 'd' };
+  for (const blank of [undefined, '', '   ']) {
+    assert.deepEqual(factsBetween([member('a', 'resting')], [member('a', 'working', { taskTitle: blank })]), []);
+    assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'working', { phase: 'reviewing', taskTitle: blank })]), []);
+    assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'working', { phase: 'reworking', taskTitle: blank })]), []);
+    assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'waitingUser', { phase: 'failed', taskTitle: blank, action: threadAction })]), []);
+    assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: receiptAction, taskTitle: blank })]), []);
+  }
+  assert.deepEqual(
+    factsBetween([member('lead', 'resting', { isSupervisor: true })], [member('lead', 'working', { isSupervisor: true, planning: true, taskTitle: '方案' })]),
+    [],
+  );
+});
+
+test('schedule: one line per member per 20 seconds', () => {
+  const present = new Set(['a']);
+  const offer = (text: string): BubbleOffer => ({ memberId: 'a', kind: 'start', text, mood: null });
+  let s = offerBubbles(EMPTY_BUBBLES, [offer('第一句')], 0, present);
+  assert.equal(s.active.length, 1);
+  assert.equal(s.active[0].text, '第一句');
+
+  s = offerBubbles(s, [offer('五秒后')], 5_000, present);
+  assert.equal(s.active.length, 0, 'first expired at 4000; 5000 is still inside 20 s gap');
+
+  s = offerBubbles(s, [offer('临界前')], SPEAK_GAP_MS - 1, present);
+  assert.equal(s.active.length, 0);
+
+  s = offerBubbles(s, [offer('二十秒')], SPEAK_GAP_MS, present);
+  assert.equal(s.active.length, 1);
+  assert.equal(s.active[0].text, '二十秒');
+});
+
+test('schedule: at most four at once, the most urgent first, ties by id', () => {
+  const present = new Set(['z', 'a', 'b', 'y', 'c', 'd', 'e']);
+  const offers: BubbleOffer[] = [
+    { memberId: 'z', kind: 'failed', text: '出错', mood: null },
+    { memberId: 'a', kind: 'start', text: '开始', mood: null },
+    { memberId: 'b', kind: 'arrive', text: '来了', mood: 'hello' },
+    { memberId: 'y', kind: 'approval', text: '审批', mood: null },
+    { memberId: 'c', kind: 'review', text: '验收', mood: null },
+    { memberId: 'd', kind: 'lunch', text: '午休', mood: 'lunch' },
+  ];
+  let s = offerBubbles(EMPTY_BUBBLES, offers, 0, present);
+  assert.equal(s.active.length, MAX_BUBBLES);
+  assert.deepEqual(s.active.map(b => [b.memberId, b.kind]), [
+    ['z', 'failed'],
+    ['y', 'approval'],
+    ['c', 'review'],
+    ['a', 'start'],
+  ]);
+
+  // Still full at t=1000: new offer is dropped and not queued.
+  s = offerBubbles(s, [{ memberId: 'e', kind: 'failed', text: '新出错', mood: null }], 1_000, present);
+  assert.equal(s.active.length, 4);
+  assert.ok(!s.active.some(b => b.memberId === 'e'));
+
+  // After all 4 expire at t=4000, e can speak.
+  s = offerBubbles(s, [{ memberId: 'e', kind: 'start', text: '现在说', mood: null }], BUBBLE_MS, present);
+  assert.deepEqual(s.active.map(b => b.memberId), ['e']);
+});
+
+test('schedule: a line goes after 4 seconds; people who left lose theirs', () => {
+  const present = new Set(['a', 'b']);
+  let s = offerBubbles(EMPTY_BUBBLES, [
+    { memberId: 'a', kind: 'arrive', text: '来了', mood: 'hello' },
+    { memberId: 'b', kind: 'arrive', text: '常驻', mood: 'hello', hold: true },
+  ], 0, present);
+
+  const at3999 = expireBubbles(s, BUBBLE_MS - 1, present);
+  assert.equal(at3999, s, 'unchanged returns the same object');
+  assert.equal(at3999.active.length, 2);
+
+  s = expireBubbles(s, BUBBLE_MS, present);
+  assert.deepEqual(s.active.map(b => b.memberId), ['b']);
+
+  const at100k = expireBubbles(s, 100_000, present);
+  assert.equal(at100k, s);
+  assert.deepEqual(at100k.active.map(b => b.memberId), ['b']);
+
+  const afterLeave = expireBubbles(at100k, 100_000, new Set(['a']));
+  assert.equal(afterLeave.active.length, 0);
+});
+
+test('moods: one icon per mood; status moods reuse the status icons and draw no chip', () => {
+  const expected: Record<MoodKey, { icon: string; chip: boolean; label: string }> = {
+    planning: { icon: 'Lightbulb', chip: true, label: '在想方案' },
+    reviewing: { icon: 'Search', chip: false, label: '验收' },
+    reworking: { icon: 'Repeat', chip: false, label: '返工' },
+    failed: { icon: 'TriangleAlert', chip: false, label: '出错' },
+    tea: { icon: 'Coffee', chip: true, label: '喝水' },
+    lunch: { icon: 'Moon', chip: true, label: '午休' },
+    celebrate: { icon: 'PartyPopper', chip: true, label: '庆祝' },
+    hello: { icon: 'Hand', chip: true, label: '打招呼' },
+    handoff: { icon: 'FolderOpen', chip: true, label: '交接' },
+  };
+  assert.deepEqual(MOOD, expected);
+
+  const statusMatch: Array<[Phase, string, string]> = [
+    ['reviewing', 'search', 'Search'],
+    ['reworking', 'repeat', 'Repeat'],
+    ['failed', 'alert', 'TriangleAlert'],
+  ];
+  for (const [phase, statusIcon, moodIcon] of statusMatch) {
+    assert.equal(STATUS_ICON[phase], statusIcon);
+    assert.equal(MOOD[phase].icon, moodIcon);
+    assert.equal(MOOD[phase].chip, false);
+  }
+
+  assert.equal(moodOfKind('salary'), 'celebrate');
+  assert.equal(moodOfKind('milestone'), 'celebrate');
+  assert.equal(moodOfKind('arrive'), 'hello');
+  assert.equal(moodOfKind('lunch'), 'lunch');
+  for (const k of ['start', 'review', 'rework', 'failed', 'approval', 'receipt', 'waitNamed', 'waitQueue', 'waitTeam'] as const) {
+    assert.equal(moodOfKind(k), null, k);
+  }
+
+  const members: OfficeMember[] = [
+    member('r1', 'resting'),
+    member('r2', 'resting'),
+    member('r3', 'resting'),
+    member('r4', 'resting'),
+    member('r5', 'resting'),
+    member('r6', 'resting'),
+    member('r7', 'resting'),
+    member('lead', 'working', { isSupervisor: true, planning: true }),
+    member('rev', 'working', { phase: 'reviewing' }),
+  ];
+  // Outside lunch: only planning.
+  assert.deepEqual(persistentMoods(members, 600, []), [{ memberId: 'lead', mood: 'planning' }]);
+  // Inside lunch: planning first, then lunch by id, capped at MAX_CHIPS, skipping anyone with an active bubble.
+  const active = [{ key: 'r1#1', memberId: 'r1', kind: 'lunch' as const, text: '午休中', mood: 'lunch' as const, until: 4000 }];
+  const chips = persistentMoods(members, LUNCH.from, active);
+  assert.equal(chips.length, MAX_CHIPS);
+  assert.deepEqual(chips, [
+    { memberId: 'lead', mood: 'planning' },
+    { memberId: 'r2', mood: 'lunch' },
+    { memberId: 'r3', mood: 'lunch' },
+    { memberId: 'r4', mood: 'lunch' },
+    { memberId: 'r5', mood: 'lunch' },
+    { memberId: 'r6', mood: 'lunch' },
+  ]);
+});
+
+test('lunch: once per member per lunch window, never on opening the view', () => {
+  const members = [member('a', 'resting'), member('b', 'working', { taskTitle: '做活' })];
+  const said = new Set<string>();
+  assert.deepEqual(lunchFacts(members, LUNCH.from - 1, said), []);
+  assert.deepEqual(lunchFacts(members, LUNCH.from, said), [{ memberId: 'a', fact: { kind: 'lunch' } }]);
+  assert.deepEqual(lunchFacts(members, LUNCH.from + 10, said), []);
+  assert.deepEqual(lunchFacts(members, LUNCH.to, said), []);
+  assert.equal(said.size, 0, 'cleared outside window');
+  assert.deepEqual(lunchFacts(members, LUNCH.from, said), [{ memberId: 'a', fact: { kind: 'lunch' } }]);
+
+  // Pre-filled on mount: does not speak when opening the view.
+  const mounted = new Set(members.map(m => m.id));
+  assert.deepEqual(lunchFacts(members, LUNCH.from + 30, mounted), []);
+});
+
+test('payday: only members in the room; catchphrase first, else the tone line', () => {
+  const present = new Set(['a']);
+  const facts = salaryFacts(['a', 'b'], present);
+  assert.deepEqual(facts, [{ memberId: 'a', fact: { kind: 'salary' } }]);
+
+  const noPhrase = offerBubbles(EMPTY_BUBBLES, facts.map(f => ({
+    memberId: f.memberId,
+    kind: f.fact.kind,
+    text: voiceLine(f.fact, { tone: 'warm', catchphrase: '' }),
+    mood: moodOfKind(f.fact.kind),
+  })), 0, present);
+  assert.equal(noPhrase.active[0].text, '发工资啦，谢谢你～');
+  assert.equal(noPhrase.active[0].mood, 'celebrate');
+
+  const withPhrase = offerBubbles(EMPTY_BUBBLES, facts.map(f => ({
+    memberId: f.memberId,
+    kind: f.fact.kind,
+    text: voiceLine(f.fact, { tone: 'warm', catchphrase: '今天加鸡腿' }),
+    mood: moodOfKind(f.fact.kind),
+  })), 0, present);
+  assert.equal(withPhrase.active[0].text, '今天加鸡腿');
+  assert.equal(withPhrase.active[0].mood, 'celebrate');
+});
+
+test('say switch: read once, at most 8, only known kinds, lines still from the templates', () => {
+  assert.equal(sayOverride(undefined), null);
+  assert.equal(sayOverride({ __AO_OFFICE3D_SAY__: 'nope' }), null);
+  assert.equal(sayOverride({ __AO_OFFICE3D_SAY__: { facts: 'nope' } }), null);
+
+  const ten = Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, kind: 'arrive', tone: 'warm' }));
+  const parsed = sayOverride({ __AO_OFFICE3D_SAY__: { hold: 'yes', facts: ten } });
+  assert.ok(parsed !== null);
+  assert.equal(parsed.hold, false, 'hold only accepts literal true');
+  assert.equal(parsed.offers.length, 8);
+
+  const mixed = sayOverride({
+    __AO_OFFICE3D_SAY__: {
+      hold: true,
+      facts: [
+        { id: 'a', kind: 'shout', title: 'hi' },
+        { id: 'b', kind: 'start' },
+        { id: 'c', kind: 'start', title: '登录校验', tone: 'energetic' },
+      ],
+    },
+  });
+  assert.ok(mixed !== null);
+  assert.equal(mixed.hold, true);
+  assert.equal(mixed.offers.length, 1);
+  assert.equal(mixed.offers[0].memberId, 'c');
+  assert.equal(
+    voiceLine(mixed.offers[0].fact, { tone: mixed.offers[0].tone, catchphrase: '' }),
+    '「登录校验」交给我！冲！',
+  );
+});
+
+test('layoutBubbles: never on a tag, a coin band, the toolbar or another bubble; inside the view; dropped when there is no room', () => {
+  const tags: TagPlacement[] = [
+    makeTag('m1', 120, 220),
+    makeTag('m2', 320, 220),
+    makeTag('m3', 520, 220),
+    makeTag('m4', 720, 220),
+    makeTag('m5', 920, 220),
+    makeTag('hidden', 120, 420, 140, 36, false),
+  ];
+  const toolbar: Rect = { left: 0, top: 0, right: 1200, bottom: 52 };
+  const coinBands = new Map<string, number>([['m2', 32]]);
+  const boxes: BubbleBox[] = [
+    { id: 'b1', memberId: 'm1', width: 160, height: 28 },
+    { id: 'b2', memberId: 'm2', width: 160, height: 28 },
+    { id: 'b3', memberId: 'm3', width: 160, height: 28 },
+    { id: 'b4', memberId: 'm4', width: 160, height: 28 },
+    { id: 'bh', memberId: 'hidden', width: 160, height: 28 },
+  ];
+
+  const opts = { viewWidth: 1200, viewHeight: 720, obstacles: [toolbar], coinBands, gap: 2, margin: 8 };
+  const first = layoutBubbles(boxes, tags, opts);
+  const second = layoutBubbles(boxes, tags, opts);
+  assert.deepEqual([...first.entries()], [...second.entries()], 'deterministic');
+  assert.equal(first.has('bh'), false, 'hidden tag gets no bubble');
+  assert.equal(first.size, 4);
+
+  const obstacles: Rect[] = [
+    toolbar,
+    ...tags.filter(t => t.visible).map(t => ({ left: t.left, top: t.top, right: t.left + t.width, bottom: t.top + t.height })),
+    { left: 320, top: 220 - 32, right: 320 + 140, bottom: 220 }, // m2 coin band
+  ];
+
+  const placedRects: Rect[] = [];
+  for (const b of boxes) {
+    const pos = first.get(b.id);
+    if (!pos) continue;
+    const r: Rect = { left: pos.left, top: pos.top, right: pos.left + b.width, bottom: pos.top + b.height };
+    assert.ok(r.left >= 8 && r.top >= 8 && r.right <= 1200 - 8 && r.bottom <= 720 - 8, `${b.id} inside view`);
+    for (const o of obstacles) {
+      assert.equal(rectsOverlap(r, o, 2), false, `${b.id} clear of obstacle`);
+    }
+    for (const other of placedRects) {
+      assert.equal(rectsOverlap(r, other, 2), false, `${b.id} clear of other bubble`);
+    }
+    placedRects.push(r);
+  }
+
+  // Tight canvas 300x200 with crowded tags: at least one bubble is dropped rather than overlapping.
+  const tightTags = [
+    makeTag('m1', 12, 80, 130, 36),
+    makeTag('m2', 152, 80, 130, 36),
+    makeTag('m3', 12, 130, 130, 36),
+    makeTag('m4', 152, 130, 130, 36),
+  ];
+  const tightToolbar: Rect = { left: 0, top: 0, right: 300, bottom: 52 };
+  const tight = layoutBubbles(boxes.slice(0, 4), tightTags, {
+    viewWidth: 300,
+    viewHeight: 200,
+    obstacles: [tightToolbar],
+    gap: 2,
+    margin: 8,
+  });
+  assert.ok(tight.size < 4, `expected drop in 300x200, got ${tight.size}`);
+});
+
+test('a11y: bubbles are decoration — hidden from screen readers, no live region, no HTML injection', () => {
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const bubblesSrc = read('../../src/office3d/ui/Bubbles.tsx');
+  const tagLayerSrc = read('../../src/office3d/ui/TagLayer.tsx');
+  const listsSrc = read('../../src/office3d/ui/Lists.tsx');
+
+  for (const forbidden of ['aria-live', 'role=', 'aria-label', 'dangerouslySetInnerHTML', 'innerHTML', 'insertAdjacentHTML']) {
+    assert.ok(!bubblesSrc.includes(forbidden), `Bubbles.tsx must not contain ${forbidden}`);
+  }
+  assert.ok(bubblesSrc.includes('aria-hidden="true"'), 'MoodIcon sets aria-hidden="true"');
+  assert.ok(tagLayerSrc.includes('className="o3d-tags" aria-hidden="true"'), 'TagLayer stays aria-hidden');
+  assert.equal(listsSrc.match(/aria-live="polite"/g)?.length ?? 0, 1, 'Lists.tsx keeps exactly one aria-live="polite"');
+});

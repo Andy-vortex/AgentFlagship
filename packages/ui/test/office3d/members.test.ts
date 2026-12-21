@@ -397,3 +397,43 @@ test('left rail memberPresence follows deriveMembers for pending approval, atten
   assert.equal(planningPresence.tone, 'working');
   assert.equal(planningPresence.sentence, '我在想怎么拆这件事');
 });
+
+test('members: taskTitle, waitingFor and planning come from the same data as the line', () => {
+  const [working] = deriveMembers(input({
+    agents: [agent('codex')],
+    threads: [thread('t1', 'codex', 'RUNNING', { title: '  整理登录页的表单校验  ' })],
+  }));
+  assert.equal(working.taskTitle, '整理登录页的表单校验');
+  assert.equal(working.line, '整理登录页的表单校验');
+  assert.equal(working.waitingFor, undefined);
+  assert.equal(working.planning, undefined);
+
+  const singleQueue = deriveMembers(input({
+    agents: [agent('codex'), agent('gemini')],
+    threads: [thread('a', 'gemini', 'RUNNING'), thread('b', 'codex', 'PENDING', { title: '接力任务' })],
+  })).find(m => m.id === 'codex')!;
+  assert.equal(singleQueue.waitingFor, 'GEMINI CLI');
+  assert.equal(singleQueue.taskTitle, '接力任务');
+  assert.equal(singleQueue.line, '等 GEMINI CLI 做完');
+
+  const multiQueue = deriveMembers(input({
+    agents: [agent('codex'), agent('gemini'), agent('qwen')],
+    threads: [thread('a', 'gemini', 'RUNNING'), thread('b', 'qwen', 'RUNNING'), thread('c', 'codex', 'PENDING', { title: '多人后排队' })],
+  })).find(m => m.id === 'codex')!;
+  assert.equal(multiQueue.waitingFor, undefined);
+  assert.equal(multiQueue.line, '排队中');
+
+  const [planning] = deriveMembers(input({
+    agents: [agent('claude')],
+    supervisorAgentId: 'claude',
+    planStatus: 'PLANNING',
+  }));
+  assert.equal(planning.planning, true);
+  assert.equal(planning.line, '在想方案');
+  assert.equal(planning.taskTitle, undefined);
+
+  const [resting] = deriveMembers(input({ agents: [agent('codex')] }));
+  assert.equal(resting.taskTitle, undefined);
+  assert.equal(resting.waitingFor, undefined);
+  assert.equal(resting.planning, undefined);
+});

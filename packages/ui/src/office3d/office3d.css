@@ -586,3 +586,26 @@
 .o3d-grid-legend { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1) var(--o3d-space-3); margin: 0; padding: 0; list-style: none; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
 .o3d-grid-legend li { display: inline-flex; align-items: center; gap: var(--o3d-space-1); }
 .o3d-grid-legend .o3d-grid-map__cell { outline: 1px solid var(--ao-border-strong); }
+
+/* Speech bubbles and mood chips over the name tags (logic/bubbles.ts, ui/Bubbles.tsx). Decorative only. */
+.o3d-bubble {
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 4px;
+  max-width: 200px; padding: 4px 10px; border-radius: 12px;
+  border: 1px solid var(--ao-border-hairline); background: var(--o3d-frost);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08); color: var(--ao-text-primary);
+  pointer-events: none; overflow-wrap: anywhere; animation: o3d-bubble-in 160ms ease-out;
+}
+.o3d-bubble::after {
+  content: ''; position: absolute; left: 50%; bottom: -5px; width: 8px; height: 8px; margin-left: -4px;
+  background: var(--o3d-frost); border-right: 1px solid var(--ao-border-hairline);
+  border-bottom: 1px solid var(--ao-border-hairline); transform: rotate(45deg);
+}
+.o3d-bubble__text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.o3d-mood {
+  position: absolute; left: 0; top: 0; width: 22px; height: 22px; display: grid; place-items: center;
+  border-radius: var(--o3d-radius-pill); border: 1px solid var(--ao-border-hairline);
+  background: var(--o3d-frost); color: var(--ao-text-secondary); pointer-events: none;
+}
+.o3d-bubble[data-hidden], .o3d-mood[data-hidden] { visibility: hidden; }
+@keyframes o3d-bubble-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .o3d-bubble { animation: none; } }
