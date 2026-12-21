@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { startFakeProvider } from '../src/fake-provider.js';
 import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
@@ -222,6 +223,61 @@ describe('team templates on a pending plan', () => {
     events = await kernel.ws<any>();
     assert.deepEqual((await cards()).planPayload.team, approved.planPayload.team, 'the team choice is kept across a restart');
     assert.deepEqual((await deliveries()).find(d => d.runId === runId)?.verified, ['test', 'build']);
+  });
+
+  it('an API supervisor can review a team template: the preview no longer needs the Claude CLI grant', { timeout: 180_000 }, async () => {
+    const provider = await startFakeProvider(t, {
+      chat: { text: JSON.stringify({ planMarkdown: '## API 主控的方案', proposedTasks: tasks }) },
+    });
+    const saved = await kernel.api<any>('POST /api/providers', {
+      body: {
+        id: 'prov_tq1team',
+        name: 'tq1 team',
+        type: 'openai-compatible',
+        baseUrl: provider.baseUrl,
+        apiKey: 'sk-tq1-team-0001',
+        models: ['stub-model'],
+        selectedModel: 'stub-model',
+      },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.provider.id, 'prov_tq1team');
+    const agent = await kernel.api<any>('POST /api/custom-agents', {
+      body: { name: 'tq1-reviewer', displayName: 'TQ1 复核主控', providerId: 'prov_tq1team', modelId: 'stub-model' },
+    });
+    assert.equal(agent.status, 200, JSON.stringify(agent.body));
+    const reviewerId = agent.body.customAgent.id as string;
+    const created = await kernel.api<any>('POST /api/sessions', {
+      body: { title: 'tq1 team', workspacePath: kernel.workspace, supervisorAgentId: reviewerId },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const apiSessionId = created.body.session.session.id as string;
+
+    const card = await requestPlan(kernel, events, apiSessionId);
+    assert.equal(card.message.planPayload.planningInfo.source, 'api', JSON.stringify(card.message.planPayload));
+    const apiPlanId = card.message.planPayload.planId as string;
+
+    await setPolicy({ cliReviewByWorkspace: { [kernel.workspace]: false } });
+    try {
+      const listed = await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/teams', {
+        params: { id: apiSessionId, planId: apiPlanId },
+      });
+      assert.equal(listed.status, 200, JSON.stringify(listed.body));
+      assert.equal(listed.body.reviewer, reviewerId);
+
+      const shown = await kernel.api<any>('POST /api/sessions/{id}/plan/{planId}/teams', {
+        params: { id: apiSessionId, planId: apiPlanId },
+        body: pairTeam,
+      });
+      assert.equal(shown.status, 200, JSON.stringify(shown.body));
+      assert.equal(shown.body.reviewer, reviewerId);
+      assert.deepEqual(
+        shown.body.assignments.map((a: { taskId: string; member: string }) => [a.taskId, a.member]),
+        [['code', WORKER], ['guide', 'gemini']],
+      );
+    } finally {
+      await setPolicy();
+    }
   });
 
   it('no event seen on the socket broke the schema', () => {

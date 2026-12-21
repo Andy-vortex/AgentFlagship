@@ -21,7 +21,7 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 /// Who gives the supervisor's verdict.
-enum Reviewer {
+pub(crate) enum Reviewer {
     Cli(String),
     Api(super::api_model::ApiTarget),
 }
@@ -92,6 +92,30 @@ pub(super) async fn cli_review_allowed(state: &Shared, run: &Run) -> bool {
     run.policy["cliReviewByWorkspace"][&run.workspace_key] == true && current["cliReviewByWorkspace"][&run.workspace_key] == true
 }
 
+/// `getBatchReviewModel`: who gives the verdict for this supervisor. An API supervisor reviews
+/// through its provider (a key that opens and a model); the installed Claude CLI reviews only
+/// when `cli_allowed`. The batch review and the team-template preview (`teams::context`) both
+/// ask this, so a team template is offered exactly when its review could run.
+pub(crate) async fn pick_reviewer(state: &Shared, supervisor: Option<&Value>, cli_allowed: bool) -> Option<Reviewer> {
+    let executable = supervisor
+        .filter(|a| a["kind"] == "cli" && a["id"] == "claude" && a["installed"] == true)
+        .and_then(|a| a["executablePath"].as_str())
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    let api = match supervisor.cloned() {
+        Some(sup) => {
+            let secrets = state.secrets.clone();
+            state.db.call(move |conn| super::api_model::reviewer_target(conn, &secrets, &sup)).await.unwrap_or(None)
+        }
+        None => None,
+    };
+    match (api, executable) {
+        (Some(target), _) => Some(Reviewer::Api(target)),
+        (None, Some(e)) if cli_allowed => Some(Reviewer::Cli(e)),
+        _ => None,
+    }
+}
+
 pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
     checks_of(&state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null), key)
 }
@@ -159,26 +183,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         "model": supervisor.as_ref().and_then(|a| a["modelId"].as_str()).unwrap_or("unknown"), "source": "estimated", "status": "pending"});
     let eligible = delivery::independent(&run.supervisor_id, &attempts);
     run.evidence.insert("quality".into(), delivery::quality_report(&run.tasks, &attempts, &run.supervisor_id, sha, &approved, round, None));
-    let executable = supervisor
-        .as_ref()
-        .filter(|a| a["kind"] == "cli" && a["id"] == "claude" && a["installed"] == true)
-        .and_then(|a| a["executablePath"].as_str())
-        .filter(|p| !p.is_empty())
-        .map(str::to_string);
-    // `getBatchReviewModel`: an API supervisor reviews through its provider; the Claude CLI
-    // reviews only where the workspace allows it.
-    let api = match supervisor.clone() {
-        Some(sup) => {
-            let secrets = state.secrets.clone();
-            state.db.call(move |conn| super::api_model::reviewer_target(conn, &secrets, &sup)).await.unwrap_or(None)
-        }
-        None => None,
-    };
-    let reviewer = match (api, executable) {
-        (Some(target), _) => Some(Reviewer::Api(target)),
-        (None, Some(e)) if cli_review_allowed(state, run).await => Some(Reviewer::Cli(e)),
-        _ => None,
-    };
+    let reviewer = pick_reviewer(state, supervisor.as_ref(), cli_review_allowed(state, run).await).await;
     if let Some(Reviewer::Api(target)) = &reviewer {
         meter["channel"] = json!("api");
         meter["model"] = json!(target.model);
