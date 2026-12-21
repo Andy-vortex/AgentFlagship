@@ -29,13 +29,16 @@ test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后
   mac.signApp(app);
   fs.copyFileSync(kernelBin, local);
   put(wrongLocal, 'tampered-kernel-binary');
-  // `hdiutil create -srcfolder` mounts and unmounts a scratch read-write volume
-  // internally, which intermittently fails with EBUSY on CI runners. `makehybrid`
-  // writes the HFS+ filesystem straight into the image without mounting, and
-  // `convert` produces the compressed UDZO with the checksum `hdiutil verify` needs.
-  const raw = join(dir, 'fixture-raw.dmg');
-  execFileSync('hdiutil', ['makehybrid', '-hfs', '-hfs-volume-name', 'AgentFlagship Test', '-o', raw, imageRoot]);
-  execFileSync('hdiutil', ['convert', raw, '-format', 'UDZO', '-o', dmg]);
+  // `hdiutil create -srcfolder` mounts and unmounts a scratch volume internally,
+  // which intermittently fails with EBUSY on CI. `makehybrid -hfs` avoids
+  // mounting but adds com.apple.FinderInfo to directories, failing `codesign --strict`.
+  // `makehybrid -udf` neither mounts nor adds xattrs; it picks the output suffix itself,
+  // so we locate the single new file in `dir` before converting to UDZO.
+  const beforeHybrid = new Set(fs.readdirSync(dir));
+  execFileSync('hdiutil', ['makehybrid', '-udf', '-udf-volume-name', 'AgentFlagship_Test', '-o', join(dir, 'fixture-raw'), imageRoot]);
+  const made = fs.readdirSync(dir).filter((name) => !beforeHybrid.has(name));
+  assert.equal(made.length, 1, `makehybrid should leave exactly one new file, got ${JSON.stringify(made)}`);
+  execFileSync('hdiutil', ['convert', join(dir, made[0]), '-format', 'UDZO', '-o', dmg]);
 
   const before = fs.readdirSync(dir);
   await mac.verifyImage(dmg, version, local);
