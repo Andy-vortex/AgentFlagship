@@ -856,6 +856,215 @@ async function seedScenario(
     return;
   }
 
+  if (scenario === 'DIFF_HIGHLIGHT') {
+    const git = initGitRepo(workspace, gitEnv);
+    mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    writeFileSync(
+      path.join(workspace, 'src', 'sample.ts'),
+      [
+        '// Initial sample module before update',
+        'export interface GreetingOptions {',
+        '  name: string;',
+        '  excited?: boolean;',
+        '}',
+        '',
+        'export function formatGreeting(options: GreetingOptions): string {',
+        "  const suffix = options.excited ? '!' : '.';",
+        '  return `Hello, ${options.name}${suffix}`;',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      path.join(workspace, 'package.json'),
+      JSON.stringify({
+        name: 'sample',
+        scripts: {
+          test: 'node -e "const fs=require(\'fs\');process.exit(fs.existsSync(\'src/sample.ts\')&&fs.existsSync(\'big.txt\')?0:1)"',
+        },
+      }),
+    );
+    git('add', '.');
+    git('commit', '-qm', 'add initial sample.ts and package.json');
+
+    const putPolicy = await kernel.api('PUT', '/api/routing-policy', {
+      approvedVerificationChecksByWorkspace: { [workspaceKey]: ['test'] },
+      cliReviewByWorkspace: { [workspaceKey]: true },
+    });
+    if (putPolicy.status !== 200) {
+      throw new Error(`${scenario} PUT /api/routing-policy failed (${putPolicy.status}): ${JSON.stringify(putPolicy.body)}`);
+    }
+
+    const tempSess = await kernel.api<{ session: BootstrapSession['activeSession'] }>('POST', '/api/sessions', {
+      title: 'consent-bootstrap',
+      workspacePath: workspaceKey,
+    });
+    if (tempSess.status !== 200 && tempSess.status !== 201) {
+      throw new Error(`${scenario} create consent session failed (${tempSess.status})`);
+    }
+    const consentSessionId = tempSess.body?.session?.session?.id;
+    if (!consentSessionId) {
+      throw new Error(`${scenario} create consent session missing id: ${JSON.stringify(tempSess.body)}`);
+    }
+    writeScript(homeDir, {
+      plan: {
+        markdown: '授权检查命令',
+        tasks: [
+          {
+            id: 'probe',
+            agentId: 'codex',
+            title: '触发命令授权',
+            executionSpec: '写入 probe.txt',
+            role: 'implement',
+            writeScope: ['probe.txt'],
+            targetFiles: ['probe.txt'],
+            dependsOn: [],
+            acceptanceCriteria: ['写入 probe.txt'],
+          },
+        ],
+        delayMs: 1,
+      },
+      workers: [{ write: { 'probe.txt': 'ok\n' }, lines: ['已写入 probe.txt'], exit: 0, lineDelayMs: 1 }],
+    });
+    await kernel.api('POST', `/api/sessions/${consentSessionId}/messages`, {
+      content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
+    });
+    const consentCard = await pollUntil(async () => {
+      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${consentSessionId}`);
+      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+    }, 15_000, `${scenario} consent plan card`);
+    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
+      planId: consentCard.planPayload!.planId,
+      messageId: consentCard.id,
+    });
+    const pendingCmd = await pollUntil(async () => {
+      const res = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>(
+        'GET',
+        `/api/workspace-commands?workspacePath=${encodeURIComponent(workspaceKey)}`,
+      );
+      return res.body?.requests?.find((r) => r.status === 'pending');
+    }, 30_000, `${scenario} pending workspace command`);
+    const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
+      decision: 'approve',
+      contentHash: pendingCmd.contentHash,
+    });
+    if (decided.status !== 200) {
+      throw new Error(`${scenario} approve workspace command failed (${decided.status}): ${JSON.stringify(decided.body)}`);
+    }
+    await kernel.api('DELETE', `/api/sessions/${consentSessionId}`);
+
+    const sampleTsContent = [
+      '// Updated sample module for syntax-highlighted diff verification',
+      'export interface GreetingOptions {',
+      '  name: string;',
+      '  excited?: boolean;',
+      '  repeat?: number;',
+      '}',
+      '',
+      'const DEFAULT_REPEAT = 1;',
+      '',
+      '/** Format a greeting message with optional emphasis and repetition. */',
+      'export function formatGreeting(options: GreetingOptions): string {',
+      "  const suffix = options.excited ? '!' : '.';",
+      '  const count = Math.max(1, options.repeat ?? DEFAULT_REPEAT);',
+      '  const base = `Hello, ${options.name.trim()}${suffix}`;',
+      "  return Array.from({ length: count }, () => base).join(' ');",
+      '}',
+      '',
+      'export async function greetAll(names: readonly string[]): Promise<string[]> {',
+      '  const results: string[] = [];',
+      '  for (const name of names) {',
+      '    if (name.length === 0) {',
+      '      continue;',
+      '    }',
+      '    results.push(formatGreeting({ name, excited: true, repeat: 2 }));',
+      '  }',
+      '  return results;',
+      '}',
+      '',
+    ].join('\n');
+
+    const xssSampleTsContent = [
+      'const a = "<img src=x onerror=window.__af_xss=1>";',
+      'const b = "</script><script>window.__af_xss=2</script>";',
+      'const c = "<b>bold</b>";',
+      '',
+    ].join('\n');
+
+    const bigLines: string[] = ['line-0000'];
+    for (let i = 1; i < 5100; i += 1) {
+      bigLines.push('x');
+    }
+    const bigTxtContent = `${bigLines.join('\n')}\n`;
+
+    const tasks = [
+      {
+        id: 'sample',
+        agentId: 'codex',
+        title: '更新示例模块',
+        role: 'implement',
+        writeScope: ['src/sample.ts', 'src/xss-sample.ts'],
+        targetFiles: ['src/sample.ts', 'src/xss-sample.ts'],
+        dependsOn: [],
+        executionSpec: '更新 src/sample.ts 并写入 src/xss-sample.ts',
+        acceptanceCriteria: ['包含语法高亮样本代码与 HTML 字符转义样本'],
+      },
+      {
+        id: 'big',
+        agentId: 'codex',
+        title: '写入大文本',
+        role: 'implement',
+        writeScope: ['big.txt'],
+        targetFiles: ['big.txt'],
+        dependsOn: ['sample'],
+        executionSpec: '写入超过阈值的 big.txt',
+        acceptanceCriteria: ['写入大文件'],
+      },
+    ];
+    writeScript(homeDir, {
+      plan: { markdown: '核对语法高亮交付', tasks, delayMs: 1 },
+      workers: [
+        { match: '[执行单] big', write: { 'big.txt': bigTxtContent }, lines: ['已写入 big.txt。'], exit: 0, lineDelayMs: 1 },
+        {
+          match: '[执行单] sample',
+          write: { 'src/sample.ts': sampleTsContent, 'src/xss-sample.ts': xssSampleTsContent },
+          lines: ['已写入 src/sample.ts 和 src/xss-sample.ts。'],
+          exit: 0,
+          lineDelayMs: 1,
+        },
+      ],
+      review: {
+        verdict: 'PASS',
+        message: '合成验收样例',
+      },
+    });
+    const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
+      content: '/plan 请按架构设计方案拆分两个依赖子任务核对语法高亮交付并排查并发边界：先实现示例接口 src/sample.ts，再编写大文本交付说明 big.txt',
+    });
+    if (sent.status < 200 || sent.status >= 300) throw new Error(`${scenario} plan message failed (${sent.status})`);
+    const card = await pollUntil(async () => {
+      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+    }, 15_000, `${scenario} plan card`);
+    const planId = card.planPayload!.planId;
+    const runId = `run_${planId}`;
+    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
+
+    await pollUntil(async () => {
+      const res = await kernel.api<{ deliveries: Array<{ runId: string; reason: string; quality?: { state?: string } }> }>(
+        'GET',
+        `/api/sessions/${sessionId}/recoveries`,
+        undefined,
+        { 'x-delivery-view': '1' },
+      );
+      const d = res.body?.deliveries?.find((item) => item.runId === runId);
+      if (d && d.reason === 'MERGED') return d;
+      return undefined;
+    }, 60_000, `${scenario} delivery (MERGED)`);
+    return;
+  }
+
   if (scenario === 'RELAY') {
     // Seeded 100% via HTTP + scripted CLI stubs (zero SQL): codex completes `api` then exits 17 on `docs`,
     // leaving an INTERRUPTED run ready for browser reassignment to gemini and continuation.
@@ -1481,7 +1690,7 @@ export async function runRustFixture(
         ? ['claude', 'codex', 'gemini', 'qwen', 'kimi', 'cursor-agent', 'copilot']
         : ['EMPTY', 'INSIGHTS', 'HISTORY', 'RC', 'WORKBENCH_RESTART', 'PLUGINS'].includes(scenario)
           ? []
-          : scenario === 'QUALITY' || scenario === 'QUALITY_PASS'
+          : scenario === 'QUALITY' || scenario === 'QUALITY_PASS' || scenario === 'DIFF_HIGHLIGHT'
             ? ['claude', 'codex']
             : ['claude', 'codex', 'gemini'];
   const scriptedClis = scenario === 'CROWD' || scenario === 'STATES' ? [] : installedClis;
