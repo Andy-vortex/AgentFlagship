@@ -17,7 +17,7 @@
 | 历史数据库 | `history.db`，以及运行中的 `history.db-wal`、`history.db-shm` |
 | 升级前快照 | `history.db.pre-1.7.0.bak`（只在第一次升级到 1.7.0 及以后时生成一次） |
 | API Key 的主密钥 | `secret.key` |
-| 内核日志 | `logs/kernel.log`、`logs/kernel.prev.log` |
+| 内核日志 | `logs/kernel.log`、`logs/kernel.1.log` … `logs/kernel.4.log`（旧版 TS 内核可能留下 `logs/kernel.prev.log`） |
 | 桌面外壳日志 | `logs/desktop-main.log`、`logs/desktop-kernel.log`，以及对应的 `.prev.log` |
 | 附件 | `uploads/<会话ID>/` |
 | Skill 文件 | `skills/*.md`（项目里还可以有 `.agenthub/skills/*.md`） |
@@ -44,9 +44,9 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## 日志怎么看，哪些会打码
 
-- 内核写 `logs/kernel.log`，超过 5 MB 时改名为 `kernel.prev.log`（旧的那份被覆盖）。桌面外壳写 `desktop-main.log` 和 `desktop-kernel.log`（后者包含内核的标准输出和错误输出），同样 5 MB 轮换。
+- 内核写 `logs/kernel.log`（JSON 行），超过 5 MiB 时按 `kernel.1.log` … `kernel.4.log` 轮换，最老的丢弃（旧版 TS 内核可能留下 `kernel.prev.log`）。桌面外壳写 `desktop-main.log` 和 `desktop-kernel.log`（后者包含内核的标准输出和错误输出），同样 5 MB 轮换。
 - 菜单「视图 → 打开运行日志目录」可以直接打开这个文件夹。已连接的界面也能通过 `GET /api/logs/recent` 读取 `kernel.log` 的最后几行（最多 1000 行）。
-- **打码只发生在一个地方**：内核因未处理的错误退出时，记录的错误文字里会隐去会话令牌和 `Bearer` 后面的值。其他日志行不做打码，可能含工作目录路径、命令名、CLI 输出和错误原文；如果你在 Shell 里导出了密钥，CLI 自己的输出也可能带出来。分享前请逐行检查。
+- **内核日志每一行写盘前都会打码**：会隐去会话令牌、`Bearer`、`afsec:`、WebSocket 子协议令牌和常见 Key 形态；但工作目录路径、命令名、CLI 输出原文和错误原文不做打码，桌面外壳日志（`desktop-main.log`、`desktop-kernel.log`）也不做打码；如果你在 Shell 里导出了密钥，CLI 自己的输出也可能带出来。分享前请逐行检查。
 
 ## 内核意外退出时会发生什么
 
@@ -62,7 +62,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 | 看到的文字 | 出处 | 原因与处理 |
 | --- | --- | --- |
-| `AgentFlagship 启动失败`，下方 `无法启动本地调度内核：` 加详情 | 桌面外壳启动内核失败 | 看详情：`未找到后端内核入口文件: …` 说明安装包或构建不完整，重新构建或重装；`启动 AgentFlagship 调度内核超时（端口 N）` 说明 15 秒内没就绪，查看 `desktop-kernel.log`；`Kernel 进程意外退出 (code=…, signal=…)` 说明内核刚启动就退出，查看 `kernel.log`；`内核子进程启动失败` 说明系统没能启动内核进程，查看 `desktop-kernel.log` |
+| `AgentFlagship 启动失败`，下方 `无法启动本地调度内核：` 加详情 | 桌面外壳启动内核失败 | 看详情：打包态 `找不到 AgentFlagship 后台程序（…）` 说明安装不完整或被杀毒软件隔离，重新安装或在杀毒软件里恢复；开发态 `未找到 Rust 内核二进制: …` 说明需先运行 `cargo build --release -p agentflagship-kernel`；`AF_KERNEL_BIN 指向的 Rust 内核不存在: …` 说明环境变量路径无效；`启动 AgentFlagship 调度内核超时（端口 N）` 说明 30 秒内没就绪，查看 `desktop-kernel.log`；`Kernel 进程意外退出 (code=…, signal=…)` 说明内核刚启动就退出，查看 `kernel.log`；`内核子进程启动失败（…）` 说明系统没能启动内核进程，查看 `desktop-kernel.log` |
 | `后台服务多次意外停止` | 自动重启用完 3 次 | 先点“打开日志目录”看 `kernel.log` 里的 `FATAL` 行，再选“重试” |
 | `内核启动失败`（在 `kernel.log` 或终端里），后面是系统给出的错误 | 内核启动时出错 | 用 `pnpm dev` 时内核固定用 3001 端口（可用 `PORT` 改），端口被占用时会在这里失败；桌面版会自动找空闲端口 |
 | `内核只允许本机回环监听` | 环境变量 `HOST` 或 `AGENT_OFFICE_HOST` 不是 `127.0.0.1` 或 `localhost` | 去掉这个变量 |
@@ -93,4 +93,4 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## English
 
-Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step; the only automatic backup is the one-time `history.db.pre-1.7.0.bak`, so back up yourself before every upgrade. The kernel does not refuse a database newer than itself, so restore a pre-upgrade backup instead of opening newer data with an older build. Logs rotate at 5 MB; only the fatal-error path redacts the session token and bearer values. The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
+Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step; the only automatic backup is the one-time `history.db.pre-1.7.0.bak`, so back up yourself before every upgrade. The kernel does not refuse a database newer than itself, so restore a pre-upgrade backup instead of opening newer data with an older build. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
