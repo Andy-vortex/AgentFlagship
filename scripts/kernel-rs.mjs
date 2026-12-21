@@ -79,7 +79,7 @@ export const FILE_SECONDS = {
   'world-profile.test.ts': 116,
   'world-salary.test.ts': 190,
   'route-edges.test.ts': 10,
-  'flow-outcomes.test.ts': 50,
+  'flow-outcomes.test.ts': 130,
 };
 // Weight of a file that FILE_SECONDS does not list yet (a new file); every file runs regardless.
 export const DEFAULT_FILE_SECONDS = 60;

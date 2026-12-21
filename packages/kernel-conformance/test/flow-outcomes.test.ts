@@ -1,17 +1,21 @@
 // Worker outcome and planning cases carried over from the deleted TypeScript kernel tests
 // (5cd67ea). Each test name starts with the original TS test file it comes from.
-// Cases that mutate workspace command approval state start their own kernel so they stay isolated.
+// Cases that read run snapshots or mutate workspace command approval state start their own kernel
+// and only open the database read-only after stopping that kernel.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
   GOAL,
   TEST_SCRIPT,
   approveNextPlan,
+  isSameProcessAlive,
   killByIdentity,
   policyFor,
+  spawnOutsider,
   startFlowKernel,
   task,
   until,
@@ -21,6 +25,55 @@ import {
   type WorkerRule,
 } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
+import { dbPath } from '../src/world-db.js';
+
+interface QuarantineEntry {
+  path: string;
+  workspacePath: string;
+  branchName?: string;
+  reason: string;
+  pids: number[];
+  at: number;
+  kind?: string;
+  threadId?: string;
+}
+
+function runSnapshot(home: string, runId: string): any {
+  const db = new DatabaseSync(dbPath(home), { readOnly: true });
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get('orchestration_run:' + runId) as { value_json?: string } | undefined;
+    return row?.value_json ? JSON.parse(row.value_json) : undefined;
+  } finally {
+    db.close();
+  }
+}
+
+function quarantineList(home: string): QuarantineEntry[] {
+  const file = dbPath(home);
+  if (!existsSync(file)) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value_json FROM app_settings WHERE key = 'worktree_quarantine:v1'").get() as
+      | { value_json?: string }
+      | undefined;
+    if (!row?.value_json) return [];
+    const parsed = JSON.parse(row.value_json) as unknown;
+    return Array.isArray(parsed) ? (parsed as QuarantineEntry[]) : [];
+  } finally {
+    db.close();
+  }
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const clean = p.replace(/^\\\\\?\\/, '');
+    const resolved = existsSync(clean) ? realpathSync.native(clean) : path.resolve(clean);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(a) === norm(b);
+}
 
 /** A process that ended but was not reaped yet (a zombie on Linux) counts as gone. */
 function alive(pid: number): boolean {
@@ -282,6 +335,208 @@ describe('worker outcomes and planning carried over from the TypeScript kernel t
 });
 
 describe('worker outcomes that need their own kernel', () => {
+  it('worker-timeout: a timed-out worker fails as timed out, is not reworked and leaves no checkpoint', { timeout: 150_000 }, async t => {
+    const k = await startFlowKernel(t);
+    const ev = await k.ws<any>();
+    const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal(
+      (await k.api<any>('PUT /api/routing-policy', {
+        body: policyFor(k.workspace, { checks: false, review: false, workerTimeoutSeconds: 30 }),
+      })).status,
+      200,
+    );
+
+    k.setScript({
+      plan: { tasks: [task('t1', 'src/t1.ts')] },
+      workers: [{ match: '[执行单] t1 ', hang: true, lines: ['处理中'] }],
+    });
+    const runId = await approveNextPlan(k, ev, sid);
+    const failed = await ev.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sid && e.thread.title === '写入 src/t1.ts' && e.thread.status === 'FAILED' && e.thread.receipt,
+      90_000,
+    );
+    await waitForDelivery(k, sid, runId, d => d.execution !== 'working', 60_000);
+    const invalidEvents = ev.invalid.map(e => e.message);
+
+    await k.stop();
+    const snap = runSnapshot(k.home, runId);
+
+    assert.equal(failed.thread.receipt.status, 'FAILED');
+    assert.equal(failed.thread.receipt.summary, '执行达到 30s 超时上限；结果未验收');
+    assert.doesNotMatch(failed.thread.receipt.summary + ' ' + failed.thread.latestLine, /用户手动终止|未确认/);
+    assert.equal(failed.thread.attempt, 1);
+    // crates/kernel/src/orchestrator/managed.rs:24 (MAX_ATTEMPTS = 6) applied via attempt_limit in dispatch.rs:184.
+    assert.equal(failed.thread.maxAttempts, 6);
+    assert.equal(k.calls().filter(c => c.event === 'worker' && c.match === '[执行单] t1 ').length, 1);
+
+    assert.ok(snap, 'run snapshot must exist');
+    assert.equal(snap.phase, 'BLOCKED');
+    assert.equal(snap.cancelled, undefined);
+    assert.equal(snap.attempts.length, 1);
+    assert.equal(typeof snap.attempts[0].exitedAt, 'number');
+    assert.ok(Number.isInteger(snap.attempts[0].exitCode));
+    assert.equal(snap.attempts[0].checkpoint, undefined);
+    assert.equal(snap.attempts[0].receipt, 'FAILED');
+    assert.deepEqual(snap.lockedAgentIds, {});
+
+    const wc = snap.calls.filter((c: any) => c.role === 'worker');
+    assert.equal(wc.length, 1);
+    assert.equal(wc[0].status, 'failed');
+    assert.deepEqual(invalidEvents, []);
+  });
+
+  it('worker-timeout + exit-checkpoint: a user abort ends the run cancelled, says so, and leaves no checkpoint or recovery', { timeout: 120_000 }, async t => {
+    const k = await startFlowKernel(t);
+    const ev = await k.ws<any>();
+    const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal(
+      (await k.api<any>('PUT /api/routing-policy', {
+        body: policyFor(k.workspace, { checks: false, review: false }),
+      })).status,
+      200,
+    );
+
+    k.setScript({
+      plan: { tasks: [task('t2', 'src/t2.ts')] },
+      workers: [{ match: '[执行单] t2 ', hang: true, lines: ['长时间运行'] }],
+    });
+    const runId = await approveNextPlan(k, ev, sid);
+    const running = await ev.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sid && e.thread.title === '写入 src/t2.ts' && e.thread.status === 'RUNNING',
+      60_000,
+    );
+    await until(() => k.calls().some(c => c.event === 'hang' && c.role === 'worker'), 'worker stub hanging');
+
+    const abortRes = await k.api<any>('POST /api/threads/{id}/intervene', {
+      params: { id: running.thread.id },
+      body: { action: 'abort' },
+    });
+    assert.equal(abortRes.status, 200);
+    assert.equal(abortRes.body.thread.status, 'FAILED');
+
+    const final = await until(
+      async () => (await threads(k, sid)).find((x: any) => x.id === running.thread.id && x.receipt),
+      'receipt of the aborted thread',
+      60_000,
+    );
+    await waitForDelivery(k, sid, runId, ['CANCELLED'], 60_000);
+    const list = (await k.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sid } })).body as any[];
+    const invalidEvents = ev.invalid.map(e => e.message);
+
+    await k.stop();
+    const snap = runSnapshot(k.home, runId);
+
+    assert.equal(final.receipt.status, 'FAILED');
+    assert.equal(final.receipt.summary, '任务已被用户手动终止');
+    assert.equal(final.status, 'FAILED');
+    assert.ok(Array.isArray(list));
+    assert.equal(list.some((p: any) => p.runId === runId), false);
+
+    assert.ok(snap, 'run snapshot must exist');
+    assert.equal(snap.cancelled, true);
+    // Single-thread intervene abort only marks cancelled in DB (control.rs:54-63), so finish.rs:227-243 finalizes as BLOCKED.
+    assert.equal(snap.phase, 'BLOCKED');
+    assert.ok(snap.summary.startsWith('本轮存在未完成或未交付任务，未合入。'));
+    assert.equal(snap.attempts.length, 1);
+    assert.equal(typeof snap.attempts[0].exitedAt, 'number');
+    assert.equal(snap.attempts[0].checkpoint, undefined);
+    assert.deepEqual(snap.lockedAgentIds, {});
+
+    const wc = snap.calls.filter((c: any) => c.role === 'worker');
+    assert.equal(wc.length, 1);
+    assert.equal(wc[0].status, 'interrupted');
+    assert.deepEqual(invalidEvents, []);
+  });
+
+  it('exit-confirm: a process left in the worktree is only reported; the worktree is quarantined and rework moves to -r2', { timeout: 120_000 }, async t => {
+    const k = await startFlowKernel(t);
+    const ev = await k.ws<any>();
+    const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal(
+      (await k.api<any>('PUT /api/routing-policy', {
+        body: policyFor(k.workspace, { checks: false, review: false }),
+      })).status,
+      200,
+    );
+
+    const flagName = 'e1-release.flag';
+    k.setScript({
+      plan: { tasks: [task('e1', 'src/e1.ts')] },
+      workers: [{
+        match: '[执行单] e1 ',
+        attempts: [
+          { waitForFile: flagName, exit: 0, lines: ['第一轮未写入目标文件'] },
+          { write: { 'src/e1.ts': 'export const e1 = 2;\n' }, exit: 0, lines: ['第二轮完成'] },
+        ],
+      }],
+    });
+    const runId = await approveNextPlan(k, ev, sid);
+
+    const running1 = await ev.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sid && e.thread.title === '写入 src/e1.ts' && e.thread.status === 'RUNNING' && e.thread.worktreePath,
+      60_000,
+    );
+    const firstPath = String(running1.thread.worktreePath);
+    const threadId = String(running1.thread.id);
+    assert.ok(existsSync(firstPath), 'attempt 1 worktree exists: ' + firstPath);
+
+    const outsider = await spawnOutsider(firstPath, path.join(k.root, 'probes', 'e1-outsider.log'), 100);
+    try {
+      writeFileSync(path.join(k.root, flagName), 'go\n');
+
+      const running2 = await ev.waitFor(
+        'THREAD_UPDATED',
+        e => e.thread.id === threadId && e.thread.status === 'RUNNING' && e.thread.attempt === 2 && e.thread.worktreePath,
+        60_000,
+      );
+      const secondPath = String(running2.thread.worktreePath);
+      assert.ok(secondPath.endsWith('-r2'), `expected attempt 2 worktreePath to end with -r2, got: ${secondPath}`);
+
+      const done = await ev.waitFor(
+        'THREAD_UPDATED',
+        e => e.thread.id === threadId && e.thread.status === 'DONE',
+        60_000,
+      );
+      await waitForDelivery(k, sid, runId, d => d.execution !== 'working', 60_000);
+
+      assert.equal(isSameProcessAlive(outsider.identity), true, 'outsider must only be reported');
+      assert.ok(existsSync(firstPath), 'quarantined attempt 1 directory must remain on disk');
+      assert.equal(done.thread.attempt, 2);
+      assert.equal(done.thread.receipt.status, 'PASSED');
+      const invalidEvents = ev.invalid.map(e => e.message);
+
+      await k.stop();
+
+      assert.equal(isSameProcessAlive(outsider.identity), true, 'outsider must still be alive after kernel stop');
+      const snap = runSnapshot(k.home, runId);
+      assert.ok(snap, 'run snapshot must exist');
+      assert.equal(snap.attempts.length, 2);
+      assert.equal(typeof snap.attempts[0].exitedAt, 'number');
+      assert.equal(typeof snap.attempts[1].exitedAt, 'number');
+      assert.ok(samePath(snap.attempts[0].path, firstPath));
+      assert.ok(samePath(snap.attempts[1].path, secondPath));
+      assert.equal(snap.attempts[1].branch, 'agentoffice/' + threadId + '-r2');
+      assert.equal(snap.attempts[0].receipt, 'NEEDS_REWORK');
+      assert.equal(snap.attempts[1].receipt, 'PASSED');
+
+      const entry = quarantineList(k.home).find(e => samePath(e.path, firstPath));
+      assert.ok(entry, 'quarantine entry for attempt 1 worktree must exist');
+      assert.equal(entry.kind, 'outsider');
+      assert.equal(entry.reason, '清理前发现进程仍停留在工作树内');
+      assert.equal(entry.branchName, 'agentoffice/' + threadId);
+      // Windows occupancy probe cannot enumerate PIDs (crates/kernel/src/worktree_quarantine.rs:487, crates/contain/src/windows/occupancy.rs:36-56).
+      if (process.platform === 'win32') assert.deepEqual(entry.pids, []);
+      else assert.ok(entry.pids.includes(outsider.pid));
+
+      assert.deepEqual(invalidEvents, []);
+    } finally {
+      await outsider.stop();
+    }
+  });
+
   it('workspace-command-consent: the command list filters by workspace; an approved set can be refused and withdrawn', { timeout: 240_000 }, async t => {
     const k = await startFlowKernel(t);
     const ev = await k.ws<any>();
