@@ -2,14 +2,29 @@ Kenney 3D assets — CC0 1.0 Universal (public domain dedication)
 
 This directory holds exactly these files:
 
-- ./furniture/ — 16 GLB models from Kenney's Furniture Kit:
-  bear, books, coatRackStanding, computerKeyboard, computerMouse, computerScreen, desk,
-  kitchenBar, lampRoundFloor, lampRoundTable, laptop, plantSmall2, rugRounded, speaker,
-  televisionModern, trashcan
-- ./characters/ — 8 animated GLB models from Kenney's Mini Characters
-  (character-female-a to -d, character-male-a to -d) and the texture they share,
-  ./characters/Textures/colormap.png
+- ./furniture/ — 74 GLB models from Kenney's Furniture Kit (2.0):
+  bear, bench, benchCushion, bookcaseClosed, bookcaseClosedDoors, bookcaseClosedWide, bookcaseOpen,
+  bookcaseOpenLow, books, cabinetTelevision, cardboardBoxClosed, cardboardBoxOpen, chairCushion,
+  chairDesk, chairModernCushion, chairModernFrameCushion, chairRounded, coatRackStanding,
+  computerKeyboard, computerMouse, computerScreen, desk, deskCorner, kitchenBar, kitchenBlender,
+  kitchenCabinet, kitchenCoffeeMachine, kitchenFridge, kitchenFridgeSmall, kitchenMicrowave,
+  lampRoundFloor, lampRoundTable, lampSquareFloor, lampSquareTable, laptop, loungeChair,
+  loungeChairRelax, loungeDesignChair, loungeDesignSofa, loungeSofa, loungeSofaCorner,
+  loungeSofaLong, loungeSofaOttoman, pillow, pillowBlue, pillowBlueLong, pillowLong, plantSmall1,
+  plantSmall2, plantSmall3, pottedPlant, radio, rugDoormat, rugRectangle, rugRound, rugRounded,
+  rugSquare, sideTable, sideTableDrawers, speaker, speakerSmall, stoolBar, stoolBarSquare,
+  tableCloth, tableCoffee, tableCoffeeGlass, tableCoffeeGlassSquare, tableCoffeeSquare, tableCross,
+  tableRound, televisionModern, televisionVintage, toaster, trashcan
+- ./characters/ — 16 animated GLB models from Kenney's Mini Characters (2.0):
+  character-alien, character-female-a, character-female-b, character-female-c, character-female-d,
+  character-female-e, character-female-f, character-male-a, character-male-b, character-male-c,
+  character-male-d, character-male-e, character-male-f, character-male-g, character-robot,
+  character-worker
+  2 face accessories from the same pack: aid-mask, aid-sunglasses
+  and the texture they all share, ./characters/Textures/colormap.png
 
-Source as recorded when the files were added: Kenney.nl (https://kenney.nl), GLB copies from
-https://github.com/shorepine/kenney. The model files carry no licence text of their own; this note
-is a summary, not the full CC0 1.0 legal code (https://creativecommons.org/publicdomain/zero/1.0/).
+Source: byte-identical copies of files in the official zips from https://kenney.nl/assets/furniture-kit
+and https://kenney.nl/assets/mini-characters (each zip's License.txt says "Creative Commons Zero, CC0").
+ASSETS.json records every file's sha256, size, path in the zip and the licence evidence. The model files
+carry no licence text of their own; this note is a summary, not the full CC0 1.0 legal code
+(https://creativecommons.org/publicdomain/zero/1.0/).

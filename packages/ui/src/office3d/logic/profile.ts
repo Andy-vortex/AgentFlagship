@@ -17,6 +17,22 @@ export const CHARACTER_MODELS = [
 
 export type CharacterModel = (typeof CHARACTER_MODELS)[number];
 
+/**
+ * Character models shipped (block WM1, Kenney Mini Characters 2.0, CC0) that no view uses yet. They are
+ * allow-listed for the loader but are not offered, not assigned and have no recolour map; block U13 moves
+ * them into CHARACTER_MODELS when it draws them. Must be empty by the final block (Z1).
+ */
+export const STAGED_CHARACTER_MODELS = [
+  '/models/characters/character-female-e.glb',
+  '/models/characters/character-female-f.glb',
+  '/models/characters/character-male-e.glb',
+  '/models/characters/character-male-f.glb',
+  '/models/characters/character-male-g.glb',
+  '/models/characters/character-worker.glb',
+  '/models/characters/character-robot.glb',
+  '/models/characters/character-alien.glb',
+] as const;
+
 export interface MemberAvatar {
   /** Agent id or name handed to the brand icon. */
   brand: string;

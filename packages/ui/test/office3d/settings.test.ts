@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Office3DDiyConfig, Office3DDiyItem } from '@agent-office/shared';
 import {
-  FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STORAGE_OFFSET, activePieces, isAllowedModelPath, isAllowedResourceUrl,
-  normalizeConfig, readArrangement, withLighting, withPiece,
+  FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STAGED_ACCESSORY_MODELS, STAGED_FURNITURE_MODELS, STORAGE_OFFSET,
+  activePieces, isAllowedModelPath, isAllowedResourceUrl, normalizeConfig, readArrangement, withLighting, withPiece,
 } from '../../src/office3d/logic/furniture.ts';
 import { planRoom } from '../../src/office3d/logic/layout.ts';
 import { LEGACY_SCENE_KEYS, cleanLegacySceneKeys } from '../../src/office3d/logic/legacy.ts';
-import { CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash } from '../../src/office3d/logic/profile.ts';
+import {
+  CHARACTER_MODELS, STAGED_CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash,
+} from '../../src/office3d/logic/profile.ts';
 import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
 import { clockOverride, lampLevel, lightAt, phaseAt } from '../../src/office3d/logic/lighting.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
@@ -179,7 +181,13 @@ test('quality is picked from the device once and only steps down when frames are
 const manifest = assets.readManifest();
 const actualAssets = assets.readAssetFacts();
 const registry = {
-  models: new Set<string>([...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]),
+  models: new Set<string>([
+    ...Object.values(FURNITURE_MODELS),
+    ...Object.values(STAGED_FURNITURE_MODELS),
+    ...CHARACTER_MODELS,
+    ...STAGED_CHARACTER_MODELS,
+    ...STAGED_ACCESSORY_MODELS,
+  ]),
   isAllowedTexture: (p: string) => isAllowedResourceUrl(ORIGIN + p, ORIGIN),
 };
 const clone = <T>(v: T): T => structuredClone(v);
@@ -293,19 +301,37 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 25 files (16 furniture, 8 characters, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 93 files (74 furniture, 16 characters, 2 face accessories, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 25);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 93);
+  const B9B_REPLACED = new Set([
+    'characters/Textures/colormap.png',
+    'characters/character-female-a.glb',
+    'characters/character-female-b.glb',
+    'characters/character-female-c.glb',
+    'characters/character-female-d.glb',
+    'characters/character-male-a.glb',
+    'characters/character-male-b.glb',
+    'characters/character-male-c.glb',
+    'characters/character-male-d.glb',
+  ]);
   for (const e of manifest.files) {
     if (e.pack !== 'Mini Characters') continue;
-    // The character files are the official 2.0 files; the mirror copies they replaced are kept as history.
-    assert.equal(e.provenance, 'official', e.file);
-    assert.equal(e.official?.evidence, 'kenney-mini-characters-official-zip', e.file);
-    assert.equal(e.official?.pathInZip, 'Models/GLB format/' + e.file.slice('characters/'.length), e.file);
-    assert.equal(manifest.evidence['kenney-mini-characters-official-zip'].packVersion, '2.0');
-    assert.equal(e.previous?.provenance, 'mirror', e.file);
-    assert.notEqual(e.previous?.sha256, e.sha256, e.file);
+    if (B9B_REPLACED.has(e.file)) {
+      // The character files are the official 2.0 files; the mirror copies they replaced are kept as history.
+      assert.equal(e.provenance, 'official', e.file);
+      assert.equal(e.official?.evidence, 'kenney-mini-characters-official-zip', e.file);
+      assert.equal(e.official?.pathInZip, 'Models/GLB format/' + e.file.slice('characters/'.length), e.file);
+      assert.equal(manifest.evidence['kenney-mini-characters-official-zip'].packVersion, '2.0');
+      assert.equal(e.previous?.provenance, 'mirror', e.file);
+      assert.notEqual(e.previous?.sha256, e.sha256, e.file);
+    } else {
+      assert.equal(e.provenance, 'official', e.file);
+      assert.equal(e.official?.evidence, 'kenney-mini-characters-official-zip', e.file);
+      assert.equal(e.official?.pathInZip, 'Models/GLB format/' + e.file.slice('characters/'.length), e.file);
+      assert.equal(Object.hasOwn(e, 'previous'), false, e.file);
+    }
   }
   for (const e of manifest.files) {
     if (e.provenance !== 'official') continue;
