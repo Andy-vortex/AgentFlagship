@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mixHex } from '../logic/lighting.ts';
 import { DESK_TOP, SEAT_TOP, type DressItem, type RoomDressing } from '../logic/roomDressing.ts';
 import { C, T, WALL_H, box, placeMatrix, shape, times, type Part } from './instancing.ts';
 
@@ -42,6 +43,15 @@ export const WING_FLOORS = [
   WING.execCarpet,
   WING.mat,
 ] as const;
+
+/** Big rugs and carpets: a darker edge band RUG_EDGE wide and a lighter core, both from the rug's own colour. */
+export const RUG_EDGE = 0.12;
+export const RUG_EDGE_DARKEN = 0.14;
+export const RUG_CORE_LIGHTEN = 0.4;
+export const RUG_EDGE_TOP = 0.004;
+export const RUG_CORE_Y = 0.006;
+export const rugEdgeColor = (base: string): string => mixHex(base, C.machine, RUG_EDGE_DARKEN);
+export const rugCoreColor = (base: string): string => mixHex(base, C.wallCap, RUG_CORE_LIGHTEN);
 
 export const WING_DARK_EXEMPT = [WING.soil, WING.deckSeam, C.machine] as const;
 
@@ -157,7 +167,12 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
           }
         }
       } else {
-        solid.push(bodyBox([W, 0.004, D], M(T(0, 0.004, 0)), floorColor(item)));
+        const base = floorColor(item);
+        solid.push(bodyBox([W, 0.003, D], M(T(0, RUG_EDGE_TOP - 0.0015, 0)), rugEdgeColor(base)));
+        if (W > 2 * RUG_EDGE + 0.1 && D > 2 * RUG_EDGE + 0.1) {
+          const up = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+          solid.push(bodyShape(new THREE.PlaneGeometry(W - 2 * RUG_EDGE, D - 2 * RUG_EDGE), M(times(T(0, RUG_CORE_Y, 0), up)), rugCoreColor(base)));
+        }
       }
       break;
     }
@@ -328,6 +343,16 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
         const tilt = new THREE.Matrix4().makeRotationZ((i % 2 ? 1 : -1) * 0.05);
         solid.push(boardShape(new THREE.PlaneGeometry(0.12, 0.12), M(times(T(nx, ny, 0.028), tilt)), C.note[c]));
       });
+      // The back is a whiteboard too (the camera sees this side): a white face, three marker strokes, two notes.
+      const back = new THREE.Matrix4().makeRotationY(Math.PI);
+      solid.push(boardShape(new THREE.PlaneGeometry(1.2, 0.6), M(times(T(0, 0.8, -0.027), back)), C.board));
+      const strokes: Array<[number, number, number, string]> = [[0.2, 0.95, 0.42, C.boardWait], [0.12, 0.87, 0.3, C.note[1]], [0.24, 0.79, 0.36, C.note[3]]];
+      for (const [sx, sy, sw, col] of strokes) {
+        solid.push(boardShape(new THREE.PlaneGeometry(sw, 0.025), M(times(T(sx, sy, -0.029), back)), col));
+      }
+      for (const [nx, ny, c] of [[-0.32, 0.9, 0], [-0.4, 0.7, 2]] as const) {
+        solid.push(boardShape(new THREE.PlaneGeometry(0.12, 0.12), M(times(T(nx, ny, -0.029), back)), C.note[c]));
+      }
       break;
     }
 

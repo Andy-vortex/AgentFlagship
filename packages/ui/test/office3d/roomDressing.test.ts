@@ -13,7 +13,7 @@ import {
   type Bounds, type OfficeLevel, type OfficePlan, type PlanMember, type SeatInfo,
 } from '../../src/office3d/logic/officePlan.ts';
 import {
-  DESK_TOP, DRAWN_FIXTURES, DRAWN_OBSTACLES, WALL_FACE, bareCells, dressRoom, dressingAreas, fitNameplate,
+  DESK_TOP, DRAWN_FIXTURES, DRAWN_OBSTACLES, WALL_FACE, bareCells, dressRoom, dressRoomShared, dressingAreas, fitNameplate,
   roomFootprint, type DressArea, type DressItem,
 } from '../../src/office3d/logic/roomDressing.ts';
 import {
@@ -22,7 +22,8 @@ import {
 } from '../../src/office3d/scene/instancing.ts';
 import { roomPalette, shellMeshTint } from '../../src/office3d/scene/palette.ts';
 import {
-  WING, WING_DARK_EXEMPT, WING_FLOORS, itemParts, wingGlassParts, wingGlowParts, wingSolidParts,
+  RUG_CORE_Y, RUG_EDGE, WING, WING_DARK_EXEMPT, WING_FLOORS, itemParts, rugCoreColor, rugEdgeColor,
+  wingGlassParts, wingGlowParts, wingSolidParts,
 } from '../../src/office3d/scene/wingParts.ts';
 
 const LEVELS: readonly OfficeLevel[] = [1, 2, 3, 4, 5, 6];
@@ -828,4 +829,198 @@ test('camera: the terrace view frames its furnished middle, the lobby view reach
       assert.deepEqual(zoneBounds(plan, id), plan.zones[id]?.bounds ?? null, `L${plan.level} ${id}`);
     }
   }
+});
+
+// 19
+test('dressing: the view keeps one dressing while only people change', () => {
+  const planner = createOfficePlanner();
+  const makeMembers = (count: number, resting: number): PlanMember[] =>
+    Array.from({ length: count }, (_, i) => ({ id: `m${i}`, activity: i < resting ? 'resting' : 'working' }));
+  const p1 = planner({ level: 6 }, makeMembers(8, 0)).plan;
+  const p2 = planner({ level: 6 }, makeMembers(8, 3)).plan;
+  const p3 = planner({ level: 6 }, makeMembers(10, 3)).plan;
+  assert.notEqual(p1, p2);
+  assert.notEqual(p2, p3);
+  assert.notEqual(p1, p3);
+
+  const d1 = dressRoomShared(p1);
+  const d2 = dressRoomShared(p2);
+  const d3 = dressRoomShared(p3);
+  assert.equal(d2, d1);
+  assert.equal(d3, d1);
+  assert.deepEqual(d3, dressRoom(p3));
+
+  const pL4 = planOfficeRoom({ level: 4 }, 4);
+  const dL4 = dressRoomShared(pL4);
+  assert.notEqual(dL4, d1);
+  assert.deepEqual(dL4, dressRoom(pL4));
+
+  const dBack = dressRoomShared(p3);
+  assert.deepEqual(dBack, dressRoom(p3));
+});
+
+// 20
+test('seats: sofas and benches have their back behind the sitter', () => {
+  const kinds = new Set(['longSofa', 'armchair', 'waitingSofa', 'bench']);
+  const center = new THREE.Vector3();
+  for (const plan of LEVEL_PLANS) {
+    if (plan.level < 2) continue;
+    const dressing = dressRoom(plan);
+    const allSeats = [
+      ...plan.lounge,
+      ...(plan.terrace?.seats ?? []),
+      ...(plan.lobby?.seats ?? []),
+    ];
+    const items = dressing.items.filter(it => kinds.has(it.kind));
+    for (const it of items) {
+      const { solid, glass } = itemParts(it);
+      disposeParts(glass);
+      assert.ok(solid.length > 0, `L${plan.level} ${it.kind} has solid parts`);
+      let backPart = solid[0];
+      let maxY = -Infinity;
+      for (const p of solid) {
+        p.geometry.computeBoundingBox();
+        const y = p.geometry.boundingBox!.max.y;
+        if (y > maxY) {
+          maxY = y;
+          backPart = p;
+        }
+      }
+      backPart.geometry.boundingBox!.getCenter(center);
+      disposeParts(solid);
+
+      const matched = allSeats.filter(
+        s => s.x >= it.footprint.minX - 0.02 && s.x <= it.footprint.maxX + 0.02
+          && s.z >= it.footprint.minZ - 0.02 && s.z <= it.footprint.maxZ + 0.02,
+      );
+      assert.ok(matched.length >= 1, `L${plan.level} ${it.kind} has at least one seat`);
+      const sinR = Math.sin(it.rotationY);
+      const cosR = Math.cos(it.rotationY);
+      for (const s of matched) {
+        const dot = (center.x - s.x) * sinR + (center.z - s.z) * cosR;
+        assert.ok(dot < 0, `L${plan.level} ${it.kind} back (${center.x.toFixed(3)},${center.z.toFixed(3)}) must be behind seat (${s.x},${s.z}), dot=${dot}`);
+      }
+    }
+  }
+});
+
+// 21
+test('whiteboard: the meeting room board is a whiteboard on its back too', () => {
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  for (const plan of LEVEL_PLANS) {
+    if (plan.level < 3) continue;
+    const boards = dressRoom(plan).items.filter(it => it.kind === 'roomBoard');
+    assert.ok(boards.length >= 1, `L${plan.level} has a roomBoard`);
+    for (const it of boards) {
+      const { solid, glass } = itemParts(it);
+      disposeParts(glass);
+      const fx = Math.sin(it.rotationY);
+      const fz = Math.cos(it.rotationY);
+      let whiteArea = 0;
+      const backColors = new Set<string>();
+      for (const p of solid) {
+        const pos = p.geometry.getAttribute('position');
+        const idx = p.geometry.getIndex();
+        const triCount = idx ? idx.count / 3 : pos.count / 3;
+        for (let t = 0; t < triCount; t++) {
+          const i0 = idx ? idx.getX(t * 3) : t * 3;
+          const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+          a.fromBufferAttribute(pos, i0);
+          b.fromBufferAttribute(pos, i1);
+          c.fromBufferAttribute(pos, i2);
+          e1.subVectors(b, a);
+          e2.subVectors(c, a);
+          n.crossVectors(e1, e2);
+          const len = n.length();
+          if (len < 1e-12) continue;
+          const ndot = (n.x * fx + n.z * fz) / len;
+          if (ndot > -0.9) continue;
+          const gx = (a.x + b.x + c.x) / 3;
+          const gz = (a.z + b.z + c.z) / 3;
+          const along = (gx - it.x) * fx + (gz - it.z) * fz;
+          if (along > -0.02 + 1e-6) continue;
+          backColors.add(p.color);
+          if (p.color === C.board) whiteArea += len / 2;
+        }
+      }
+      disposeParts(solid);
+      assert.ok(whiteArea >= 1.2 * 0.6 - 1e-6, `L${plan.level} roomBoard back white area ${whiteArea} < ${1.2 * 0.6}`);
+      assert.ok(backColors.size >= 3, `L${plan.level} roomBoard back colors ${backColors.size} < 3`);
+    }
+  }
+});
+
+// 22
+test('rugs: every big rug has a darker edge and a lighter core inside it, still flat', () => {
+  for (const col of [WING.collabRug, WING.loungeRug, WING.meetingCarpet, WING.execCarpet]) {
+    const cr = contrastRatio(hexToRgb(rugEdgeColor(col)), hexToRgb(rugCoreColor(col)));
+    assert.ok(cr >= 1.15, `rug palette ${col} edge/core contrast ${cr.toFixed(3)} < 1.15`);
+  }
+  for (const plan of LEVEL_PLANS) {
+    if (plan.level < 1) continue;
+    const rugs = dressRoom(plan).items.filter(
+      it => it.kind === 'floor' && (it.surface === 'rug' || it.surface === 'carpet'),
+    );
+    assert.ok(rugs.length >= 3, `L${plan.level} rug/carpet count ${rugs.length} < 3`);
+    for (const it of rugs) {
+      const { solid, glass } = itemParts(it);
+      disposeParts(glass);
+      const colors = new Set(solid.map(p => p.color));
+      assert.ok(colors.size >= 2, `L${plan.level} ${it.area}/${it.variant} rug colors ${colors.size} < 2`);
+      for (const p of solid) {
+        const pos = p.geometry.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          assert.ok(pos.getY(i) <= 0.008 + 1e-6, `L${plan.level} rug vertex y=${pos.getY(i)} > 0.008`);
+        }
+      }
+      assert.ok(solid.length >= 2, `L${plan.level} rug has edge and core parts`);
+      solid[0].geometry.computeBoundingBox();
+      solid[1].geometry.computeBoundingBox();
+      const edgeBox = solid[0].geometry.boundingBox!;
+      const coreBox = solid[1].geometry.boundingBox!;
+      assert.ok(coreBox.min.x >= edgeBox.min.x + RUG_EDGE - 1e-6, `L${plan.level} core min.x`);
+      assert.ok(coreBox.max.x <= edgeBox.max.x - RUG_EDGE + 1e-6, `L${plan.level} core max.x`);
+      assert.ok(coreBox.min.z >= edgeBox.min.z + RUG_EDGE - 1e-6, `L${plan.level} core min.z`);
+      assert.ok(coreBox.max.z <= edgeBox.max.z - RUG_EDGE + 1e-6, `L${plan.level} core max.z`);
+      assert.ok(coreBox.min.y >= edgeBox.max.y + 0.0015 - 1e-6, `L${plan.level} core min.y ${coreBox.min.y} vs edge max.y ${edgeBox.max.y}`);
+      close(coreBox.max.y, RUG_CORE_Y, 1e-6, `L${plan.level} core max.y`);
+      const cr = contrastRatio(hexToRgb(solid[0].color), hexToRgb(solid[1].color));
+      assert.ok(cr >= 1.15, `L${plan.level} rug edge/core contrast ${cr.toFixed(3)} < 1.15`);
+      disposeParts(solid);
+    }
+  }
+});
+
+// 23
+test('budgets: this round adds at most 200 triangles at L6', () => {
+  const manifestPath = path.resolve(import.meta.dirname, '../../public/models/ASSETS.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { files: Array<{ file: string; triangles: number | null }> };
+  const modelTris = new Map<string, number>();
+  for (const f of manifest.files) {
+    if (typeof f.triangles === 'number') modelTris.set(f.file, f.triangles);
+  }
+  const chParts = chairParts();
+  const chairTris = tris(chParts);
+  disposeParts(chParts);
+
+  const l6 = dressRoom(planOfficeRoom({ level: 6 }, 4));
+  const solid6 = wingSolidParts(l6);
+  const glass6 = wingGlassParts(l6);
+  const glow6 = wingGlowParts(l6);
+  let pieceTris6 = 0;
+  for (const piece of l6.pieces) {
+    pieceTris6 += modelTris.get(`furniture/${piece.model}.glb`) ?? 0;
+  }
+  const chairs6 = l6.items.filter(it => it.kind === 'chair').length;
+  const total6 = tris(solid6) + tris(glass6) + tris(glow6) + chairs6 * chairTris + pieceTris6 + 2;
+  disposeParts([...solid6, ...glass6, ...glow6]);
+
+  const delta = total6 - 11841;
+  assert.ok(delta <= 200, `L6 triangle delta ${delta} (total ${total6} - 11841) > 200`);
 });

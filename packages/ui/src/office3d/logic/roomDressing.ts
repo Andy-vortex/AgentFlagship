@@ -551,6 +551,16 @@ export function dressRoom(plan: OfficePlan): RoomDressing {
   return { footprint, items, glows, pieces, nameplate };
 }
 
+let shared: { key: string; dressing: RoomDressing } | null = null;
+
+/** dressRoom for the view: the same RoomDressing object for as long as the room's shape (level, rows, origin, size) stays. */
+export function dressRoomShared(plan: OfficePlan): RoomDressing {
+  const key = [plan.level, plan.rows, plan.origin.x, plan.origin.z, plan.halfW, plan.halfD].join('|');
+  if (shared && shared.key === key) return shared.dressing;
+  shared = { key, dressing: dressRoom(plan) };
+  return shared.dressing;
+}
+
 /** Cells free for furniture that are not covered by any flat surface: total count and largest 4-connected patch. */
 export function bareCells(plan: OfficePlan, dressing: RoomDressing): { total: number; largest: number } {
   const blocked = blockedCells(plan);

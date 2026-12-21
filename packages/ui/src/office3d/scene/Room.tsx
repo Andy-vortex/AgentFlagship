@@ -11,7 +11,7 @@ import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
 import type { LightState } from '../logic/lighting.ts';
 import { FURNITURE_MODELS } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
-import { dressRoom } from '../logic/roomDressing.ts';
+import { dressRoomShared } from '../logic/roomDressing.ts';
 import { BoardSigns, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
@@ -169,7 +169,7 @@ function Floor({ plan, footprint, palette }: { plan: OfficePlan; footprint: read
 }
 
 export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light' }: RoomProps) {
-  const dressing = useMemo(() => dressRoom(plan), [plan]);
+  const dressing = useMemo(() => dressRoomShared(plan), [plan]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
     if (plan.emptyDesks.length === 0) return active;

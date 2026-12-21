@@ -40,6 +40,9 @@ function drawNameplate(ctx: CanvasRenderingContext2D, w: number, h: number, name
   texture.needsUpdate = true;
 }
 
+/** Front face to back face of the standing nameplate: 0.028 in front of it plus 0.028 behind it. */
+const NAMEPLATE_BACK = 0.056;
+
 function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
   const name = useWorldDisplayName(WORLD_NAME_FALLBACK);
   const invalidate = useThree(s => s.invalidate);
@@ -63,13 +66,22 @@ function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
     if (ctx) drawNameplate(ctx, canvas.width, canvas.height, name, texture);
     invalidate();
   }, [canvas, texture, name, invalidate]);
+  const r = spec.rotationY;
   return (
-    <mesh
-      position={[spec.x, spec.y, spec.z]}
-      rotation={[0, spec.rotationY, 0]}
-      geometry={geometry}
-      material={material}
-    />
+    <>
+      <mesh
+        position={[spec.x, spec.y, spec.z]}
+        rotation={[0, r, 0]}
+        geometry={geometry}
+        material={material}
+      />
+      <mesh
+        position={[spec.x - NAMEPLATE_BACK * Math.sin(r), spec.y, spec.z - NAMEPLATE_BACK * Math.cos(r)]}
+        rotation={[0, r + Math.PI, 0]}
+        geometry={geometry}
+        material={material}
+      />
+    </>
   );
 }
 
