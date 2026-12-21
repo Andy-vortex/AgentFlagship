@@ -106,6 +106,31 @@ struct TestWatched {
     abandoned: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbandonWaitKind {
+    Normal,
+    Unconfirmed,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AbandonWaitRecord {
+    pub thread_id: String,
+    pub kind: AbandonWaitKind,
+    pub wait: Duration,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifecycleWaitRecord {
+    pub limit: Duration,
+    pub waitable: usize,
+    pub skipped: usize,
+    pub entered_timeout: bool,
+    pub timed_out: bool,
+}
+
 struct ActiveRecord {
     generation: u64,
     target: Target,
@@ -126,6 +151,10 @@ struct Store {
     overlays: HashMap<(u64, String), (u64, Value)>,
     shutdown_states: HashSet<u64>,
     next_gen: u64,
+    #[cfg(test)]
+    abandon_waits: HashMap<u64, Vec<AbandonWaitRecord>>,
+    #[cfg(test)]
+    lifecycle_waits: HashMap<u64, Vec<LifecycleWaitRecord>>,
 }
 
 impl Store {
@@ -146,6 +175,11 @@ impl Store {
         }
         for id in &dead {
             self.shutdown_states.remove(id);
+            #[cfg(test)]
+            {
+                self.abandon_waits.remove(id);
+                self.lifecycle_waits.remove(id);
+            }
         }
         self.active.retain(|(inst, _), _| !dead.contains(inst));
         self.overlays.retain(|(inst, _), _| !dead.contains(inst));
@@ -475,6 +509,7 @@ async fn abandon_all_with_waits(state: &Shared, normal_wait: Duration, unconfirm
     let results = futures_util::future::join_all(remaining.into_iter().map(|(tid, rec)| {
         let state = state.clone();
         let wait = if rec.since_ms.is_some() { unconfirmed_wait } else { normal_wait };
+        record_abandon_wait(&state, &tid, rec.since_ms.is_some(), wait);
         async move {
             #[cfg(test)]
             let test_watched = rec.test_watched;
@@ -560,6 +595,52 @@ async fn abandon_all_with_waits(state: &Shared, normal_wait: Duration, unconfirm
     let _ = results;
 }
 
+#[cfg(test)]
+fn record_abandon_wait(state: &Shared, thread_id: &str, is_unconfirmed: bool, wait: Duration) {
+    let mut store = lock_store();
+    let inst = store.instance_id(state);
+    store.abandon_waits.entry(inst).or_default().push(AbandonWaitRecord {
+        thread_id: thread_id.to_string(),
+        kind: if is_unconfirmed { AbandonWaitKind::Unconfirmed } else { AbandonWaitKind::Normal },
+        wait,
+    });
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn record_abandon_wait(_state: &Shared, _thread_id: &str, _is_unconfirmed: bool, _wait: Duration) {}
+
+/// Returns the per-record wait kinds and durations recorded by `abandon_all_with_waits` for this `AppState`.
+#[cfg(test)]
+pub(crate) fn abandon_waits_for_test(state: &Shared) -> Vec<AbandonWaitRecord> {
+    let mut store = lock_store();
+    let Some(inst) = store.find_instance_id(state) else { return Vec::new() };
+    store.abandon_waits.get(&inst).cloned().unwrap_or_default()
+}
+
+/// Records the actual outcome of `control::wait_for_tracked` for this `AppState`.
+#[cfg(test)]
+pub(crate) fn record_lifecycle_wait_for_test(
+    state: &Shared,
+    limit: Duration,
+    waitable: usize,
+    skipped: usize,
+    entered_timeout: bool,
+    timed_out: bool,
+) {
+    let mut store = lock_store();
+    let inst = store.instance_id(state);
+    store.lifecycle_waits.entry(inst).or_default().push(LifecycleWaitRecord { limit, waitable, skipped, entered_timeout, timed_out });
+}
+
+/// Drains and returns the `control::wait_for_tracked` records since the last drain for this `AppState`.
+#[cfg(test)]
+pub(crate) fn take_lifecycle_waits_for_test(state: &Shared) -> Vec<LifecycleWaitRecord> {
+    let mut store = lock_store();
+    let Some(inst) = store.find_instance_id(state) else { return Vec::new() };
+    store.lifecycle_waits.remove(&inst).unwrap_or_default()
+}
+
 /// Drops test-only records for a given `AppState` (keeps tests isolated without leaking `STATE`).
 #[cfg(test)]
 pub(crate) fn clear_for_test(state: &Shared) {
@@ -568,6 +649,8 @@ pub(crate) fn clear_for_test(state: &Shared) {
     store.active.retain(|(i, _), _| *i != inst);
     store.overlays.retain(|(i, _), _| *i != inst);
     store.shutdown_states.remove(&inst);
+    store.abandon_waits.remove(&inst);
+    store.lifecycle_waits.remove(&inst);
     store.instances.retain(|(i, _)| *i != inst);
 }
 

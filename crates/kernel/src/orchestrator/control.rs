@@ -196,18 +196,31 @@ async fn wait_for_tracked(state: &Shared, handles: &mut Vec<(Option<String>, Joi
         }
     }
     if !waitable.is_empty() && !limit.is_zero() {
-        let _ = tokio::time::timeout(limit, async {
+        let timed_out = tokio::time::timeout(limit, async {
             for (_, handle) in waitable.iter_mut() {
                 let _ = handle.await;
             }
         })
-        .await;
+        .await
+        .is_err();
+        record_lifecycle_wait(state, limit, waitable.len(), skipped.len(), true, timed_out);
+    } else {
+        record_lifecycle_wait(state, limit, waitable.len(), skipped.len(), false, false);
     }
     waitable.retain(|(_, h)| !h.is_finished());
     skipped.retain(|(_, h)| !h.is_finished());
     handles.extend(waitable);
     handles.extend(skipped);
 }
+
+#[cfg(test)]
+fn record_lifecycle_wait(state: &Shared, limit: Duration, waitable: usize, skipped: usize, entered_timeout: bool, timed_out: bool) {
+    super::exit_confirm::record_lifecycle_wait_for_test(state, limit, waitable, skipped, entered_timeout, timed_out);
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn record_lifecycle_wait(_state: &Shared, _limit: Duration, _waitable: usize, _skipped: usize, _entered_timeout: bool, _timed_out: bool) {}
 
 #[cfg(test)]
 mod tests {
