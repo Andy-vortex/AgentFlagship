@@ -921,12 +921,71 @@ def scene_levels(s):
                 s.page.keyboard.press('7')
                 expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'lobby')
                 s.shot(scene, 'office3d-level-6-lobby-light-1440')
+                s.page.keyboard.press('0')
+                expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'home')
                 s.size(1024, 768)
                 s.shot(scene, 'office3d-level-6-light-1024')
                 s.size(1440, 900)
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-levels', body, console_ok=world_404)
+
+
+def wings_key_shot(s, scene, key, zone, name):
+    tid(s, 'office3d').focus()
+    s.page.keyboard.press(key)
+    expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', zone)
+    s.page.wait_for_timeout(800)
+    s.shot(scene, name)
+
+
+def wings_open(s, level):
+    close_stage(s)
+    s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
+    open_view(s, '3d')
+    wait_3d(s, 2500)
+    expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
+    expect(tid(s, 'office3d-fallback')).to_have_count(0)
+
+
+def scene_wings(s):
+    """U2: the new rooms drawn at every level (page switch __AO_OFFICE3D_LEVEL__, 20 stand-in people), then the
+    camera on each new area. L1-L4 are what users can buy today."""
+    zone_shots = {1: (('3', 'meeting', 'collab'),), 2: (('4', 'lounge', 'lounge'),), 3: (('3', 'meeting', 'meeting'),),
+                  4: (('6', 'terrace', 'terrace'),),
+                  6: (('3', 'meeting', 'meeting'), ('4', 'lounge', 'lounge'), ('6', 'terrace', 'terrace'),
+                      ('7', 'lobby', 'lobby'), ('1', 'desks', 'desks'))}
+    def body(scene):
+        for level in range(7):
+            wings_open(s, level)
+            s.shot(scene, f'office3d-wings-L{level}-light-1440')
+            if level in (3, 4, 5, 6):
+                s.set_theme('dark')
+                s.page.wait_for_timeout(600)
+                s.shot(scene, f'office3d-wings-L{level}-dark-1440')
+                s.set_theme('light')
+            for key, zone, name in zone_shots.get(level, ()):
+                wings_key_shot(s, scene, key, zone, f'office3d-wings-L{level}-{name}-light-1440')
+            if level == 6:
+                s.set_theme('dark')
+                wings_key_shot(s, scene, '0', 'home', 'office3d-wings-L6-home-dark-1440')
+                wings_key_shot(s, scene, '6', 'terrace', 'office3d-wings-L6-terrace-dark-1440')
+                s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-wings', body, console_ok=world_404)
+
+
+def scene_wings_night(s):
+    """U2: the terrace (L4) and the whole L6 office at 21:30, lamps and string lights on."""
+    def body(scene):
+        wings_open(s, 4)
+        wings_key_shot(s, scene, '6', 'terrace', 'office3d-wings-L4-terrace-night-light-1440')
+        wings_open(s, 6)
+        s.shot(scene, 'office3d-wings-L6-night-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-wings-night', body, console_ok=world_404)
 
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -974,6 +1033,13 @@ with sync_playwright() as api:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
             lv.close()
+        if not only or 'office3d-wings' in only:
+            wg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wings'); pages.append(wg)
+            scene_wings(wg)
+            wg.close()
+            nt = Shots(browser, advice, None, 'window.__AO_OFFICE3D_CLOCK__ = 1290;window.__AO_OFFICE3D_TEAM__ = 20;', 'wings-night'); pages.append(nt)
+            scene_wings_night(nt)
+            nt.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)

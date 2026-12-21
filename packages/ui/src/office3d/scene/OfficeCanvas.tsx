@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot } from '../logic/layout.ts';
+import type { OfficePlan } from '../logic/officePlan.ts';
 import type { LightState } from '../logic/lighting.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
@@ -28,7 +29,7 @@ export interface ScenePerson {
 
 export interface OfficeCanvasProps {
   people: readonly ScenePerson[];
-  plan: RoomPlan;
+  plan: OfficePlan;
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;

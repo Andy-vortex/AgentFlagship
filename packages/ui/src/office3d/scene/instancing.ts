@@ -7,9 +7,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
-import { deskProps, SEAT_Y, type DeskPlace, type RoomPlan } from '../logic/layout.ts';
+import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
 import type { ScreenTone } from '../logic/members.ts';
+import type { Bounds } from '../logic/officePlan.ts';
 
 export const WALL_H = 1.25;
 export const WALL_T = 0.08;
@@ -88,7 +89,7 @@ export function placeMatrix(x: number, y: number, z: number, rotationY = 0, scal
   );
 }
 
-function times(a: THREE.Matrix4, b: THREE.Matrix4): THREE.Matrix4 {
+export function times(a: THREE.Matrix4, b: THREE.Matrix4): THREE.Matrix4 {
   return new THREE.Matrix4().multiplyMatrices(a, b);
 }
 
@@ -133,7 +134,12 @@ const FLAT_PIECES = new Set<string>([FURNITURE_MODELS.books]);
  * the ones the room used when every piece was its own mesh (each desk is turned so the person sits on
  * its +z side; the screen group is turned back towards the person).
  */
-export function roomInstances(plan: RoomPlan, desks: readonly DeskPlace[], pieces: readonly PieceView[]): RoomInstances {
+export function roomInstances(
+  plan: RoomPlan,
+  desks: readonly DeskPlace[],
+  pieces: readonly PieceView[],
+  extra: { emptyDesks?: readonly DeskSlot[]; chairs?: readonly THREE.Matrix4[] } = {},
+): RoomInstances {
   const byKey = new Map<string, ModelBatchSpec>();
   const add = (model: string, matrix: THREE.Matrix4, cast: boolean) => {
     const small = DESK_SMALL.has(model) && !cast;
@@ -169,6 +175,16 @@ export function roomInstances(plan: RoomPlan, desks: readonly DeskPlace[], piece
     // The chair of an empty desk is pushed in.
     out.chairs.push(times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34)));
   }
+
+  for (const desk of extra.emptyDesks ?? []) {
+    const d = placeMatrix(desk.x, 0, desk.z, Math.PI);
+    add(M.desk, d, true);
+    const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
+    add(M.computerScreen, screen, true);
+    out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
+    out.chairs.push(times(d, placeMatrix(0, 0, -0.34)));
+  }
+  if (extra.chairs && extra.chairs.length > 0) out.chairs.push(...extra.chairs);
 
   const bar = placeMatrix(plan.bar.x, 0, plan.bar.z, Math.PI / 2);
   add(M.kitchenBar, bar, true);
@@ -223,7 +239,7 @@ function placed(geometry: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.Bu
 }
 
 /** A box as the room drew it: rough 0.9, receives shadows unless told otherwise. */
-function box(size: [number, number, number], at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean } = {}): Part {
+export function box(size: [number, number, number], at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean } = {}): Part {
   return {
     geometry: placed(new THREE.BoxGeometry(...size), at), color,
     roughness: o.rough ?? 0.9, cast: o.cast ?? false, receive: o.receive ?? true,
@@ -231,14 +247,14 @@ function box(size: [number, number, number], at: THREE.Matrix4, color: string, o
 }
 
 /** A flat face; planes, spheres and cylinders as meshes default to no shadows and roughness 1. */
-function shape(geometry: THREE.BufferGeometry, at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean; emissive?: string; emissiveIntensity?: number } = {}): Part {
+export function shape(geometry: THREE.BufferGeometry, at: THREE.Matrix4, color: string, o: { rough?: number; cast?: boolean; receive?: boolean; emissive?: string; emissiveIntensity?: number } = {}): Part {
   return {
     geometry: placed(geometry, at), color, roughness: o.rough ?? 1, cast: o.cast ?? false, receive: o.receive ?? false,
     emissive: o.emissive, emissiveIntensity: o.emissiveIntensity,
   };
 }
 
-const T = (x: number, y: number, z: number) => placeMatrix(x, y, z);
+export const T = (x: number, y: number, z: number) => placeMatrix(x, y, z);
 
 /**
  * Merges parts by material (roughness, emissive) and shadow settings. Colours go into a vertex
@@ -276,20 +292,46 @@ export function mergeParts(parts: readonly Part[]): MergedGroup[] {
 }
 
 /** Walls, slab, window frames, door, board, sofa, low table, stools and the coffee machine. */
-export function shellParts(plan: RoomPlan): Part[] {
-  const w = plan.halfW * 2;
+export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[]): Part[] {
   const d = plan.halfD * 2;
   const backZ = -plan.halfD;
   const leftX = -plan.halfW;
   const face = backZ + WALL_T / 2 + 0.006;
+  const rects: readonly Bounds[] = footprint && footprint.length > 0
+    ? footprint
+    : [{ minX: -plan.halfW, maxX: plan.halfW, minZ: -plan.halfD, maxZ: plan.halfD }];
+  const slabs: Part[] = rects.map((r, i) => {
+    const touches = (edge: 'minX' | 'maxX' | 'minZ' | 'maxZ') => rects.some((o, j) => {
+      if (i === j) return false;
+      if (edge === 'minX') return Math.abs(o.maxX - r.minX) < 1e-6 && o.maxZ > r.minZ + 1e-6 && o.minZ < r.maxZ - 1e-6;
+      if (edge === 'maxX') return Math.abs(o.minX - r.maxX) < 1e-6 && o.maxZ > r.minZ + 1e-6 && o.minZ < r.maxZ - 1e-6;
+      if (edge === 'minZ') return Math.abs(o.maxZ - r.minZ) < 1e-6 && o.maxX > r.minX + 1e-6 && o.minX < r.maxX - 1e-6;
+      return Math.abs(o.minZ - r.maxZ) < 1e-6 && o.maxX > r.minX + 1e-6 && o.minX < r.maxX - 1e-6;
+    });
+    const padL = touches('minX') ? 0 : 0.06;
+    const padR = touches('maxX') ? 0 : 0.06;
+    const padB = touches('minZ') ? 0 : 0.06;
+    const padF = touches('maxZ') ? 0 : 0.06;
+    const sx = (r.maxX - r.minX) + padL + padR;
+    const sz = (r.maxZ - r.minZ) + padB + padF;
+    const cx = (r.minX + r.maxX + padR - padL) / 2;
+    const cz = (r.minZ + r.maxZ + padF - padB) / 2;
+    return box([sx, SLAB_T, sz], T(cx, -SLAB_T / 2 - 0.001, cz), C.slabEdge);
+  });
+  const backSpans: Array<[number, number]> = [];
+  for (const r of rects.filter(x => Math.abs(x.minZ - backZ) < 1e-6).sort((a, b) => a.minX - b.minX)) {
+    const last = backSpans[backSpans.length - 1];
+    if (last && r.minX <= last[1] + 1e-6) last[1] = Math.max(last[1], r.maxX);
+    else backSpans.push([r.minX, r.maxX]);
+  }
   const parts: Part[] = [
     // Floor slab, the back and the left wall with a skirting board and a white cap.
-    box([w + 0.12, SLAB_T, d + 0.12], T(0, -SLAB_T / 2 - 0.001, 0), C.slabEdge),
-    box([w + WALL_T, WALL_H, WALL_T], T(0, WALL_H / 2, backZ), C.wall, { cast: true }),
+    ...slabs,
+    ...backSpans.map(([x0, x1]) => box([(x1 - x0) + WALL_T, WALL_H, WALL_T], T((x0 + x1) / 2, WALL_H / 2, backZ), C.wall, { cast: true })),
     box([WALL_T, WALL_H, d], T(leftX, WALL_H / 2, 0), C.wall, { cast: true }),
-    box([w, 0.05, 0.012], T(0, 0.025, face), C.skirting),
+    ...backSpans.map(([x0, x1]) => box([x1 - x0, 0.05, 0.012], T((x0 + x1) / 2, 0.025, face), C.skirting)),
     box([0.012, 0.05, d], T(leftX + WALL_T / 2 + 0.006, 0.025, 0), C.skirting),
-    box([w + WALL_T + 0.02, 0.03, WALL_T + 0.02], T(0, WALL_H, backZ), C.wallCap),
+    ...backSpans.map(([x0, x1]) => box([(x1 - x0) + WALL_T + 0.02, 0.03, WALL_T + 0.02], T((x0 + x1) / 2, WALL_H, backZ), C.wallCap)),
     box([WALL_T + 0.02, 0.03, d], T(leftX, WALL_H, 0), C.wallCap),
   ];
   for (const x of plan.windows) {
