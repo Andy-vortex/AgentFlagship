@@ -146,8 +146,11 @@ describe('team templates on a pending plan', () => {
     assert.match((await preview(template([{ id: WORKER, roles: ['implement'] }]))).body.error, /缺少匹配角色/);
     assert.match((await preview({ ...pairTeam, acceptance: { independent: true, checks: ['test', 'typecheck'] } })).body.error, /typecheck/);
     await setPolicy({ cliReviewByWorkspace: { [kernel.workspace]: false } });
-    assert.match((await preview(pairTeam)).body.error, /独立主控/);
-    await setPolicy();
+    try {
+      assert.match((await preview(pairTeam)).body.error, /独立主控/);
+    } finally {
+      await setPolicy();
+    }
 
     const shown = await preview(pairTeam);
     assert.equal(shown.status, 200);
@@ -254,7 +257,8 @@ describe('team templates on a pending plan', () => {
     const apiSessionId = created.body.session.session.id as string;
 
     const card = await requestPlan(kernel, events, apiSessionId);
-    assert.equal(card.message.planPayload.planningInfo.source, 'api', JSON.stringify(card.message.planPayload));
+    const info = card.message.planPayload.planningInfo as { source: string };
+    assert.equal(info.source, 'api', JSON.stringify(card.message.planPayload));
     const apiPlanId = card.message.planPayload.planId as string;
 
     await setPolicy({ cliReviewByWorkspace: { [kernel.workspace]: false } });
