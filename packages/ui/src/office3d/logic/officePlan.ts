@@ -25,8 +25,8 @@ export const CELL = 0.4;
 export const DESK_COLS = 5;
 export const DESK_ROWS = MAX_ON_SCREEN / DESK_COLS;
 
-/** The seven zones. The order is the order of the zone keys 1–7 of the camera. */
-export const ZONE_IDS = ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby'] as const;
+/** The eight zones. The order is the order of the zone keys 1–8 of the camera. */
+export const ZONE_IDS = ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby', 'executive'] as const;
 export type ZoneId = (typeof ZONE_IDS)[number];
 
 /** Office level: how many room expansions the treasury has bought, in order (0 = none, 6 = all). */
@@ -425,6 +425,7 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
   else if (expanded) rects.meeting = { col: leftCols, row: meetingRow, cols: 6, rows: hallRows - meetingRow };
   if (level >= 4) rects.terrace = { col: 0, row: 22, cols: 24, rows: 6 };
   if (level >= 5) rects.lobby = { col: 24, row: 12, cols: 6, rows: 12 };
+  if (level >= 6) rects.executive = { col: 26, row: 0, cols: 4, rows: 12 };
 
   const decor: CellRect | null = expanded ? { col: leftCols + 6, row: meetingRow, cols: hallCols - leftCols - 6, rows: hallRows - meetingRow } : null;
   const collab: CellRect | null = level >= 3 ? { col: leftCols, row: meetingRow, cols: 6, rows: hallRows - meetingRow } : null;

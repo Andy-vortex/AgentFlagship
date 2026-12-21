@@ -73,7 +73,7 @@ test('every state ends in its zone in the hall, where the meeting table is unloc
     const m = people[i];
     assert.equal(layout.zoneOf.get(m.id), want[name], name);
     const spot = layout.spots.get(m.id);
-    const kind = { desks: 'desk', board: 'waiting', meeting: 'meeting', lounge: undefined, shop: undefined, terrace: undefined, lobby: undefined }[want[name] ?? 'shop'];
+    const kind = { desks: 'desk', board: 'waiting', meeting: 'meeting', lounge: undefined, shop: undefined, terrace: undefined, lobby: undefined, executive: undefined }[want[name] ?? 'shop'];
     if (kind) assert.equal(spot?.kind, kind, `${name} stands or sits at a ${kind} place`);
   });
   const resting = layout.spots.get(people[6].id);

@@ -155,10 +155,12 @@ export interface ZoneViewOptions {
   range: DistanceRange;
   azimuth?: number;
   polar?: number;
+  /** Share of the view's height (0–0.5) covered at the top by the toolbar: the zone is framed below it. */
+  coverTop?: number;
 }
 
 /**
- * Where the camera looks for a zone key (1–5): at the middle of the zone, from the default direction, as
+ * Where the camera looks for a zone key (1–8): at the middle of the zone, from the default direction, as
  * close as still shows the whole zone (within the zoom range). Null when the bounds are not usable.
  */
 export function zoneView(bounds: Bounds, options: ZoneViewOptions): { target: Vec3; distance: number } | null {
@@ -175,10 +177,15 @@ export function zoneView(bounds: Bounds, options: ZoneViewOptions): { target: Ve
   const across = width * Math.abs(Math.cos(az)) + depth * Math.abs(Math.sin(az));
   const along = width * Math.abs(Math.sin(az)) + depth * Math.abs(Math.cos(az));
   const up = along * Math.cos(polar) + ZONE_HEIGHT * Math.sin(polar);
-  const needed = Math.max(across / (2 * tanHalf * aspect), up / (2 * tanHalf)) / ZONE_FILL;
+  const top = finite(options.coverTop ?? NaN) ? clamp(options.coverTop as number, 0, 0.5) : 0;
+  const needed = Math.max(across / (2 * tanHalf * aspect), up / (2 * tanHalf * (1 - top))) / ZONE_FILL;
+  const distance = clampDistance(needed, options.range);
+  // Look a little further into the picture so the middle of the zone lands in the middle of the part below
+  // the toolbar (exact for a point at the target's height: its NDC y is -top).
+  const s = (top * distance * tanHalf) / (Math.cos(polar) + top * tanHalf * Math.sin(polar));
   return {
-    target: { x: (minX + maxX) / 2, y: 0.3, z: (minZ + maxZ) / 2 },
-    distance: clampDistance(needed, options.range),
+    target: { x: (minX + maxX) / 2 - s * Math.sin(az), y: 0.3, z: (minZ + maxZ) / 2 - s * Math.cos(az) },
+    distance,
   };
 }
 

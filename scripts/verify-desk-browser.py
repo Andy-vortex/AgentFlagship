@@ -54,8 +54,8 @@ def check_camera_keys(page):
     page.get_by_test_id('office3d-arrange-btn').focus()
     for name in world_btns+[f'office3d-zone-{z}' for z in ZONES]+['office3d-shortcuts-btn']:
         page.keyboard.press('Tab'); expect(page.get_by_test_id(name)).to_be_focused()
-    # The fixture office is level 0: the terrace and lobby buttons only appear once those rooms are bought.
-    for z in ('terrace', 'lobby'): expect(page.get_by_test_id(f'office3d-zone-{z}')).to_have_count(0)
+    # The fixture office is level 0: the terrace, lobby and executive buttons only appear once those rooms are bought.
+    for z in ('terrace', 'lobby', 'executive'): expect(page.get_by_test_id(f'office3d-zone-{z}')).to_have_count(0)
     targets={}
     for i,z in enumerate(ZONES):
         page.keyboard.press(str(i+1))
@@ -83,7 +83,7 @@ def check_camera_keys(page):
     btn=page.get_by_test_id('office3d-shortcuts-btn'); btn.click()
     dialog=page.get_by_role('dialog',name='3D 办公室的快捷键')
     expect(dialog).to_be_visible(); expect(dialog).to_be_focused()
-    expect(dialog.locator('[data-shortcut]')).to_have_count(22)
+    expect(dialog.locator('[data-shortcut]')).to_have_count(23)
     expect(dialog.locator('[data-shortcut=zone-meeting]')).to_contain_text('还没解锁')
     for key in ['Tab']*3+['Shift+Tab']*3:
         page.keyboard.press(key); assert dialog.evaluate('d=>d.contains(document.activeElement)'),key

@@ -1,5 +1,6 @@
 // One default three-quarter view; gentle orbit, pan and zoom within limits; soft moves to a person, a
-// zone (keys 1–5) and back. The limits and keyboard steps are plain numbers in logic/cameraControl.ts.
+// zone (keys 1–8) and back. Frames below the toolbar; at L5–L6 frames the main building when people would
+// look too small (scene/cameraFit.ts). The limits and keyboard steps are plain numbers in logic/cameraControl.ts.
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -7,9 +8,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { easeInOutCubic } from '../logic/motion.ts';
 import {
   DEFAULT_DIR as DIR, DEFAULT_TARGET, ORBIT_LIMITS, ORBIT_STEP, PAN_STEP,
-  anglesOf, clampTarget, isNewCommand, orbitStep, panStep, zoneView, zoomRange, zoomStep,
+  anglesOf, clampTarget, isNewCommand, orbitStep, panStep, zoneView, zoomStep,
   type CameraCommand, type CameraFocus,
 } from '../logic/cameraControl.ts';
+import type { OfficePlan } from '../logic/officePlan.ts';
+import { frameLeftPx, frameView, homePose } from './cameraFit.ts';
 import { useSceneRuntime } from './sceneContext';
 
 /** Direction from the target to the camera: front right, above. */
@@ -80,18 +83,6 @@ export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { t
 /** Smallest gap in CSS pixels kept between the room and the left edge of the view when a panel is open. */
 const EDGE_PX = 16;
 
-/** Distance in CSS pixels from the left edge of the view to the leftmost corner of the room in this pose. */
-export function leftEdgePx(aspect: number, fovDeg: number, room: RoomSize, target: THREE.Vector3, distance: number, widthPx: number): number {
-  const cam = new THREE.PerspectiveCamera(fovDeg, Math.max(0.3, aspect), 0.1, 100);
-  const p = new THREE.Vector3();
-  cam.position.copy(target).addScaledVector(DEFAULT_DIR, distance);
-  cam.lookAt(target);
-  cam.updateMatrixWorld();
-  let minX = Infinity;
-  for (const c of roomCorners(room)) minX = Math.min(minX, p.copy(c).project(cam).x);
-  return ((minX + 1) / 2) * widthPx;
-}
-
 interface Tween {
   fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromPos: THREE.Vector3; toPos: THREE.Vector3; t: number;
   seconds: number;
@@ -118,7 +109,9 @@ interface CameraRigProps {
    * moves into what is left.
    */
   insetRight: number;
-  room: RoomSize;
+  /** Height in CSS pixels covered by the toolbar at the top. */
+  insetTop?: number;
+  room: RoomSize & Pick<OfficePlan, 'level' | 'zones'>;
   /** A zone jump or a keyboard turn, move or zoom; a new `seq` runs it. */
   command?: CameraCommand | null;
   /** Called when a move has finished (at once with reduced motion) and when the user stops dragging. */
@@ -127,7 +120,7 @@ interface CameraRigProps {
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, resetToken, insetRight, room, command, onReport }: CameraRigProps) {
+export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -142,6 +135,7 @@ export function CameraRig({ focusId, resetToken, insetRight, room, command, onRe
     report.current = onReport;
   }, [onReport]);
   const inset = Math.max(0, Math.min(insetRight, size.width * 0.5));
+  const top = Math.max(0, Math.min(insetTop, size.height * 0.5));
 
   const tell = (controls: OrbitControls, focus: CameraFocus) => {
     report.current?.({
@@ -161,22 +155,21 @@ export function CameraRig({ focusId, resetToken, insetRight, room, command, onRe
 
   const defaultPose = (controls: OrbitControls) => {
     const h = Math.max(1, size.height);
-    const full = defaultView(size.width / h, camera.fov, room);
-    let { target, distance } = full;
+    const home = homePose(room, size.width, h, camera.fov, top);
+    let { target, distance } = home;
     if (inset > 0) {
-      // Keep the scale of the full view (at most a little smaller) and slide the room into the free part.
-      const narrow = defaultView((size.width - inset) / h, camera.fov, room);
-      distance = Math.min(narrow.distance, full.distance * MAX_SHRINK);
-      // Slide left by half the covered width, but never past the left edge of the view: a room that
-      // still does not fit runs under the (translucent) panel instead of being cut off on the left.
-      const room0 = leftEdgePx(size.width / h, camera.fov, room, full.target, distance, size.width);
+      // Keep the scale of the full view (at most a little smaller) and slide the frame into the free part.
+      const narrow = frameView((size.width - inset) / h, camera.fov, home.frame, { coverTop: top / h });
+      distance = Math.min(narrow.distance, home.distance * MAX_SHRINK);
+      // Slide left by half the covered width, but never past the left edge of the view: a frame that still
+      // does not fit runs under the (translucent) panel instead of being cut off on the left.
+      const room0 = frameLeftPx(size.width / h, camera.fov, home.frame, home.target, distance, size.width);
       const shiftPx = Math.max(0, Math.min(inset / 2, room0 - EDGE_PX));
-      target = full.target.clone().add(sideShift(distance, shiftPx));
+      target = home.target.clone().add(sideShift(distance, shiftPx));
     }
-    const range = zoomRange(full.distance);
-    controls.minDistance = range.min;
-    controls.maxDistance = range.max;
-    return { target, pos: target.clone().addScaledVector(DEFAULT_DIR, distance), distance, fullDistance: full.distance };
+    controls.minDistance = home.range.min;
+    controls.maxDistance = home.range.max;
+    return { target, pos: target.clone().addScaledVector(DEFAULT_DIR, distance), distance, fullDistance: home.distance, range: home.range };
   };
 
   /** The target inside the room (logic/cameraControl.ts clampTarget). */
@@ -258,7 +251,7 @@ export function CameraRig({ focusId, resetToken, insetRight, room, command, onRe
     moveTo(controls, pose.target, pose.pos, 'home');
     // defaultPose and moveTo read size, inset and the room, which are the dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.width, size.height, inset, room.halfW, room.halfD]);
+  }, [size.width, size.height, inset, top, room.halfW, room.halfD, room.level]);
 
   // Look at a person: closer, with the person in the part of the view the card leaves free.
   useEffect(() => {
@@ -299,11 +292,11 @@ export function CameraRig({ focusId, resetToken, insetRight, room, command, onRe
     const move = command.move;
     const fromTarget = tween.current ? tween.current.toTarget.clone() : controls.target.clone();
     const fromPos = tween.current ? tween.current.toPos.clone() : camera.position.clone();
-    const range = zoomRange(defaultPose(controls).fullDistance);
+    const range = defaultPose(controls).range;
     userMoved.current = true;
     if (move.kind === 'zone') {
       const h = Math.max(1, size.height);
-      const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range });
+      const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range, coverTop: top / h });
       if (!view) return;
       const target = inRoom(new THREE.Vector3(view.target.x, view.target.y, view.target.z).add(sideShift(view.distance, inset / 2)));
       moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.zone);

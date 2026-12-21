@@ -47,7 +47,7 @@ test('the default mapping from the six activities to zones', () => {
 
 test('five zones on the 0.4 grid; the meeting zone only with the hall; zones do not overlap', () => {
   assert.equal(CELL, 0.4);
-  assert.deepEqual([...ZONE_IDS], ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby']);
+  assert.deepEqual([...ZONE_IDS], ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby', 'executive']);
   for (const [world, rows] of [[T0, 2], [T0, 3], [T0, 4], [HALL, 4]] as const) {
     const plan = planOfficeRoom(world, rows);
     assert.equal(plan.gridCols * CELL, plan.halfW * 2);

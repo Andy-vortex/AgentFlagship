@@ -63,6 +63,7 @@ const ZONE_BUTTON_LABELS: Readonly<Record<ZoneId, string>> = Object.freeze({
   shop: '商店区',
   terrace: '露台',
   lobby: '大堂',
+  executive: '高管',
 });
 
 const ZONE_ARIA_TARGETS: Readonly<Record<ZoneId, string>> = Object.freeze({
@@ -73,6 +74,7 @@ const ZONE_ARIA_TARGETS: Readonly<Record<ZoneId, string>> = Object.freeze({
   shop: '商店区',
   terrace: '露台',
   lobby: '大堂',
+  executive: '高管室',
 });
 
 /** Button text for a camera zone shortcut (uses 「商店区」 so it never collides with the 「商店」 panel button). */
@@ -95,9 +97,14 @@ export function zoneDisabledTipId(zone: ZoneId): string {
   return `office3d-zone-tip-${zone}`;
 }
 
-/** Zones whose toolbar button only appears once the room has them (the terrace and the lobby); the rest always show. */
+/** Zones whose toolbar button only appears once the room has them (terrace, lobby, executive offices); the rest always show. */
 export function zoneButtonShown(zone: ZoneId, locked: boolean): boolean {
-  return !locked || (zone !== 'terrace' && zone !== 'lobby');
+  return !locked || (zone !== 'terrace' && zone !== 'lobby' && zone !== 'executive');
+}
+
+/** Labels of the zone buttons the toolbar shows, in key order, given the zones this office does not have yet. */
+export function shownZoneLabels(lockedZones: ReadonlySet<ZoneId>): string[] {
+  return ZONE_IDS.filter(z => zoneButtonShown(z, lockedZones.has(z))).map(zoneButtonLabel);
 }
 
 /**
@@ -123,6 +130,8 @@ export interface ToolbarMetrics {
   actionsWidth: number;
   /** Compact action group width (px) when secondary action labels collapse to icons (count + 4 × 28px icon buttons). */
   compactActionsWidth: number;
+  /** Action group width (px) with the two long actions (回到默认视角, 布置办公室) as icons and 商店 / 换装 still labelled. */
+  shortActionsWidth: number;
   /** Right camera zone group width (px) including 「商店区」. */
   zonesWidth: number;
   /** Width of the pinned 「?」 icon button (px). */
@@ -145,18 +154,27 @@ export const TOOLBAR_COMPACT_ACTIONS_WIDTH = 490;
 
 /**
  * Measured layout budget of the 3D toolbar after tightening group button horizontal padding to 9px:
- * actions (~428px) + gap (8px) + zones (~272px) + gap (8px) + help (28px) = 744px, so 1440px dock
- * (~780px inner width) stays on a single row while 1024/1280 dock wrap the zone group as a whole.
+ * 1440px dock (~780px inner width) stays on a single row across all levels (shortening the two long
+ * action buttons once terrace/lobby/executive appear); 1280px dock (~650px) fits on one row via the
+ * short action step; 1024px dock (~500px) wraps to two rows and keeps full labels.
  */
 export const TOOLBAR_DEFAULT_METRICS: Readonly<ToolbarMetrics> = Object.freeze({
   actionsWidth: 428,
   compactActionsWidth: 204,
+  shortActionsWidth: 276,
   zonesWidth: 272,
   helpWidth: 28,
   gap: 8,
   rowHeight: 38,
   topOffset: 12,
 });
+
+/** Estimated width (px) of the zone button group for these labels: 9px padding each side, 13.5px per character. */
+export function zoneGroupWidth(labels: readonly string[]): number {
+  if (labels.length === 0) return 0;
+  const buttons = labels.reduce((w, label) => w + 18 + 13.5 * [...label].length, 0);
+  return Math.ceil(10 + buttons + 4 * (labels.length - 1));
+}
 
 export interface ToolbarLayoutResult {
   /** Total rows occupied by the toolbar groups (1 or 2). */
@@ -165,6 +183,8 @@ export interface ToolbarLayoutResult {
   helpRow: 1;
   /** Row of the camera zone group (1 when it fits beside actions + 「?」, else 2). */
   zonesRow: 1 | 2;
+  /** How the action buttons show: all labelled, the two long ones as icons, or all as icons. */
+  actionLabels: 'full' | 'short' | 'icons';
   /** True when the action group collapses button text to icons so it stays inside the main column. */
   compactActions: boolean;
   /** True when even compact groups exceed the main column width and wrap internally via flex-wrap. */
@@ -181,28 +201,34 @@ export function toolbarTopOffset(offsetTop: number, offsetHeight: number, gap = 
 }
 
 /**
- * Computes the two-column toolbar layout: `.o3d-toolbar__main` holds the action and zone groups
- * (wrapping the zone group as a unit when narrow, collapsing action labels to icons below 490px,
- * and wrapping inside groups at extreme narrow widths down to 220px), while the 「?」 button stays
- * pinned at the right end of row 1 in normal flex flow.
+ * Computes the two-column toolbar layout: `.o3d-toolbar__main` holds the action and zone groups,
+ * picking the smallest action-label step ('full' -> 'short' -> 'icons') that keeps one row, or
+ * wrapping to two rows with full labels when even icons would wrap (collapsing to 'icons' whenever
+ * full actions alone exceed the main column), while 「?」 stays pinned at the right end of row 1.
  */
 export function toolbarLayout(
   availableWidth: number,
   metrics: Readonly<ToolbarMetrics> = TOOLBAR_DEFAULT_METRICS,
 ): ToolbarLayoutResult {
   const mainAvailable = Math.max(0, availableWidth - metrics.helpWidth - metrics.gap);
-  const compactActions = metrics.actionsWidth > mainAvailable;
-  const effectiveActionsWidth = compactActions ? metrics.compactActionsWidth : metrics.actionsWidth;
-  const fitsOneRow = effectiveActionsWidth + metrics.gap + metrics.zonesWidth <= mainAvailable;
-  const rows: 1 | 2 = fitsOneRow ? 1 : 2;
-  const groupWraps = Math.max(effectiveActionsWidth, metrics.zonesWidth) > mainAvailable;
+  const fits = (actions: number) => actions + metrics.gap + metrics.zonesWidth <= mainAvailable;
+  // The smallest change that keeps one row; when even icons wrap, keep the words (two rows either way).
+  let actionLabels: ToolbarLayoutResult['actionLabels'];
+  if (metrics.actionsWidth > mainAvailable) actionLabels = 'icons';
+  else if (fits(metrics.actionsWidth)) actionLabels = 'full';
+  else if (fits(metrics.shortActionsWidth)) actionLabels = 'short';
+  else if (fits(metrics.compactActionsWidth)) actionLabels = 'icons';
+  else actionLabels = 'full';
+  const actionsWidth = actionLabels === 'full' ? metrics.actionsWidth : actionLabels === 'short' ? metrics.shortActionsWidth : metrics.compactActionsWidth;
+  const rows: 1 | 2 = fits(actionsWidth) ? 1 : 2;
   const toolbarHeight = rows === 1 ? metrics.rowHeight : metrics.rowHeight * 2 + metrics.gap;
   return {
     rows,
     helpRow: 1,
     zonesRow: rows,
-    compactActions,
-    groupWraps,
+    actionLabels,
+    compactActions: actionLabels === 'icons',
+    groupWraps: Math.max(actionsWidth, metrics.zonesWidth) > mainAvailable,
     toolbarHeight,
     panelTop: toolbarTopOffset(metrics.topOffset, toolbarHeight, metrics.gap),
   };
