@@ -115,6 +115,56 @@ async fn x4_two_sessions_approving_the_same_folder_at_once() {
     f.end().await;
 }
 
+/// The window is closed or loaded again right after 批准: the request's handler is dropped halfway.
+async fn approve_and_leave(f: &Fixture, plan: &str) -> Value {
+    let run_id = format!("run_{plan}");
+    let request = crate::run_routes::approve_plan(
+        axum::extract::State(f.state.clone()),
+        axum::extract::Path(f.session.clone()),
+        axum::http::HeaderMap::new(),
+        axum::body::Body::from(json!({"planId": plan, "revisionCount": 0}).to_string()),
+    );
+    let registered = async {
+        while f.state.orchestrator.registry().run(&run_id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! { biased; _ = registered => {}, _ = request => panic!("the request ended before it could be left") }
+    for _ in 0..600 {
+        match f.run(&run_id).await {
+            Some(run) if run["phase"] != "PREPARING" => return run,
+            _ => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+    panic!("the run stands still: {:?}", f.run(&run_id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_whose_window_is_closed_still_starts_its_run() {
+    let f = Fixture::new("l6-left").await;
+    f.card("plan_a", json!({})).await;
+    let run = approve_and_leave(&f, "plan_a").await;
+    assert_eq!((&run["phase"], &run["targetKind"]), (&json!("RUNNING"), &json!("localFolder")), "{run}");
+    f.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_in_a_git_project_whose_window_is_closed_still_starts_its_run() {
+    let f = Fixture::new("l6-left-git").await;
+    let repo = crate::util::test_dir("l6-left-repo");
+    std::fs::write(repo.join("说明.txt"), "第一版\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    git(&repo, &["add", "."]).await;
+    git(&repo, &[&FIXED[..], &["-c", "commit.gpgsign=false", "commit", "-qm", "init"]].concat()).await;
+    let (sid, path) = (f.session.clone(), repo.to_string_lossy().into_owned());
+    f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [sid, path])?)).await.unwrap();
+    f.card("plan_a", json!({})).await;
+    let run = approve_and_leave(&f, "plan_a").await;
+    assert_eq!(run["phase"], "RUNNING", "{run}");
+    assert!(run["targetKind"].is_null(), "{run}");
+    f.end().await;
+}
+
 // ---- the lock ----
 
 #[tokio::test(flavor = "multi_thread")]
