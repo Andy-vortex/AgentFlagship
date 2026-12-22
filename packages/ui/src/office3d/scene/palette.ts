@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import type { CharacterModel } from '../logic/profile.ts';
 import type { ScreenLook, ScreenState } from './instancing.ts';
+import { addRimLight } from './rimLight.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
 export type BoneGroup = 'U' | 'T' | 'L';
@@ -171,7 +172,7 @@ if ( vOutfit > 0.5 ) {
 `;
 
 /** One program for every outfit material (the colours are uniforms). */
-const PROGRAM_KEY = 'ao-outfit-1';
+const PROGRAM_KEY = 'ao-outfit-2';
 
 /**
  * A person's body material: a clone of the model's material (sharing its palette texture) that paints the
@@ -191,6 +192,7 @@ export function createOutfitMaterial(base: THREE.Material, model: CharacterModel
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = VERTEX_HEAD + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvOutfit = aOutfit;');
     shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + FRAGMENT_RECOLOUR);
+    addRimLight(shader);
   };
   material.customProgramCacheKey = () => PROGRAM_KEY;
   return material;

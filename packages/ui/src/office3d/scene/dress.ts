@@ -20,6 +20,7 @@ import { DESK_TOP } from './instancing.ts';
 import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
+import { addRimLight } from './rimLight.ts';
 import { HOLD_TURN, type HoldingArm } from './personMotion.ts';
 import { acquireGeometry, releaseGeometry, sharedGeometryCount } from './sharedGeometry.ts';
 
@@ -31,6 +32,8 @@ function acquireMaterial(): THREE.MeshStandardMaterial {
   if (!sharedMaterial) {
     sharedMaterial = { material: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.62, metalness: 0 }), users: 0 };
     sharedMaterial.material.name = 'ao-accessory';
+    sharedMaterial.material.onBeforeCompile = addRimLight;
+    sharedMaterial.material.customProgramCacheKey = () => 'ao-accessory-1';
   }
   sharedMaterial.users += 1;
   return sharedMaterial.material;
