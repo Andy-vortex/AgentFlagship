@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(dialog).to_have_count(0)
         expect(tab(small).locator('[data-project-kind=local]')).to_have_count(1)
         expect(tab(small)).to_have_attribute('title', re.compile('普通文件夹，成员在另存的一份上改'))
+        expect(tab(small).locator('span.truncate')).to_have_text(small.name)
         # In the conversation of the folder, named after it, ready to type.
         expect(tab(small)).to_have_attribute('aria-pressed', 'true')
         expect(page.get_by_test_id('composer-textarea')).to_be_enabled()

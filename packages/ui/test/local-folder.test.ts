@@ -6,7 +6,7 @@ import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
   ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, remainingText, reportChange, ruleText, sizeText, summaryText, textHash, tooLargeText, volumeWarnings,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createLocalFolderStore } from '../src/localFolder/store.ts';
 import { plainGitStart } from '../src/utils/gitStartText.ts';
@@ -170,6 +170,12 @@ test('a Git project that cannot be started on says so in plain words; everything
   assert.equal(failed('fatal: Needed a single revision'), '未启动：项目还没有任何提交，先提交一次再派工');
   assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
   assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
+});
+
+test('a tab shows the name of the folder, on Windows too, and as much more as tells two apart', () => {
+  const all = ['D:\\客户\\甲\\合同', 'D:\\客户\\乙\\合同', 'D:\\读书笔记', '/home/me/app'];
+  assert.deepEqual(all.map(p => projectLabel(p, all)), ['甲/合同', '乙/合同', '读书笔记', 'app']);
+  assert.equal(projectLabel('D:\\', ['D:\\']), 'D:\\');
 });
 
 test('a project is found by its folder whatever the separator, and on Windows whatever the case', () => {

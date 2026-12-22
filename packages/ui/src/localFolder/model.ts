@@ -47,6 +47,17 @@ export function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
+/** The shortest end of a path that no other project of the list shares, for its tab. */
+export function projectLabel(path: string, paths: readonly string[]): string {
+  const parts = (p: string) => p.split(/[\\/]/).filter(Boolean);
+  const own = parts(path);
+  for (let n = 1; n < own.length; n++) {
+    const suffix = own.slice(-n).join('/');
+    if (!paths.some(other => other !== path && parts(other).slice(-n).join('/') === suffix)) return suffix;
+  }
+  return path;
+}
+
 export const CONSENT_TITLE = '把这个文件夹交给成员？';
 
 /** Everything the user agrees to before the internal copy is made; the panel shows exactly these lines. */

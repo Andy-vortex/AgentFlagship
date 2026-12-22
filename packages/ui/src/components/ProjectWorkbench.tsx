@@ -4,7 +4,7 @@ import type { ProjectCard } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { useWorkbench, updateBoard } from '../store/workbench';
 import { useLocalFolders } from '../localFolder';
-import { projectAt } from '../localFolder/model.ts';
+import { folderName, projectAt, projectLabel } from '../localFolder/model.ts';
 
 function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
   const amounts = Object.entries(u.amounts).map(([key,value]) => key + ' ' + value.toFixed(5));
@@ -15,16 +15,7 @@ function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
     {amounts.length > 0 && ' · 已定价部分 ' + amounts.join(' / ')}{notes.length > 0 && ' · ' + notes.join(' · ')}
   </p>;
 }
-const name = (path: string) => path.split(/[/]/).filter(Boolean).pop() || path;
 const attention = (p: ProjectCard) => p.approvals.length + p.merges.length;
-function label(path: string, paths: string[]) {
-  const parts = path.split('/');
-  for (let n = 1; n < parts.length; n++) {
-    const suffix = parts.slice(-n).join('/');
-    if (!paths.some(other => other !== path && other.split('/').slice(-n).join('/') === suffix)) return suffix;
-  }
-  return path;
-}
 
 /** A Git project, or an ordinary folder whose members work on a copy of it; the words are for the pointer and screen readers. */
 function ProjectIcon({ local, className }: { local: boolean; className: string }) {
@@ -80,11 +71,11 @@ export function ProjectWorkbench() {
             {p.activeRuns > 0
               ? <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-label={`${p.activeRuns} 件事在做`}/>
               : <ProjectIcon local={local} className="w-3.5 h-3.5 opacity-70"/>}
-            <span className="max-w-44 truncate">{label(path, paths)}</span>
+            <span className="max-w-44 truncate">{projectLabel(path, paths)}</span>
             {local && <span className="sr-only">{LOCAL_HINT}</span>}
             {attention(p) > 0 && <span className="text-amber-600 dark:text-amber-400">{attention(p)}</span>}
           </button>
-          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + label(path, paths)} className="h-5 w-5 mr-1 rounded flex items-center justify-center hover:bg-ao-hover cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + projectLabel(path, paths)} className="h-5 w-5 mr-1 rounded flex items-center justify-center hover:bg-ao-hover cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             onClick={() => void updateBoard({type:'close',path})}><X className="w-3 h-3"/></button>}
         </div>;
       })}
@@ -99,7 +90,7 @@ export function ProjectWorkbench() {
       <div className="divide-y divide-ao-hairline">
         {[...projects].sort((a,b) => attention(b) - attention(a)).map(p => { const local = localAt(p.path); return <article data-testid="project-card" key={p.path} className="p-4 space-y-2">
           <button type="button" className="flex w-full items-center gap-2 text-left hover:text-sky-600" onClick={() => go(p.lastSessionId)}>
-            <ProjectIcon local={Boolean(local)} className="w-3.5 h-3.5 shrink-0"/><strong className="text-ao-title truncate">{name(p.path)}</strong>
+            <ProjectIcon local={Boolean(local)} className="w-3.5 h-3.5 shrink-0"/><strong className="text-ao-title truncate">{folderName(p.path)}</strong>
             <span className="shrink-0 text-ao-muted">{p.path === active?.workspacePath ? '当前' : tabs.includes(p.path) ? '驻留' : '打开'} · {p.sessions} 会话</span>
             <ChevronRight className="ml-auto w-3.5 h-3.5 shrink-0"/>
           </button>
