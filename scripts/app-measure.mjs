@@ -133,6 +133,6 @@ export function measurementLines(m) {
   return [
     `  - startup:        devtools ${show(s.devToolsMs, 'ms')}, page ${show(s.pageMs, 'ms')}, shell ${show(s.shellMs, 'ms')}, connected ${show(s.connectedMs, 'ms')} after spawn; kernel spawn to ready ${show(s.kernelMs, 'ms')}`,
     `  - unpacked size:  ${show(mib(m.size?.bytes), 'MiB')} in ${show(m.size?.files, 'files')}`,
-    `  - idle memory:    ${m.idleMs > 0 ? `${show(mib(m.memory?.totalBytes), 'MiB')} in ${show(m.memory?.processes, 'processes')}, kernel ${show(mib(m.memory?.kernelBytes), 'MiB')}, after ${m.idleMs} ms idle` : 'not measured (no --idle-ms)'}`,
+    `  - idle memory:    ${m.idleMs > 0 ? `${show(mib(m.memory?.totalBytes), 'MiB')} in ${show(m.memory?.processes, 'processes')}, kernel ${show(mib(m.memory?.kernelBytes), 'MiB')}, after ${m.idleMs} ms idle${m.memoryReason ? ` (${m.memoryReason})` : ''}` : 'not measured (no --idle-ms)'}`,
   ];
 }
