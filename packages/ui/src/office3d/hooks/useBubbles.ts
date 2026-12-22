@@ -1,7 +1,8 @@
 // External bubble store + React hook for the 3D office (no setState inside effects).
 // Derives real state-change, lunch and payday speech bubbles, plus persistent mood chips.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { subscribeLedgerAppended, useWorldStore } from '../../world/store.ts';
+import { MILESTONES } from '@agent-office/shared/world';
+import { subscribeLedgerAppended, subscribeMilestones, useWorldStore } from '../../world/store.ts';
 import { paidMembers } from '../logic/coinFloat.ts';
 import {
   EMPTY_BUBBLES,
@@ -235,6 +236,14 @@ export function useBubbles(
 
   useEffect(() => subscribeLedgerAppended(news => {
     store.offerSalary(paidMembers(news.entries));
+  }), [store]);
+
+  // A member's new badge, said by the member; a company milestone is the banner's (components/world/PayrollToasts.tsx).
+  useEffect(() => subscribeMilestones(reached => {
+    store.offerFacts(reached.flatMap(m => {
+      const badge = m.agentId === null ? undefined : MILESTONES.find(d => d.id === m.id)?.name;
+      return badge && m.agentId !== null ? [{ memberId: m.agentId, fact: { kind: 'milestone' as const, milestone: badge } }] : [];
+    }));
   }), [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);

@@ -8,19 +8,40 @@ import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/moti
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
 export const CLIPS = {
-  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up',
+  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up', jump: 'jump',
 } as const;
 export type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 
 /**
  * One-shot gestures: a nod (`emote-yes`, for example on payday), a head shake (`emote-no`, rework or failure),
  * a wave / hand-over (`interact-right`, coming in and handing a folder over) and picking something up
- * (`pick-up`, before carrying a folder over; block WU6).
+ * (`pick-up`, before carrying a folder over; block WU6), and a jump for joy (`jump`, a company milestone; block U17).
  */
-export type Emote = typeof CLIPS.yes | typeof CLIPS.no | typeof CLIPS.wave | typeof CLIPS.pickUp;
-export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.pickUp];
+export type Emote = typeof CLIPS.yes | typeof CLIPS.no | typeof CLIPS.wave | typeof CLIPS.pickUp | typeof CLIPS.jump;
+export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.pickUp, CLIPS.jump];
 /** An emote plays its clip this many times, then the person goes back to sitting or standing. */
 export const EMOTE_REPEATS = 2;
+
+/** The clip an emote plays: a seated person cheers with the arms instead (the jump's legs would go through the chair). */
+export function emoteClip(emote: Emote, pose: Spot['pose']): Emote {
+  return emote === CLIPS.jump && pose === 'sit' ? CLIPS.yes : emote;
+}
+
+/** How often an emote's clip runs: a jump once, the others EMOTE_REPEATS times. */
+export function emoteRepeats(emote: Emote): number {
+  return emote === CLIPS.jump ? 1 : EMOTE_REPEATS;
+}
+
+/** The jump's height and time: the clip only moves arms and legs, so the body is lifted here. */
+export const HOP_HEIGHT = 0.16;
+export const HOP_SEATED = 0.05;
+export const HOP_SECONDS = 0.5;
+
+/** Height above the resting place `seconds` into a hop; 0 before, after and at both ends. */
+export function hopHeight(seconds: number, pose: Spot['pose']): number {
+  if (!(seconds > 0) || seconds >= HOP_SECONDS) return 0;
+  return (pose === 'sit' ? HOP_SEATED : HOP_HEIGHT) * Math.sin((seconds / HOP_SECONDS) * Math.PI);
+}
 
 // ---- Walking and turning ----
 

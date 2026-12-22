@@ -1,5 +1,5 @@
 // Block P3b: rules behind the main screen's panel fixes (roster card, disconnected state, shortcuts,
-// member names, toast placement, the expansion banner, token wording).
+// member names, toast placement, the milestone banner, token wording).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { presenceBeforeDisconnect, quotedSegments, workLine, type MemberPresence
 import { shortcutLabel } from '../src/utils/shortcutLabel.ts';
 import { resolveMemberId } from '../src/utils/memberRef.ts';
 import { nextToastPlace, placeToasts, type Box } from '../src/utils/toastPlacement.ts';
-import { expansionSentence, MILESTONE_SHOW_MS } from '../src/components/world/payrollFeedback.ts';
+import { milestoneSentence, MILESTONE_SHOW_MS } from '../src/components/world/payrollFeedback.ts';
 import { formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
 import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
 
@@ -95,14 +95,11 @@ test('disconnected: the notice says what is shown and balances its two lines (no
   assert.ok(!/h-9 px-4 sm:px-6 flex items-center gap-2 text-ao-body border-b/.test(chat), 'the notice may grow to two lines');
 });
 
-// ── 4. Expansion banner ─────────────────────────────────────────────────────────────────────────────
-test('expansion banner: says it was bought, not that the room already looks bigger', () => {
-  for (const s of [expansionSentence('大开间'), expansionSentence('')]) {
-    assert.ok(!/完成了/.test(s), s);
-    assert.match(s, /买下/);
-    assert.match(s, /还没|暂时/);
-  }
-  assert.match(expansionSentence('大开间'), /大开间/);
+// ── 4. Milestone banner ─────────────────────────────────────────────────────────────────────────────
+test('milestone banner: an expansion says what is there now (the room is drawn since block U1), and stays 5 to 15 seconds', () => {
+  const s = milestoneSentence([{ id: 'level-1', agentId: null, achievedAt: 1, backfilled: false, bonus: 0 }]);
+  assert.match(s, /大开间/);
+  assert.ok(!/画不出来|暂时看起来不变/.test(s), s);
   assert.ok(MILESTONE_SHOW_MS >= 5000 && MILESTONE_SHOW_MS <= 15000);
 });
 
