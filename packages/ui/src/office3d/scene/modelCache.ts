@@ -3,7 +3,8 @@
 // material and texture it loaded. A picture several models name is one texture (sharedTextures.ts).
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { isAllowedModelPath, isAllowedResourceUrl } from '../logic/furniture.ts';
+import { isAllowedModelPath, isAllowedResourceUrl, isMadeModel } from '../logic/furniture.ts';
+import { madeScene } from './madeFurniture.ts';
 import { isSharedTexture, releaseTexture, shareTextures, type SharedTexture } from './sharedTextures.ts';
 
 /** A URL the loader is never allowed to fetch is rewritten to this, which fails without a request. */
@@ -30,13 +31,16 @@ export class ModelCache {
   }
 
   load(path: string): Promise<LoadedModel> {
-    if (!isAllowedModelPath(path)) return Promise.reject(new Error('不在内置模型列表里'));
+    if (!isAllowedModelPath(path) && !isMadeModel(path)) return Promise.reject(new Error('不在内置模型列表里'));
     const hit = this.entries.get(path);
     if (hit) return hit;
     const held: SharedTexture[] = [];
     const letGo = () => held.splice(0).forEach(releaseTexture);
     const loader = new GLTFLoader(this.manager).register(parser => shareTextures(parser, held));
-    const p = loader.loadAsync(path).then(gltf => {
+    // What is drawn by code (scene/madeFurniture.ts) comes the same way, without a request.
+    const file: Promise<Pick<GLTF, 'scene'>> = isMadeModel(path) ? Promise.resolve({ scene: madeScene(path) }) : loader.loadAsync(path);
+    const p = file.then(read => {
+      const gltf = read as GLTF;
       const box = new THREE.Box3().setFromObject(gltf.scene);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());

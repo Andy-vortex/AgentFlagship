@@ -36,6 +36,8 @@ interface PersonProps {
 /** The folder of a hand-over: held at the right hand, in front of the body, at hip height (block WU6). */
 const FOLDER_AT: [number, number, number] = [0.14, 0.3, 0.1];
 const FOLDER_COLOR = '#f2b84b';
+/** One white point: with a picture on it the ring is drawn by the same program as the shadow under the room (FloatShadow in Room.tsx). */
+const WHITE_POINT = new Uint8Array([255, 255, 255, 255]);
 
 export function Person({ id, model, spot, working, carrying = false, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
@@ -242,7 +244,9 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       {selected && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
           <ringGeometry args={[0.3, 0.36, 48]} />
-          <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false} />
+          <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false}>
+            <dataTexture attach="map" args={[WHITE_POINT, 1, 1]} needsUpdate />
+          </meshBasicMaterial>
         </mesh>
       )}
       {/*
