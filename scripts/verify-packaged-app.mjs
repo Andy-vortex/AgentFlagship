@@ -5,12 +5,15 @@
 // verifies the four startup/shutdown invariants, and writes sanitized diagnostics on failure.
 //
 // CLI usage:
-//   node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>]
+//   node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>] [--idle-ms <ms>]
+// --idle-ms leaves the started app alone that long before its memory is read and it is closed; the
+// time limit grows by exactly that much. Measurements are printed only, they never fail the check.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { directorySize, kernelStartMs, measurementLines, treeMemory } from './app-measure.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -777,13 +780,15 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const pageTimeoutMs = options.pageTimeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS;
   const uiTimeoutMs = options.uiTimeoutMs ?? DEFAULT_UI_TIMEOUT_MS;
   const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+  const idleMs = options.idleMs ?? 0;
+  const readMemory = options.readMemory ?? treeMemory;
   const logDir = options.logDir ? path.resolve(options.logDir) : null;
   const listProcesses = options.listProcesses ?? listSystemProcesses;
   const createCdp = options.createCdp ?? ((url) => new CdpClient(url));
   const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
   const startedAt = Date.now();
-  const overallDeadline = startedAt + totalTimeoutMs;
+  const overallDeadline = startedAt + totalTimeoutMs + idleMs;
   const remainingMs = () => Math.max(0, overallDeadline - Date.now());
 
   let currentStep = 'resolve-executable';
@@ -874,10 +879,12 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let stopRecord = null;
   let kernelShutdown = null;
   let failedError = null;
+  const startup = {};
+  let memory = null;
 
   const ensureNotTimedOut = () => {
     if (Date.now() >= overallDeadline) {
-      throw new Error(`总时限超时（${totalTimeoutMs} ms），卡在步骤 [${currentStep}]${tailText()}`);
+      throw new Error(`总时限超时（${totalTimeoutMs + idleMs} ms），卡在步骤 [${currentStep}]${tailText()}`);
     }
   };
 
@@ -892,6 +899,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
   try {
     currentStep = 'spawn-app';
+    const spawnedAt = Date.now();
     const child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
@@ -941,6 +949,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 等待 DevTools 调试端口超时（${devToolsTimeoutMs} ms），未生成 DevToolsActivePort 且 stderr 未出现监听地址${tailText()}`);
     }
 
+    startup.devToolsMs = Date.now() - spawnedAt;
+
     currentStep = 'connect-devtools';
     cdp = createCdp(devTools.wsUrl);
     await cdp.open(Math.min(10_000, remainingMs()));
@@ -964,6 +974,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 未发现地址为应用本机界面（http://127.0.0.1:<port>/）的 page 目标${tailText()}`);
     }
+    startup.pageMs = Date.now() - spawnedAt;
     pageUrl = pageTarget.url;
     kernelPort = Number(APP_URL_PATTERN.exec(pageUrl)?.[1] ?? 0);
 
@@ -1014,6 +1025,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       );
     }
 
+    startup.shellMs = Date.now() - spawnedAt;
+
     // Assertion (c): Authenticated /api/bootstrap & WebSocket succeeded without logging token
     currentStep = 'assert-bootstrap-loaded';
     const bootstrapDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
@@ -1039,6 +1052,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         `步骤 [${currentStep}] 首屏启动数据或带令牌连接未就绪（kernelStatus=${uiState?.kernelStatus}, hasCenterColumn=${uiState?.hasCenterColumn}, hasComposer=${uiState?.hasComposer}, alert=${JSON.stringify(sanitizeLogText(uiState?.alertText ?? ''))}）${tailText()}`,
       );
     }
+
+    startup.connectedMs = Date.now() - spawnedAt;
 
     // Assertion (d): Isolated data directory and logs created
     currentStep = 'assert-isolated-data-and-logs';
@@ -1069,6 +1084,19 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     if (kernelPids.length === 0) {
       const summary = descendants.map((d) => `${d.pid}:${d.name}`).join(', ') || '(none)';
       throw new Error(`步骤 [${currentStep}] 在应用进程树（rootPid=${appPid}）中未找到 Rust 内核子进程（后代进程: ${summary}）${tailText()}`);
+    }
+
+    // Measurement only: memory of the app's process tree after it was left alone for idleMs.
+    if (idleMs > 0) {
+      currentStep = 'idle-memory';
+      const idleUntil = Date.now() + idleMs;
+      while (Date.now() < idleUntil) {
+        ensureNotTimedOut();
+        ensureAppAlive();
+        await sleep(Math.min(250, Math.max(1, idleUntil - Date.now())));
+      }
+      const tree = [appPid, ...findDescendantProcesses(appPid, listProcesses(platform)).map((proc) => proc.pid)];
+      memory = readMemory(tree, kernelPids, platform);
     }
 
     // 4. Normal shutdown through the app's own `before-quit -> kernelManager.stop() -> app.exit(0)` path:
@@ -1149,6 +1177,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] ${err instanceof Error ? err.message : String(err)}${tailText()}`, { cause: err });
     }
 
+    startup.kernelMs = kernelStartMs(desktopKernelLogText, appPid);
+
     currentStep = 'done';
     return {
       executable: resolved.executable,
@@ -1164,6 +1194,10 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       totalMs: Date.now() - startedAt,
       stopMs,
       exitCode: stopResult.code,
+      startup,
+      size: directorySize(resolved.appRoot),
+      idleMs,
+      memory,
     };
   } catch (err) {
     failedError = err;
@@ -1218,6 +1252,7 @@ export function parseCliArgs(argv) {
   let targetDir = null;
   let logDir = process.env.AF_SMOKE_LOG_DIR || null;
   let totalTimeoutMs = DEFAULT_TOTAL_TIMEOUT_MS;
+  let idleMs = 0;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') return { help: true };
@@ -1233,11 +1268,19 @@ export function parseCliArgs(argv) {
       totalTimeoutMs = parsed;
       continue;
     }
+    if (arg === '--idle-ms') {
+      const parsed = Number(argv[++i]);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new Error('--idle-ms 必须是非负整数');
+      }
+      idleMs = parsed;
+      continue;
+    }
     if (!targetDir && !arg.startsWith('-')) {
       targetDir = arg;
     }
   }
-  return { help: false, targetDir, logDir, totalTimeoutMs };
+  return { help: false, targetDir, logDir, totalTimeoutMs, idleMs };
 }
 
 async function main() {
@@ -1249,13 +1292,14 @@ async function main() {
     return 2;
   }
   if (parsed.help || !parsed.targetDir) {
-    console.error('用法: node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>]');
+    console.error('用法: node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>] [--idle-ms <ms>]');
     return 2;
   }
   try {
     const result = await verifyPackagedApp(parsed.targetDir, {
       logDir: parsed.logDir,
       totalTimeoutMs: parsed.totalTimeoutMs,
+      idleMs: parsed.idleMs,
     });
     console.log('[verify-packaged-app] 通过:');
     console.log(`  - executable:     ${result.executable} (${result.executableResolution})`);
@@ -1267,6 +1311,7 @@ async function main() {
     console.log(`  - stopMs:         ${result.stopMs} ms`);
     console.log(`  - totalMs:        ${result.totalMs} ms`);
     console.log(`  - exitCode:       ${result.exitCode}`);
+    for (const line of measurementLines(result)) console.log(line);
     return 0;
   } catch (error) {
     const msg = sanitizeLogText(error instanceof Error ? error.message : String(error));
