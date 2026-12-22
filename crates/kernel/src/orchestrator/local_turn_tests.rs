@@ -421,3 +421,40 @@ async fn a_planning_reads_the_copy_and_says_when_it_is_old() {
     assert_eq!(work::planning(&f.state, &plain).await.unwrap().folder, plain);
     f.end().await;
 }
+
+// The code tools an orchestrator's MCP server offers read the copy too (L4b acceptance, advice 1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mcp_code_tools_read_the_copy() {
+    let f = Fixture::new("l6-mcp").await;
+    let folder = f.user.to_string_lossy().into_owned();
+    std::fs::write(f.user.join("kept.ts"), "export function inTheCopy() { return 1; }\n").unwrap();
+    work::planning(&f.state, &folder).await.unwrap();
+    std::fs::write(f.user.join("later.ts"), "export function onlyInTheFolder() { return 2; }\n").unwrap();
+    let sid = f.session.clone();
+    f.state
+        .db
+        .call(move |conn| {
+            for tool in ["get_repo_map", "find_symbol", "read_symbol_body"] {
+                let id = format!("mcp:{tool}");
+                let all = super::plugins::catalog(conn, &sid, &[])?.unwrap();
+                let item = all["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(id)).unwrap();
+                let grant = json!({"id": id, "enabled": true, "revision": item["revision"], "confirmed": true});
+                super::plugins::change(conn, &sid, &grant, &[])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let call = async |tool: &str, mut args: Value| {
+        args["session_id"] = json!(f.session);
+        crate::mcp::tools::call(&f.state, tool, args).await.map(|v| v.to_string()).unwrap_or_else(|e| e.message)
+    };
+    let map = call("get_repo_map", json!({})).await;
+    assert!(map.contains("kept.ts") && !map.contains("later.ts"), "{map}");
+    let found = call("find_symbol", json!({"query": "onlyInTheFolder"})).await;
+    assert!(!found.contains("later.ts"), "{found}");
+    assert!(call("read_symbol_body", json!({"file_path": "kept.ts"})).await.contains("inTheCopy"));
+    let body = call("read_symbol_body", json!({"file_path": "later.ts"})).await;
+    assert!(!body.contains("return 2"), "{body}");
+    f.end().await;
+}

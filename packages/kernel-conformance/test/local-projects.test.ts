@@ -150,6 +150,31 @@ describe('local folder projects', () => {
     assert.deepEqual(snapshot(folder), before);
   });
 
+  it('compacts a conversation from the internal copy, never in the folder', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, { script: { reply: { text: '你好。' } } });
+    const folder = path.join(kernel.root, '我的 资料');
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    const w: World = { kernel, events: await kernel.ws<any>(), folder };
+    const project = await importFolder(w);
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '压缩', workspacePath: folder } });
+    const sessionId = created.body.session.session.id;
+    for (const content of ['你好', '再问候一次', '第三次问候', '第四次问候']) {
+      const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content } });
+      await w.events.waitFor('MESSAGE_UPDATED', e => e.message.sessionId === sessionId && e.message.type === 'EXECUTION_FEEDBACK' &&
+        e.message.streaming === false && e.message.timestamp >= sent.body.message.timestamp, 60_000);
+    }
+    const checkpoint = '## 1. 用户目标与关键请求\n- 指挥官多次问候主控\n## 5. 待跟进事项\n- 暂无';
+    kernel.setScript({ reply: { text: checkpoint } });
+    const before = kernel.calls().length;
+    const compacted = await kernel.api<any>('POST /api/sessions/{id}/compact', { params: { id: sessionId } });
+    assert.deepEqual([compacted.status, compacted.body.compacted, compacted.body.rollingSummary], [200, true, checkpoint]);
+    const calls = kernel.calls().slice(before);
+    assert.ok(calls.some(c => c.role === 'supervisor'), JSON.stringify(calls));
+    const mirror = realpathSync.native(path.join(copyOf(w, project), 'mirror'));
+    for (const call of calls) assert.equal(realpathSync.native(String(call.cwd)), mirror);
+  });
+
   it('leaves Git projects alone', async t => {
     const w = await open(t, { '.git/HEAD': 'ref: refs/heads/main\n', 'sub/a.txt': 'a' });
     for (const folder of [w.folder, path.join(w.folder, 'sub')]) {
