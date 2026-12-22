@@ -707,6 +707,49 @@ def scene_furniture(s):
     run_scene(s, 'office3d-furniture', body, allow=[('PUT', '/api/office3d/diy-config')])
 
 
+# U3: one picture per set; together the sets show every floor (8), wall (10), light (6) and view (6). Keys: logic/decor.ts.
+DECOR_SETS = [
+    ('cream-stars', 'floor-wood.oak', 'wall-paint.cream', 'light-string.star', 'window-view.city'),
+    ('mint-lanterns', 'floor-tile.white', 'wall-paint.mint', 'light-lantern.paper', 'window-view.forest'),
+    ('sky-pendants', 'floor-wood.ash', 'wall-paint.sky', 'light-pendant.group', 'window-view.sea'),
+    ('sakura-warm', 'floor-herringbone.honey', 'wall-paint.sakura', 'light-ambient.warm', 'window-view.city'),
+    ('fog-cool', 'floor-carpet.slate', 'wall-paint.fog', 'light-ambient.cool', 'window-view.rain'),
+    ('brick-neon', 'floor-checker.mono', 'wall-brick.red', 'light-neon.edge', 'window-view.stars'),
+    ('walnut-pendants', 'floor-terrazzo.cream', 'wall-panel.walnut', 'light-pendant.group', 'window-view.snow'),
+    ('chalk-stars', 'floor-wood.oak', 'wall-chalkboard.green', 'light-string.star', 'window-view.stars'),
+    ('books-lanterns', 'floor-herringbone.honey', 'wall-bookshelf.oak', 'light-lantern.paper', 'window-view.snow'),
+    ('plants-warm', 'floor-carpet.grass', 'wall-plants.ivy', 'light-ambient.warm', 'window-view.forest'),
+]
+
+
+def decor_open(s, level, keys):
+    """Opens the 3D view at `level` with decor put up through the page switch __AO_OFFICE3D_DECOR__ (None: as built)."""
+    close_stage(s)
+    decor = None if keys is None else dict(zip(('floor', 'wall', 'light', 'window'), ('decor.' + k for k in keys)))
+    s.page.evaluate("""([level, decor]) => { window.__AO_OFFICE3D_LEVEL__ = level;
+      if (decor) window.__AO_OFFICE3D_DECOR__ = decor; else delete window.__AO_OFFICE3D_DECOR__; }""", [level, decor])
+    open_view(s, '3d')
+    wait_3d(s, 2000)
+    expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
+    expect(tid(s, 'office3d-fallback')).to_have_count(0)
+
+
+def scene_decor(s, hour):
+    """U3: the room with each set of decor, by day in both themes; in the evening the lamps and the lit city. The
+    room as built comes first: only the sky in its windows is new."""
+    def body(scene):
+        for name, *keys in [('as-built',)] + DECOR_SETS:
+            decor_open(s, 1, keys or None)
+            each_theme(s, lambda theme: s.shot(scene, f'office3d-decor-{name}-{theme}-{hour}-1440'))
+        # An L-shaped floor and the wall that closes its notch.
+        name, *keys = DECOR_SETS[8]
+        decor_open(s, 5, keys)
+        s.shot(scene, f'office3d-decor-L5-{name}-light-{hour}-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_DECOR__; }')
+    run_scene(s, 'office3d-decor', body, console_ok=world_404)
+
+
 def scene_payroll(s):
     """A payroll for two members while the 3D office is open: the toast (bottom right, or moved off the stage's
     name tags, coins and panels, P3b) and coins over their heads."""
@@ -1234,6 +1277,11 @@ with sync_playwright() as api:
             flat = Shots(browser, advice, None, clock + NO_WEBGL + 'window.__AO_OFFICE3D_TEAM__ = 8;', 'no-webgl'); pages.append(flat)
             scene_room(flat, 'office3d-fallback', fallback=True)
             flat.close()
+        if not only or 'office3d-decor' in only:
+            for hour, minutes in (('day', CLOCK), ('evening', 1230)):
+                dc = Shots(browser, advice, None, f'window.__AO_OFFICE3D_CLOCK__ = {minutes};window.__AO_OFFICE3D_TEAM__ = 12;', 'decor-' + hour); pages.append(dc)
+                scene_decor(dc, hour)
+                dc.close()
         if not only or 'office3d-levels' in only:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
