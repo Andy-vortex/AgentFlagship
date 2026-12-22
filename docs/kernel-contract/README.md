@@ -6,7 +6,7 @@ The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole loc
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (93: 92 under `/api`, plus the static UI; 8 of them `x-kernel: rust-only`, see "Small world"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (102: 101 under `/api`, plus the static UI; 17 of them `x-kernel: rust-only`, see "Small world" and "Local folder projects"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
 | [`world-operations.json`](./world-operations.json) | Declaration of the 8 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs:38-58` | written |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 19 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
@@ -85,10 +85,10 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 93 | 93 | 85 shared routes plus the 8 rust-only world routes (`world-*.test.ts`) |
-| HTTP routes with a success case | 93 | 93 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts` |
-| `/api` routes refused without token / with a wrong token | 92 | 92 | one generic test walks every operation in `openapi.yaml` |
-| Server events observed (and schema-checked) | 19 | 19 | 16 core events plus the 3 rust-only world events (`world-*.test.ts`) |
+| HTTP routes with at least one conformance case | 102 | 102 | 85 shared routes plus the rust-only ones: 8 world routes (`world-*.test.ts`) and 9 local folder routes (`local-projects.test.ts`) |
+| HTTP routes with a success case | 102 | 102 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts`; local folder routes through `local-projects.test.ts` |
+| `/api` routes refused without token / with a wrong token | 101 | 101 | one generic test walks every operation in `openapi.yaml` |
+| Server events observed (and schema-checked) | 20 | 20 | 16 core events plus the rust-only ones: 3 world events (`world-*.test.ts`) and `LOCAL_PROJECT_UPDATED` (`local-projects.test.ts`) |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
@@ -109,6 +109,16 @@ Stages 2 and 3 add world and member profiles, a ledger with salaries and purchas
 - All of it is additive, so `PROTOCOL_VERSION` stays 1. That relies on clients ignoring event types they do not know.
 - Status: the Rust kernel serves all eight world routes and sends all three events. The `test/world-*.test.ts` files run when `AO_KERNEL_FEATURES` lists `world` (enabled by default). Money moves only after the kernel's start-up check of the ledger has run and found it sound: before that, or when the check finds the ledger corrupt, purchases answer `503 WORLD_LEDGER_CORRUPT` (the message says which of the two) and salaries wait for the next sound check; the routes that move no money keep working. A check that cannot run to the end (for example a locked database) is tried again in the background after about 5 s, 15 s and 60 s, then every 5 minutes, until one runs to the end; a check that finds the ledger corrupt is not retried.
 - Session titles, the same in the Rust kernel and in the UI: `PATCH /api/sessions/{id}` and `POST /api/sessions` trim a `title` at both ends (the set `String.prototype.trim` uses: U+FEFF is trimmed, U+0085 is not), then refuse it with `400 INVALID_SESSION` when it is empty, contains a control character (category Cc: U+0000–U+001F, U+007F–U+009F, so line breaks and tabs too) or is longer than 100 Unicode code points; the trimmed title is stored. On `POST`, an absent title or one that trims to nothing still gets the default title. `crates/kernel/src/repo/session_title_cases.json` pins the rule.
+
+## Local folder projects (Rust kernel only)
+
+A folder that is not a Git repository can be opened as a project through an internal copy (a private Git repository under `<data>/local/<id>/mirror`). The user's folder is only read; so far no run uses the copy.
+
+- Types, routes and codes: `packages/shared/src/local-projects.ts`. `LOCAL_PROJECT_ROUTES` and `LOCAL_PROJECT_ERROR_CODES` must match `openapi.yaml` (`scripts/contract/drift.test.mjs`).
+- Course: `POST …/inspect` (is it Git, can it be opened) → `POST /api/local-projects` with the user's consent to the copy → scan → copy → `READY`. Up to 10 000 files and 1 GiB import directly; up to 20 000 files and 2 GiB stop at `NEEDS_APPROVAL` with an `ask`; anything larger is `TOO_LARGE` and no answer lets it in.
+- The answer to an `ask` (`POST …/answer`) is the user's: only the UI sends it, no MCP tool does, and members never get the session token. It is for one project and one import; the next refresh of a large folder asks again.
+- The report lists what was left out by reason. Sensitive names come in one by one (`include`); larger files by raising `singleFileBytes` up to 200 MiB; links, cloud-only and unreadable files cannot be brought in from here.
+- `volume` (file system, write-back, free space) is `unknown` / `null` until the kernel can tell; clients must not read "unknown" as "fine".
 
 ## Benchmark
 

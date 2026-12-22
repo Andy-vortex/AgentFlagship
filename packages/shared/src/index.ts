@@ -16,3 +16,4 @@ export * from './consent.js';
 export * from './world.js';
 export * from './org.js';
 export * from './schedule.js';
+export * from './local-projects.js';
