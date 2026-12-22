@@ -689,7 +689,7 @@ def scene_arrange(s):
             s.page.get_by_role('button', name='关闭布置').click()
             expect(panel).to_have_count(0)
         s.size(1440, 900)
-    run_scene(s, 'arrange-panel', body, allow=[('PUT', '/api/office3d/diy-config')])
+    run_scene(s, 'arrange-panel', body, allow=[('PUT', '/api/world/layout/')])
 
 
 def scene_furniture(s):
@@ -724,7 +724,128 @@ def scene_furniture(s):
         for key, zone in (('4', 'lounge'), ('1', 'desks')):
             wings_key_shot(s, scene, key, zone, f'office3d-furniture-{zone}-light-1440')
         close_stage(s)
-    run_scene(s, 'office3d-furniture', body, allow=[('PUT', '/api/office3d/diy-config')])
+    run_scene(s, 'office3d-furniture', body, allow=[('PUT', '/api/world/layout/')])
+
+
+def scene_layout(s):
+    """U5: furniture arranged with an older version (in the 3D settings) moves into the kernel's layout when the 3D view
+    opens; then put out, move, turn and put away, change the decor, an office rearranged by another page (409), and an
+    expansion that leaves a piece without a place: it goes back to the store room and the view says so once."""
+    diy = 'api/office3d/diy-config'
+    auth = {'Authorization': 'Bearer ' + (Path(s.kernel.tmp) / 'fixture-session').read_text()}
+
+    def layout():
+        return s.world.call('GET', '/api/world')['layout']
+
+    def until(check, what):
+        for _ in range(60):
+            if check():
+                return
+            s.page.wait_for_timeout(100)
+        raise AssertionError('not in time: ' + what)
+
+    def old_items():
+        items = s.page.request.get(s.kernel.url + diy, headers=auth).json()['config']['items']
+        return [i for i in items if i['id'].startswith('af-office:grid:')]
+
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-layout', 'salaries': [
+            {'taskId': f'layout-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-layout'}
+            for n in range(300)]})
+        bought = []
+
+        def buy(item_id):
+            bought.append(item_id)
+            return s.world.call('POST', '/api/world/purchases', {
+                'itemId': item_id, 'payer': {'kind': 'treasury'}, 'requestId': f'layout-buy-{len(bought):03d}'})['owned']['id']
+        plant, bear, chair, lamp = (buy('furniture.' + n) for n in ('plant-small', 'teddy-bear', 'lounge-chair', 'floor-lamp'))
+        for n in ('books', 'trashcan', 'side-table'):
+            buy('furniture.' + n)
+        for n in ('floor.wood', 'floor.tile', 'wall.mint', 'light.warm'):
+            buy('decor.' + n)
+        # What an older version stored: cell (col, row) at 0.4 + n * 0.4, the turn in degrees.
+        def old(owned_id, name, col, row, deg):
+            return dict(id='af-office:grid:' + owned_id, name=name, shape='glb', glbUrl='/models/furniture/pottedPlant.glb', x=0.4 + col * 0.4, y=0,
+                        z=0.4 + row * 0.4, sx=1, sy=1, sz=1, rotationY=deg, color='#ffffff', material='matte', animation='none', visible=True)
+        answer = s.page.request.put(s.kernel.url + diy, headers=auth, data={'lightingMode': 'auto', 'items': [
+            old(plant, '小绿植', 8, 14, 0), old(bear, '小熊', 10, 14, 90)]})
+        assert answer.ok, (answer.status, answer.text())
+        assert len(old_items()) == 2, old_items()
+        s.pump()
+        open_3d(s)
+        until(lambda: not old_items(), 'the old entries go away')
+        assert [(p['ownedId'], p['col'], p['row'], p['rotation']) for p in layout()['placements']] == [(plant, 8, 14, 0), (bear, 10, 14, 90)], layout()
+        s.pump()
+
+        tid(s, 'office3d-arrange-btn').click()
+        panel = tid(s, 'office3d-arrange')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_text('摆着的 2 件')).to_be_visible()
+        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        row = lambda owned_id: panel.locator(f'[data-owned-id="{owned_id}"]')
+        # Find it, put it out, move it, turn it.
+        tid(s, 'office3d-arrange-search').fill('没有这件')
+        expect(panel.get_by_text('没有找到这样的家具')).to_be_visible()
+        tid(s, 'office3d-arrange-search').fill('灯')
+        expect(panel.get_by_test_id('office3d-arrange-piece')).to_have_count(1)
+        row(lamp).get_by_role('button', name='摆上').click()
+        until(lambda: any(p['ownedId'] == lamp for p in layout()['placements']), 'the lamp stands')
+        at = lambda owned_id: next(p for p in layout()['placements'] if p['ownedId'] == owned_id)
+        col = at(lamp)['col']
+        row(lamp).get_by_role('button', name='往右挪一格').click()
+        until(lambda: at(lamp)['col'] == col + 1, 'the lamp moved')
+        row(lamp).get_by_role('button', name='转 90 度').click()
+        until(lambda: at(lamp)['rotation'] == 90, 'the lamp turned')
+        tid(s, 'office3d-arrange-search').fill('')
+        s.pump()
+        panel.evaluate('e => { e.scrollTop = 0; }')
+        each_theme(s, lambda theme: s.shot(scene, f'arrange-layout-{theme}-1440'))
+        row(lamp).get_by_role('button', name='收回仓库').click()
+        until(lambda: all(p['ownedId'] != lamp for p in layout()['placements']), 'the lamp is away')
+        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+
+        # The decor page.
+        panel.get_by_role('tab', name='装修').click()
+        expect(panel.get_by_text('仓库里有 4 件装修，可以换上。')).to_be_visible()
+        floor = tid(s, 'office3d-decor-floor')
+        tile = floor.locator('[data-decor-item="decor.floor.tile"]')
+        tile.click()
+        expect(tile).to_have_attribute('aria-pressed', 'true')
+        until(lambda: layout()['decor'].get('floor', {}).get('itemId') == 'decor.floor.tile', 'the floor is in use')
+        each_theme(s, lambda theme: s.shot(scene, f'arrange-decor-{theme}-1440'))
+        floor.get_by_role('button', name='默认').click()
+        until(lambda: 'floor' not in layout()['decor'], 'the default floor is back')
+        s.pump()
+
+        # Another page moves the bear; this one has not heard of it (no event handed over) and moves the plant.
+        panel.get_by_role('tab', name='家具').click()
+        s.world.call('PUT', f'/api/world/layout/placements/{bear}', {'col': 11, 'row': 14, 'rotation': 0, 'revision': layout()['revision']})
+        row(plant).get_by_role('button').first.click()
+        row(plant).get_by_role('button', name='往左挪一格').click()
+        told = tid(s, 'office3d-arrange-refused')
+        expect(told).to_contain_text('布置刚在别处改过，已换成最新的样子')
+        assert at(plant)['col'] == 8 and at(bear)['col'] == 11, layout()
+        expect(row(bear)).to_contain_text('第 12 列')
+        panel.evaluate('e => { e.scrollTop = 0; }')
+        each_theme(s, lambda theme: s.shot(scene, f'arrange-conflict-{theme}-1440'))
+        row(plant).get_by_role('button', name='往左挪一格').click()
+        until(lambda: at(plant)['col'] == 7, 'the second try goes through')
+        expect(told).to_have_count(0)
+        s.page.get_by_role('button', name='关闭布置').click()
+
+        # The office grows: both pieces stand where a desk or a lane is now.
+        buy('room.open-plan')
+        s.pump()
+        notice = tid(s, 'office3d-layout-notice')
+        expect(notice).to_contain_text('原来的位置放不下了，已经收回仓库')
+        until(lambda: layout()['placements'] == [], 'the pieces are away')
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'arrange-outgrown-{theme}-1440'))
+        notice.get_by_role('button', name='知道了').click()
+        expect(notice).to_be_hidden()
+        close_stage(s)
+    run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
+              console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])
 
 
 def scene_payroll(s):
@@ -1187,6 +1308,11 @@ with sync_playwright() as api:
             for scene in funded_world_scenes:
                 scene(funded)
             funded.close()
+        if not only or 'arrange-layout' in only:
+            rearranged = World(); worlds.append(rearranged)
+            lay = Shots(browser, advice, rearranged, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'arrange-layout'); pages.append(lay)
+            scene_layout(lay)
+            lay.close()
         if not only or 'shop-tabs' in only:
             stocked = World(stocked=True); worlds.append(stocked)
             shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)

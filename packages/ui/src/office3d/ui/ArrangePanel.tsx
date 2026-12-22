@@ -1,8 +1,9 @@
 // 「布置办公室」: the company's furniture on the grid of the office plan (only furniture the treasury owns
 // can be placed; logic/furnitureGrid.ts), the few built-in pieces switched on or off between fixed
-// spots, and when the lamps are on.
+// spots, and when the lamps are on; on a second page the decor in use (DecorSection). Furniture and decor
+// are the kernel's layout: what it refused, and that the office was rearranged elsewhere, is said on top.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import type { Office3DLightingMode } from '@agent-office/shared';
+import type { FurnitureZone, Office3DLightingMode } from '@agent-office/shared';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Loader2, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
@@ -11,6 +12,11 @@ import {
   PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
+import { describeWorldFailure } from '../../world/api.ts';
+import { useWorldStore } from '../../world/store.ts';
+import { refusalLines } from '../logic/layoutShown.ts';
+import { SEARCH_FROM, filterRows, groupRows, zonesToOffer } from '../logic/storageFilter.ts';
+import { DecorSection } from './DecorSection';
 import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
 import { GRID_LEGEND, gridCellKinds } from '../logic/gridMap.ts';
 import { useEscape } from './useEscape';
@@ -27,9 +33,12 @@ interface ArrangePanelProps {
   /** The room as drawn now; with `furniture`, the grid section shows (the world is ready). */
   plan?: OfficePlan;
   furniture?: readonly FurnitureRow[] | null;
-  /** Opens the shop on its furniture tab (shown when the store room is empty). */
-  onOpenShop?: () => void;
+  /** Opens the shop on a tab (furniture when the store room is empty, decor from the 装修 page). */
+  onOpenShop?: (tab: 'furniture' | 'decor') => void;
 }
+
+const PAGES = [{ id: 'furniture', label: '家具' }, { id: 'decor', label: '装修' }] as const;
+type Page = (typeof PAGES)[number]['id'];
 
 export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
   const { pieces, config, setPiece, setLighting, saveFailed, phase, retry, retrying, retrySave, notStored } = arrangement;
@@ -37,6 +46,17 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
   const locked = phase !== 'ready';
   const [pieceNote, setPieceNote] = useState('');
+  const pagesId = useId();
+  const [picked, setPage] = useState<Page>('furniture');
+  const paged = !!(plan && furniture);
+  const page = paged ? picked : 'furniture';
+  const onPageKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const next: Page = e.key === 'Home' ? 'furniture' : e.key === 'End' ? 'decor' : page === 'furniture' ? 'decor' : 'furniture';
+    setPage(next);
+    ref.current?.querySelector<HTMLElement>(`[data-arrange-page="${next}"]`)?.focus();
+  };
   const changePiece = (id: string, next: PieceState) => {
     const result = setPiece(id, next);
     // A new piece the stored list cannot hold is not claimed as placed (review round 3, N5).
@@ -81,6 +101,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <X size={14} aria-hidden="true" />
         </button>
       </div>
+      <LayoutRefusals />
       {notStored.length > 0 && (
         // A change accepted here and then refused when saved (another tab filled the stored list): never silent.
         <p className="o3d-shop-flow__head" role="alert" data-testid="office3d-arrange-not-stored" style={{ margin: 0 }}>
@@ -106,7 +127,18 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <button type="button" className="o3d-btn" onClick={retry}>再试一次</button>
         </div>
       )}
-      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked} onOpenShop={onOpenShop} onTouch={keepFocus} />}
+      {paged && (
+        <div className="o3d-shop-tabs" role="tablist" aria-label="布置什么">
+          {PAGES.map(p => (
+            <button key={p.id} type="button" role="tab" className="o3d-btn" data-arrange-page={p.id} id={`${pagesId}-${p.id}`}
+              aria-selected={page === p.id} aria-controls={`${pagesId}-page`} tabIndex={page === p.id ? 0 : -1}
+              onClick={() => setPage(p.id)} onKeyDown={onPageKey}>{p.label}</button>
+          ))}
+        </div>
+      )}
+      <div className="o3d-shop-body" {...(paged ? { role: 'tabpanel', id: `${pagesId}-page`, 'aria-labelledby': `${pagesId}-${page}` } : {})}>
+      {page === 'decor' ? <DecorSection onOpenShop={onOpenShop && (() => onOpenShop('decor'))} /> : <>
+      {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked || !arrangement.canPlace} onOpenShop={onOpenShop} onTouch={keepFocus} />}
       <div className="o3d-panel__title">自带小物件</div>
       <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
       {OPTIONAL_PIECES.map(piece => {
@@ -152,6 +184,25 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           </button>
         ))}
       </div>
+      </>}
+      </div>
+    </div>
+  );
+}
+
+/** Layout changes the kernel did not take, above all because another page rearranged the office meanwhile. */
+function LayoutRefusals() {
+  const refused = useWorldStore(s => s.layoutSave.refused);
+  const catalog = useWorldStore(s => s.catalog);
+  if (!refused.length) return null;
+  const lines = refusalLines(refused, id => catalog?.items.find(i => i.id === id)?.name ?? id, r => {
+    const why = describeWorldFailure('arrangeOffice', r.error);
+    return `${why.headline.replace(/^[^：]*：/, '')}。${why.hint}`;
+  });
+  return (
+    <div role="alert" data-testid="office3d-arrange-refused">
+      {lines.map(line => <p key={line} className="o3d-shop-flow__head" style={{ margin: 0 }}>{line}</p>)}
+      <button type="button" className="o3d-btn" onClick={() => useWorldStore.getState().dismissLayoutRefusals()}>知道了</button>
     </div>
   );
 }
@@ -164,11 +215,18 @@ const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLe
 ];
 
 function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
-  arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: () => void; onTouch: (ownedId: string) => void;
+  arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: ArrangePanelProps['onOpenShop']; onTouch: (ownedId: string) => void;
 }) {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  const [query, setQuery] = useState('');
+  const [pickedZone, setZone] = useState<FurnitureZone | null>(null);
+  const zones = useMemo(() => zonesToOffer(rows), [rows]);
+  const zone = zones.some(z => z.id === pickedZone) ? pickedZone : null;
+  const searchable = rows.length >= SEARCH_FROM;
+  const found = useMemo(() => filterRows(rows, searchable ? query : '', zone), [rows, searchable, query, zone]);
+  const groups = groupRows(found);
   // Where Enter/Space on the grid map would put the selected piece; follows the piece after every move.
   const [cursor, setCursor] = useState<(GridCursor & { ownedId: string }) | null>(null);
   const placed = rows.filter(r => r.placement && r.model && !r.problem)
@@ -184,10 +242,10 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
         return;
       }
     }
-    const result = arrangement.setPlacement(row.ownedId, next, { name: row.item.name, model: row.model });
+    const result = arrangement.setPlacement(row.ownedId, next);
     if (!result.written) {
       // Never claim it was placed (B15 review fix 5): no room in the stored list, or not read yet.
-      setNote(result.reason ? PLACE_REFUSAL_TEXT[result.reason] : '布置还没读到，先不能改。');
+      setNote(result.reason ?? '布置还没读到，先不能改。');
       return;
     }
     setActiveId(next ? row.ownedId : null);
@@ -205,12 +263,15 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
   };
 
   return (
-    <section aria-label="公司的家具" data-testid="office3d-arrange-grid">
+    <section aria-label="公司的家具" data-testid="office3d-arrange-grid" className="o3d-shop-body">
       <div className="o3d-panel__title">公司的家具</div>
       <div className="o3d-panel__note">
         金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。
         选中一件后，也可以点一下格子图，用方向键选位置，回车或空格摆过去。
       </div>
+      {!arrangement.canPlace && (
+        <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>本地服务的版本太旧，还不能存家具的摆放；已经摆好的照样显示。更新后就能摆。</p>
+      )}
       <GridMap plan={plan} blocked={blocked} rows={rows} activeId={activeId} cursor={cursor}
         onCursor={setCursor} onPick={(row, at) => {
           const p = row.placement as GridPlacement;
@@ -223,11 +284,28 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
       {rows.length === 0 ? (
         <div className="o3d-row">
           <span className="o3d-panel__note o3d-row__label">仓库里还没有家具，去商店买一件就能摆放。</span>
-          {onOpenShop && <button type="button" className="o3d-btn" onClick={onOpenShop}>去商店</button>}
+          {onOpenShop && <button type="button" className="o3d-btn" onClick={() => onOpenShop('furniture')}>去商店</button>}
         </div>
       ) : (
-        <ul className="o3d-grid-list" aria-label="仓库和房间里的家具">
-          {rows.map(row => {
+        <>
+        {searchable && (
+          <input type="search" className="o3d-input" value={query} onChange={e => setQuery(e.target.value)}
+            aria-label="找家具" placeholder="找家具" data-testid="office3d-arrange-search" />
+        )}
+        {zones.length > 0 && (
+          <div className="o3d-storage-zones" role="group" aria-label="只看哪一类家具">
+            <button type="button" className="o3d-btn" aria-pressed={zone === null} onClick={() => setZone(null)}>全部</button>
+            {zones.map(z => (
+              <button key={z.id} type="button" className="o3d-btn" aria-pressed={zone === z.id} onClick={() => setZone(z.id)}>{z.label}</button>
+            ))}
+          </div>
+        )}
+        {found.length === 0 && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>没有找到这样的家具，换个词试试。</p>}
+        {[{ label: '摆着的', rows: groups.placed }, { label: '在仓库', rows: groups.stored }].map(group => group.rows.length > 0 && (
+        <div key={group.label}>
+        <div className="o3d-panel__note">{group.label} {group.rows.length} 件</div>
+        <ul className="o3d-grid-list" aria-label={`${group.label}的家具`}>
+          {group.rows.map(row => {
             const where = !row.model ? '还没有模型，先放在仓库'
               : !row.placement ? '在仓库'
               : row.problem ? `原来的位置放不下了（${PLACE_PROBLEM_TEXT[row.problem]}），重新摆一下`
@@ -254,7 +332,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
                       onClick={() => put(row, null, `${row.item.name}收回仓库了。`)}>收起</button>
                   )}
                 </div>
-                <div className="o3d-panel__note">{where}</div>
+                <div className={row.problem ? 'o3d-panel__note o3d-problem' : 'o3d-panel__note'}>{where}</div>
                 {active && row.placement && (
                   <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
                     {MOVES.map(({ dc, dr, label, Icon }) => (
@@ -273,6 +351,9 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
             );
           })}
         </ul>
+        </div>
+        ))}
+        </>
       )}
       <p className="o3d-panel__note" role="status" data-testid="office3d-arrange-note" style={{ margin: 0 }}>{note}</p>
     </section>
