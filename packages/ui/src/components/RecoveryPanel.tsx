@@ -22,12 +22,17 @@ const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
 };
 const actionLabels = {
-  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', end: '保留现场并结束',
+  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', overwrite: '用成员的版本', end: '保留现场并结束',
   reassign: '改派成员', dismiss: '不采纳建议',
 };
 const confirmations = {
-  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
+  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', overwrite: '确认用成员的版本', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
+/** A run on a local folder ends in the user's files, not in a Git branch. */
+function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming = false): string {
+  if (action === 'publish' && preview.targetKind === 'localFolder') return confirming ? '确认写回' : '写回文件夹';
+  return (confirming ? confirmations : actionLabels)[action];
+}
 const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
@@ -98,8 +103,8 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const memberName = member ? nameOf(member.id) : null;
   const reviewOnly = tasks.every(t => t.status === 'reuse');
   return (
-    <section aria-label={confirmations[action]} className="rounded-lg bg-ao-subtle p-3 space-y-2">
-      <strong className="text-ao-primary">{actionLabels[action]} · {preview.goal}</strong>
+    <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
+      <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
       <div>工作区 <code>{preview.workspace}</code></div>
       {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
       {action === 'prepare' && <p>在临时副本运行 npm ci --offline --ignore-scripts，再执行已授权的项目脚本并请求主控复核（可能计费）。副本不是沙箱。不会召回工作成员或自动合入。</p>}
@@ -117,7 +122,14 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           </ul>
         </>
       )}
-      {action === 'publish' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {action === 'publish' && preview.targetKind === 'localFolder' && <p>把成员改好的内容写进你的文件夹。你也改过的文件不会被覆盖，遇到就停下来告诉你；写回以后可以撤销。</p>}
+      {action === 'overwrite' && (
+        <>
+          <p>下面这些文件会换成成员的版本。你现在的版本会先存一份，撤销这次写回就能恢复。</p>
+          <ul className="max-h-36 overflow-auto select-text">{preview.writeBack?.conflicts?.map(c => <li key={c.path}>{c.path} · {c.text}</li>)}</ul>
+        </>
+      )}
+      {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。</p>}
       {action === 'reassign' && target && member && (
         <p>
@@ -131,7 +143,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         <button type="button" className={primary}
           disabled={disabled || (action === 'reassign' && (!member || !target))}
           onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
-          {confirmations[action]}
+          {actionText(preview, action, true)}
         </button>
       </div>
     </section>
@@ -167,7 +179,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         </button>
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
-      {preview.reason !== suggestion?.reason && <p>{preview.reason}</p>}
+      {preview.reason !== suggestion?.reason && <p className="whitespace-pre-line">{preview.reason}</p>}
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
         <div>工作区 <code className="select-text">{preview.workspace}</code></div>
@@ -197,7 +209,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
             <button key={action} type="button" className={action === 'resume' || action === 'publish' ? primary : button}
               disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
               onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
-              {action === 'resume' && reviewOnly ? '仅重新验收' : actionLabels[action]}
+              {action === 'resume' && reviewOnly ? '仅重新验收' : actionText(preview, action)}
             </button>
           ))}
         </div>

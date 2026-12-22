@@ -633,6 +633,12 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "discardUnmerged"
+          in: "query"
+          required: false
+          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          schema:
+            type: "string"
       responses:
         "200":
           description: "Success"
@@ -669,6 +675,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_UNMERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -2732,6 +2739,62 @@ paths:
                   - "SESSION_NOT_FOUND"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/deliveries/{runId}/undo":
+    post:
+      operationId: "postApiSessionsIdDeliveriesRunIdUndo"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/delivery.ts"
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UndoWriteBackRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  duplicate:
+                    type: "boolean"
+                  writeBack:
+                    $ref: "#/components/schemas/WriteBack"
+                required:
+                  - "ok"
+                  - "duplicate"
+                  - "writeBack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WRITEBACK_UNDO_FAILED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/deliveries/{runId}/check":
     post:
       operationId: "postApiSessionsIdDeliveriesRunIdCheck"
@@ -3613,6 +3676,9 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "RECOVERY_CONFLICT"
+                  - "WRITEBACK_CONFLICT"
+                  - "WRITEBACK_FILE_BUSY"
+                  - "WRITEBACK_FAILED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/stop-all":
@@ -5754,6 +5820,10 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
         userChanged:
           type: "array"
           items:
@@ -8448,11 +8518,16 @@ components:
               - "prepare"
               - "resume"
               - "publish"
+              - "overwrite"
               - "end"
               - "reassign"
               - "dismiss"
         suggestion:
           $ref: "#/components/schemas/RecoverySuggestion"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
       required:
         - "sessionId"
         - "workspace"
@@ -8472,6 +8547,7 @@ components:
             - "prepare"
             - "resume"
             - "publish"
+            - "overwrite"
             - "end"
             - "reassign"
             - "dismiss"
@@ -9443,6 +9519,17 @@ components:
         - "totalSavedDiagChars"
         - "byPhase"
         - "recent"
+    UndoWriteBackRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        revision:
+          type: "number"
+        writeBackId:
+          type: "string"
+      required:
+        - "revision"
+        - "writeBackId"
     UnitRate:
       type: "object"
       properties:
@@ -10098,3 +10185,103 @@ components:
         - "quarantined"
         - "milestones"
         - "memberStats"
+    WriteBack:
+      type: "object"
+      description: "What became of a result in the user's local folder. Only the user starts a write-back: by approving the plan, or by a click in the recovery list. Lists hold at most 500 entries."
+      properties:
+        id:
+          type: "string"
+        state:
+          enum:
+            - "writing"
+            - "written"
+            - "conflict"
+            - "refused"
+            - "busy"
+            - "unfinished"
+            - "restored"
+            - "failed"
+            - "stopped"
+        at:
+          type: "number"
+        message:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              kind:
+                enum:
+                  - "added"
+                  - "modified"
+                  - "deleted"
+            required:
+              - "path"
+              - "kind"
+        fileCount:
+          type: "number"
+        userChangedElsewhere:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
+        conflicts:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              text:
+                type: "string"
+            required:
+              - "path"
+              - "text"
+        canOverwrite:
+          type: "boolean"
+        replaced:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        busy:
+          type: "array"
+          items:
+            type: "string"
+        rescued:
+          type: "array"
+          items:
+            type: "string"
+        completedAfterRestart:
+          type: "boolean"
+        undoAvailable:
+          type: "boolean"
+        undo:
+          anyOf:
+            - type: "null"
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                state:
+                  enum:
+                    - "writing"
+                    - "undone"
+                at:
+                  type: "number"
+                message:
+                  type: "string"
+                kept:
+                  type: "array"
+                  items:
+                    type: "string"
+              required:
+                - "id"
+                - "state"
+      required:
+        - "state"
+        - "at"
+        - "message"

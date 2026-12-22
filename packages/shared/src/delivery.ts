@@ -27,7 +27,57 @@ export interface DeliveryReceipt {
   attention: boolean;
   /** Local folder projects: files of this delivery that the user has changed since the plan was approved. */
   userChanged?: string[];
+  /** Only on a run of a local folder project. */
+  targetKind?: 'localFolder';
+  writeBack?: WriteBack;
 }
+
+/**
+ * What became of a result in the user's local folder. Only the user starts one: by approving the plan,
+ * or by a click in the recovery list. Paths are relative with `/`; lists hold at most 500 entries.
+ */
+export interface WriteBack {
+  /** The write-back's own id, needed to undo it; empty when there was nothing to write. */
+  id?: string;
+  /**
+   * `written`: in the folder. `unfinished`: stopped in the middle, the next try or start ends it.
+   * `restored`: cut off by a restart and put back. All others: nothing was written.
+   */
+  state: 'writing' | 'written' | 'conflict' | 'refused' | 'busy' | 'unfinished' | 'restored' | 'failed' | 'stopped';
+  at: number;
+  /** For the user, in full. */
+  message: string;
+  files?: { path: string; kind: 'added' | 'modified' | 'deleted' }[];
+  fileCount?: number;
+  /** Files the user changed meanwhile and the run did not; `null`: could not be told. */
+  userChangedElsewhere?: string[] | null;
+  conflicts?: { path: string; text: string }[];
+  /** The recovery list offers `overwrite`. */
+  canOverwrite?: boolean;
+  /** Where the user's versions are that an `overwrite` replaced. */
+  replaced?: string | null;
+  busy?: string[];
+  /** Copies of what had to make room while a cut-off write-back was put back. */
+  rescued?: string[];
+  completedAfterRestart?: boolean;
+  /** In a receipt: the record needed to undo it is still there (the last 20 of a project, 30 days). */
+  undoAvailable?: boolean;
+  /** `kept`: files the user changed after the write-back, left as they are. */
+  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[] } | null;
+}
+
+export interface UndoWriteBackRequest {
+  revision: number;
+  writeBackId: string;
+}
+
+/** `code` of a refused write-back or undo. The message says what is where. */
+export const WRITE_BACK_ERROR_CODES = [
+  'WRITEBACK_CONFLICT',
+  'WRITEBACK_FILE_BUSY',
+  'WRITEBACK_FAILED',
+  'WRITEBACK_UNDO_FAILED',
+] as const;
 
 export interface VerificationPlan {
   sha: string;

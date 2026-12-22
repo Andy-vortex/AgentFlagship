@@ -82,7 +82,7 @@ Once the HTTP server listens, the kernel publishes one message:
 | `uploads/<sessionId>/<attachmentId>_<name>` | 0700 dirs / 0600 files | chat attachments |
 | `mcp/supervisor-mcp.json` | see open-questions.md | MCP client config that points supervisor CLIs at `--mcp-stdio` |
 | `skills/*.md`, `skills/.seeded-defaults.json` | not tightened | skill library and seeded defaults |
-| `local/<id>/` | 0700 dir | internal copy of a local folder project: `mirror/` (a private Git repository holding a copy of the user's files) and `report.json` (the last import report). `DELETE /api/local-projects/{id}` removes the folder |
+| `local/<id>/` | 0700 dir | internal copy of a local folder project: `mirror/` (a private Git repository holding a copy of the user's files) and `report.json` (the last import report). A write-back adds `journal/<id>/` (the one being carried out: its journal and both contents of every file), `history/<id>/` (the same, kept for an undo: 20 per project, 30 days), `replaced/<id>/` (the user's versions an `overwrite` replaced, kept as long) and, while it runs, `mirror.partial-out/`. `DELETE /api/local-projects/{id}` removes the folder |
 | `local-locks/` | 0700 dir | empty files the operating system locks while a process uses a local folder project: `<id>.lock` for whoever changes the copy or dispatches on it, `<id>.run-<hash>.lock` for each run that works. The lock ends with the process that holds it, so a file left by a crash blocks nothing and is removed by the next one to look. Not on a network share: the locks are only as good as the file system's |
 | `worktrees/…` | not tightened | git worktrees of worker threads |
 

@@ -81,6 +81,11 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LOCAL_PROJECT_IN_USE: { reason: '这个文件夹正在派工或规划，或者还有一轮任务没结束', hint: '等任务结束，或先取消任务，再试一次；你的文件夹没有动过。' },
   LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
   LOCAL_PROJECT_DELETE_FAILED: { reason: '内部副本没有删干净，你的文件夹没有动过', hint: '关掉正在使用副本的程序，再删一次。' },
+  LOCAL_PROJECT_UNMERGED: { reason: '还有成果没写回你的文件夹，删除后就没有了', withServer: true, hint: '先写回；确定不要了，再确认删除。' },
+  WRITEBACK_CONFLICT: { reason: '有文件你也改过，没有写回，你的文件夹保持原样', hint: '看下面恢复卡片里列出的文件，再决定用谁的版本。' },
+  WRITEBACK_FILE_BUSY: { reason: '文件正被其他程序打开，没有写回', withServer: true, hint: '关掉占用文件的程序，再点「写回文件夹」。' },
+  WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
+  WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '不用导入，直接当普通项目打开。' },
   GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
