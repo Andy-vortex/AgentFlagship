@@ -109,6 +109,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
+  // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
+  INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
+  ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
@@ -229,6 +232,8 @@ export const ACTION_LABELS = {
   arrangeOffice: '改办公室布置',
   loadLedger: '加载账本',
   loadCatalog: '加载商店',
+  loadOrg: '加载组织架构',
+  saveOrg: '保存组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

@@ -28,6 +28,7 @@ import {
   Search,
   Sun,
   Trash2,
+  Users,
   Wifi,
   X,
   XCircle,
@@ -62,6 +63,7 @@ import { RoutingPolicyTab } from './RoutingPolicyTab';
 import { MOTION_FAST } from '../utils/motion';
 import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
+import { OrgSettingsTab } from './org/OrgSettingsTab';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1469,6 +1471,12 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    groupLabel: '团队',
+    items: [
+      { key: 'org', label: '组织架构', icon: <Users className="w-3 h-3" /> },
+    ],
+  },
+  {
     groupLabel: '扩展能力',
     items: [
       { key: 'skills', label: UI_TERMS.settingsSkills, icon: <Layers className="w-3 h-3" /> },
@@ -1529,6 +1537,10 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   update: {
     title: '关于与更新',
     subtitle: '查看当前版本、检查 GitHub 正式版，并安全下载最新安装包',
+  },
+  org: {
+    title: '组织架构',
+    subtitle: '给成员安排职位，写清各自负责什么、能做什么',
   },
   worldOffice: {
     title: '办公室',
@@ -1849,6 +1861,7 @@ export const SettingsModal: React.FC = () => {
                 )}
                 {activeTab === 'dispatch' && <DispatchLogsTab />}
                 {activeTab === 'skills' && <SkillsTab />}
+                {activeTab === 'org' && <OrgSettingsTab />}
                 {activeTab === 'worldOffice' && <WorldSettingsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}
                 {activeTab === 'update' && <UpdateTab />}
