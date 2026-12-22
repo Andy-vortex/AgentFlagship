@@ -132,6 +132,15 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     if (target && target !== active) target.focus({ preventScroll: true });
     (target?.closest('.o3d-shop-flow') ?? target)?.scrollIntoView({ block: 'nearest' });
   }, [flowKey]);
+  // 现在换上 goes away once it is done, and the focus on it with it: on to 「好的」 (or to trying again). Somebody who
+  // went on to something else in the shop meanwhile stays there.
+  const equipStep = flow?.stage === 'done' ? (typeof flow.equip === 'string' ? flow.equip : 'failed') : null;
+  useEffect(() => {
+    const panel = panelRef.current;
+    const active = document.activeElement;
+    if (!panel || (equipStep !== 'done' && equipStep !== 'failed') || (active && active !== document.body && active !== panel)) return;
+    panel.querySelector<HTMLElement>('[data-flow-focus]')?.focus({ preventScroll: true });
+  }, [equipStep]);
 
   const busy = busyNow;
 
