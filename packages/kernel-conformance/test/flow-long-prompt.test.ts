@@ -427,13 +427,17 @@ describe('windows long worker prompt pre-flight and refusal (O3-F1)', { skip: sk
   it('a rework that grows the prompt past the budget is refused on attempt 2', { timeout: 70_000 }, async (t) => {
     const reworkWorkers = [
       { match: '上次返工纠偏要求', lines: ['返工完成。'], lineDelayMs: 0, exit: 0 },
-      { match: '[probe:run-zz]', exit: 1, lines: ['boom', 'rework-diagnostic-'.repeat(10)], lineDelayMs: 0 },
+      // Attempt 1 ends normally but leaves out the file the task names. (A non-zero exit is a crash, which is never retried.)
+      { match: '[probe:run-zz]', write: { 'other.txt': 'not the file asked for\n' }, lines: ['已完成分析并写入说明，本次先交付一部分内容。'], lineDelayMs: 0, exit: 0 },
       { lines: ['开始处理任务', '标定完成。'], lineDelayMs: 0, exit: 0 },
     ];
     const { kernel, events, promptLog, kernelBin } = await setupCaseKernel(t, reworkWorkers);
     const cal = await calibrate(kernel, events, promptLog, kernelBin, SUPERVISOR, 'ascii', 'cal-aa');
     const { payloadLen, predictedUnits } = cal.solvePayloadLen(BUDGET - 600, 'run-zz');
-    const res = await dispatchAndWait(kernel, events, promptLog, SUPERVISOR, 'run-zz', makePayload('ascii', payloadLen, 'run-zz'));
+    // The rework reason, the last receipt and its checks each quote the missing path, so a long one makes attempt 2 grow.
+    const wanted = ` packages/${'d'.repeat(220)}.md`;
+    const full = makePayload('ascii', payloadLen, 'run-zz');
+    const res = await dispatchAndWait(kernel, events, promptLog, SUPERVISOR, 'run-zz', full.slice(0, -wanted.length) + wanted);
 
     const { measuredUnits } = assertRefusedReceipt(res, events, 2, 1, 'tight');
     assert.equal(res.promptLenLogged.length, 2, `expected 2 prompt length logs across attempts, got ${JSON.stringify(res.promptLenLogged)}`);

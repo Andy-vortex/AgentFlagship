@@ -471,7 +471,7 @@ async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after
         format!(
             "const fs = require('fs');\n\
                  const flag = {};\n\
-                 const t = setInterval(() => {{ if (fs.existsSync(flag)) {{ clearInterval(t); process.exit(1); }} }}, 25);\n\
+                 const t = setInterval(() => {{ if (fs.existsSync(flag)) {{ clearInterval(t); process.exit(0); }} }}, 25);\n\
                  setTimeout(() => {{ clearInterval(t); process.exit(2); }}, 45000);\n",
             serde_json::to_string(&release_flag.to_string_lossy()).unwrap()
         ),
@@ -577,7 +577,8 @@ async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after
     let att_mid = saved_mid["attempts"].as_array().and_then(|a| a.first()).unwrap();
     assert!(att_mid.get("exitedAt").is_none() || att_mid["exitedAt"].is_null(), "unconfirmed attempt must not have exitedAt: {att_mid}");
 
-    // Release the real CLI process (exits with code 1 -> confirmed -> NEEDS_REWORK -> attempt 2).
+    // Release the real CLI process (exits with code 0 and nothing delivered -> confirmed ->
+    // NEEDS_REWORK -> attempt 2; a non-zero exit is a crash, which is never retried).
     // Under heavy `-j 8` suite load on Windows, the post-release path runs ~12 serial `git.exe`
     // subprocesses (diff, worktree cleanup, rework prepare, diff, stage, cleanup) plus ConPTY
     // teardown. Measured under a concurrent full-suite run: up to ~55 s after the release
