@@ -38,7 +38,7 @@ test('the words: the days of the season, and when it comes back', () => {
   // Within the month it starts in, before and after.
   const autumn = { availability: { from: '10-10', to: '10-20' } };
   assert.equal(seasonReturnText(autumn, at(10, 3)), '10 月 10 日再来');
-  assert.equal(seasonReturnText(autumn, at(10, 25)), '10 月再来');
+  assert.equal(seasonReturnText(autumn, at(10, 25)), '明年 10 月再来');
 });
 
 test('a set: whose things count, copies count once, what is no longer sold counts only for whoever has it', () => {

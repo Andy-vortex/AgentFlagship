@@ -6,11 +6,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { isMadeModel, SEASON_MODELS } from '../../src/office3d/logic/furniture.ts';
-import { drawFarOrFull, farIndex, FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
+import { farIndex, FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
 import { bakedBatch, bakeModel, type PieceView } from '../../src/office3d/scene/instancing.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
-import { farViewOf, mergePieces } from '../../src/office3d/scene/placedFurniture.ts';
+import { farViewOf, mergePieces, quarterBatch } from '../../src/office3d/scene/placedFurniture.ts';
 
 async function lean(model: string): Promise<THREE.BufferGeometry> {
   if (isMadeModel(model)) return leanGeometry(bakeModel(madeScene(model), new THREE.Vector3()), model);
@@ -89,11 +89,13 @@ test('a quarter draws the simple version until the camera comes near a piece, st
   assert.equal(at, view.index.length);
 
   const whole = merged.index!.count;
-  const batch = bakedBatch(merged, 1, true);
+  const plain = bakedBatch(merged.clone(), 1, true);
+  const seen = Math.min(whole, plain.meshes[0].geometry.drawRange.count);
+  plain.dispose();
+  // As the room makes it: with the far version already on.
+  const batch = quarterBatch(merged);
   const [mesh] = batch.meshes;
   const g = mesh.geometry;
-  const seen = Math.min(whole, g.drawRange.count);
-  drawFarOrFull(mesh, view);
   const camera = new THREE.PerspectiveCamera();
   const drawnFrom = (away: number) => {
     camera.position.set(pieces[1].at.x, 0, pieces[1].at.z + away);
@@ -114,4 +116,18 @@ test('a quarter draws the simple version until the camera comes near a piece, st
   shadow('onAfterShadow');
   assert.deepEqual([g.drawRange.start, g.drawRange.count], simple);
   batch.dispose();
+});
+
+test('the room draws every quarter that way: nothing else makes a mesh of placed furniture', () => {
+  const source = readFileSync(new URL('../../src/office3d/scene/InstancedFurniture.tsx', import.meta.url), 'utf8');
+  assert.match(source, /function PlacedQuarter\([^]*?quarterBatch\(geometry\)[^]*?<primitive object=\{batch\.object\} \/>/);
+  assert.match(source, /mergePieces\([^]*?geometries\.map\(g => <PlacedQuarter key=\{g\.uuid\} geometry=\{g\} \/>\)/);
+});
+
+test('close by means close by: from where a piece fills a third of the picture it is drawn in full', () => {
+  // The picture is 30 degrees high: a tree of 0.93 is a third of it from 5.2 away.
+  const third = (0.93 * 3) / (2 * Math.tan((15 * Math.PI) / 180));
+  assert.ok(FULL_WITHIN >= third, `in full within ${FULL_WITHIN}, a third of the picture at ${third.toFixed(1)}`);
+  // Further out than half as far again it would be drawn in full in the usual view, which has no triangles to spare.
+  assert.ok(FULL_WITHIN <= third * 1.5, `${FULL_WITHIN}`);
 });

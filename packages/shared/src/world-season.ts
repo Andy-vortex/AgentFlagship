@@ -62,12 +62,13 @@ export function seasonText(item: Seasonal): string | null {
   return dates && dates + '限定';
 }
 
-/** 「12 月再来」 while the item is out of season, with the day (「12 月 20 日再来」) when it is later this very month; else null. */
+/** 「12 月再来」 while the item is out of season, with the day (「12 月 20 日再来」) when it is later this very month, 「明年 10 月再来」 when that month is this one and over; else null. */
 export function seasonReturnText(item: Seasonal, today: LocalDay): string | null {
   const state = seasonState(item, today);
   if (state.kind !== 'out') return null;
-  // Later this month: 「12 月再来」 would say nothing in December. After the season in its own month it is a year away.
-  return state.from.month === today.month && state.from.day > today.day ? `${dayText(state.from)}再来` : `${state.from.month} 月再来`;
+  // In the month it starts in 「12 月再来」 would say nothing: later this month it has a day, after the season it is a year away.
+  if (state.from.month !== today.month) return `${state.from.month} 月再来`;
+  return state.from.day > today.day ? `${dayText(state.from)}再来` : `明年 ${state.from.month} 月再来`;
 }
 
 /** The items of a set, in the order of the catalog. */

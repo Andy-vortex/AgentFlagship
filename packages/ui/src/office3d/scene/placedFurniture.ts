@@ -4,8 +4,8 @@
 // moved or taken away, which takes a few milliseconds. No React; test/office3d/placedFurniture.test.ts.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { farIndex, type FarView } from './farFurniture.ts';
-import { placeMatrix, type PieceView } from './instancing.ts';
+import { drawFarOrFull, farIndex, type FarView } from './farFurniture.ts';
+import { bakedBatch, placeMatrix, type InstanceBatch, type PieceView } from './instancing.ts';
 import { mergeUnseen } from './unseen.ts';
 
 /** What the simple version of each quarter is made of (farFurniture.ts), in the order of its pieces. */
@@ -43,4 +43,14 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
     merged.userData.far = { index: far[k].index, places: far[k].places } satisfies FarView;
     return [merged];
   });
+}
+
+/**
+ * What the room draws of one quarter: its simple version until the camera is near one of its pieces. One instance: a
+ * plain mesh would need shader programs of its own beside those of the instanced furniture.
+ */
+export function quarterBatch(merged: THREE.BufferGeometry): InstanceBatch {
+  const batch = bakedBatch(merged, 1, true);
+  drawFarOrFull(batch.meshes[0], farViewOf(merged));
+  return batch;
 }

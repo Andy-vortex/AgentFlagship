@@ -5,7 +5,7 @@ import {
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, PawPrint, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
   Candy, CandyCane, Cherry, Citrus, Coins, Cookie, Fish, Ghost, Gift, Lamp, Mail, Moon, Popsicle, Snowflake, Squircle, TreeDeciduous, TreePine, Umbrella, Waves,
-  Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
+  Speaker, Sprout, Star, Tablet, Table2, Trash2, Trophy, Tv, Wine, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 

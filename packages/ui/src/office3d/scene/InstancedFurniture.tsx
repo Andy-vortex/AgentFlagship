@@ -10,15 +10,14 @@ import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
-  bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
+  bakeModel, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
   modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
 import { leanGeometry } from './leanMesh.ts';
 import type { LoadedModel } from './modelCache';
-import { drawFarOrFull } from './farFurniture.ts';
-import { farViewOf, mergePieces } from './placedFurniture.ts';
+import { mergePieces, quarterBatch } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
 import type { WindowScene } from '../logic/decor.ts';
@@ -130,13 +129,8 @@ export function PlacedFurniture({ pieces }: { pieces: readonly PieceView[] }) {
   return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} />)}</>;
 }
 
-/** One instance: a plain mesh would need shader programs of its own beside those of the instanced furniture. */
 function PlacedQuarter({ geometry }: { geometry: THREE.BufferGeometry }) {
-  const batch = useMemo(() => {
-    const b = bakedBatch(geometry, 1, true);
-    drawFarOrFull(b.meshes[0], farViewOf(geometry));
-    return b;
-  }, [geometry]);
+  const batch = useMemo(() => quarterBatch(geometry), [geometry]);
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }
