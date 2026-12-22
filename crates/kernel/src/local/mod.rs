@@ -3,9 +3,11 @@
 //! (`local_projects`, schema version 8) and the one mapping from a user's folder to the folder
 //! Git commands run in. Nothing calls it yet: the orchestrator is wired in later blocks.
 
+pub(crate) mod journal;
 pub mod mirror;
 pub mod registry;
 pub mod scan;
+pub(crate) mod writeback;
 
 #[cfg(test)]
 mod tests;
