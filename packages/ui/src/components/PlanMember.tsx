@@ -23,7 +23,7 @@ export const PlanMember: React.FC<{ refName: string; prefix?: string; refusal?: 
   const name = id ? nameOf(id) : null;
   const shown = name ? [name.name, name.tool].filter(Boolean).join(' · ') : refName;
   return (
-    <span className="text-ao-primary min-w-0 max-w-[50%]" data-testid="plan-member">
+    <span className="text-ao-primary min-w-0 max-w-[40%]" data-testid="plan-member">
       <span className="flex items-baseline min-w-0">
         <span className="shrink-0 max-w-full truncate" title={shown}>{prefix}{name ? <MemberNameLabel name={name} /> : refName}</span>
         {id && <MemberTitle agentId={id} className="ml-1.5" />}

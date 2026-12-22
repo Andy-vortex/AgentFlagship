@@ -224,6 +224,8 @@ class Shots:
         if req.method not in ('GET', 'HEAD', 'OPTIONS'):
             if any(req.method == m and path.split('?')[0].startswith(p) for m, p in self.allow):
                 self.writes.append(req.method + ' ' + path)
+            elif (req.method, path) == ('PUT', '/api/world/milestones/seen'):
+                pass  # sent by any page on its first look at a world, whatever the scene
             else:
                 self.blocked.append('write: ' + req.method + ' ' + path)
                 return route.abort()
