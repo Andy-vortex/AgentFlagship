@@ -66,12 +66,28 @@ fn in_workspace(run: &Value, workspace: &Value) -> bool {
     key == workspace
 }
 
-async fn approve_plan(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+/// Runs work that changes a run to its end even when the client goes away: axum drops the handler of a
+/// closed connection wherever it waits, which left an approved run without workers (and a local folder
+/// project taken until the kernel was started again).
+async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> ApiResult<T> {
+    match tokio::spawn(work).await {
+        Ok(done) => Ok(done),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "内核正在关闭", None)),
+    }
+}
+
+pub(crate) async fn approve_plan(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
     let body = body_json(&headers, body).await?;
     if !body["planId"].as_str().is_some_and(|p| !p.is_empty()) {
         return Err(ApiError::bad_request("缺少 planId", "INVALID_PLAN_REQUEST"));
     }
-    approve::approve(&state, &id, &body).await.map_err(|m| ApiError::not_found(m, None))?;
+    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|m| ApiError::not_found(m, None))?;
     ok(json!({"ok": true}))
 }
 
@@ -115,7 +131,10 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
     let Some(action) = body["action"].as_str().filter(|a| !a.is_empty()) else {
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
-    let thread = control::intervene(&state, &id, action, body["input"].as_str()).await.map_err(|m| ApiError::not_found(m, None))?;
+    let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
+    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await })
+        .await?
+        .map_err(|m| ApiError::not_found(m, None))?;
     ok(json!({"ok": true, "thread": thread}))
 }
 
@@ -142,7 +161,7 @@ async fn confirm_recovery(
     if missing_recovery(&body) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "缺少恢复操作", None));
     }
-    ok(recovery_ops::confirm(&state, &id, &run_id, &body).await?)
+    ok(to_the_end(async move { recovery_ops::confirm(&state, &id, &run_id, &body).await }).await??)
 }
 
 /// `if (!body)` of the TypeScript route: malformed JSON (read as `null`) and every falsy JSON value
@@ -166,7 +185,7 @@ async fn check_delivery(
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let conflict = |m: String| ApiError::conflict(m, Some("DELIVERY_CONFLICT"));
     let input: Value = serde_json::from_slice(&bytes).map_err(|e| conflict(json_error(&e)))?;
-    ok(recovery_ops::check_delivery(&state, &id, &run_id, &input).await.map_err(conflict)?)
+    ok(to_the_end(async move { recovery_ops::check_delivery(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
 }
 
 async fn project_insights(State(state): State<Shared>, Path(id): Path<String>) -> Response {
@@ -192,6 +211,20 @@ async fn pending_deliveries(State(state): State<Shared>) -> ApiResult<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn work_goes_on_after_its_caller_went_away() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let work = async move {
+            wait.await.unwrap();
+            tell.send("done").unwrap();
+        };
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), to_the_end(work)).await.is_err());
+        go.send(()).unwrap();
+        assert_eq!(told.await, Ok("done"));
+        assert!(matches!(to_the_end(async { 7 }).await, Ok(7)));
+    }
 
     #[test]
     fn a_malformed_or_falsy_recovery_body_is_a_missing_request() {
