@@ -25,7 +25,7 @@ import {
 } from './scene/sceneContext.ts';
 import { lightAt, skyAt } from './logic/lighting.ts';
 import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
-import { activePieces } from './logic/furniture.ts';
+import { activePieces, drawnModel } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
@@ -196,7 +196,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
-    .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
+    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
   // window.__AO_OFFICE3D_DECOR__ instead.
   const roomDecor = useRoomDecor();

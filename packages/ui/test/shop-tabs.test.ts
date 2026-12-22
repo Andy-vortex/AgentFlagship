@@ -14,7 +14,7 @@ import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
 const member = (agentId: string, over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => (
   { agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', equipment: {}, revision: 0, updatedAt: null, known: true, ...over });

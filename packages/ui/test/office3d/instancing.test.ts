@@ -168,7 +168,7 @@ test('merging keeps every vertex, colours each part and makes one geometry per m
   assert.equal(mergeParts(mugParts()).length, 1, 'mug and handle: one draw call');
 });
 
-test('model instances: the model baked into one InstancedMesh, every vertex where <Model> put it, the cached model left alone', async () => {
+test('model instances: the model baked into one InstancedMesh, every vertex drawn is one of the model where <Model> put it, the cached model left alone', async () => {
   const desk = await loadModel(FURNITURE_MODELS.desk);
   const meshes: THREE.Mesh[] = [];
   desk.scene.traverse(o => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
@@ -188,27 +188,33 @@ test('model instances: the model baked into one InstancedMesh, every vertex wher
     mesh.getMatrixAt(i, got);
     assert.ok(got.elements.every((v, j) => close(v, m.elements[j])), 'instance ' + i);
   });
-  // Every vertex of every primitive, in order: offset x the primitive's place in the model, coloured by its material.
+  // Offset x the primitive's place in the model, coloured by its material; what nobody sees is left out (leanMesh.test.ts).
   desk.scene.updateMatrixWorld(true);
   const shift = new THREE.Matrix4().makeTranslation(desk.offset.x, desk.offset.y, desk.offset.z);
   const pos = mesh.geometry.getAttribute('position');
   const col = mesh.geometry.getAttribute('color');
   const v = new THREE.Vector3();
-  let k = 0;
+  const all: Array<{ p: THREE.Vector3; c: THREE.Color }> = [];
+  const [box, drawn] = [new THREE.Box3(), new THREE.Box3()];
   let indices = 0;
   for (const m of meshes) {
     const place = shift.clone().multiply(m.matrixWorld);
     const src = m.geometry.getAttribute('position');
     const c = (m.material as THREE.MeshStandardMaterial).color;
     indices += m.geometry.index!.count;
-    for (let i = 0; i < src.count; i++, k++) {
+    for (let i = 0; i < src.count; i++) {
       v.fromBufferAttribute(src, i).applyMatrix4(place);
-      assert.ok(close(pos.getX(k), v.x) && close(pos.getY(k), v.y) && close(pos.getZ(k), v.z), `vertex ${k}`);
-      assert.ok(close(col.getX(k), c.r) && close(col.getY(k), c.g) && close(col.getZ(k), c.b), `colour ${k}`);
+      all.push({ p: v.clone(), c });
+      box.expandByPoint(v);
     }
   }
-  assert.equal(k, pos.count, 'no vertex added or lost');
-  assert.equal(mesh.geometry.index!.count, indices, 'same triangles');
+  for (let k = 0; k < pos.count; k++) {
+    v.fromBufferAttribute(pos, k);
+    assert.ok(all.some(o => o.p.distanceTo(v) < 1e-5 && close(col.getX(k), o.c.r) && close(col.getY(k), o.c.g) && close(col.getZ(k), o.c.b)), `vertex ${k} is none of the model's`);
+    drawn.expandByPoint(v);
+  }
+  assert.ok(drawn.min.distanceTo(box.min) < 1e-4 && drawn.max.distanceTo(box.max) < 1e-4, 'the same size');
+  assert.ok(mesh.geometry.index!.count < indices, 'fewer triangles');
   assert.equal((mesh.material as THREE.MeshStandardMaterial).vertexColors, true);
   // The bounds used for culling cover every instance.
   mesh.computeBoundingSphere();

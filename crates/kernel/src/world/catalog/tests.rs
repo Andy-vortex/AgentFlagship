@@ -30,12 +30,12 @@ pub(super) fn assert_refused(error: &str, expected: &str) {
 fn the_built_in_catalog_passes_every_check() {
     let catalog = load().unwrap();
     assert_eq!(check(catalog), Vec::<String>::new());
-    assert_eq!(catalog.version, "2027.1");
+    assert_eq!(catalog.version, "2027.2");
     assert_eq!(catalog.currency.name, "金币");
     for (category, expected) in EXPECTED_COUNTS {
         assert_eq!(catalog.items.iter().filter(|i| i.category == category).count(), expected, "{category:?}");
     }
-    assert_eq!(catalog.items.len(), 72);
+    assert_eq!(catalog.items.len(), 176);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn queries_for_purchases_and_equipment() {
     let rooms: Vec<&Item> = builtin().items.iter().filter(|i| i.category == Category::Room).collect();
     assert_eq!(
         rooms.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["room.open-plan", "room.lounge", "room.meeting-room", "room.rooftop"]
+        ["room.open-plan", "room.lounge", "room.meeting-room", "room.rooftop", "room.lobby", "room.executive"]
     );
     assert!(rooms[0].requires().is_empty());
     assert_eq!(rooms[3].requires(), ["room.meeting-room".to_string()]);

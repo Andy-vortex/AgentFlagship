@@ -15,6 +15,7 @@ import {
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
+import { leanGeometry } from './leanMesh.ts';
 import type { LoadedModel } from './modelCache';
 import { mergePieces } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
@@ -115,7 +116,7 @@ const NO_MODELS: readonly string[] = [];
 /** Each model baked once; only copies of these geometries are ever drawn. */
 const baked = new WeakMap<LoadedModel, THREE.BufferGeometry>();
 function bakedOf(model: LoadedModel): THREE.BufferGeometry {
-  const hit = baked.get(model) ?? bakeModel(model.gltf.scene, model.offset);
+  const hit = baked.get(model) ?? leanGeometry(bakeModel(model.gltf.scene, model.offset));
   baked.set(model, hit);
   return hit;
 }

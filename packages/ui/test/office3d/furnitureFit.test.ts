@@ -11,14 +11,16 @@ import {
   fitScale, furnitureModelOf, furnitureScale,
 } from '../../src/office3d/logic/catalogArt.ts';
 import { gridPieces, type FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
-import { FURNITURE_MODELS, STAGED_FURNITURE_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, MADE_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { bakeModel, modelBatch } from '../../src/office3d/scene/instancing.ts';
+import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const FURNITURE = CATALOG.items.filter(i => i.category === 'furniture');
 const CELL = 0.4;
 
 async function load(path: string): Promise<THREE.Group> {
+  if (isMadeModel(path)) return madeScene(path);
   const buf = readFileSync(new URL('../../public' + path, import.meta.url));
   const gltf = await new GLTFLoader().parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
   return gltf.scene;
@@ -35,11 +37,11 @@ test('W1: the size table is each model file\'s bounding box at scale 1, for ever
     assert.ok(Math.abs(size.x - want.w) <= 0.001 && Math.abs(size.y - want.h) <= 0.001 && Math.abs(size.z - want.d) <= 0.001,
       `${model}: file ${size.x.toFixed(3)} x ${size.y.toFixed(3)} x ${size.z.toFixed(3)}, table ${JSON.stringify(want)}`);
   }
-  for (const model of Object.keys(FURNITURE_MODEL_SIZE)) assert.ok(Object.values(FURNITURE_MODELS).includes(model as never), 'not a drawable model: ' + model);
+  for (const model of Object.keys(FURNITURE_MODEL_SIZE)) assert.ok(isMadeModel(model) || Object.values(FURNITURE_MODELS).includes(model as never), 'not a drawable model: ' + model);
 });
 
-test('W2: all 30 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
-  assert.equal(FURNITURE.length, 30);
+test('W2: all 65 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
+  assert.equal(FURNITURE.length, 65);
   let smallest = Infinity;
   for (const item of FURNITURE) {
     const model = furnitureModelOf(item.assetKey);
@@ -63,11 +65,20 @@ test('W2: all 30 catalog furniture items are drawn, inside their cells (plus the
   }
 });
 
-test('W3: the long sofa is the long design sofa; the corner sofa stays staged', () => {
-  assert.deepEqual(FURNITURE_ALIASES, { 'furniture.lounge-sofa-long.default': FURNITURE_MODELS.loungeDesignSofa });
+test('W3: the long sofa is the long design sofa; the corner sofa and the chaise have two by two cells of their own', () => {
+  assert.deepEqual(FURNITURE_ALIASES, {
+    'furniture.lounge-sofa-long.default': FURNITURE_MODELS.loungeDesignSofa,
+    'furniture.bear.default': MADE_MODELS.teddy,
+    'furniture.table-cross.default': MADE_MODELS.meetingTable,
+    'furniture.plaque.gold': MADE_MODELS.plaque,
+    'furniture.sign.gold': MADE_MODELS.goldenSign,
+    'furniture.statue.gold': MADE_MODELS.statue,
+  });
   assert.equal(furnitureModelOf('furniture.lounge-sofa-long.default'), FURNITURE_MODELS.loungeDesignSofa);
-  assert.ok(Object.values(STAGED_FURNITURE_MODELS).includes('/models/furniture/loungeSofaLong.glb' as never));
-  assert.equal(furnitureModelOf('furniture.lounge-sofa-corner.default'), null);
+  for (const [id, file] of [['furniture.corner-sofa', 'loungeSofaCorner'], ['furniture.chaise-sofa', 'loungeSofaLong']]) {
+    const item = FURNITURE.find(i => i.id === id)!;
+    assert.deepEqual([furnitureModelOf(item.assetKey), item.footprint], [`/models/furniture/${file}.glb`, { w: 2, d: 2 }]);
+  }
 });
 
 test('W4: a counter machine stands on a kitchen cabinet in the same cell; other pieces are one piece', () => {
@@ -76,8 +87,11 @@ test('W4: a counter machine stands on a kitchen cabinet in the same cell; other 
     const item = FURNITURE.find(i => i.id === itemId)!;
     return { ownedId, item, model: furnitureModelOf(item.assetKey), footprint: item.footprint!, placement: { ownedId, col: 3, row: 4, turns }, problem: null };
   };
-  assert.deepEqual([...ON_CABINET].sort(), [FURNITURE_MODELS.kitchenCoffeeMachine, FURNITURE_MODELS.kitchenMicrowave, FURNITURE_MODELS.radio].sort());
-  for (const id of ['furniture.coffee-machine', 'furniture.microwave', 'furniture.radio']) {
+  assert.deepEqual([...ON_CABINET].sort(), [
+    FURNITURE_MODELS.kitchenCoffeeMachine, FURNITURE_MODELS.kitchenMicrowave, FURNITURE_MODELS.radio,
+    FURNITURE_MODELS.kitchenBlender, FURNITURE_MODELS.toaster, FURNITURE_MODELS.televisionVintage, FURNITURE_MODELS.speakerSmall,
+  ].sort());
+  for (const id of ['furniture.coffee-machine', 'furniture.microwave', 'furniture.radio', 'furniture.blender', 'furniture.toaster', 'furniture.vintage-television', 'furniture.small-speaker']) {
     const pieces = gridPieces([row('own_1', id, 1)], plan);
     assert.equal(pieces.length, 2, id);
     const [cabinet, machine] = pieces;
@@ -103,7 +117,7 @@ test('W5: every drawn model bakes into one geometry with the same triangles, sta
     const centre = box.getCenter(new THREE.Vector3());
     const offset = new THREE.Vector3(-centre.x, -box.min.y, -centre.z);
     let triangles = 0;
-    scene.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) triangles += m.geometry.index!.count / 3; });
+    scene.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) triangles += (m.geometry.index?.count ?? m.geometry.getAttribute('position').count) / 3; });
     const baked = bakeModel(scene, offset);
     assert.equal(baked.index!.count / 3, triangles, model);
     baked.computeBoundingBox();

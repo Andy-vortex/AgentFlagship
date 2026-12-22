@@ -8,8 +8,8 @@ import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 export type { Placement } from './layout.ts';
 
 /**
- * The 35 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
- * own pieces and every model a catalog item is drawn with (block WU4 moved 19 of them out of staging).
+ * The 67 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
+ * own pieces and every model a catalog item is drawn with (blocks WU4 and K6 moved 19 and 32 of them out of staging).
  */
 export const FURNITURE_MODELS = {
   bear: '/models/furniture/bear.glb',
@@ -47,20 +47,10 @@ export const FURNITURE_MODELS = {
   tableRound: '/models/furniture/tableRound.glb',
   televisionModern: '/models/furniture/televisionModern.glb',
   trashcan: '/models/furniture/trashcan.glb',
-} as const;
-
-export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS];
-
-/**
- * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet. They are
- * allow-listed for the loader but are not offered in the shop or room arrangement; block U4 / U12c moves
- * them into FURNITURE_MODELS when it draws them. Must be empty by the final block (Z1).
- */
-export const STAGED_FURNITURE_MODELS = {
-  loungeSofaLong: '/models/furniture/loungeSofaLong.glb',
+  // Block K6: sold since then; the pack calls a sofa with a seat to lie on "long".
+  loungeSofaChaise: '/models/furniture/loungeSofaLong.glb',
   lampSquareTable: '/models/furniture/lampSquareTable.glb',
   lampSquareFloor: '/models/furniture/lampSquareFloor.glb',
-  chairDesk: '/models/furniture/chairDesk.glb',
   televisionVintage: '/models/furniture/televisionVintage.glb',
   bookcaseOpenLow: '/models/furniture/bookcaseOpenLow.glb',
   bookcaseClosedDoors: '/models/furniture/bookcaseClosedDoors.glb',
@@ -83,10 +73,6 @@ export const STAGED_FURNITURE_MODELS = {
   stoolBarSquare: '/models/furniture/stoolBarSquare.glb',
   cardboardBoxOpen: '/models/furniture/cardboardBoxOpen.glb',
   cardboardBoxClosed: '/models/furniture/cardboardBoxClosed.glb',
-  pillow: '/models/furniture/pillow.glb',
-  pillowBlue: '/models/furniture/pillowBlue.glb',
-  pillowLong: '/models/furniture/pillowLong.glb',
-  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
   rugSquare: '/models/furniture/rugSquare.glb',
   rugRectangle: '/models/furniture/rugRectangle.glb',
   rugRound: '/models/furniture/rugRound.glb',
@@ -94,6 +80,40 @@ export const STAGED_FURNITURE_MODELS = {
   plantSmall3: '/models/furniture/plantSmall3.glb',
   chairCushion: '/models/furniture/chairCushion.glb',
   chairModernCushion: '/models/furniture/chairModernCushion.glb',
+} as const;
+
+/** Pieces drawn by code (scene/madeFurniture.ts): these names are never fetched. */
+export const MADE_MODELS = {
+  teddy: 'made:teddy',
+  plaque: 'made:plaque',
+  goldenSign: 'made:golden-sign',
+  statue: 'made:statue',
+  meetingTable: 'made:meeting-table',
+} as const;
+export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS];
+
+export function isMadeModel(name: unknown): name is MadeModel {
+  return (Object.values(MADE_MODELS) as unknown[]).includes(name);
+}
+
+/** The pack's "bear" is a hunting trophy on a wall plate: wherever a teddy bear is meant, the drawn one is shown. */
+export function drawnModel(model: string): string {
+  return model === FURNITURE_MODELS.bear ? MADE_MODELS.teddy : model;
+}
+
+export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS] | MadeModel;
+
+/**
+ * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet: cushions to lie on
+ * something else, and chairs and desks for the personal gear. They are allow-listed for the loader but not offered
+ * in the shop or room arrangement. Must be empty by the final block (Z1).
+ */
+export const STAGED_FURNITURE_MODELS = {
+  chairDesk: '/models/furniture/chairDesk.glb',
+  pillow: '/models/furniture/pillow.glb',
+  pillowBlue: '/models/furniture/pillowBlue.glb',
+  pillowLong: '/models/furniture/pillowLong.glb',
+  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
   chairModernFrameCushion: '/models/furniture/chairModernFrameCushion.glb',
   deskCorner: '/models/furniture/deskCorner.glb',
 } as const;

@@ -11,6 +11,7 @@ import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from 
 import { mixHex } from '../logic/lighting.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
+import { leanGeometry } from './leanMesh.ts';
 
 export const WALL_H = 1.25;
 export const WALL_T = 0.08;
@@ -551,11 +552,11 @@ class Batch implements InstanceBatch {
 
 /**
  * Instances of a loaded model: the model baked into one geometry (bakeModel), so one InstancedMesh and one
- * draw call per pass whatever the number of its materials. The batch owns the baked geometry and its material
+ * draw call per pass whatever the number of its materials, without the triangles nobody can see (leanMesh.ts). The batch owns the baked geometry and its material
  * and frees them; the cached model is left to the model cache. Each instance matrix is the placement itself.
  */
 export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
-  return bakedBatch(bakeModel(scene, offset), capacity, cast);
+  return bakedBatch(leanGeometry(bakeModel(scene, offset)), capacity, cast);
 }
 
 /** Instances of a baked geometry, which the batch then owns, with the furniture's material. */
@@ -592,7 +593,9 @@ export function bakeModel(scene: THREE.Object3D, offset: THREE.Vector3): THREE.B
     const color = material?.color ?? new THREE.Color(1, 1, 1);
     const n = g.getAttribute('position').count;
     const colors = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) colors.set([color.r, color.g, color.b], i * 3);
+    // What is drawn by code (madeFurniture.ts) already has its colours in the corners.
+    const own = material?.vertexColors ? source.getAttribute('color') : null;
+    for (let i = 0; i < n; i++) colors.set(own ? [own.getX(i), own.getY(i), own.getZ(i)] : [color.r, color.g, color.b], i * 3);
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     parts.push(g);
   });

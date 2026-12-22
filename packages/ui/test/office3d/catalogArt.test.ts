@@ -5,26 +5,30 @@ import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
-import { FURNITURE_MODELS, isAllowedModelPath } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 
-/** A copy of the kernel's built-in catalog 2027.1 (crates/kernel/assets/world-catalog.json, block W7). */
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+/** A copy of the kernel's built-in catalog (crates/kernel/assets/world-catalog.json). */
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
-/** The 4 asset keys of catalog 2027.1 without a picture of their own: room expansions (the office itself grows). */
+/** The 6 asset keys of the catalog without a picture of their own: room expansions (the office itself grows). */
 const PLACEHOLDERS = [
-  'room.open-plan.default', 'room.lounge.default', 'room.meeting-room.default', 'room.rooftop.default',
+  'room.open-plan.default', 'room.lounge.default', 'room.meeting-room.default', 'room.rooftop.default', 'room.lobby.default', 'room.executive.default',
 ];
 
-test('catalog 2027.1: 68 items have art, only the 4 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 72);
+test('the copy of the catalog is the kernel\'s own file', () => {
+  assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
+});
+
+test('catalog 2027.2: 170 items have art, only the 6 room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, 176);
   const keys = placeholderAssetKeys(CATALOG.items);
-  assert.equal(keys.length, 4);
+  assert.equal(keys.length, 6);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 30 furniture items and all 10 pieces of decor have art.
+  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
   for (const item of CATALOG.items) {
     if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
   }
-  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 30);
+  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {
@@ -34,8 +38,8 @@ test('furniture keys map to the licensed models (never the desk set), by the cat
   assert.equal(furnitureModelOf('furniture.computer-screen.default'), null);
   assert.equal(furnitureModelOf('furniture.toString.default'), null);
   assert.equal(furnitureModelOf(null), null);
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 32);
-  for (const model of Object.values(FURNITURE_BY_ASSET_KEY)) assert.ok(isAllowedModelPath(model), model);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
+  for (const model of Object.values(FURNITURE_BY_ASSET_KEY)) assert.ok(isMadeModel(model) !== isAllowedModelPath(model), model);
   assert.equal(furnitureScale(FURNITURE_MODELS.plantSmall2), 2.6);
   assert.equal(furnitureScale(FURNITURE_MODELS.kitchenBar), 1);
 });
@@ -69,7 +73,7 @@ test('wearing an item this build cannot draw falls back to the default look, wit
   assert.deepEqual(unknown, ['character.robot', 'head.crown.gold']);
 });
 
-test('the asset manifest covers every drawable key of catalog 2027.1; only the 4 rooms are missing', () => {
+test('the asset manifest covers every drawable key of the catalog; only the 6 rooms are missing', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
   const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest, Object.keys(APPEARANCE_REGISTRY));
   const rooms = PLACEHOLDERS;

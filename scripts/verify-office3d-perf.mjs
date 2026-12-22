@@ -404,7 +404,7 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  * its snapshot, since the rooms of the higher levels are not on sale yet.
  */
 async function furnishedWorld(level, looks) {
-  const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog-2027.1.json'), 'utf8'));
+  const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog });
   world.paySalaries('run-perf', Array.from({ length: 600 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
