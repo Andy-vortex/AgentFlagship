@@ -519,8 +519,17 @@ fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Pat
     Ok(Copied::Skipped(CHANGING.to_string()))
 }
 
+/// The mirror's identity for git's environment: `GIT_AUTHOR_*` and `GIT_COMMITTER_*` win over
+/// `user.name` / `user.email`, and a user who has them set would sign the internal copy.
+const IDENTITY_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", IDENTITY_NAME),
+    ("GIT_AUTHOR_EMAIL", IDENTITY_EMAIL),
+    ("GIT_COMMITTER_NAME", IDENTITY_NAME),
+    ("GIT_COMMITTER_EMAIL", IDENTITY_EMAIL),
+];
+
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, MirrorError> {
-    let out = worktree::git_limited(cwd, args, limit).await;
+    let out = worktree::git_with_env(cwd, args, limit, IDENTITY_ENV).await;
     if out.ok {
         Ok(out.stdout)
     } else {

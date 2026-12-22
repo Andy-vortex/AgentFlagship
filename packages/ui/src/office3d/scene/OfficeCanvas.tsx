@@ -60,6 +60,8 @@ export interface OfficeCanvasProps {
   onContextLost: () => void;
   onRenderer: (info: { software: boolean }) => void;
   onFrameTiming: (averageMs: number) => void;
+  /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
+  doorOpen?: boolean;
 }
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
@@ -422,7 +424,8 @@ function SceneRoot(props: OfficeCanvasProps) {
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
-      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme} />
+      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+        doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}

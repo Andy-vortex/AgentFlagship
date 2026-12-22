@@ -1,6 +1,6 @@
 """Run after pnpm build. Local Chrome + Python Playwright; no model calls, temporary in-memory records only."""
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 import os,tempfile,shutil,subprocess,socket,json,sys,statistics
 from playwright.sync_api import sync_playwright,expect
 root=Path(__file__).resolve().parents[1]
@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp, sync_
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
  if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN']=os.environ['AF_KERNEL_BIN']
- proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types','scripts/delivery-fixture.mts',str(port),'RC'],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+ proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types','scripts/delivery-fixture.mts',str(port),'RC',STOP_ON_STDIN],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
  try:
   assert any(line.startswith('AF_READY') for line in proc.stdout)
   url=f'http://127.0.0.1:{port}/'
@@ -76,4 +76,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp, sync_
   print('PASS repeated subscription does not resend full timeline',flush=True)
   b.close()
  finally:
-  proc.terminate();proc.wait(timeout=6)
+  stop_fixture(proc, temp, timeout=6)

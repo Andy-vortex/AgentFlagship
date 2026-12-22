@@ -1,7 +1,7 @@
 """Local production UI + kernel + generated CLI roster. Approval intercepted, no model invoked."""
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root=Path(__file__).resolve().parents[1]
@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
     env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
     if os.environ.get('AF_KERNEL_BIN'): env['AF_KERNEL_BIN']=os.environ['AF_KERNEL_BIN']
     proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
-        'scripts/delivery-fixture.mts',str(port),'TEAM'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+        'scripts/delivery-fixture.mts',str(port),'TEAM',STOP_ON_STDIN],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout)
         url=f'http://127.0.0.1:{port}/'
@@ -72,4 +72,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             page.close()
         browser.close()
     finally:
-        proc.terminate();proc.wait(timeout=15)
+        stop_fixture(proc, tmp, timeout=15)

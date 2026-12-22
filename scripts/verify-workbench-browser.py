@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from playwright.sync_api import expect, sync_playwright
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             sock.bind(('127.0.0.1',0))
             port = sock.getsockname()[1]
         proc = subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
-            'scripts/delivery-fixture.mts',str(port),'WORKBENCH_RESTART' if turn else 'WORKBENCH'],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+            'scripts/delivery-fixture.mts',str(port),'WORKBENCH_RESTART' if turn else 'WORKBENCH',STOP_ON_STDIN],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout)
             url = f'http://127.0.0.1:{port}/'
@@ -92,7 +92,6 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
                 print('PASS: new kernel process and port, same tabs/order, active session, both drafts, attachment and both pending items; 1280/820')
             page.close()
         finally:
-            proc.terminate()
-            proc.wait(timeout=15)
+            stop_fixture(proc, tmp, timeout=15)
             (Path(tmp)/'fixture-session').unlink(missing_ok=True)
     browser.close()

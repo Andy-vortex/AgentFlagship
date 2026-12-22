@@ -27,7 +27,7 @@ subtitle never cut mid-segment.
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -152,20 +152,18 @@ class Kernel:
         self.port = free_port()
         self.url = f'http://127.0.0.1:{self.port}/'
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/delivery-fixture.mts', str(self.port), scenario], cwd=root,
-                                     stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
+                                      'scripts/delivery-fixture.mts', str(self.port), scenario, STOP_ON_STDIN], cwd=root,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
         assert any(line.startswith('AF_READY') for line in self.proc.stdout), 'fixture kernel ' + scenario + ' did not start'
         drain(self.proc.stdout)
         note(f'kernel {scenario} on {self.url}')
 
     def stop(self):
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            self.proc.wait(timeout=15)
+        stop_fixture(self.proc, self.tmp, timeout=15)
 
     def close(self):
         self.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.tmp)
 
 
 class World:
@@ -1097,6 +1095,59 @@ def scene_episodes(s):
     run_scene(s, 'office3d-episodes', body, console_ok=world_404)
 
 
+def scene_door(s):
+    """WU6b: the door leaf swings open as somebody reaches it to go out (page switch __AO_OFFICE3D_DOOR__: gemini, who
+    waits at the board beside the door, is drawn walking out 4 s after the view opens; L1, 20 stand-in people) and
+    shuts when they are gone (8 s later; the stand-in then walks back, it never really left). Camera on the board (key 2),
+    where the door is. Pictures only; the walk and the swing are timed by the page, not asserted."""
+    def body(scene):
+        close_stage(s)
+        s.page.evaluate("""() => { window.__AO_OFFICE3D_LEVEL__ = 1; window.__AO_OFFICE3D_DOOR__ = [{ id: 'gemini', afterMs: 4000 }]; }""")
+        open_view(s, '3d')
+        wait_3d(s, 1500)
+        expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '1')
+        wings_key_shot(s, scene, '2', 'board', 'office3d-door-shut-light-1440')
+        s.page.wait_for_timeout(4000 + 3000 - 1500 - 800)
+        s.shot(scene, 'office3d-door-open-light-1440')
+        s.page.wait_for_timeout(8000 - 3000 + 1000)
+        s.shot(scene, 'office3d-door-shut-again-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_DOOR__; }')
+    run_scene(s, 'office3d-door', body, console_ok=world_404)
+
+
+def scene_episodes_toggle(s):
+    """WU6b: reduced motion switched on while codex carries the folder over (L1, 20 stand-in people): codex is at once
+    back at its place and the tag says 歇着 again; switched off after the hand-over would have ended, codex stays home.
+    While carrying, codex's tag says 送文件夹 (data-errand) and has no lunch Zz chip. Pictures, plus those two checks."""
+    def body(scene):
+        close_stage(s)
+        s.page.evaluate("""() => { window.__AO_OFFICE3D_LEVEL__ = 1;
+          window.__AO_OFFICE3D_EPISODES__ = [{ kind: 'handoff', id: 'codex', to: 'qwen', afterMs: 4000 }]; }""")
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '1')
+        tid(s, 'office3d').focus()
+        for _ in range(3):
+            s.page.keyboard.press('+')
+        tag = s.page.locator('[data-testid=desk-tag][data-member=codex]')
+        expect(tag).to_have_attribute('data-errand', 'handoff', timeout=8000)
+        expect(s.page.locator('[data-testid=office3d-mood][data-member=codex]')).to_have_count(0)
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-toggle-carrying-light-1440')
+        s.page.emulate_media(reduced_motion='reduce')
+        expect(tag).not_to_have_attribute('data-errand', 'handoff')
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-toggle-reduced-light-1440')
+        s.page.wait_for_timeout(15000)
+        s.page.emulate_media(reduced_motion='no-preference')
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-toggle-back-on-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_EPISODES__; }')
+    run_scene(s, 'office3d-episodes-toggle', body, console_ok=world_404)
+
+
 def scene_wings(s):
     """U2: the new rooms drawn at every level (page switch __AO_OFFICE3D_LEVEL__, 20 stand-in people), then the
     camera on each new area. L1-L4 are what users can buy today."""
@@ -1191,6 +1242,14 @@ with sync_playwright() as api:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
             scene_episodes(ep)
             ep.close()
+        if not only or 'office3d-door' in only:
+            dr = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'door'); pages.append(dr)
+            scene_door(dr)
+            dr.close()
+        if not only or 'office3d-episodes-toggle' in only:
+            tg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes-toggle'); pages.append(tg)
+            scene_episodes_toggle(tg)
+            tg.close()
         if not only or 'office3d-wings' in only:
             wg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wings'); pages.append(wg)
             scene_wings(wg)

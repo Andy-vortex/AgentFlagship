@@ -10,7 +10,10 @@
 //   nothing); A must not be the supervisor;
 // - at most MAX_HANDOFFS hand-overs at once, at most one per giver; a member in an episode is not given another;
 // - with motion off (reduced motion, hidden view, lowest quality) there are no episodes: people appear at and
-//   vanish from their places as before.
+//   vanish from their places as before, and an episode under way when motion goes off is not drawn any more
+//   (shownEpisodeViews; block WU6b);
+// - the door leaf swings open while somebody stands in the doorway coming in, and from just before a leaving
+//   member reaches it until they are gone (doorOpenAt; block WU6b).
 import type { OfficeMember } from './members.ts';
 import { pathLength, walkPath, type Spot } from './layout.ts';
 import { walkDuration } from './motion.ts';
@@ -26,6 +29,10 @@ export const PICK_MS = 1200;
 export const HANDOVER_MS = 2500;
 /** At most this many hand-overs at the same time. */
 export const MAX_HANDOFFS = 2;
+/** The door starts to open this long before a leaving member reaches it. */
+export const DOOR_EARLY_MS = 400;
+/** What the name tag of a member carrying a folder says instead of their state (block WU6b; the card keeps it). */
+export const HANDOFF_TAG_LABEL = '送文件夹';
 
 export type Episode =
   | { kind: 'enter'; id: string; start: number }
@@ -159,12 +166,66 @@ export function episodeViews(
   return out;
 }
 
-/** The next moment after `now` at which episodeViews can change, or null when nothing is running. */
-export function nextEpisodeChange(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>): number | null {
+/**
+ * episodeViews when motion is on; nothing at all when it is off (reduced motion, hidden view, lowest quality):
+ * everybody is drawn at their layout place and leaving members are gone, also for an episode that was under way
+ * when motion went off (it would otherwise hold the person where the episode had them until the next change).
+ */
+export function shownEpisodeViews(
+  enabled: boolean,
+  episodes: readonly Episode[],
+  now: number,
+  places: ReadonlyMap<string, Spot>,
+  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+): Map<string, EpisodeView> {
+  return enabled ? episodeViews(episodes, now, places, plan) : new Map();
+}
+
+/** When the door stands open for an episode: [from, to) in the episode's clock, or null (a hand-over). */
+export function doorWindow(
+  e: Episode,
+  places: ReadonlyMap<string, Spot>,
+  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+): { from: number; to: number } | null {
+  if (e.kind === 'enter') return { from: e.start, to: e.start + ENTER_DOOR_MS };
+  if (e.kind === 'leave') {
+    const end = e.start + LEAVE_MS;
+    const from = places.get(e.id);
+    const arrive = from ? e.start + walkMs(from, doorSpot(plan)) : e.start;
+    return { from: Math.min(Math.max(e.start, arrive - DOOR_EARLY_MS), end - DOOR_EARLY_MS), to: end };
+  }
+  return null;
+}
+
+/** Whether the door leaf is open at `now`: somebody coming in stands in the doorway, or a leaving member is at it. */
+export function doorOpenAt(
+  episodes: readonly Episode[],
+  now: number,
+  places: ReadonlyMap<string, Spot>,
+  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+): boolean {
+  return episodes.some(e => {
+    const w = doorWindow(e, places, plan);
+    return w !== null && now >= w.from && now < w.to;
+  });
+}
+
+/**
+ * The next moment after `now` at which episodeViews (or, given the plan, doorOpenAt) can change, or null when
+ * nothing is running.
+ */
+export function nextEpisodeChange(
+  episodes: readonly Episode[],
+  now: number,
+  places: ReadonlyMap<string, Spot>,
+  plan?: Pick<OfficePlan, 'door' | 'waiting'>,
+): number | null {
   let next: number | null = null;
   const consider = (t: number) => { if (t > now && (next === null || t < next)) next = t; };
   for (const e of episodes) {
     consider(episodeEnd(e, places));
+    const door = plan ? doorWindow(e, places, plan) : null;
+    if (door) consider(door.from);
     if (e.kind === 'handoff') {
       const arrive = handoffArrival(e, places);
       if (arrive !== null) {
@@ -197,6 +258,30 @@ export function episodeOverride(globalObject: unknown): ForcedHandoff[] {
     if (typeof r.afterMs !== 'number' || !Number.isInteger(r.afterMs) || r.afterMs < 0 || r.afterMs > 60_000) continue;
     out.push({ id: r.id, to: r.to, afterMs: r.afterMs });
     if (out.length === MAX_HANDOFFS) break;
+  }
+  return out;
+}
+
+/** Somebody the test switch draws walking out through the door, and when, after the view mounts. */
+export interface ForcedLeave { id: string; afterMs: number }
+
+/**
+ * Test-only (block WU6b): `window.__AO_OFFICE3D_DOOR__ = [{ id, afterMs }]`, set before the view opens, draws that
+ * member walking out through the door (a leave episode) `afterMs` (a whole number, 0–60000) after the view mounts,
+ * so a browser check can see the door open as they reach it without a real change of the team (they are still in
+ * the team, so after LEAVE_MS they walk back to their place). Malformed entries are ignored; at most 2. The same
+ * kind of page global as __AO_OFFICE3D_EPISODES__; nothing from the kernel, storage or the URL is read into it.
+ */
+export function doorOverride(globalObject: unknown): ForcedLeave[] {
+  const raw = (globalObject as { __AO_OFFICE3D_DOOR__?: unknown } | undefined)?.__AO_OFFICE3D_DOOR__;
+  if (!Array.isArray(raw)) return [];
+  const out: ForcedLeave[] = [];
+  for (const e of raw) {
+    const r = e as { id?: unknown; afterMs?: unknown } | null;
+    if (!r || typeof r.id !== 'string' || !r.id) continue;
+    if (typeof r.afterMs !== 'number' || !Number.isInteger(r.afterMs) || r.afterMs < 0 || r.afterMs > 60_000) continue;
+    out.push({ id: r.id, afterMs: r.afterMs });
+    if (out.length === 2) break;
   }
   return out;
 }

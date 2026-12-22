@@ -863,7 +863,7 @@ async fn progress_reports_every_phase() {
 }
 
 // L3: this file writes only through `Area` (between its two markers) and starts no program but git
-// through `worktree::git_limited`.
+// through `worktree::git_with_env`.
 #[test]
 fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
     const WRITES: [&str; 18] = [
@@ -904,8 +904,9 @@ fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
     assert!(found.is_empty(), "writes outside Area: {found:?}");
     let code = code.join("\n");
     let started: Vec<&str> = PROCESSES.iter().copied().filter(|p| code.contains(p)).collect();
-    assert!(started.is_empty(), "mirror.rs may start git only through worktree::git_limited: {started:?}");
-    assert_eq!(code.matches("worktree::git_limited(").count(), 1);
+    assert!(started.is_empty(), "mirror.rs may start git only through worktree::git_with_env: {started:?}");
+    assert_eq!(code.matches("worktree::git").count(), 1);
+    assert_eq!(code.matches("worktree::git_with_env(").count(), 1);
     // Every write method of Area checks its path first.
     let area_code = all[begin..end].join("\n");
     for method in ["fn make_dir", "fn put", "fn fill", "fn place", "fn delete", "fn discard", "fn drop_staging", "fn move_into_place"] {

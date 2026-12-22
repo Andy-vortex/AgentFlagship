@@ -216,13 +216,17 @@ export function moodOfKind(kind: VoiceKind): MoodKey | null {
   return null;
 }
 
-/** Persistent mood chips (planning, lunch) for members without an active speech bubble. At most MAX_CHIPS. */
+/**
+ * Persistent mood chips (planning, lunch) for members without an active speech bubble. At most MAX_CHIPS.
+ * Nobody who carries a folder over (`carrying`, block WU6b) gets one: they are on their way, not resting.
+ */
 export function persistentMoods(
   members: readonly OfficeMember[],
   minutes: number,
   active: readonly Bubble[],
+  carrying: ReadonlySet<string> = new Set(),
 ): Array<{ memberId: string; mood: MoodKey }> {
-  const speaking = new Set(active.map(b => b.memberId));
+  const speaking = new Set([...active.map(b => b.memberId), ...carrying]);
   const isLunch = minutes >= LUNCH.from && minutes < LUNCH.to;
   const out: Array<{ memberId: string; mood: MoodKey }> = [];
 

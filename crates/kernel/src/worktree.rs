@@ -43,24 +43,29 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Git {
 
 /// [`git`] with another time limit (managed-run integration waits 30 s, as in TypeScript).
 pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
+    git_with_env(cwd, args, limit, &[]).await
+}
+
+/// [`git_limited`] with these variables set, whatever the kernel's own environment has.
+/// The variables of `process::git::LOCAL_VARS` cannot be set this way; they are always removed.
+pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
-        return run_git(cwd, args, limit).await;
+        return run_git(cwd, args, limit, vars).await;
     }
     let lock = metadata_lock(cwd, limit).await;
     let _turn = match &lock {
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    run_git(cwd, args, limit).await
+    run_git(cwd, args, limit, vars).await
 }
 
-async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Git {
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     let mut argv = vec!["-c", "core.fsmonitor=false"];
     argv.extend_from_slice(args);
-    let spec = process::git::spec(argv, Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
-        .cwd(cwd)
-        .time_limit(limit)
-        .output(Output::Capture(GIT_OUTPUT_BYTES));
+    let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
+    env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
+    let spec = process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES));
     match process::run(spec).await {
         Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
         Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
@@ -69,7 +74,7 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 
 /// withWorktreeMetadata: one metadata change at a time per common git folder.
 async fn metadata_lock(cwd: &Path, limit: Duration) -> Option<Arc<tokio::sync::Mutex<()>>> {
-    let common = run_git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit).await;
+    let common = run_git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit, &[]).await;
     let key = common.ok.then(|| common.stdout.trim_end_matches(['\r', '\n']).to_string())?;
     let key = std::fs::canonicalize(&key).unwrap_or_else(|_| PathBuf::from(key));
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
@@ -91,7 +96,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit).await;
+    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, &[]).await;
     if !list.ok {
         return list;
     }
@@ -102,7 +107,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
     }
     let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
     args.extend(expected_sha);
-    run_git(cwd, &args, limit).await
+    run_git(cwd, &args, limit, &[]).await
 }
 
 /// `WorktreeContext`.

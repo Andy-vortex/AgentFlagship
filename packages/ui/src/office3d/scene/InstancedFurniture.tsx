@@ -2,7 +2,7 @@
 // shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
 // number of its instances changes; otherwise its matrices, colours and glow are written in place.
 // Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
@@ -10,8 +10,8 @@ import { mixHex, type LightState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
-  boardFrameParts, bulbIntensity, bulbParts, C, chairParts, glassParts, IDENTITY, MAX_PINS, modelBatch, mugParts,
-  partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings,
+  boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
+  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel } from './Model';
@@ -109,6 +109,33 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
 export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: readonly Bounds[] }) {
   const batch = useMemo(() => partsBatch(shellParts(plan, footprint), 1), [plan, footprint]);
   useBatch(batch, IDENTITY);
+  return <primitive object={batch.object} />;
+}
+
+/**
+ * The door leaf (block WU6b): swings a quarter turn into the room while `open` (somebody coming in stands in the
+ * doorway, or a leaving member reaches it) and shuts again after. `still` (reduced motion): it jumps instead of
+ * swinging. One draw call; frames are asked for only while it moves.
+ */
+export function DoorLeaf({ plan, open, still }: { plan: RoomPlan; open: boolean; still: boolean }) {
+  const batch = useMemo(() => partsBatch(doorLeafParts(), 1), []);
+  const angle = useRef(0);
+  const matrices = useMemo(() => [doorLeafMatrix(plan, 0)], [plan]);
+  useBatch(batch, matrices);
+  const invalidate = useThree(s => s.invalidate);
+  // After useBatch placed it shut: put it where it is (a new plan while open), or where it ends when still.
+  useLayoutEffect(() => {
+    if (still) angle.current = open ? DOOR_OPEN_ANGLE : 0;
+    batch.setMatrices([doorLeafMatrix(plan, angle.current)]);
+    invalidate();
+  }, [batch, plan, open, still, invalidate]);
+  useFrame((_, dt) => {
+    const target = open ? DOOR_OPEN_ANGLE : 0;
+    if (angle.current === target) return;
+    angle.current = stepDoorAngle(angle.current, target, dt);
+    batch.setMatrices([doorLeafMatrix(plan, angle.current)]);
+    invalidate();
+  });
   return <primitive object={batch.object} />;
 }
 
