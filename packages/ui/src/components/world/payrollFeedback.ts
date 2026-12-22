@@ -177,6 +177,8 @@ export function badgeSentence(badges: readonly WorldMilestone[], nameOf: (agentI
 
 /** How long the milestone banner stays on screen (longer while hovered or focused); screen readers keep it. */
 export const MILESTONE_SHOW_MS = 10_000;
+/** Milestones reached within this time are read out together. */
+export const MILESTONE_SAY_MS = 500;
 
 /**
  * The text to put in a live region so that it is read out even when it says the same as last time: a

@@ -30,6 +30,7 @@ import {
   payItems,
   visibleBatches,
   liveText,
+  MILESTONE_SAY_MS,
   MILESTONE_SHOW_MS,
   TOAST_SHOW_MS,
   type MilestoneReward,
@@ -82,14 +83,30 @@ export const PayrollToasts: React.FC = () => {
   }, []);
   useLedgerAnnouncements(onNews);
 
-  // Each milestone comes here once; what is read out is only the new ones, once, also when they join a banner.
-  useEffect(() => subscribeMilestones((reached) => {
-    const news = milestoneNews(reached);
-    if (news.company.length) setCompany((shown) => [...shown, ...news.company]);
-    if (news.badges.length) setBadges((shown) => [...shown, ...news.badges]);
-    const said = [tellRef.current(news.company, rewardsRef.current), badgeSentence(news.badges, nameRef.current)].filter(Boolean).join('；');
-    if (said) setBannerSaid((previous) => liveText(previous, said));
-  }), []);
+  // Each milestone comes here once. What is read out is only the new ones, once, also when they join a banner; those
+  // that come right after each other are one sentence, or the last would replace the others before they are read.
+  useEffect(() => {
+    let unsaid: WorldMilestone[] = [];
+    let timer: number | undefined;
+    const say = () => {
+      const news = milestoneNews(unsaid);
+      unsaid = [];
+      timer = undefined;
+      const said = [tellRef.current(news.company, rewardsRef.current), badgeSentence(news.badges, nameRef.current)].filter(Boolean).join('');
+      if (said) setBannerSaid((previous) => liveText(previous, said));
+    };
+    const stop = subscribeMilestones((reached) => {
+      const news = milestoneNews(reached);
+      if (news.company.length) setCompany((shown) => [...shown, ...news.company]);
+      if (news.badges.length) setBadges((shown) => [...shown, ...news.badges]);
+      unsaid.push(...reached);
+      timer ??= window.setTimeout(say, MILESTONE_SAY_MS);
+    });
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, []);
   useEffect(() => {
     if (!badges.length) return;
     const id = window.setTimeout(() => setBadges([]), TOAST_SHOW_MS);

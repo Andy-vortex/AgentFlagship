@@ -1173,6 +1173,14 @@ def scene_milestone(s):
         expect(office).to_have_attribute('data-camera-zone', 'home')
         s.shot(scene, 'milestone-reduced-motion-light-1440')
         banner.get_by_role('button', name='知道了').click()
+        expect(banner).to_have_count(0)
+        # Three right after each other: one banner, and one sentence read out that names them all.
+        for milestone_id in ('delivery-250', 'delivery-500', 'tier3-clean-25'):
+            tell(milestone_id)
+        for name in ('行业新星', '金字招牌', '稳如老手'):
+            expect(banner).to_contain_text(name)
+            expect(tid(s, 'milestone-live')).to_contain_text(name)
+        banner.get_by_role('button', name='知道了').click()
         s.page.emulate_media(reduced_motion='no-preference')
     run_scene(s, 'milestone-banner', body, allow=[('POST', '/api/world/purchases')])
 
