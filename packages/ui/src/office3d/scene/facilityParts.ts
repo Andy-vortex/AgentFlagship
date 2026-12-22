@@ -24,6 +24,8 @@ type Add = {
   can: (top: number, bottom: number, height: number, at: V3, color: string, sides?: number, turn?: V3) => void;
   ball: (radius: number, at: V3, color: string, squash?: V3) => void;
   ring: (radius: number, thick: number, at: V3, color: string, turn?: V3, arc?: number) => void;
+  /** The back half of an egg, open towards +z: half axes, middle, colour outside and inside, leaning forward. */
+  hood: (half: V3, at: V3, outside: string, inside: string, lean: number) => void;
 };
 
 /** Under this size (room units, a person is 0.75 tall) a thing is a few pixels: it casts no shadow of its own. */
@@ -50,6 +52,17 @@ function builder(out: Part[], place: THREE.Matrix4): Add {
       put(new THREE.SphereGeometry(radius, w, h).scale(...(squash ?? [1, 1, 1])), at, color, radius * 2);
     },
     ring: (radius, thick, at, color, turn, arc = Math.PI * 2) => put(new THREE.TorusGeometry(radius, thick, 3, 12, arc), at, color, 0, turn),
+    hood: (half, at, outside, inside, lean) => {
+      const half1 = () => new THREE.SphereGeometry(1, 9, 7, Math.PI, Math.PI);
+      put(half1().scale(...half), at, outside, half[1] * 2, [lean, 0, 0]);
+      // The lining: mirrored, so its faces look inwards, and its normals with them.
+      const lining = half1().scale(-half[0] * 0.94, half[1] * 0.94, half[2] * 0.9);
+      const normals = lining.getAttribute('normal');
+      for (let i = 0; i < normals.count; i++) normals.setXYZ(i, -normals.getX(i), -normals.getY(i), -normals.getZ(i));
+      put(lining, at, inside, 0, [lean, 0, 0]);
+      const rim = new THREE.TorusGeometry(0.97, 0.05, 3, 16).scale(half[0], half[1], 0.45);
+      put(rim, at, C.wallCap, 0, [lean, 0, 0]);
+    },
   };
 }
 
@@ -397,17 +410,9 @@ function napPod(a: Add, w: number, d: number, light: string, dark: string): void
   a.box([w - 0.16, 0.07, d - 0.3], [0, seat - 0.01, 0.05], light, undefined, 0.03);
   a.box([w - 0.18, 0.1, 0.34], [0, seat + 0.1, -0.24], light, [0.95, 0, 0], 0.045);
   a.box([w - 0.28, 0.07, 0.13], [0, seat + 0.26, -0.34], WING.cream, [0.95, 0, 0], 0.033);
-  // The hood: slats round the back, from side to side.
-  const slats = 9;
-  for (let i = 0; i < slats; i++) {
-    const t = (i / (slats - 1)) * Math.PI;
-    const x = Math.cos(t) * (w / 2 - 0.02);
-    const z = -0.12 - Math.sin(t) * (d / 2 - 0.16);
-    const h = 0.3 + 0.24 * Math.sin(t);
-    a.box([0.145, h, 0.03], [x, 0.12 + h / 2, z], i % 2 ? C.wallCap : dark, [0, Math.PI / 2 - t + Math.PI, 0], 0.014);
-  }
-  a.ring(w / 2 - 0.04, 0.02, [0, 0.62, -0.13], dark, [Math.PI / 2 + 0.55, 0, 0], Math.PI);
-  // A blanket over the foot end and a moon on the hood.
+  // The hood behind and above, leaning a little over the sleeper.
+  a.hood([w / 2 - 0.03, 0.38, d / 2 - 0.12], [0, 0.44, -0.1], dark, light, 0.12);
+  // A blanket over the foot end.
   a.box([w - 0.13, 0.03, 0.24], [0, seat + 0.035, d / 2 - 0.2], F.butter, [0.12, 0, 0], 0.013);
 }
 

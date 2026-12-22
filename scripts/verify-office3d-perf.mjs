@@ -409,7 +409,7 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
 async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
-  world.paySalaries('run-perf', Array.from({ length: 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
+  world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
   const buy = async (itemId, i) => {
     const r = await world.fetch('/api/world/purchases', { method: 'POST', body: JSON.stringify({ itemId, payer: { kind: 'treasury' }, requestId: `perf-buy-${String(i).padStart(3, '0')}` }) });

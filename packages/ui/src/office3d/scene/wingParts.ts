@@ -364,7 +364,7 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
 
     case 'tv': {
       const sw = Math.min(0.76, W);
-      const bz = -D / 2 + 0.02;
+      const bz = -D / 2 + 0.05; // Its front stands clear of the wall's face, or the two flicker.
       solid.push(
         bodyBox([sw, 0.44, 0.04], M(T(0, 0.77, bz)), C.machine),
         boardShape(new THREE.PlaneGeometry(0.64, 0.32), M(T(0, 0.77, bz + 0.024)), C.note[1]),
