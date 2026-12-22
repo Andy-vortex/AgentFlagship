@@ -9,7 +9,7 @@ import { simplifiedIndex } from './simplify.ts';
 import { DOWN_DEG } from './unseen.ts';
 
 /** Area times squared distance (room units) a corner may cost at most: about a pixel in the usual view … */
-export const FAR_ERROR = 2e-5;
+export const FAR_ERROR = 1.1e-5;
 /** … and less for a small thing: this share of the fourth power of its size (from corner to corner of its box). */
 export const FAR_SHARE = 7e-6;
 /** A quarter of the room is drawn in full while the camera is this near to a piece in it (room units) … */
