@@ -12,7 +12,7 @@ import type { LightState } from '../logic/lighting.ts';
 import { FURNITURE_MODELS } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import { dressRoomShared } from '../logic/roomDressing.ts';
-import { BoardSigns, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
+import { BoardSigns, DoorLeaf, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
@@ -34,6 +34,10 @@ interface RoomProps {
   waitingCount: number;
   pieces: readonly PieceView[];
   theme?: RoomTheme;
+  /** The door leaf stands open (block WU6b: somebody comes in or goes out). */
+  doorOpen?: boolean;
+  /** Reduced motion: the door leaf jumps instead of swinging. */
+  doorStill?: boolean;
 }
 
 /** The colour and glow of each desk's screen, one per desk in order (the instanced screens take these). */
@@ -168,7 +172,7 @@ function Floor({ plan, footprint, palette }: { plan: OfficePlan; footprint: read
   );
 }
 
-export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light' }: RoomProps) {
+export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
@@ -215,6 +219,7 @@ export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light'
       <Floor plan={plan} footprint={dressing.footprint} palette={palette} />
       <group ref={shellRef}>
         <RoomShell plan={plan} footprint={dressing.footprint} />
+        <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
         <RoomWingsShell dressing={dressing} />
       </group>
       <RoomWingsGlow dressing={dressing} lamps={light.lamps} />

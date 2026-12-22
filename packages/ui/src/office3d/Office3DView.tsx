@@ -170,7 +170,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [shown, profiles, layout]);
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
-  const scenePeople = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
+  const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -400,6 +402,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <Suspense fallback={null}>
             <OfficeCanvas
               people={scenePeople}
+              doorOpen={doorOpen}
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
@@ -427,6 +430,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <TagLayer
             ref={tagsRef}
             members={shown}
+            carrying={carrying}
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}

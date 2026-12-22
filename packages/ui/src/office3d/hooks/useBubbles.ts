@@ -188,8 +188,12 @@ export function createBubbleStore(clock: () => number = Date.now): BubbleStore {
   };
 }
 
+const NOBODY: ReadonlySet<string> = new Set();
+
 export function useBubbles(
   members: readonly OfficeMember[],
+  /** Members carrying a folder over now (block WU6b): no mood chip for them. */
+  carrying: ReadonlySet<string> = NOBODY,
 ): { active: readonly Bubble[]; chips: ReadonlyArray<{ memberId: string; mood: MoodKey }> } {
   const [store] = useState(() => createBubbleStore());
   const worldMembers = useWorldStore(s => s.members);
@@ -234,7 +238,7 @@ export function useBubbles(
   }), [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const chips = useMemo(() => persistentMoods(members, minutes, state.active), [members, minutes, state.active]);
+  const chips = useMemo(() => persistentMoods(members, minutes, state.active, carrying), [members, minutes, state.active, carrying]);
 
   return { active: state.active, chips };
 }
