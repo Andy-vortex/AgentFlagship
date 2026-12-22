@@ -611,7 +611,8 @@ mod tests {
     }
 }
 
-// Local folder projects: the registry and the workspace mapping, wired in by later blocks (L4, L7).
+// Folders that are not Git repositories. The write-back (L5) and the orchestrator (L6, L7) use the
+// parts nothing uses yet; L7 removes the `allow`.
 #[allow(dead_code)]
 mod local;
 

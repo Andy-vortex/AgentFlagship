@@ -5,8 +5,8 @@
 //! it back exactly at the commit it had. The user's folder is only read (`Source`); every write goes
 //! through `Area`, which refuses any path outside the project's data folder, and a test reads this
 //! file to hold that. The only program started is git, through the kernel's child process layer
-//! (`worktree::git_limited`: no window, no prompt, a time limit). Nothing calls this yet: the routes
-//! (L4) and the orchestrator (L7) come later.
+//! (`worktree::git_limited`: no window, no prompt, a time limit). `jobs.rs` calls it for the
+//! routes; the orchestrator (L7) comes later.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
@@ -768,6 +768,8 @@ pub async fn sync(
         restore(area, &mirror, "HEAD").await?;
     }
     let report = scan_and_admit(area, options, source, approval, cancel, progress)?;
+    // The rules may have changed since the import (L4: `PATCH /api/local-projects/{id}`).
+    area.put(&mirror.join(".git").join("info").join("exclude"), exclude_text(options).as_bytes())?;
     let before = head(&mirror).await?;
     match update(area, &mirror, report, source, cancel, progress).await {
         Ok(mut outcome) => {

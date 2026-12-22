@@ -1,0 +1,393 @@
+//! Imports and refreshes of local folder projects: at most one operation per project at a time, the
+//! live progress, and the question a large folder raises. A question belongs to one project and one
+//! scan; answering it takes it out of the table, and the [`Grant`] made from the answer is used up
+//! by the one import it starts. This module cannot say yes itself: the answer is built only by
+//! `routes::answer`.
+//!
+//! The table is memory only. After a restart nothing runs and no question is open; a project whose
+//! first import did not end is shown as interrupted (`view::project`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::files;
+use super::mirror::{self, Area, MirrorError, Outcome, Phase, Source};
+use super::registry::{self, LocalProject, Status};
+use super::rules::Rules;
+use super::scan::{self, ScanError, ScanOptions, ScanReport, Thresholds, UserApproval};
+use super::view::{self, Problem};
+use crate::error::{ApiError, ApiResult};
+use crate::server::Shared;
+use crate::{logging, util};
+
+/// Progress events of one operation are at least this far apart; a new phase is told at once.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+/// `<data>/worktrees/<session>/<thread>` is this much longer than the data folder at most.
+const WORKTREE_UNITS: usize = "/worktrees/".len() + 36 + 1 + 36;
+/// Lowers (never raises) the file counts of the size tiers, as `<direct>,<confirm>`; for tests of
+/// the finished program.
+const TEST_LIMITS_ENV: &str = "AGENTHUB_LOCAL_TEST_FILE_LIMITS";
+
+/// A running operation as the project shows it.
+#[derive(Debug, Clone)]
+pub struct Running {
+    /// `SCANNING` | `COPYING` | `RECORDING` | `DELETING`
+    pub status: &'static str,
+    pub files: u64,
+    pub bytes: u64,
+    /// Known once the scan is done.
+    pub total_files: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub started_at: i64,
+}
+
+/// The open question as the project shows it.
+#[derive(Debug, Clone)]
+pub struct AskView {
+    pub id: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// What `view::project` lays over the stored row.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub running: Option<Running>,
+    pub ask: Option<AskView>,
+    pub problem: Option<Problem>,
+}
+
+/// "This folder is large, import anyway?" for one scan of one project.
+#[derive(Debug)]
+pub struct Ask {
+    id: String,
+    project_id: String,
+    root: PathBuf,
+    report: ScanReport,
+}
+
+impl Ask {
+    pub fn report(&self) -> &ScanReport {
+        &self.report
+    }
+}
+
+/// The user's yes to one [`Ask`]. Not `Clone`; starting the import uses it up.
+#[derive(Debug)]
+pub struct Grant {
+    project_id: String,
+    root: PathBuf,
+    approval: UserApproval,
+}
+
+impl Grant {
+    pub fn new(ask: Ask, approval: UserApproval) -> Grant {
+        Grant { project_id: ask.project_id, root: ask.root, approval }
+    }
+
+    /// The approval, only for the project and folder it was given for.
+    fn redeem(self, project: &LocalProject) -> Option<UserApproval> {
+        (self.project_id == project.id && self.root == project.root_path).then_some(self.approval)
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    running: Option<(Running, Arc<AtomicBool>)>,
+    ask: Option<Ask>,
+    problem: Option<Problem>,
+    report: Option<Value>,
+}
+
+/// Keyed by project id (random, so unique across data folders).
+static TABLE: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Mutex::default);
+
+fn table() -> MutexGuard<'static, HashMap<String, Slot>> {
+    TABLE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The right to work on a project; given back when dropped, whatever happened.
+#[derive(Debug)]
+pub struct Turn {
+    id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(slot) = table().get_mut(&self.id) {
+            slot.running = None;
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoTurn {
+    Busy,
+    /// No such question is open for this project: answered already, replaced by a newer scan, asked
+    /// of another project, or the kernel was restarted.
+    NoSuchAsk,
+}
+
+fn occupy(slot: &mut Slot, id: &str, status: &'static str) -> Turn {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let running = Running { status, files: 0, bytes: 0, total_files: None, total_bytes: None, started_at: util::now_ms() };
+    slot.running = Some((running, cancel.clone()));
+    slot.ask = None;
+    slot.problem = None;
+    Turn { id: id.to_string(), cancel }
+}
+
+/// Takes the project for one operation. An open question is dropped: it was about an older scan.
+pub fn begin(id: &str, status: &'static str) -> Result<Turn, NoTurn> {
+    let mut table = table();
+    let slot = table.entry(id.to_string()).or_default();
+    if slot.running.is_some() { Err(NoTurn::Busy) } else { Ok(occupy(slot, id, status)) }
+}
+
+/// Takes the open question `ask_id` of project `id` out of the table, together with the turn to
+/// act on it. A wrong id leaves the question open.
+pub fn take_ask(id: &str, ask_id: &str) -> Result<(Ask, Turn), NoTurn> {
+    let mut table = table();
+    let slot = table.get_mut(id).ok_or(NoTurn::NoSuchAsk)?;
+    if slot.running.is_some() {
+        return Err(NoTurn::Busy);
+    }
+    let ask = slot.ask.take_if(|a| a.id == ask_id && a.project_id == id).ok_or(NoTurn::NoSuchAsk)?;
+    Ok((ask, occupy(slot, id, "SCANNING")))
+}
+
+/// Asks the running operation to stop, or drops the open question. The stop takes effect between
+/// two files; once the copy is being recorded the operation goes through.
+pub fn cancel(id: &str) {
+    if let Some(slot) = table().get_mut(id) {
+        if let Some((_, cancel)) = &slot.running {
+            cancel.store(true, Ordering::Relaxed);
+        } else if slot.ask.take().is_some() {
+            slot.problem = Some(cancelled());
+        }
+    }
+}
+
+/// The user changed what an import takes: a question about the old scan no longer counts.
+pub fn rules_changed(id: &str) {
+    if let Some(slot) = table().get_mut(id)
+        && slot.ask.take().is_some()
+    {
+        slot.problem = Some(Problem::new("LOCAL_PROJECT_CHANGED", "设置改过了，请重新导入"));
+    }
+}
+
+pub fn forget(id: &str) {
+    table().remove(id);
+}
+
+pub fn live(id: &str) -> Live {
+    let table = table();
+    let Some(slot) = table.get(id) else { return Live::default() };
+    Live {
+        running: slot.running.as_ref().map(|(r, _)| r.clone()),
+        ask: slot.ask.as_ref().map(|a| AskView { id: a.id.clone(), files: a.report.total_files, bytes: a.report.total_bytes }),
+        problem: slot.problem.clone(),
+    }
+}
+
+/// The report of the last scan; after a restart the one kept next to the copy.
+pub fn report(data_dir: &Path, id: &str) -> Option<Value> {
+    let known = table().get(id).and_then(|s| s.report.clone());
+    known.or_else(|| files::read_report(data_dir, id))
+}
+
+pub fn announce(state: &Shared, row: &LocalProject) {
+    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": row.id, "project": view::project(row, &live(&row.id)) }));
+}
+
+fn cancelled() -> Problem {
+    Problem::new("LOCAL_PROJECT_CANCELLED", "已取消")
+}
+
+fn thresholds(root: &Path) -> Thresholds {
+    #[cfg(test)]
+    if let Some(limits) = super::routes::tests::limits_for(root) {
+        return limits;
+    }
+    let _ = root;
+    lowered(Thresholds::V1, std::env::var(TEST_LIMITS_ENV).ok().as_deref())
+}
+
+/// `limits` with the file counts of `text` where they are lower. The byte limits stay.
+pub fn lowered(limits: Thresholds, text: Option<&str>) -> Thresholds {
+    let Some((direct, confirm)) = text.and_then(|t| t.split_once(',')) else { return limits };
+    let (Ok(direct), Ok(confirm)) = (direct.trim().parse::<u64>(), confirm.trim().parse::<u64>()) else { return limits };
+    Thresholds { direct_files: limits.direct_files.min(direct), confirm_files: limits.confirm_files.min(confirm), ..limits }
+}
+
+/// Starts the import (no copy yet) or refresh in the background and announces the project. `grant`
+/// is the user's answer when this is the import they said yes to.
+pub fn start(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>) {
+    announce(state, &project);
+    let state = state.clone();
+    let runtime = tokio::runtime::Handle::current();
+    // Copying blocks, so the whole operation has a blocking thread of its own.
+    tokio::task::spawn_blocking(move || runtime.block_on(run(&state, project, turn, grant, &scan::Native)));
+}
+
+/// One operation from scan to stored result.
+pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>, source: &dyn Source) {
+    let approval = grant.and_then(|g| g.redeem(&project));
+    let result = operate(state, &project, &turn, approval.as_ref(), source).await;
+    let had_copy = project.last_sync_sha.is_some();
+    let mut report = None;
+    let mut ask = None;
+    let mut problem = None;
+    let mut synced = None;
+    match result {
+        Ok(outcome) => {
+            report = Some(view::report(&outcome.report, Some(&outcome)));
+            synced = Some(outcome.head);
+        }
+        Err(MirrorError::NeedsApproval(scan)) => {
+            report = Some(view::report(&scan, None));
+            ask = Some(Ask {
+                id: util::base64url(&util::random_bytes::<16>()),
+                project_id: project.id.clone(),
+                root: project.root_path.clone(),
+                report: *scan,
+            });
+        }
+        Err(MirrorError::Refused(scan)) => {
+            report = Some(view::report(&scan, None));
+            problem = Some(Problem::new("LOCAL_PROJECT_TOO_LARGE", "这个文件夹太大，不能导入。把占地方的文件夹加进忽略后再试"));
+        }
+        Err(error) => problem = Some(explain(&project.id, error)),
+    }
+    if let (Some(report), true) = (&report, synced.is_some())
+        && let Err(e) = files::write_report(&state.data_dir, &project.id, &project.root_path, report)
+    {
+        logging::warn("LOCAL", "保存导入报告失败", json!({ "project": project.id, "error": e.to_string() }));
+    }
+    let id = project.id.clone();
+    let stored = problem.clone();
+    let row = state
+        .db
+        .call(move |conn| {
+            if let Some(head) = synced {
+                let tx = conn.transaction()?;
+                registry::record_sync(&tx, &id, &head, util::now_ms()).map_err(|e| ApiError::internal(e.to_string()))?;
+                registry::set_status(&tx, &id, Status::Ready, "")?;
+                tx.commit()?;
+            } else if let (Some(problem), false) = (stored, had_copy) {
+                // With a copy the project stays ready at its last content; the problem is live only.
+                let status = if problem.code == "LOCAL_PROJECT_TOO_LARGE" { Status::TooLarge } else { Status::Failed };
+                registry::set_status(conn, &id, status, &problem.stored())?;
+            }
+            Ok(registry::get(conn, &id)?)
+        })
+        .await;
+    if let Some(slot) = table().get_mut(&project.id) {
+        // `turn` alone ends the operation: clearing `running` here too would let a next one start and
+        // then lose its own mark to this turn's drop.
+        slot.ask = ask;
+        slot.problem = problem;
+        slot.report = report.or_else(|| slot.report.take());
+    }
+    drop(turn);
+    match row {
+        Ok(Some(row)) => announce(state, &row),
+        Ok(None) => {}
+        Err(e) => logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message })),
+    }
+}
+
+/// The registered path still leads to itself: a folder replaced by a link to another one is not the
+/// folder the user agreed to. Names differing only in case are the same folder on Windows and macOS.
+fn same_place(root: &Path) -> bool {
+    let real = registry::normalize(root);
+    real == root
+        || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
+}
+
+async fn operate(
+    state: &Shared,
+    project: &LocalProject,
+    turn: &Turn,
+    approval: Option<&UserApproval>,
+    source: &dyn Source,
+) -> Result<Outcome, MirrorError> {
+    let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    if !same_place(&project.root_path) {
+        return Err(MirrorError::Scan(ScanError::NotADirectory));
+    }
+    let area = Area::new(&base, &project.root_path)?;
+    let rules = Rules::of(project);
+    let user_rules = rules.scan_rules();
+    let options = ScanOptions {
+        thresholds: thresholds(&project.root_path),
+        single_file_bytes: rules.single_file_bytes,
+        disabled_rules: &rules.disabled,
+        user_rules: &user_rules,
+        path_prefix_units: state.data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
+        stop_after_files: scan::WALK_STOP_FILES,
+    };
+    let mut last: Option<(Phase, Instant)> = None;
+    let mut progress = |phase: Phase, files: u64, bytes: u64| {
+        note(&project.id, phase, files, bytes);
+        if last.is_none_or(|(p, at)| p != phase || at.elapsed() >= PROGRESS_EVERY) {
+            last = Some((phase, Instant::now()));
+            announce(state, project);
+        }
+    };
+    if area.mirror().join(".git").is_dir() {
+        mirror::sync(&area, &options, source, approval, &turn.cancel, &mut progress).await
+    } else {
+        mirror::import(&area, &options, source, approval, &turn.cancel, &mut progress).await
+    }
+}
+
+fn note(id: &str, phase: Phase, files: u64, bytes: u64) {
+    if let Some((running, _)) = table().get_mut(id).and_then(|s| s.running.as_mut()) {
+        running.status = match phase {
+            Phase::Scanning => "SCANNING",
+            Phase::Copying => "COPYING",
+            Phase::Recording => "RECORDING",
+        };
+        if phase == Phase::Scanning {
+            // The last scan report is the total of what follows.
+            (running.total_files, running.total_bytes) = (Some(files), Some(bytes));
+        }
+        (running.files, running.bytes) = (files, bytes);
+    }
+}
+
+/// What the user is told; the raw reason of an internal failure goes to the log only.
+fn explain(id: &str, error: MirrorError) -> Problem {
+    let internal = |error: &MirrorError| {
+        logging::error("LOCAL", "内部副本没有建好", json!({ "project": id, "error": error.to_string() }));
+        Problem::new("LOCAL_PROJECT_COPY_FAILED", "内部副本没有更新成功，你的文件夹没有动过。请重试；反复失败就删除内部副本后重新导入")
+    };
+    match &error {
+        MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
+        MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
+        MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
+        MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {
+            Problem::new("LOCAL_FOLDER_MISSING", "文件夹找不到了，可能被移动、改名或删除")
+        }
+        MirrorError::Scan(ScanError::RootUnreadable(_)) => Problem::new("LOCAL_FOLDER_UNREADABLE", "读不了这个文件夹，请检查权限"),
+        MirrorError::Scan(_) => Problem::new("LOCAL_PROJECT_RULES_INVALID", error.to_string()),
+        _ => internal(&error),
+    }
+}
+
+pub fn busy() -> ApiError {
+    ApiError::conflict("这个文件夹正在导入或刷新，等它做完或先取消", Some("LOCAL_PROJECT_BUSY"))
+}
+
+/// [`begin`] for the routes.
+pub fn turn(id: &str, status: &'static str) -> ApiResult<Turn> {
+    begin(id, status).map_err(|_| busy())
+}
