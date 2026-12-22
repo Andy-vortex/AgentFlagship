@@ -1,7 +1,7 @@
 // pnpm test:kernel-rs: builds the Rust kernel (release) and runs every conformance test file
 // against it, file by file. Every file must pass in full (no failure, no unexpected skip).
 //
-//   node scripts/kernel-rs.mjs [--skip-build] [--bin <path>] [--only <file>] [--repeat <n>] [--shard <i>/<n>]
+//   node scripts/kernel-rs.mjs [--skip-build] [--bin <path>] [--only <file>] [--repeat <n>] [--shard <i>/<n>] [--file-timeout-ms <file>=<ms>]
 //
 // --shard <i>/<n> runs only the i-th of n parts of the suite (CI runs the parts as separate jobs).
 // The parts are balanced by the expected run time of each file (FILE_SECONDS below) and together
@@ -103,6 +103,17 @@ export function fileTimeoutSeconds(file, weights = FILE_SECONDS, fallback = DEFA
     MIN_FILE_TIMEOUT_SECONDS,
     Math.min(MAX_FILE_TIMEOUT_SECONDS, Math.ceil(expected * FILE_TIMEOUT_MULTIPLIER)),
   );
+}
+
+/**
+ * Wall-clock limit (ms) for one run of `file`: its own `--file-timeout-ms <file>=<ms>` first, then
+ * `--timeout-ms <ms>` (every file), then fileTimeoutSeconds(file).
+ */
+export function resolveFileTimeoutMs(file, { perFile = {}, all } = {}) {
+  const own = perFile[file];
+  if (Number.isFinite(own) && own > 0) return own;
+  if (Number.isFinite(all) && all > 0) return all;
+  return fileTimeoutSeconds(file) * 1000;
 }
 
 /** Terminates `pid` and its entire descendant process tree. */
@@ -244,6 +255,16 @@ async function main() {
   const only = option('--only');
   const repeat = Math.max(1, Number(option('--repeat') ?? 1) || 1);
   const timeoutOverrideMs = option('--timeout-ms') ? Number(option('--timeout-ms')) : undefined;
+  const perFileTimeoutMs = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== '--file-timeout-ms') continue;
+    const match = /^(.+)=(\d+)$/.exec(args[i + 1] ?? '');
+    if (!match) {
+      console.error('--file-timeout-ms wants <file>=<ms>');
+      process.exit(1);
+    }
+    perFileTimeoutMs[match[1]] = Number(match[2]);
+  }
   const exe = process.platform === 'win32' ? '.exe' : '';
   const bin = path.resolve(option('--bin') ?? path.join(root, 'target', 'release', 'agentflagship-kernel' + exe));
   let shard;
@@ -292,9 +313,7 @@ async function main() {
   async function run(file) {
     const rule = PLATFORM_RULES[file] ?? {};
     const env = { ...process.env, AO_KERNEL_FEATURES: DEFAULT_FEATURES.join(','), AO_KERNEL_CMD: JSON.stringify([bin]) };
-    const timeoutMs = Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
-      ? timeoutOverrideMs
-      : fileTimeoutSeconds(file) * 1000;
+    const timeoutMs = resolveFileTimeoutMs(file, { perFile: perFileTimeoutMs, all: timeoutOverrideMs });
     const timeoutSeconds = Math.ceil(timeoutMs / 1000);
     const result = await runCommandWithTimeout(
       process.execPath,

@@ -132,6 +132,7 @@ test('Rust fixture lifecycle: start, seed via HTTP, stop without leftover proces
       binPath,
     });
     pid = kernel.child.pid;
+    assert.equal(readFileSync(path.join(homeDir, 'kernel.pid'), 'utf8'), String(pid), 'the browser scripts wait on this pid');
     readyDir = kernel.readyDir;
     assert.ok(pid && isPidAlive(pid), 'kernel process should be alive after ready');
 

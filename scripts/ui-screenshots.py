@@ -27,7 +27,7 @@ subtitle never cut mid-segment.
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -152,20 +152,18 @@ class Kernel:
         self.port = free_port()
         self.url = f'http://127.0.0.1:{self.port}/'
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/delivery-fixture.mts', str(self.port), scenario], cwd=root,
-                                     stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
+                                      'scripts/delivery-fixture.mts', str(self.port), scenario, STOP_ON_STDIN], cwd=root,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=node_env(self.tmp))
         assert any(line.startswith('AF_READY') for line in self.proc.stdout), 'fixture kernel ' + scenario + ' did not start'
         drain(self.proc.stdout)
         note(f'kernel {scenario} on {self.url}')
 
     def stop(self):
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            self.proc.wait(timeout=15)
+        stop_fixture(self.proc, self.tmp, timeout=15)
 
     def close(self):
         self.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.tmp)
 
 
 class World:

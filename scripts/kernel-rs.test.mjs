@@ -14,6 +14,7 @@ import {
   fileTimeoutSeconds,
   listSuiteFiles,
   parseShard,
+  resolveFileTimeoutMs,
   runCommandWithTimeout,
   shardFiles,
   shardParts,
@@ -173,10 +174,20 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
   delete childEnv.NODE_TEST_CONTEXT;
   const res = spawnSync(
     process.execPath,
-    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', dir, '--timeout-ms', '1500'],
+    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', dir, '--file-timeout-ms', '01-hang.test.ts=1500'],
     { encoding: 'utf8', env: childEnv, timeout: 30_000, windowsHide: true },
   );
   assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /^TIMEOUT\s+01-hang\.test\.ts: timed out after/m);
   assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
+});
+
+test('a per-file timeout applies to that file only; --timeout-ms to every file; otherwise the computed ceiling', () => {
+  const perFile = { '01-hang.test.ts': 1500 };
+  assert.equal(resolveFileTimeoutMs('01-hang.test.ts', { perFile }), 1500);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts', { perFile }), fileTimeoutSeconds('02-pass.test.ts') * 1000);
+  assert.ok(resolveFileTimeoutMs('02-pass.test.ts', { perFile }) >= MIN_FILE_TIMEOUT_SECONDS * 1000);
+  assert.equal(resolveFileTimeoutMs('01-hang.test.ts', { perFile, all: 9000 }), 1500);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts', { perFile, all: 9000 }), 9000);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts'), fileTimeoutSeconds('02-pass.test.ts') * 1000);
 });

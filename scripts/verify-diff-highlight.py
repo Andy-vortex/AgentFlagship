@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -307,8 +307,9 @@ def main() -> None:
             port = sock.getsockname()[1]
         url = f'http://127.0.0.1:{port}/'
         proc = subprocess.Popen(
-            [shutil.which('node'), '--experimental-strip-types', 'scripts/delivery-fixture.mts', str(port), 'DIFF_HIGHLIGHT'],
+            [shutil.which('node'), '--experimental-strip-types', 'scripts/delivery-fixture.mts', str(port), 'DIFF_HIGHLIGHT', STOP_ON_STDIN],
             cwd=root,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -336,11 +337,7 @@ def main() -> None:
             print('PASS csp/wasm: 0 Content Security Policy or WebAssembly errors', flush=True)
         finally:
             browser.close()
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            stop_fixture(proc, tmp, timeout=5)
 
 
 if __name__ == '__main__':
