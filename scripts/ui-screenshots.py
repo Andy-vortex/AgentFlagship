@@ -790,6 +790,12 @@ def scene_shop(s):
         # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
         for kind in ('gear', 'facility', 'pet'):
             expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
+        # The office draws all six expansions: none may be called unfinished or show the missing picture.
+        tid(s, 'shop-tab-room').click()
+        expect(tid(s, 'shop-item')).to_have_count(6)
+        expect(tid(s, 'shop-panel')).not_to_contain_text('制作中')
+        expect(tid(s, 'shop-panel').locator('.o3d-shop-art--placeholder')).to_have_count(0)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-rooms-{theme}-1440'))
         tid(s, 'shop-tab-furniture').click()
         item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
         item.get_by_test_id('shop-buy').click()
@@ -1092,7 +1098,9 @@ def scene_layout(s):
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('摆着的 2 件')).to_be_visible()
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        # Five of the seven bought, and the plaque the company was given for its 50th delivery.
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
+        expect(panel.get_by_text('开业纪念牌', exact=True)).to_have_count(1)
         row = lambda owned_id: panel.locator(f'[data-owned-id="{owned_id}"]')
         # Find it, put it out, move it, turn it.
         tid(s, 'office3d-arrange-search').fill('没有这件')
@@ -1113,7 +1121,7 @@ def scene_layout(s):
         each_theme(s, lambda theme: s.shot(scene, f'arrange-layout-{theme}-1440'))
         row(lamp).get_by_role('button', name='收回仓库').click()
         until(lambda: all(p['ownedId'] != lamp for p in layout()['placements']), 'the lamp is away')
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
 
         # The decor page.
         panel.get_by_role('tab', name='装修').click()

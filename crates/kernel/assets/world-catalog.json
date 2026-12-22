@@ -175,8 +175,8 @@
     { "id": "room.open-plan", "category": "room", "name": "大开间", "description": "第一次扩建：打通成四排工位的大开间。", "price": 2000, "payer": "treasury", "stackable": false, "assetKey": "room.open-plan.default" },
     { "id": "room.lounge", "category": "room", "name": "休息区升级", "description": "第二次扩建：休息区变大，能放更多沙发。", "price": 4000, "payer": "treasury", "stackable": false, "requires": ["room.open-plan"], "assetKey": "room.lounge.default" },
     { "id": "room.meeting-room", "category": "room", "name": "会议室", "description": "第三次扩建：独立的会议室。", "price": 6000, "payer": "treasury", "stackable": false, "requires": ["room.lounge"], "assetKey": "room.meeting-room.default" },
-    { "id": "room.rooftop", "category": "room", "name": "屋顶花园", "description": "第四次扩建：楼顶的露天花园。", "price": 10000, "payer": "treasury", "stackable": false, "requires": ["room.meeting-room"], "assetKey": "room.rooftop.default" },
-    { "id": "room.lobby", "category": "room", "name": "前台大堂", "description": "第五次扩建：带前台和候客沙发的大堂。", "price": 10000, "payer": "treasury", "stackable": false, "requires": ["room.rooftop"], "assetKey": "room.lobby.default" },
-    { "id": "room.executive", "category": "room", "name": "高管办公室", "description": "第六次扩建：两间安静的独立办公室。", "price": 10000, "payer": "treasury", "stackable": false, "requires": ["room.lobby"], "assetKey": "room.executive.default" }
+    { "id": "room.rooftop", "category": "room", "name": "屋顶花园", "description": "第四次扩建：楼顶的露天花园。", "price": 6500, "payer": "treasury", "stackable": false, "requires": ["room.meeting-room"], "assetKey": "room.rooftop.default" },
+    { "id": "room.lobby", "category": "room", "name": "前台大堂", "description": "第五次扩建：带前台和候客沙发的大堂。", "price": 7000, "payer": "treasury", "stackable": false, "requires": ["room.rooftop"], "assetKey": "room.lobby.default" },
+    { "id": "room.executive", "category": "room", "name": "高管办公室", "description": "第六次扩建：两间安静的独立办公室。", "price": 7500, "payer": "treasury", "stackable": false, "requires": ["room.lobby"], "assetKey": "room.executive.default" }
   ]
 }

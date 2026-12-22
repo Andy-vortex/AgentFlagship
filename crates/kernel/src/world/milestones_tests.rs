@@ -463,3 +463,64 @@ fn the_snapshot_lists_milestones_and_counts_each_member() {
     );
     assert_eq!(super::event(&conn, &[key("delivery-10", "")]).unwrap(), None);
 }
+
+/// Working days until the treasury of the "normal user" (docs of block K6: six tier-2 deliveries a
+/// day, one tier-3 delivery without a rework a day) has paid for each of `items`, bought in this order.
+fn working_days(items: &[&str]) -> Vec<i64> {
+    let daily = 6 * super::super::payroll::amounts(2).treasury;
+    let bonuses = |day: i64| -> i64 {
+        let reached = |d: &&Definition| match d.metric {
+            Metric::Deliveries => 6 * day >= d.target,
+            Metric::CleanTier3 => day >= d.target,
+            _ => false,
+        };
+        definitions().iter().filter(|d| d.scope == Scope::Company).filter(reached).filter_map(|d| d.bonus).sum()
+    };
+    let mut spent = 0;
+    items
+        .iter()
+        .map(|id| {
+            spent += catalog::builtin().item(id).unwrap_or_else(|| panic!("no item {id}")).price;
+            (1..).find(|day| daily * day + bonuses(*day) >= spent).unwrap()
+        })
+        .collect()
+}
+
+/// The pace the prices are set for (ruling: 20% to the treasury, the first room within 3 weeks,
+/// the last after about 6 months, with 22 working days a month and basic furniture on the way).
+#[test]
+fn the_first_room_takes_under_three_weeks_and_all_six_about_half_a_year() {
+    let way = [
+        "furniture.plant-small",
+        "furniture.plant-small",
+        "furniture.books",
+        "furniture.books",
+        "furniture.table-lamp",
+        "furniture.table-lamp",
+        "furniture.doormat",
+        "furniture.coat-rack",
+        "furniture.radio",
+        "furniture.teddy-bear",
+        "room.open-plan",
+        "furniture.lounge-sofa",
+        "furniture.coffee-machine",
+        "furniture.rug-round",
+        "furniture.coffee-table",
+        "room.lounge",
+        "decor.floor.wood",
+        "decor.wall.cream",
+        "decor.light.warm",
+        "furniture.kitchen-bar",
+        "room.meeting-room",
+        "furniture.meeting-table",
+        "furniture.television",
+        "room.rooftop",
+        "room.lobby",
+        "room.executive",
+    ];
+    let days = working_days(&way);
+    let rooms: Vec<i64> = layout::ROOM_CHAIN.iter().map(|room| days[way.iter().position(|id| id == room).unwrap()]).collect();
+    assert_eq!(rooms, [9, 25, 49, 84, 99, 131], "the days in the table of block K6");
+    assert!(rooms[0] <= 15, "the first room within three weeks: {rooms:?}");
+    assert!((121..=143).contains(&rooms[5]), "the last after five and a half to six and a half months: {rooms:?}");
+}

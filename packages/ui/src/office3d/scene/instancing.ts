@@ -559,8 +559,8 @@ class Batch implements InstanceBatch {
  * draw call per pass whatever the number of its materials, without the triangles nobody can see (leanMesh.ts). The batch owns the baked geometry and its material
  * and frees them; the cached model is left to the model cache. Each instance matrix is the placement itself.
  */
-export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
-  return bakedBatch(leanGeometry(bakeModel(scene, offset)), capacity, cast);
+export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean, model?: string): InstanceBatch {
+  return bakedBatch(leanGeometry(bakeModel(scene, offset), model), capacity, cast);
 }
 
 /** Instances of a baked geometry, which the batch then owns, with the furniture's material. */
