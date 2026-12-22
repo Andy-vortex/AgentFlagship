@@ -24,8 +24,10 @@
 // The numbers go to office3d-perf.json under "baseline" and to the log.
 //
 // Then the worst cases, under the very same caps: everybody wears the heaviest thing in every place, the room has
-// its heaviest decor, and both at once, in the smallest and the largest offices, plus a close view, where the full
-// versions of people and things are drawn. After dressing everybody anew 30 times, and redecorating 30 times, the
+// its heaviest decor, and both at once, in the smallest and the largest offices; the same with every kind of furniture put
+// out, from a kernel world (layout.placements, layout.decor), on levels 0, 3, 5 and 6. Then closer, where the full versions
+// of people and things are drawn: from the usual view to the closest at every place of the room, the highest count of all
+// frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
 // switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
 // The numbers go to office3d-perf.json under "worst".
@@ -423,6 +425,7 @@ async function furnishedWorld(level, looks) {
       const snapshot = await answer.json();
       snapshot.members = snapshot.members.map(m => ({ ...m, equipment: equipment.get(m.agentId) ?? {} }));
       snapshot.layout.placements = placed.map(({ placement: p, item }) => ({ ownedId: p.ownedId, itemId: item.id, col: p.col, row: p.row, rotation: p.turns * 90 }));
+      snapshot.layout.decor = Object.fromEntries(Object.entries(HEAVY_DECOR).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]));
       return new Response(JSON.stringify(snapshot));
     },
   };
@@ -610,7 +613,7 @@ try {
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
   for (const level of [0, 3, 5, 6]) {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};window.__AO_OFFICE3D_DECOR__=${JSON.stringify(HEAVY_DECOR)};`, { world: furnished });
+    const p = await openPage(cdp, kernel, `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor`;
     const at = await steady(p, TEAM, name);
