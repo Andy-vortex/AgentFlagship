@@ -316,6 +316,37 @@ fn a_corrupt_ledger_gives_nothing_at_start() {
 }
 
 #[test]
+fn moments_that_may_meet_a_corrupt_ledger_give_no_items() {
+    let conn = util::test_conn("milestones-corrupt-items");
+    let mut without = catalog::builtin().clone();
+    without.items.retain(|item| !item.is_reward());
+    deliver(&conn, "codex", 100, 1, 0);
+    settle_from(&conn, &without, Moment::Payroll, NOW);
+    assert!(stored(&conn).contains(&"delivery-100".to_string()), "both items are owed");
+    let head = ledger::head(&conn).unwrap();
+    // The layout and the team work on while the money is stopped, and a purchase gives its own item only.
+    for moment in [Moment::Layout, Moment::Team(12), Moment::Purchase] {
+        settle_from(&conn, &catalog_with_rewards(), moment, NOW);
+        assert_eq!(ledger::head(&conn).unwrap(), head, "{moment:?} wrote into the ledger");
+        assert!(ledger::inventory(&conn).unwrap().is_empty(), "{moment:?} gave an item");
+    }
+    assert!(stored(&conn).contains(&"team-12".to_string()), "badges are still given");
+    settle_from(&conn, &catalog_with_rewards(), Moment::Startup, NOW);
+    assert_eq!(ledger::inventory(&conn).unwrap().len(), 2, "given once a start found the ledger sound");
+}
+
+#[test]
+fn a_members_entries_are_found_by_the_index() {
+    let conn = util::test_conn("milestones-index");
+    let plan = |sql: &str, values: &[&dyn rusqlite::ToSql]| -> String {
+        conn.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), values, |r| r.get(3)).unwrap()
+    };
+    let of_member = plan(&nth_sql("kind = 'salary'", true), &[&0, &"codex"]);
+    assert!(of_member.contains("USING INDEX world_ledger_agent (agent_id=?)"), "{of_member}");
+    assert!(!nth_sql("kind = 'salary'", false).contains("agent_id"));
+}
+
+#[test]
 fn a_look_that_fails_takes_back_only_its_own_work() {
     let mut conn = util::test_conn("milestones-failure");
     // The second bonus of this look fails.
