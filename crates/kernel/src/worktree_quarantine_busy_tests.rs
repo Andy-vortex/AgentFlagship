@@ -136,3 +136,57 @@ async fn no_retries_while_shutting_down() {
     drop(holder);
     state.db.close();
 }
+
+#[tokio::test]
+async fn a_non_busy_sqlite_error_is_not_retried() {
+    let (data, state, list, trees) = setup("wq-non-busy-sqlite-err").await;
+    let t1 = target(&data, "t1");
+
+    let breaker = Connection::open(data.join("history.db")).unwrap();
+    breaker.execute_batch("DROP TABLE app_settings").unwrap();
+    drop(breaker);
+
+    assert!(!trees.quarantine(&t1, Kind::Unconfirmed, "missing table", &[]).await);
+    assert_eq!(list.db_attempts_for_test(), 1, "a non-busy SQLite error must not be retried");
+    assert!(trees.is_quarantined(&t1.path).await, "failed write must still be quarantined in pending");
+    state.db.close();
+}
+
+#[tokio::test]
+async fn per_attempt_busy_timeout_is_capped_and_restored() {
+    let data = crate::util::test_dir("wq-busy-timeout-cap");
+    let state = test_state(&data);
+    let initial_ms = state.db.call(|conn| Ok(read_busy_timeout_ms(conn)?)).await.unwrap();
+    assert_eq!(initial_ms, DEFAULT_BUSY_TIMEOUT.as_millis() as u64, "default connection busy_timeout must be 5 s");
+
+    let list = Quarantine::memory();
+    list.use_database(&state);
+    let per_attempt = Duration::from_millis(50);
+    list.set_attempt_busy_timeout_for_test(per_attempt);
+    let trees = Worktrees::with_quarantine(&data, list.clone());
+    let t1 = target(&data, "t1");
+    let t2 = target(&data, "t2");
+
+    let holder = hold_write_lock(&data);
+    assert!(!trees.quarantine(&t1, Kind::Unconfirmed, "bounded busy timeout", &[]).await);
+
+    let attempts = list.db_attempts_for_test();
+    assert_eq!(attempts, BUSY_BACKOFF.len() + 1, "must attempt exactly BUSY_BACKOFF.len() + 1 times");
+    let max_budget_ms = (attempts as u64) * (per_attempt.as_millis() as u64);
+    let total_wait_ms = list.db_busy_timeout_total_ms_for_test();
+    assert!(
+        total_wait_ms > 0 && total_wait_ms <= max_budget_ms,
+        "db thread busy_timeout budget exceeded: total={total_wait_ms}ms, max={max_budget_ms}ms"
+    );
+
+    let after_fail_ms = state.db.call(|conn| Ok(read_busy_timeout_ms(conn)?)).await.unwrap();
+    assert_eq!(after_fail_ms, initial_ms, "busy_timeout must be restored after failed quarantine write");
+
+    holder.execute_batch("COMMIT").unwrap();
+    drop(holder);
+
+    assert!(trees.quarantine(&t2, Kind::Outsider, "after unlock", &[]).await, "write after unlock must succeed");
+    let after_ok_ms = state.db.call(|conn| Ok(read_busy_timeout_ms(conn)?)).await.unwrap();
+    assert_eq!(after_ok_ms, initial_ms, "busy_timeout must be restored after successful quarantine write");
+    state.db.close();
+}

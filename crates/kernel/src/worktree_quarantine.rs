@@ -162,6 +162,38 @@ const BUSY_BACKOFF: [std::time::Duration; 4] = [
     std::time::Duration::from_millis(1000),
 ];
 
+/// Per-attempt SQLite busy timeout inside a quarantine write so 5 attempts hold the database
+/// thread for at most ~5 s total (matching the connection's default timeout).
+const ATTEMPT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Fallback timeout restored if reading the connection's prior `PRAGMA busy_timeout` fails.
+const DEFAULT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn read_busy_timeout_ms(conn: &Connection) -> rusqlite::Result<u64> {
+    let ms: i64 = conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    Ok(ms.max(0) as u64)
+}
+
+/// Temporarily caps `conn`'s SQLite busy timeout for one attempt and restores it on drop.
+struct BusyTimeoutGuard<'a> {
+    conn: &'a mut Connection,
+    previous: std::time::Duration,
+}
+
+impl<'a> BusyTimeoutGuard<'a> {
+    fn enter(conn: &'a mut Connection, limit: std::time::Duration) -> rusqlite::Result<Self> {
+        let previous = read_busy_timeout_ms(conn).map(std::time::Duration::from_millis).unwrap_or(DEFAULT_BUSY_TIMEOUT);
+        conn.busy_timeout(limit.min(previous))?;
+        Ok(Self { conn, previous })
+    }
+}
+
+impl Drop for BusyTimeoutGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.busy_timeout(self.previous);
+    }
+}
+
 enum Attempt<V> {
     Done(V),
     Busy(String),
@@ -215,6 +247,10 @@ struct Inner {
     warn_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     db_attempts: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    attempt_busy_timeout_ms: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    db_busy_timeout_total_ms: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -241,6 +277,10 @@ impl Quarantine {
             warn_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             db_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            attempt_busy_timeout_ms: std::sync::atomic::AtomicU64::new(ATTEMPT_BUSY_TIMEOUT.as_millis() as u64),
+            #[cfg(test)]
+            db_busy_timeout_total_ms: std::sync::atomic::AtomicU64::new(0),
         }))
     }
 
@@ -289,6 +329,27 @@ impl Quarantine {
     #[cfg(test)]
     pub fn db_attempts_for_test(&self) -> usize {
         self.0.db_attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn set_attempt_busy_timeout_for_test(&self, timeout: std::time::Duration) {
+        self.0.attempt_busy_timeout_ms.store(timeout.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn db_busy_timeout_total_ms_for_test(&self) -> u64 {
+        self.0.db_busy_timeout_total_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn attempt_busy_timeout(&self) -> std::time::Duration {
+        #[cfg(test)]
+        {
+            std::time::Duration::from_millis(self.0.attempt_busy_timeout_ms.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        #[cfg(not(test))]
+        {
+            ATTEMPT_BUSY_TIMEOUT
+        }
     }
 
     fn note(&self, problem: Option<String>) {
@@ -366,11 +427,19 @@ impl Quarantine {
             let pending_snapshot = lock(&self.0.pending).clone();
             let flushed_keys: Vec<Vec<String>> = pending_snapshot.iter().map(|e| path_key(Path::new(e.path()))).collect();
             let step = change.clone();
+            let attempt_timeout = self.attempt_busy_timeout();
+            #[cfg(test)]
+            let inner_for_wait = Arc::clone(&self.0);
             let done = state
                 .db
                 .call(move |conn| {
                     let outcome: rusqlite::Result<(T, Option<String>)> = (|| {
-                        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        let guard = BusyTimeoutGuard::enter(conn, attempt_timeout)?;
+                        #[cfg(test)]
+                        if let Ok(active_ms) = read_busy_timeout_ms(guard.conn) {
+                            inner_for_wait.db_busy_timeout_total_ms.fetch_add(active_ms, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let tx = guard.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                         let text = read_row_raw(&tx)?;
                         let (mut entries, problem) = parse_list(text.as_deref());
                         let mut changed = false;
