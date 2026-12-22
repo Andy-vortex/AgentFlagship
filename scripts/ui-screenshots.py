@@ -1143,7 +1143,11 @@ def scene_layout(s):
         s.page.wait_for_timeout(1500)
         each_theme(s, lambda theme: s.shot(scene, f'arrange-outgrown-{theme}-1440'))
         notice.get_by_role('button', name='知道了').click()
-        expect(notice).to_be_hidden()
+        # Nothing to see any more, but screen readers keep the region (visibility: hidden would take it away from them).
+        expect(notice).to_have_text('')
+        box = notice.bounding_box()
+        assert box['width'] <= 1 and box['height'] <= 1, box
+        assert notice.evaluate('e => getComputedStyle(e).visibility + getComputedStyle(e).display') == 'visibleblock'
         close_stage(s)
     run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
               console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])

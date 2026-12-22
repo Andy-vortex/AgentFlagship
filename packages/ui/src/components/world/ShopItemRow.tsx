@@ -183,7 +183,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
       {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
       {soon && <p className="o3d-shop-flow__text" id={`${item.id}-equip-soon`}>{equipSoonText(item.slot)}</p>}
       {onEquip && flow.ownedId && (
-        equip === 'done' ? <p className="o3d-shop-flow__text">{item.category === 'gear' ? '已经用上了。' : item.category === 'decor' ? '已经换上了，办公室里的每个窗口都一样。' : '已经穿上了。'}</p>
+        equip === 'done' ? <p className="o3d-shop-flow__text">{item.category === 'gear' ? '已经用上了。' : item.category === 'decor' ? '已经换上了，刷新以后也还在。' : '已经穿上了。'}</p>
           : typeof equip === 'object' ? <p className="o3d-shop-flow__text">{equip.failed}</p>
           : <p className="o3d-shop-flow__text">现在换上？</p>
       )}
