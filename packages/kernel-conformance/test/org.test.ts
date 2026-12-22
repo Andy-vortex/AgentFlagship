@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
 import { kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 
-// The organization over HTTP: GET and PUT /api/org, GET /api/org/presets and ORG_UPDATED, against
+// The organization over HTTP: GET and PUT /api/org, GET /api/org/presets, the export file (GET
+// /api/org/export, POST /api/org/check and /api/org/import) and ORG_UPDATED, against
 // docs/kernel-contract/README.md "Organization". Every response and event is checked against
 // openapi.yaml and ws/server-events.schema.json by the launcher. The rules one by one are unit
 // tests of crates/kernel/src/org. Rust kernel only, so skipped like org-migration.test.ts.
@@ -125,5 +126,81 @@ describe('the organization', { skip }, () => {
       assert.equal(saved.status, 200, JSON.stringify(saved.body));
       assert.deepEqual([saved.body.enforced, requestOf(saved.body).positions, saved.body.rules], [false, positions, rules]);
     }
+  });
+
+  it('exports a file that another office checks first and imports only when told to', async t => {
+    const here = await open(t);
+    const body = requestOf(await get(here.kernel));
+    body.positions[4].name = 'cafe\u0301';
+    body.positions[4].grants.canReview = true;
+    body.departments = [{ id: 'dept_0123456789abcdef', name: '前端部', sortOrder: 0 }];
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: 'dept_0123456789abcdef', reportsTo: '~user', personalDuty: '组件优先', limits: { maxTasksPerRun: 2 } }];
+    const mine = (await put(here.kernel, body)).body;
+    assert.equal(mine.positions[4].name, 'caf\u00e9');
+    const exported = await here.kernel.api<any>('GET /api/org/export');
+    assert.equal(exported.status, 200);
+    assert.deepEqual(Object.keys(exported.body), ['format', 'rules', 'positions', 'departments', 'members']);
+    const alone = (await here.kernel.api<any>('GET /api/org/export', { query: { members: 'false' } })).body;
+    assert.deepEqual({ ...alone, members: exported.body.members }, exported.body);
+    assert.ok(!('members' in alone));
+    const file = JSON.stringify(exported.body);
+    for (const secret of [here.kernel.token, here.kernel.root, here.kernel.home, here.kernel.workspace]) {
+      assert.ok(!file.includes(JSON.stringify(secret).slice(1, -1)), 'nothing of this computer');
+    }
+
+    const there = await open(t);
+    const before = await get(there.kernel);
+    const checked = await there.kernel.api<any>('POST /api/org/check', { body: { file } });
+    assert.equal(checked.status, 200, JSON.stringify(checked.body));
+    assert.equal(checked.body.revision, before.revision);
+    assert.deepEqual(checked.body.changes.map((c: any) => [c.subject, c.change, c.id]),
+      [['position', 'changed', 'pos.staff'], ['department', 'added', 'dept_0123456789abcdef'], ['member', 'added', MEMBER]]);
+    assert.deepEqual(checked.body.changes[0].fields, [
+      { field: 'name', before: '员工', after: 'caf\u00e9', wider: false },
+      { field: 'grants.canReview', before: false, after: true, wider: true },
+    ]);
+    assert.deepEqual(await get(there.kernel), before, 'the check stores nothing');
+
+    const old = await there.kernel.api<any>('POST /api/org/import', { body: { revision: 7, file } });
+    assert.deepEqual([old.status, old.body.code], [409, 'REVISION_CONFLICT']);
+    const imported = await there.kernel.api<any>('POST /api/org/import', { body: { revision: 1, file } });
+    assert.equal(imported.status, 200, JSON.stringify(imported.body));
+    assert.deepEqual([imported.body.revision, imported.body.enforced], [2, false]);
+    assert.deepEqual({ ...requestOf(imported.body), revision: 0 }, { ...requestOf(mine), revision: 0 });
+    assert.deepEqual(await get(there.kernel), imported.body);
+    // Events arrive in order: the check and the refused import sent none.
+    await there.events.waitFor('ORG_UPDATED');
+    assert.deepEqual(orgEvents(there).map(e => e.org), [imported.body]);
+  });
+
+  it('refuses a file that is not what it should be, at the check and at the import; nothing changes', async t => {
+    const w = await open(t);
+    const before = await get(w.kernel);
+    const { body: good } = await w.kernel.api<any>('GET /api/org/export');
+    const change = (edit: (file: any) => void) => { const file = structuredClone(good); edit(file); return JSON.stringify(file); };
+    const files: Array<[string, string]> = [
+      ['', '{"format":'],
+      ['', '['.repeat(50_000) + ']'.repeat(50_000)],
+      ['', change(f => { f.enforced = true; })],
+      ['', JSON.stringify(good) + ' '.repeat(2 * 1024 * 1024)],
+      ['format', change(f => { f.format = 'agentflagship-org-v2'; })],
+      ['positions[0].grants', JSON.stringify(good).replace('"canReview":true', '"canReview":false,"canReview":true')],
+      ['positions[0]', change(f => { f.positions[0].grants.canApprovePlans = true; })],
+      ['positions[1].name', change(f => { f.positions[1].name = 'x'.repeat(100_000); })],
+      ['members', change(f => { f.members = Array.from({ length: 501 }, (_, i) => ({ agentId: `m${i}`, positionId: null, departmentId: null, reportsTo: null, personalDuty: '', limits: {} })); })],
+    ];
+    for (const [field, file] of files) {
+      const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file } });
+      assert.deepEqual([checked.status, checked.body.code, checked.body.path], [400, 'INVALID_ORG', field], JSON.stringify(checked.body));
+      const imported = await w.kernel.api<any>('POST /api/org/import', { body: { revision: 1, file } });
+      assert.deepEqual([imported.status, imported.body], [400, checked.body]);
+    }
+    const file = JSON.stringify(good);
+    for (const token of [null, 'not-the-token']) {
+      assert.equal((await w.kernel.api('POST /api/org/import', { body: { revision: 1, file }, token })).status, 401);
+    }
+    assert.equal((await w.kernel.api<any>('GET /api/org/export', { query: { members: 'no' } })).status, 400);
+    assert.deepEqual(await get(w.kernel), before);
+    assert.deepEqual(orgEvents(w), []);
   });
 });

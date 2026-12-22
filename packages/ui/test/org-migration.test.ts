@@ -49,9 +49,9 @@ test('the kernel checks the shared limits', () => {
     return { min: Number(found[1]), max: Number(found[2]) };
   };
   const max = (name: string) => {
-    const found = new RegExp(`^pub const ${name}: usize = (\\d+);$`, 'm').exec(model);
+    const found = new RegExp(`^pub const ${name}: usize = ([\\d_]+);$`, 'm').exec(model);
     assert.ok(found, name);
-    return Number(found[1]);
+    return Number(found[1].replaceAll('_', ''));
   };
   const L = ORG_LIMITS;
   const bounds = ({ min, max }: { min: number; max: number }) => ({ min, max });
@@ -73,6 +73,7 @@ test('the kernel checks the shared limits', () => {
   assert.equal(max('DUTY_ITEMS_MAX'), L.dutyItems.maxCount);
   assert.equal(max('DUTY_TAGS_MAX'), L.dutyTags.maxCount);
   assert.equal(max('WRITE_SCOPES_MAX'), L.writeScope.maxCount);
+  assert.equal(max('EXPORT_BYTES'), L.exportBytes);
   const strings = (name: string) => {
     const found = new RegExp(`^pub const ${name}: [^=]+ = \\[?([^\\]]*?)\\]?;$`, 'ms').exec(model);
     assert.ok(found, name);

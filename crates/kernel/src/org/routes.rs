@@ -1,19 +1,22 @@
-//! `GET /api/org`, `PUT /api/org` and `GET /api/org/presets` (packages/shared/src/org.ts). The
-//! answers and `ORG_UPDATED` carry the whole organization.
+//! `GET /api/org`, `PUT /api/org`, `GET /api/org/presets`, and the export file: `GET
+//! /api/org/export`, `POST /api/org/check` and `POST /api/org/import` (packages/shared/src/org.ts).
+//! The answers and `ORG_UPDATED` carry the whole organization.
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::diagnose::{self, Agent, Supervised};
 use super::model::{self, Draft, Problem};
 use super::store::{self, Org, OrgError, Times};
+use super::transfer;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::batch_review;
 use crate::repo;
@@ -30,7 +33,12 @@ pub const ENFORCEABLE: bool = false;
 const PRESETS: &str = include_str!("../../assets/org-presets.json");
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
-    router.route("/api/org", get(read).put(write)).route("/api/org/presets", get(presets))
+    router
+        .route("/api/org", get(read).put(write))
+        .route("/api/org/presets", get(presets))
+        .route("/api/org/export", get(export))
+        .route("/api/org/check", post(check))
+        .route("/api/org/import", post(import))
 }
 
 /// `GET /api/org` → `OrgSnapshot`.
@@ -78,6 +86,11 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
                 .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
+    answer(outcome)
+}
+
+/// The status and body for what `store::replace` did, and the event after a real change.
+fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     match outcome {
         Ok((org, changed)) => {
             let event = changed.then(|| json!({ "type": "ORG_UPDATED", "org": org }));
@@ -90,6 +103,122 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         }
         Err(OrgError::Sql(error)) => Err(error.into()),
     }
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    members: Option<String>,
+}
+
+/// `GET /api/org/export` → `OrgExportDocument`; `?members=false` leaves the assignments out.
+async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -> ApiResult<Response> {
+    let members = match query.members.as_deref() {
+        None | Some("true") => true,
+        Some("false") => false,
+        Some(_) => return Err(ApiError::bad_request("members 应是 true 或 false", "INVALID_ORG")),
+    };
+    let document = state.db.call(move |conn| Ok(transfer::export(&store::load(conn)?.draft, members))).await?;
+    Ok(json_response(StatusCode::OK, document))
+}
+
+/// A request that carries an export file as text: at worst every byte of it is escaped to two.
+const FILE_BODY_LIMIT: usize = 2 * model::EXPORT_BYTES + 1024;
+
+/// `POST /api/org/check` (`OrgCheckRequest`) → `OrgCheckResponse`. Stores and sends nothing.
+async fn check(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, FILE_BODY_LIMIT).await?;
+    let (status, answer) = preview(&state, &bytes).await?;
+    Ok(json_response(status, answer))
+}
+
+/// `POST /api/org/import` (`OrgImportRequest`) → `OrgSnapshot`, `ORG_UPDATED` after a real change.
+async fn import(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, FILE_BODY_LIMIT).await?;
+    let (status, answer, event) = bring_in(&state, &bytes, ENFORCEABLE).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(status, answer))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportRequest {
+    /// The one the check answered with: what the user saw is what is stored.
+    revision: i64,
+    file: String,
+}
+
+/// The body as an object; serde alone would also take a list.
+fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
+    let object = bytes.trim_ascii_start().starts_with(b"{");
+    parse_json(bytes, "导入参数无效", "INVALID_ORG").ok().filter(|_| object).ok_or_else(|| shape(""))
+}
+
+/// The first step of an import: what the file would change, and the findings afterwards.
+pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCode, Value)> {
+    let document = match object(bytes).and_then(|CheckRequest { file }| transfer::read(&file)) {
+        Ok(document) => document,
+        Err(problem) => return Ok(refused(problem)),
+    };
+    let agents = agents(state).await?;
+    let found = state
+        .db
+        .call(move |conn| {
+            let org = store::load(conn)?;
+            let sessions = supervised(conn)?;
+            Ok(document.draft(&org.draft).map(|draft| {
+                json!({
+                    "revision": org.revision,
+                    "changes": transfer::changes(&org.draft, &draft),
+                    "diagnostics": diagnose::diagnose(&draft, &agents, &sessions),
+                })
+            }))
+        })
+        .await?;
+    Ok(found.map_or_else(refused, |answer| (StatusCode::OK, answer)))
+}
+
+/// The second step, after the user has seen the first: replaces the organization the check compared
+/// with, and nothing newer. `enforced` is off afterwards, whatever it was (ruling Q8).
+pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
+    let read = |ImportRequest { revision, file }| transfer::read(&file).map(|document| (revision, document));
+    let (revision, document) = match object(bytes).and_then(read) {
+        Ok(read) => read,
+        Err(problem) => return Ok(invalid(problem)),
+    };
+    let agents = agents(state).await?;
+    let outcome = state
+        .db
+        .call(move |conn| {
+            let sessions = supervised(conn)?;
+            let current = store::load(conn)?;
+            // Before the file's own faults, which may depend on what is stored.
+            if current.revision != revision {
+                return Ok(Err(OrgError::RevisionConflict));
+            }
+            let draft = match document.draft(&current.draft) {
+                Ok(draft) => draft,
+                Err(problem) => return Ok(Err(OrgError::Invalid(problem))),
+            };
+            // `Document::draft` leaves `enforced` off, so there is nothing to allow.
+            Ok(store::replace(conn, revision, draft, |_, _| Ok(()))
+                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+        })
+        .await?;
+    answer(outcome)
+}
+
+/// 400 `INVALID_ORG` of a request that has no event.
+fn refused(problem: Problem) -> (StatusCode, Value) {
+    let (status, answer, _) = invalid(problem);
+    (status, answer)
 }
 
 /// 400 `INVALID_ORG` with the refused field (`""` for the request as a whole).

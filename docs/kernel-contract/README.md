@@ -6,7 +6,7 @@ The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole loc
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (109: 108 under `/api`, plus the static UI; 24 of them `x-kernel: rust-only`, see "Small world", "Local folder projects" and "Organization"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (112: 111 under `/api`, plus the static UI; 27 of them `x-kernel: rust-only`, see "Small world", "Local folder projects" and "Organization"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
 | [`world-operations.json`](./world-operations.json) | Declaration of the 12 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs:38-58` | written |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 23 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
@@ -85,9 +85,9 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 109 | 109 | 85 shared routes plus the rust-only ones: 12 world routes (`world-*.test.ts`), 9 local folder routes (`local-projects.test.ts`) and 3 organization routes (`org.test.ts`) |
-| HTTP routes with a success case | 109 | 109 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts`; local folder routes through `local-projects.test.ts`; organization routes through `org.test.ts` |
-| `/api` routes refused without token / with a wrong token | 108 | 108 | one generic test walks every operation in `openapi.yaml` |
+| HTTP routes with at least one conformance case | 112 | 112 | 85 shared routes plus the rust-only ones: 12 world routes (`world-*.test.ts`), 9 local folder routes (`local-projects.test.ts`) and 6 organization routes (`org.test.ts`) |
+| HTTP routes with a success case | 112 | 112 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts`; local folder routes through `local-projects.test.ts`; organization routes through `org.test.ts` |
+| `/api` routes refused without token / with a wrong token | 111 | 111 | one generic test walks every operation in `openapi.yaml` |
 | Server events observed (and schema-checked) | 23 | 23 | 16 core events plus the rust-only ones: 5 world events (`world-*.test.ts`), `LOCAL_PROJECT_UPDATED` (`local-projects.test.ts`) and `ORG_UPDATED` (`org.test.ts`) |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
@@ -127,12 +127,14 @@ A folder that is not a Git repository can be opened as a project through an inte
 
 ## Organization (Rust kernel only)
 
-Positions with permissions and duties, departments, who holds which position, and reporting lines: `GET` and `PUT /api/org`, `GET /api/org/presets`, `ORG_UPDATED`.
+Positions with permissions and duties, departments, who holds which position, and reporting lines: `GET` and `PUT /api/org`, `GET /api/org/presets`, `GET /api/org/export`, `POST /api/org/check` and `/api/org/import`, `ORG_UPDATED`.
 
-- Types, limits and codes: `packages/shared/src/org.ts`. It also describes routes that are not served yet (check, export, effective permissions); `openapi.yaml` lists only what is served, and `scripts/contract/drift.test.mjs` checks that those routes and codes are among the declared ones.
+- Types, limits and codes: `packages/shared/src/org.ts`. It also describes a route that is not served yet (effective permissions); `openapi.yaml` lists only what is served, and `scripts/contract/drift.test.mjs` checks that those routes and codes are among the declared ones.
 - The organization is read and replaced as a whole under one `revision`. 400 `INVALID_ORG` carries `path`, the refused field, next to `error` and `code`.
 - Nothing applies positions to dispatch or review yet. So `enforced: true` is always 409 `ORG_NOT_READY`: the switch must not claim limits nobody checks. Once positions are applied, switching on must be the only change of its request and needs every error-level finding of `diagnostics` in `acknowledge`.
 - Only the user edits it, through the interface's session token. Members never get that token, no MCP tool and no scheduled task touches the organization, and no position can approve, merge, spend or write back for the user: there is no field for it, and unknown fields are refused.
+- Export and import: a versioned file (`agentflagship-org-v1`) with rules, positions, departments and, unless left out, the assignments by member id; no `enforced`, no revision or times, nothing of a member's profile, connection or folders. An import takes two requests with the same file: the check stores nothing and answers with every change, each marked when it allows more than before; the import, sent only after the user confirmed, names the revision the check compared with and leaves `enforced` off. The file is untrusted: size, nesting, repeated and unknown fields are checked by the kernel, which is why it gets the text and not a parsed value.
+- Position and department names are composed (NFC) before they are compared and stored, by the kernel and by the interface.
 - The templates (`crates/kernel/assets/org-presets.json`) equal the interface's fixture (`packages/ui/test/org-migration.test.ts`). They carry neither assignments nor `enforced`.
 
 ## Benchmark

@@ -3,7 +3,8 @@
 //! added by sql/010_org.sql.
 //!
 //! The types with their checks (`model`), the stored data with its revision (`store`), what would
-//! go wrong if positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). Nothing
+//! go wrong if positions were enforced (`diagnose`), the export file and what an import would change
+//! (`transfer`) and the `/api/org` routes (`routes`). Nothing
 //! else in the kernel reads it yet: whatever is stored here, every prompt, dispatch and review is
 //! what it was before, and so the routes refuse to switch `enforced` on (`routes::ENFORCEABLE`).
 //! The effective permissions (R3) and the duty text in prompts (R8) come later.
@@ -19,8 +20,11 @@ pub mod diagnose;
 pub mod model;
 pub mod routes;
 pub mod store;
+pub mod transfer;
 
 #[cfg(test)]
 mod routes_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;

@@ -69,7 +69,7 @@ test('openapi.yaml declares only organization routes and error codes org.ts list
     .flatMap(([p, methods]) => Object.entries(methods).map(([method, op]) => ({ key: method.toUpperCase() + ' ' + p, op })));
   const listed = Object.values(ORG_ROUTES).map(r => r.method + ' ' + r.path);
   assert.deepEqual(declared.map(d => d.key).filter(key => !listed.includes(key)), []);
-  for (const route of ['getOrg', 'putOrg', 'getPresets']) {
+  for (const route of ['getOrg', 'putOrg', 'getPresets', 'exportOrg', 'checkOrg', 'importOrg']) {
     assert.ok(declared.some(d => d.key === ORG_ROUTES[route].method + ' ' + ORG_ROUTES[route].path), route);
   }
   const codes = declared.flatMap(d => Object.values(d.op.responses).flatMap(r => r.content?.['application/json'].schema['x-codes'] ?? []));

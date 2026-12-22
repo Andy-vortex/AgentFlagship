@@ -3,8 +3,9 @@
 // Types, limits and a few pure helpers only. No imports, so node can load
 // `@agent-office/shared/org` directly (as world.ts). String lengths count Unicode code points
 // of the trimmed value; text follows the member-profile rules (one line, no control or
-// zero-width characters). The kernel serves GET and PUT /api/org and GET
-// /api/org/presets (docs/kernel-contract/openapi.yaml); nothing applies positions to dispatch or
+// zero-width characters). Position and department names are composed (NFC)
+// first. The kernel serves everything here but GET /api/org/effective/{agentId}
+// (docs/kernel-contract/openapi.yaml); nothing applies positions to dispatch or
 // review yet, so it refuses to switch `enforced` on.
 
 /** Task roles a position may take (P4) and is good at (duties.focusRoles); the same values as a plan task's role. */
@@ -27,7 +28,7 @@ export const ORG_DEPARTMENT_ID_PATTERN = /^dept_[0-9a-f]{16}$/;
  */
 export const ORG_USER_NODE = '~user';
 
-/** Limits the kernel enforces on PUT /api/org (and on import, once there is one); the UI uses them for counters. */
+/** Limits the kernel enforces on PUT /api/org and on an import; the UI uses them for counters. */
 export const ORG_LIMITS = {
   positionName: { min: 1, max: 12 },          // ext-roles.md 5.2
   departmentName: { min: 1, max: 16 },        // set in R0
@@ -45,7 +46,7 @@ export const ORG_LIMITS = {
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
   members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
-  exportBytes: 32768,                         // ext-roles.md 5.6
+  exportBytes: 2097152,                       // as much as a request may carry, so every stored organization can be exported and imported again
 } as const;
 
 /** What a position is for (P16). Only text and focusRoles reach prompts; tags are shown only. */
@@ -218,7 +219,7 @@ export const ORG_DIAGNOSTIC_CODES = [
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
-/** ext-roles.md 5.4. REPORTS_CYCLE only appears in POST /api/org/check; PUT refuses a cycle with 400 INVALID_ORG. */
+/** ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG. */
 export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiagnosticSeverity>> = {
   NO_SUPERVISOR_ELIGIBLE: 'error',
   CURRENT_SUPERVISOR_NOT_ELIGIBLE: 'error',
@@ -291,40 +292,60 @@ export interface PutOrgRequest {
 }
 
 export const ORG_EXPORT_FORMAT = 'agentflagship-org-v1';
-/** Export and import file (≤ ORG_LIMITS.exportBytes, unknown fields refused). Never carries enforced, revision or timestamps. */
+/** Export and import file (≤ ORG_LIMITS.exportBytes, unknown and repeated fields refused). Never carries enforced, revision or timestamps. */
 export interface OrgExportDocument {
   format: typeof ORG_EXPORT_FORMAT;
   rules: OrgRules;
   positions: OrgPositionInput[];
   departments: OrgDepartmentInput[];
-  /** Assignments by member id; included by default, may be left out. */
+  /** Assignments by member id; included by default. A file without them keeps the current ones, less positions and departments that go. */
   members?: OrgMemberInput[];
 }
 
-/** POST /api/org/check: a dry run used before an import; nothing is written. */
-export interface OrgCheckRequest { document: OrgExportDocument }
-export type OrgWideningKind =
-  | 'grant-enabled'        // a boolean grant goes from false to true
-  | 'roles-added'          // P4 gains roles
-  | 'write-scope-widened'  // P10 gains a prefix or becomes [] (no limit)
-  | 'limit-raised'         // P11–P13 larger, or becomes null
-  | 'rule-disabled'        // G1 or G2 switched off
-  | 'duties-changed'       // any duty text differs (shown in full, never rendered)
-  | 'pay-changed'          // payMultiplierPct differs
-  | 'position-added'
-  | 'assignment-changed';
-export type OrgWideningValue = string | number | boolean | string[] | null;
-/** One way the checked document is wider than the current organization; the import preview highlights each. */
-export interface OrgWidening {
-  kind: OrgWideningKind;
-  positionId?: string;
-  agentId?: string;
-  /** Dotted field name, for example 'grants.canReview' or 'rules.reviewerOutranks'. */
+/**
+ * POST /api/org/check: what importing `file` would change; nothing is written. `file` is the export file's
+ * text, not a parsed value, so the kernel itself sees its size, nesting and repeated fields. A refused file is
+ * 400 INVALID_ORG with `path`, the place in the file.
+ */
+export interface OrgCheckRequest { file: string }
+export type OrgImportValue = string | number | boolean | string[] | null;
+export interface OrgImportField {
+  /** Dotted field name, for example 'grants.canReview' or 'rules.reviewerOutranks'; the id itself is never one. */
   field: string;
-  before: OrgWideningValue;
-  after: OrgWideningValue;
+  /** null for an added row. A member's 'positionId' and 'departmentId' say the name, not the id. */
+  before: OrgImportValue;
+  /** null for a removed row. */
+  after: OrgImportValue;
+  /**
+   * Allows more than before: a permission, role, folder or larger limit is added, a rule is switched off, the salary
+   * multiplier rises, or a member's position allows something its last one did not. In an added position: it
+   * may lead, review or be dispatched through MCP, may write anywhere, or earns more than 100 %.
+   */
+  wider: boolean;
 }
-export interface OrgCheckResponse { diagnostics: OrgDiagnostic[]; widenings: OrgWidening[] }
+/** One row an import adds, changes or removes; an added or removed one lists all its fields, a changed one those that differ. */
+export interface OrgImportChange {
+  subject: 'rules' | 'position' | 'department' | 'member';
+  change: 'added' | 'changed' | 'removed';
+  /** The position's, department's or member's id; absent for the rules. */
+  id?: string;
+  /** The position's or department's name (the new one). */
+  name?: string;
+  fields: OrgImportField[];
+}
+export interface OrgCheckResponse {
+  /** The revision `file` was compared with; sent back with the import. */
+  revision: number;
+  /** Everything that would differ; `enforced` aside, which an import always switches off. */
+  changes: OrgImportChange[];
+  /** The findings of the organization as it would be. */
+  diagnostics: OrgDiagnostic[];
+}
+/**
+ * POST /api/org/import, after the user has seen the check: replaces the organization at `revision` (409
+ * REVISION_CONFLICT when it is another by now) and answers with the OrgSnapshot. `enforced` is false afterwards.
+ */
+export interface OrgImportRequest { revision: number; file: string }
 
 /** Where an effective grant comes from: today's rules (no position, not enforced, or a rule of today is stricter), the position, or the member's own limit. */
 export type OrgGrantSource = 'baseline' | 'position' | 'personal';
@@ -351,13 +372,15 @@ export interface OrgPresetCatalog { presets: OrgPreset[] }
 /** Sent to every socket after a write that changed something; not replayed. Clients ignore event types they do not know. */
 export type OrgServerEvent = { type: 'ORG_UPDATED'; org: OrgSnapshot };
 
-/** The organization routes, OpenAPI-style templates. Served so far: getOrg, putOrg and getPresets (openapi.yaml lists what is served). */
+/** The organization routes, OpenAPI-style templates. Not served yet: getEffective (openapi.yaml lists what is served). */
 export const ORG_ROUTES = {
   getOrg: { method: 'GET', path: '/api/org' },
   putOrg: { method: 'PUT', path: '/api/org' },
   checkOrg: { method: 'POST', path: '/api/org/check' },
   getPresets: { method: 'GET', path: '/api/org/presets' },
+  /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
+  importOrg: { method: 'POST', path: '/api/org/import' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
 export type OrgRouteName = keyof typeof ORG_ROUTES;
