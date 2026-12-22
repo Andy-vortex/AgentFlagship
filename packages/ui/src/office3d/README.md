@@ -131,4 +131,6 @@
 
 测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
+职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
+
 截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。

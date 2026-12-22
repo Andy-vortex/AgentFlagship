@@ -41,5 +41,5 @@ export function levelOverride(globalObject: unknown): OfficeLevel | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_LEVEL ? (v as OfficeLevel) : null;
 }
 
-/** No position data yet (block R15 brings it): everyone sits as today. */
+/** Nobody has a position: everyone sits by the plain rule (positions come from logic/positions.ts). */
 export const NO_SEAT_HINTS: ReadonlyMap<string, SeatInfo> = new Map();

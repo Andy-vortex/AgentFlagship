@@ -985,6 +985,49 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def scene_positions(s, broken=False):
+    """R15: seats and titles from the organization (page switch __AO_ORG_FIXTURE__ = 'demo', 8 stand-in people): the
+    card says the position, the name tag does not, and two heads do not make the small office deeper."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        if broken:
+            row = s.page.locator('[data-testid=office3d-fallback] button[data-member=codex]')
+            expect(row).to_contain_text('部门经理 · 前端部')
+            each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-list-{theme}-1440'))
+            close_stage(s)
+            return
+        key = lambda member: s.page.locator(f'[data-testid=office3d-member-key][data-member={member}]')
+        expect(key('codex')).to_contain_text('，部门经理 · 前端部，')
+        expect(key('cursor')).not_to_contain_text(' · ')
+        expect(s.page.locator('[data-testid=desk-tag][data-member=codex]')).not_to_contain_text('部门经理')
+        s.shot(scene, 'office3d-positions-L0-light-1440')
+        key('claude').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card-position')).to_have_text('总经理')
+        s.page.wait_for_timeout(800)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-card-{theme}-1440'))
+        s.page.keyboard.press('Escape')
+        key('cursor').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card')).to_be_visible()
+        expect(tid(s, 'office3d-card-position')).to_have_count(0)
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+        s.page.evaluate('() => { window.__AO_OFFICE3D_LEVEL__ = 6; }')
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        tid(s, 'office3d').focus()
+        s.page.keyboard.press('8')
+        expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'executive')
+        s.page.wait_for_timeout(1000)
+        s.shot(scene, 'office3d-positions-L6-executive-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-positions-list' if broken else 'office3d-positions', body, console_ok=world_404)
+
+
 def toolbar_rows(s):
     """Rows the 3D toolbar's two groups take: 1 when they sit side by side (tops within 4 px), else 2."""
     return s.page.evaluate("""() => {
@@ -1187,6 +1230,12 @@ with sync_playwright() as api:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
             lv.close()
+        for name, extra in (('office3d-positions', ''), ('office3d-positions-list', NO_WEBGL)):
+            if not only or name in only:
+                pos = Shots(browser, advice, None, clock + extra + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", name)
+                pages.append(pos)
+                scene_positions(pos, broken=bool(extra))
+                pos.close()
         if not only or 'office3d-episodes' in only:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
             scene_episodes(ep)
