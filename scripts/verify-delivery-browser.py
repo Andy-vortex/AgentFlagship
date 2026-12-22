@@ -254,6 +254,13 @@ def verify_local_plan(page, url, width):
     assert notice.evaluate('(n)=>n.scrollWidth<=n.clientWidth && n.getBoundingClientRect().right<=n.parentElement.getBoundingClientRect().right')
     assert notice.bounding_box()['y']+notice.bounding_box()['height']<=confirm.bounding_box()['y']
     assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button has the focus by itself'
+    for theme in ('light','dark'):
+        page.emulate_media(color_scheme=theme)
+        page.wait_for_function('t=>document.documentElement.dataset.theme===t',arg=theme)
+        notice.scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(out/f'local-plan-{theme}-{width}.png'))
+        notice.locator('..').screenshot(path=str(out/f'local-plan-notice-{theme}-{width}.png'))
     approvals=[]
     def stop(route):
         approvals.append(route.request.post_data_json)
@@ -281,13 +288,6 @@ def verify_local_plan(page, url, width):
     assert len(approvals)==1,approvals
     page.unroute('**/plan/approve')
     assert not page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
-    for theme in ('light','dark'):
-        page.emulate_media(color_scheme=theme)
-        page.wait_for_function('t=>document.documentElement.dataset.theme===t',arg=theme)
-        notice.scroll_into_view_if_needed()
-        page.wait_for_timeout(300)
-        page.screenshot(path=str(out/f'local-plan-{theme}-{width}.png'))
-        notice.locator('..').screenshot(path=str(out/f'local-plan-notice-{theme}-{width}.png'))
     print('PASS local folder plan: notice, description, focus, held keys',width,flush=True)
 
 def verify(browser, case):
