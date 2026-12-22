@@ -21,6 +21,11 @@
       "import": "./src/org.ts",
       "default": "./src/org.ts"
     },
+    "./schedule": {
+      "types": "./src/schedule.ts",
+      "import": "./src/schedule.ts",
+      "default": "./src/schedule.ts"
+    },
     "./protocol": {
       "types": "./src/protocol.ts",
       "import": "./src/protocol.ts",
