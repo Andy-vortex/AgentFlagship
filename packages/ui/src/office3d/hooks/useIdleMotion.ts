@@ -11,6 +11,7 @@ import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
 import { CLIPS, emoteForPhaseChange, playEmote } from '../scene/personMotion';
+import { useGestures } from './useGestures';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
@@ -243,5 +244,8 @@ export function useIdleMotion(
     // `targets` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [people, key, viewKey, track.ghosts]);
-  return { people: shown, doorOpen };
+  // ---- SW-F: small gestures (hooks/useGestures.ts) ----
+  const gesturing = useGestures({ members, people, shown, inEpisode: views, visits: schedule.actions, clock, enabled });
+  // ---- /SW-F ----
+  return { people: gesturing, doorOpen };
 }

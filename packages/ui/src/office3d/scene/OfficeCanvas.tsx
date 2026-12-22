@@ -12,6 +12,7 @@ import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
+import type { Act } from './acts.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
 import { DetailDriver } from './DetailDriver';
@@ -30,6 +31,10 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
+  /** A drop of sweat (`failed`), what they are at for a while, and where they keep looking (block SW-F). */
+  sweating?: boolean;
+  act?: Act;
+  gaze?: { x: number; z: number };
 }
 
 export interface OfficeCanvasProps {
@@ -436,7 +441,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}

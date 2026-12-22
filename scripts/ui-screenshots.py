@@ -1495,6 +1495,7 @@ def scene_states(s):
         s.kernel.stop()
         expect(s.page.locator('[data-kernel-status=connected]')).to_have_count(0, timeout=20000)
         s.page.wait_for_timeout(1500)
+        expect(s.page.locator('[data-testid=office3d-mood][data-mood=offline]').first).to_be_attached()  # SW-F: 「…」
         each_theme(s, lambda theme: s.shot(scene, f'office3d-states-offline-{theme}-1440'))
 
     def ok(c):
@@ -1658,6 +1659,25 @@ def wings_open(s, level):
     wait_3d(s, 2500)
     expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
     expect(tid(s, 'office3d-fallback')).to_have_count(0)
+
+
+def scene_gestures(s):
+    """SW-F: real news on the STATES team: codex's task turns DONE, codex stays at the desk for the gesture and says so."""
+    def body(scene):
+        session = s.page.kernel_get(s.kernel.url + 'api/sessions').json()['sessions'][0]['id']
+        open_view(s, '3d')
+        wait_3d(s, 4500)  # the bubbles' quiet time after opening
+        now = int(time.time() * 1000)
+        assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': {
+            'id': 'thr_state_codex', 'sessionId': session, 'agentId': 'codex', 'agentName': 'Codex CLI', 'title': '实现预约接口',
+            'status': 'DONE', 'progress': 100, 'executionSpec': '截图场景', 'targetFiles': [], 'attachments': [], 'latestLine': '已回传',
+            'logSnapshot': '', 'attempt': 1, 'maxAttempts': 3, 'createdAt': now - 9000, 'updatedAt': now}}), 'no open office WebSocket'
+        bubble = s.page.locator('[data-testid=office3d-bubble][data-kind=done]')
+        expect(bubble).to_have_attribute('data-member', 'codex')
+        expect(bubble).to_contain_text('「实现预约接口」')
+        s.page.wait_for_timeout(400)
+        s.shot(scene, 'office3d-gesture-done-light-1440')
+    run_scene(s, 'office3d-gestures', body, console_ok=world_404)
 
 
 def scene_episodes(s):
@@ -1926,8 +1946,13 @@ with sync_playwright() as api:
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
-        if not only or 'office3d-states' in only:
+        if not only or 'office3d-states' in only or 'office3d-gestures' in only:
             states = Kernel('STATES'); kernels.append(states)
+        if not only or 'office3d-gestures' in only:
+            ge = Shots(browser, states, None, clock, 'gestures'); pages.append(ge)
+            scene_gestures(ge)
+            ge.close()
+        if not only or 'office3d-states' in only:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()

@@ -1,0 +1,207 @@
+// One person's body language, frame by frame (block SW-F): the act they are at, the gesture of the moment, a folder
+// held out, where the head looks and the drop of sweat, laid over the clips Person.tsx plays. Kept out of React: it
+// changes every frame and nothing renders because of it. test/office3d/personBody.test.ts.
+import type * as THREE from 'three';
+import type { Spot, Vec2 } from '../logic/layout.ts';
+import { angleDelta } from '../logic/motion.ts';
+import { ACT_FADE, ACT_ONCE, actPose, scalePose, usesHands, type Act } from './acts.ts';
+import {
+  GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, emptyPose, followGaze, gazeYaw, gesturePose, headOnly, mirrorPose, passing, playGesture, type Cue, type GestureRig,
+} from './gestures.ts';
+import { personSeed, type MotionState } from './personMotion.ts';
+import type { SceneRuntime } from './sceneContext.ts';
+import type { SweatDrop } from './sweat.ts';
+
+/** Hips and eyes above the feet, the same in every character. */
+const HIP_Y = 0.176;
+const HEAD_Y = 0.5;
+/** A walking person looks out for colleagues this often. */
+const LOOK_OUT_SECONDS = 0.2;
+/** Every sixth person or so is left-handed. */
+const LEFT_HANDED = 0.84;
+
+/** Who greeted whom in passing, for everybody in the room. */
+const greetings = new PassingGreetings();
+
+export interface Wanted { act?: Act; gaze?: Vec2; carrying: boolean; headphones: boolean }
+
+export interface BodyFrame {
+  /** Seconds since the last frame, and by the clock. */
+  dt: number;
+  seconds: number;
+  typing: boolean;
+  /** A clip of the whole body plays or waits (personMotion.ts emotes): the head is its own, gestures wait. */
+  emoting: boolean;
+  /** The right hand holds something now. */
+  handFull: boolean;
+}
+
+export class PersonBody {
+  /** The hand a folder is carried in. */
+  side: 'left' | 'right' = 'right';
+  private readonly id: string;
+  private readonly runtime: SceneRuntime;
+  private sweat: SweatDrop | null = null;
+  private readonly key: string;
+  private readonly seed: number;
+  private readonly queue = new GestureQueue();
+  private readonly pose = emptyPose();
+  private readonly place: Vec2 = { x: 0, z: 0 };
+  private wanted: Wanted = { carrying: false, headphones: false };
+  private doing: Act | null = null;
+  private actSeconds = 0;
+  private actWeight = 0;
+  private yaw = 0;
+  private pitch = 0;
+  private carry = 0;
+  private lookOut = 0;
+
+  constructor(id: string, runtime: SceneRuntime) {
+    this.id = id;
+    this.runtime = runtime;
+    this.key = 'body:' + id;
+    this.seed = personSeed(id);
+  }
+
+  /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one. */
+  want(next: Wanted, handFull: boolean): void {
+    if (next.carrying && !this.wanted.carrying) this.side = handFull ? 'left' : 'right';
+    this.wanted = next;
+    this.runtime.setMoving(this.key, true);
+  }
+
+  /** A gesture to play; false with reduced motion or when too much is waiting. */
+  take(cue: Cue): boolean {
+    if (this.runtime.reducedMotion || !this.queue.add(cue)) return false;
+    this.runtime.setMoving(this.key, true);
+    return true;
+  }
+
+  /** The drop of sweat to move, or null when it is gone. */
+  sweats(drop: SweatDrop | null): void {
+    this.sweat = drop;
+  }
+
+  stop(): void {
+    this.queue.clear();
+    this.runtime.setMoving(this.key, false);
+  }
+
+  /** On the treadmill, and the animations run. */
+  get running(): boolean {
+    return this.doing === 'run' && this.runtime.animate && !this.runtime.reducedMotion;
+  }
+
+  get handsOverLeft(): boolean {
+    return this.wanted.carrying && this.side === 'left';
+  }
+
+  /**
+   * Lays everything over the clips, after the mixer and the typing arms. `group` is the person's own group, already at
+   * its place. Says whether the arms are in use (something held then moves with the arm).
+   */
+  frame(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, camera: THREE.Camera, s: MotionState, target: Spot, f: BodyFrame): boolean {
+    const still = this.runtime.reducedMotion;
+    const walking = s.walk !== null;
+    if (still && this.queue.busy) this.queue.clear();
+    const acting = this.act(rig, group, walking, still, f.dt);
+    if (walking && !still) this.greet(s, f.dt);
+
+    const now = still ? null : this.queue.step(f.dt, walking, f.emoting);
+    const arms = now !== null && !headOnly(now.cue.gesture);
+    let yaw = 0;
+    let pitch = 0;
+    let turn = 0;
+    if (now) {
+      const p = gesturePose(now.cue.gesture, now.seconds, this.pose);
+      if (arms && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
+      const at = this.lookingAt(now.cue, camera);
+      if (at) {
+        const dx = at.x - s.pos.x;
+        const dz = at.z - s.pos.z;
+        // Somebody standing turns to whom they wave to; somebody seated only turns the head.
+        if (target.pose === 'stand' && !walking) turn = angleDelta(s.heading, Math.atan2(dx, dz)) * p.turn;
+        const look = gazeYaw(s.pos, s.heading + turn, at);
+        if (look !== null) {
+          yaw = look * p.look;
+          if (now.cue.at === 'user') pitch = -Math.min(GAZE_PITCH, Math.max(0, Math.atan2(camera.position.y - s.y - HEAD_Y, Math.hypot(dx, dz)))) * p.look;
+        }
+      }
+      rig.gestures.add(p);
+      // Off a chair it is a bounce, and nobody sinks into the seat.
+      group.position.y += target.pose === 'sit' ? Math.max(0, p.lift) * 0.4 : p.lift;
+    } else if (this.wanted.gaze && !walking) yaw = gazeYaw(s.pos, s.heading, this.wanted.gaze) ?? 0;
+    // A head that shakes or nods by itself looks ahead.
+    if (f.emoting) yaw = pitch = 0;
+    this.yaw = still ? yaw : followGaze(this.yaw, yaw, f.dt);
+    this.pitch = still ? pitch : followGaze(this.pitch, pitch, f.dt);
+    rig.gestures.look(this.yaw, this.pitch + (f.typing && this.wanted.headphones && !f.emoting && !arms ? beatNod(f.seconds, this.seed) : 0));
+    group.rotation.y = s.heading + turn;
+
+    const carry = this.wanted.carrying ? 1 : 0;
+    this.carry = still ? carry : fade(this.carry, carry, f.dt);
+    if (!f.emoting) rig.gestures.hold(this.side, this.carry);
+
+    if (this.sweat) {
+      const dx = camera.position.x - s.pos.x;
+      const dz = camera.position.z - s.pos.z;
+      const h = group.rotation.y;
+      this.sweat.move(still || !this.runtime.animate ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h));
+    }
+    this.runtime.setMoving(this.key, acting || this.queue.busy || this.yaw !== yaw || this.pitch !== pitch || this.carry !== carry);
+    return arms || (this.actWeight > 0 && usesHands(this.doing));
+  }
+
+  /** The act comes, goes on, goes; another one waits until the last has gone. True while it has to be drawn anew. */
+  private act(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, walking: boolean, still: boolean, dt: number): boolean {
+    const next = walking || still ? null : this.wanted.act ?? null;
+    if (this.doing !== next && (this.actWeight <= 0 || still)) {
+      this.doing = next;
+      this.actSeconds = 0;
+      this.actWeight = 0;
+    }
+    rig.holder.position.set(0, 0, 0);
+    if (!this.doing) return false;
+    const to = this.doing === next ? 1 : 0;
+    this.actWeight = fade(this.actWeight, to, dt);
+    const once = ACT_ONCE[this.doing];
+    const playing = once !== undefined && this.actSeconds < once;
+    if (playing || this.runtime.animate) this.actSeconds += dt;
+    const p = scalePose(actPose(this.doing, this.actSeconds, this.seed, this.pose), this.actWeight);
+    rig.gestures.add(p);
+    group.position.y += p.lift;
+    if (p.recline > 0) {
+      // Tipped back around the hips, not around the feet.
+      rig.holder.rotation.x -= p.recline;
+      rig.holder.position.set(0, HIP_Y - HIP_Y * Math.cos(p.recline), HIP_Y * Math.sin(p.recline));
+    }
+    return playing || to === 0 || this.actWeight < 1;
+  }
+
+  /** Passing somebody on the way: a nod, and one back. */
+  private greet(s: MotionState, dt: number): void {
+    this.lookOut += dt;
+    if (this.lookOut < LOOK_OUT_SECONDS) return;
+    this.lookOut = 0;
+    for (const [other, handle] of this.runtime.people) {
+      if (other === this.id || !passing(s.pos, s.heading, handle.group.position) || !greetings.take(this.id, other, performance.now())) continue;
+      playGesture(this.id, { gesture: 'nod', at: { id: other } });
+      playGesture(other, { gesture: 'nod', at: { id: this.id }, delay: 0.35 });
+      return;
+    }
+  }
+
+  /** Where a cue looks, as a point on the floor; null: nowhere. */
+  private lookingAt(cue: Cue, camera: THREE.Camera): Vec2 | null {
+    if (!cue.at) return null;
+    if (cue.at !== 'user') return 'id' in cue.at ? this.runtime.people.get(cue.at.id)?.group.position ?? null : cue.at;
+    this.place.x = camera.position.x;
+    this.place.z = camera.position.z;
+    return this.place;
+  }
+}
+
+/** `now` a step nearer to 0 or 1, ACT_FADE seconds from one to the other. */
+function fade(now: number, to: number, dt: number): number {
+  return to > now ? Math.min(to, now + dt / ACT_FADE) : Math.max(to, now - dt / ACT_FADE);
+}
