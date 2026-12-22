@@ -666,12 +666,14 @@ export function killProcessTree(rootPid, options = {}) {
 }
 
 /** Minimal Chrome DevTools Protocol client over Node's built-in WebSocket. */
-class CdpClient {
+export class CdpClient {
   constructor(url) {
     this.ws = new WebSocket(url);
     this.nextId = 1;
     this.pending = new Map();
     this.closed = false;
+    /** Called with every event message: `{ method, params, sessionId }`. */
+    this.onEvent = null;
     this.ws.addEventListener('message', (event) => {
       let msg;
       try {
@@ -685,6 +687,8 @@ class CdpClient {
         clearTimeout(entry.timer);
         if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else entry.resolve(msg.result);
+      } else if (msg.method) {
+        this.onEvent?.(msg);
       }
     });
     this.ws.addEventListener('close', () => {
@@ -736,6 +740,53 @@ class CdpClient {
     } catch {
       // ignore
     }
+  }
+}
+
+/**
+ * Resolve once the main frame has finished loading a document of `origin` (its `load` event).
+ *
+ * The page target carries the app's address as soon as the navigation starts. A question asked then is
+ * answered only once the new document is there, however long that takes, so nothing is evaluated before this. `load` counts only for the document it belongs to (loaderId): the empty
+ * document has one of its own. Events that came before the subscription are sent again by
+ * Page.setLifecycleEventsEnabled, and Page.getFrameTree names the current document.
+ */
+export async function waitForDocumentLoad(cdp, sessionId, origin, timeoutMs) {
+  const loaded = new Set();
+  let current = null;
+  let finish;
+  const done = new Promise((resolve) => { finish = resolve; });
+  const see = (frame) => {
+    if (frame.parentId) return;
+    current = frame.url === origin || frame.url.startsWith(`${origin}/`) ? frame.loaderId : null;
+  };
+  const check = () => {
+    if (current !== null && loaded.has(current)) finish(true);
+  };
+  cdp.onEvent = (msg) => {
+    if (msg.sessionId !== sessionId) return;
+    if (msg.method === 'Page.frameNavigated') see(msg.params.frame);
+    else if (msg.method === 'Page.lifecycleEvent' && msg.params.name === 'load') loaded.add(msg.params.loaderId);
+    check();
+  };
+  let timer;
+  const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
+  const ask = async () => {
+    await cdp.send('Page.enable', {}, sessionId, timeoutMs);
+    await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId, timeoutMs);
+    const { frameTree } = await cdp.send('Page.getFrameTree', {}, sessionId, timeoutMs);
+    // An event seen meanwhile is newer than this answer.
+    if (current === null) see(frameTree.frame);
+    check();
+    return done;
+  };
+  try {
+    if (!(await Promise.race([ask(), done, timedOut]))) {
+      throw new Error(`页面在 ${timeoutMs} ms 内没有加载完（${current === null ? '还没有切换到应用界面的文档' : '应用界面的文档已打开，load 事件没有到'}）`);
+    }
+  } finally {
+    clearTimeout(timer);
+    cdp.onEvent = null;
   }
 }
 
@@ -986,6 +1037,19 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       undefined,
       Math.min(5000, remainingMs()),
     );
+
+    // The page is asked nothing before its document has loaded. This wait and the root marker below share
+    // one deadline.
+    currentStep = 'wait-page-load';
+    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
+    const exitedEarly = exitedPromise.then(() => {
+      ensureAppAlive();
+    });
+    await Promise.race([
+      waitForDocumentLoad(cdp, sessionId, new URL(pageUrl).origin, Math.max(1, rootDeadline - Date.now())),
+      exitedEarly,
+    ]);
+    startup.loadMs = Date.now() - spawnedAt;
     await cdp.send('Runtime.enable', {}, sessionId, Math.min(5000, remainingMs()));
 
     const evaluate = async (expression) => {
@@ -1004,7 +1068,6 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
     // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
     currentStep = 'assert-ui-root-marker';
-    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
     let rootSnapshot = null;
     while (Date.now() < rootDeadline) {
       ensureNotTimedOut();
@@ -1238,6 +1301,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
         elapsedMs: Date.now() - startedAt,
+        startup,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,
       };
