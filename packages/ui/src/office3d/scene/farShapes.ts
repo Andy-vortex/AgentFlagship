@@ -96,8 +96,7 @@ export function farWearableParts(shape: WearableShape | 'sunglasses', color: str
           const [inner, outer] = [at(0.07, 0.196), at(0.058, 0.252)];
           // Without the side that looks at the floor.
           const faces = [0, 1, 2, 4, 5].map(i => [inner[i], outer[i], outer[(i + 1) % 6], inner[(i + 1) % 6]]);
-          const turn = (f: Vec3[]) => (side > 0 ? [...f].reverse() : f);
-          return [sheet(color, ...faces.map(turn)), sheet(accent, turn(outer))];
+          return [sheet(color, ...faces.map(f => (side < 0 ? [...f].reverse() : f))), sheet(accent, side > 0 ? [...outer].reverse() : outer)];
         }).flat(),
       ];
     case 'party-hat': {
@@ -117,7 +116,7 @@ export function farWearableParts(shape: WearableShape | 'sunglasses', color: str
     }
     case 'beret':
       return [
-        loft(accent, [around(0.048, 0.186, 0.202), around(0.128, 0.2, 0.212)]),
+        loft(accent, [around(0.048, 0.186, 0.202), around(0.108, 0.189, 0.205)]),
         part(boxy(dome(8, 2)), color, [0.018, 0.098, 0.004], [0.04, 0, -0.08], [0.222, 0.102, 0.232]),
         part(cone(0.013, 0.05, 4), accent, [0.03, 0.218, 0], [0, 0, -0.4]),
       ];
@@ -176,7 +175,7 @@ export function farWearableParts(shape: WearableShape | 'sunglasses', color: str
         faces.push([a, b, tip], [b, a, tip]);
       }
       const gems = [0, 2, 4, 6].map(i => part(diamond(0.028), i % 4 ? '#4fa3e8' : '#e8486a', [Math.sin(i * Math.PI / 4) * 0.199, 0.092, 0.01 + Math.cos(i * Math.PI / 4) * 0.213], [0, i * Math.PI / 4, 0]));
-      return [loft(color, [low, high]), sheet(color, ...faces), part(cone(1, 1, 8), accent, [0, 0.15, 0.01], [0, 0, 0], [0.186, 0.08, 0.2]), ...gems];
+      return [loft(color, [low, high]), sheet(color, ...faces), loft(accent, [around(0.128, 0.198, 0.212), [[0, 0.2, 0.01]]]), ...gems];
     }
     case 'glasses-round':
     case 'glasses-square': {
