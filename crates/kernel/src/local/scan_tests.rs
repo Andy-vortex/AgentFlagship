@@ -377,6 +377,52 @@ fn a_cloud_only_file_is_listed_and_never_opened() {
     assert_eq!(snapshot(&root, true), before);
 }
 
+// L2b: macOS SF_DATALESS is the only BSD flag that means "only in the cloud".
+#[test]
+fn only_the_dataless_flag_means_cloud_only() {
+    assert_eq!(SF_DATALESS, 0x4000_0000);
+    assert_ne!(bsd_cloud_bits(SF_DATALESS) & CLOUD_ATTRIBUTES, 0);
+    assert_ne!(bsd_cloud_bits(SF_DATALESS | 0x8000) & CLOUD_ATTRIBUTES, 0);
+    // UF_HIDDEN, SF_APPEND (same number as Windows RECALL_ON_OPEN), SF_ARCHIVED, UF_IMMUTABLE | UF_COMPRESSED.
+    for other in [0x0000_8000u32, 0x0004_0000, 0x0001_0000, 0x0000_0022, 0] {
+        assert_eq!(bsd_cloud_bits(other), 0, "flags {other:#x}");
+    }
+}
+
+// L2b: a folder whose listing is only in the cloud is listed with a trailing slash and not entered.
+#[test]
+fn a_cloud_only_folder_is_listed_and_not_entered() {
+    let root = folder("local-scan-cloud-dir");
+    put(&root, "cloudy/in.txt", b"i");
+    put(&root, "cloudy/deeper/more.txt", b"m");
+    put(&root, "here.txt", b"h");
+    let before = snapshot(&root, true);
+    let fake = Fake { cloud: Some("cloudy"), denied: None, opened: RefCell::new(Vec::new()) };
+    let report = scan(&root, &ScanOptions::v1(), &fake, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!(report.cloud_only, vec!["cloudy/".to_string()]);
+    assert_eq!(report.files.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), vec!["here.txt"]);
+    assert_eq!(*fake.opened.borrow(), vec!["here.txt".to_string()]);
+    assert!(report.largest_dirs.is_empty());
+    assert_eq!(snapshot(&root, true), before);
+}
+
+// L2b: a .gitignore that is only in the cloud is not read; it is listed and its rules do not apply.
+#[test]
+fn a_cloud_only_gitignore_is_listed_and_not_read() {
+    let root = folder("local-scan-cloud-gitignore");
+    put(&root, ".gitignore", b"*.log\n");
+    put(&root, "sub/.gitignore", b"*.txt\n");
+    put(&root, "a.log", b"l");
+    put(&root, "sub/b.txt", b"b");
+    let before = snapshot(&root, true);
+    let fake = Fake { cloud: Some(".gitignore"), denied: None, opened: RefCell::new(Vec::new()) };
+    let report = scan(&root, &ScanOptions::v1(), &fake, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!(report.cloud_only, vec![".gitignore".to_string(), "sub/.gitignore".to_string()]);
+    assert_eq!(report.files.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), vec!["a.log", "sub/b.txt"]);
+    assert_eq!(report.ignored, 0);
+    assert_eq!(snapshot(&root, true), before);
+}
+
 // L2: a folder at or under a .git directory or file is refused with the marker path.
 #[test]
 fn a_git_folder_is_refused() {
@@ -475,7 +521,7 @@ fn sources() -> Vec<(String, String)> {
 // L2: no member, position, orchestrator or tool code can say yes for the user.
 #[test]
 fn only_the_user_route_builds_an_approval() {
-    const ALLOWED: [&str; 3] = ["local/scan.rs", "local/scan_tests.rs", "local/routes.rs"];
+    const ALLOWED: [&str; 4] = ["local/scan.rs", "local/scan_tests.rs", "local/routes.rs", "local/mirror_tests.rs"];
     let files = sources();
     assert!(files.len() > 100, "the source walk found only {} files", files.len());
     let offenders: Vec<&str> = files

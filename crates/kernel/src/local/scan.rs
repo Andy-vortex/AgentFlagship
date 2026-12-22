@@ -69,6 +69,17 @@ pub const PROGRESS_EVERY: u64 = 1_000;
 /// Windows `FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`:
 /// the content is only in the cloud and reading it would download it.
 pub const CLOUD_ATTRIBUTES: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+/// macOS `SF_DATALESS` (`sys/stat.h`): an iCloud placeholder file or folder whose content or
+/// listing is only in the cloud; reading the file or listing the folder downloads it.
+pub const SF_DATALESS: u32 = 0x4000_0000;
+
+/// What a macOS `st_flags` value means for the scanner: the `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`
+/// bit of `CLOUD_ATTRIBUTES` for a dataless placeholder, 0 for every other flag (hidden,
+/// append-only, …). The numbers of other BSD flags overlap Windows attributes, so they are never
+/// passed on as they are.
+pub fn bsd_cloud_bits(st_flags: u32) -> u32 {
+    if st_flags & SF_DATALESS != 0 { 0x0040_0000 } else { 0 }
+}
 
 /// The default ignore list (design 4.4), in `.gitignore` syntax. Sensitive names are not here:
 /// they follow `workspace_files::is_sensitive` and are listed on their own.
@@ -189,7 +200,8 @@ pub struct ScanReport {
     pub sensitive: Vec<String>,
     /// Left out and not followed: symbolic links and Windows junctions.
     pub links: Vec<String>,
-    /// Left out: content only in the cloud (Windows attributes, macOS `.icloud` placeholders).
+    /// Left out: content only in the cloud (Windows attributes, macOS `SF_DATALESS` and `.icloud`
+    /// placeholders); a folder ends in `/` and was not entered. A `.gitignore` listed here was not read.
     pub cloud_only: Vec<String>,
     /// Left out: could not be listed or opened (no permission, in use by another program, not a regular file).
     pub unreadable: Vec<Skipped>,
@@ -241,7 +253,8 @@ impl std::error::Error for ScanError {}
 
 /// How the scanner looks at a file beyond its metadata; tests substitute it.
 pub trait Probe {
-    /// Windows `FILE_ATTRIBUTE_*` bits; 0 elsewhere.
+    /// Windows `FILE_ATTRIBUTE_*` bits; on macOS `bsd_cloud_bits(st_flags)`; 0 elsewhere. Asked
+    /// for files, folders and `.gitignore` files before they are opened, listed or read.
     fn attributes(&self, path: &Path, meta: &Metadata) -> u32;
     /// Opens the file for reading and closes it again; nothing is read.
     fn open(&self, path: &Path) -> io::Result<()>;
@@ -256,7 +269,12 @@ impl Probe for Native {
             use std::os::windows::fs::MetadataExt;
             meta.file_attributes()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+            bsd_cloud_bits(meta.st_flags())
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = meta;
             0
@@ -276,10 +294,13 @@ fn matcher(root: &Path, lines: &[&str]) -> Result<Gitignore, ScanError> {
     builder.build().map_err(|e| ScanError::BadRule(e.to_string()))
 }
 
-/// The `.gitignore` of a folder, read only when it is a regular file of at most 1 MiB (as `code_index`).
-fn gitignore_in(dir: &Path) -> Option<Gitignore> {
+/// The `.gitignore` of a folder, read only when it is a regular file of at most 1 MiB (as
+/// `code_index`) whose content is on this computer: a cloud placeholder is not read (reading
+/// downloads it); the walk lists it in `cloud_only` and its rules do not apply.
+fn gitignore_in(dir: &Path, probe: &dyn Probe) -> Option<Gitignore> {
     let file = dir.join(".gitignore");
-    if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MIB) {
+    let meta = fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MIB || probe.attributes(&file, &meta) & CLOUD_ATTRIBUTES != 0 {
         return None;
     }
     let mut builder = GitignoreBuilder::new(dir);
@@ -429,7 +450,7 @@ pub fn scan(
                 continue;
             }
         };
-        if let Some(gi) = gitignore_in(&dir) {
+        if let Some(gi) = gitignore_in(&dir, probe) {
             chain.push(Arc::new(gi));
         }
         let mut entries = Vec::new();
@@ -478,6 +499,12 @@ pub fn scan(
                 Decision::Keep => {}
             }
             if is_dir {
+                // A folder whose listing is only in the cloud (OneDrive "online only", iCloud
+                // dataless) is not entered: listing it would download it or create placeholders.
+                if probe.attributes(&path, &meta) & CLOUD_ATTRIBUTES != 0 {
+                    report.cloud_only.push(format!("{rel}/"));
+                    continue;
+                }
                 stack.push((path, rel, chain.clone()));
                 continue;
             }
