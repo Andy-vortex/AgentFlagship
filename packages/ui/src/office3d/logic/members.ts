@@ -69,6 +69,10 @@ export interface OfficeMember {
   taskTitle?: string;
   /** Display name of the one colleague this member waits for (the 「等 X 做完」 line). */
   waitingFor?: string;
+  /** Agent id of that colleague, when exactly one agent is meant (logic/handoff.ts: who brings the folder). */
+  waitingForId?: string;
+  /** The supervisor sits in on a review (design 2.2): somebody is being reviewed and the supervisor has nothing of its own. */
+  joinsReview?: true;
   /** The supervisor is writing the plan (planStatus PLANNING). */
   planning?: true;
 }
@@ -130,10 +134,10 @@ export function memberStatus(m: Pick<OfficeMember, 'activity' | 'phase'>): Membe
  */
 export type OfficeZone = ZoneId | 'none';
 
-export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): OfficeZone {
+export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase' | 'joinsReview'>): OfficeZone {
   if (m.activity === 'absent') return 'none';
   if (m.activity === 'waitingUser') return 'board'; // includes `failed`
-  if (m.phase === 'reviewing') return 'meeting';
+  if (m.phase === 'reviewing' || m.joinsReview) return 'meeting';
   if (m.activity === 'resting') return 'lounge';
   return 'desks'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
 }
@@ -143,7 +147,7 @@ export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): OfficeZone
  * (planOffice: "Absent members are not placed"), so `none` never reaches it; should it ever, the
  * member is kept at their desk like every other place the layout cannot give.
  */
-export function memberZoneOf(m: Pick<OfficeMember, 'activity' | 'phase'>): ZoneId {
+export function memberZoneOf(m: Pick<OfficeMember, 'activity' | 'phase' | 'joinsReview'>): ZoneId {
   const zone = zoneFor(m);
   return zone === 'none' ? 'desks' : zone;
 }
@@ -273,12 +277,13 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     if (thread?.status === 'PENDING') {
       const busy = threads.filter(t => t.agentId !== id && t.runId === thread.runId && t.status !== 'PENDING' && ACTIVE.has(t.status));
       const others = [...new Set(busy.map(t => known.get(t.agentId)?.displayName ?? t.agentName))];
+      const busyIds = [...new Set(busy.map(t => t.agentId))];
       const line = others.length === 1 ? `等 ${others[0]} 做完` : '排队中';
       const taskTitle = trimmed(thread.title);
       members.push({ ...base, activity: 'waitingColleague', line,
         doing: `${quote(thread.title)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, detail: null, threadId: thread.id,
         ...(taskTitle ? { taskTitle } : {}),
-        ...(others.length === 1 ? { waitingFor: others[0] } : {}) });
+        ...(others.length === 1 ? { waitingFor: others[0], ...(busyIds.length === 1 ? { waitingForId: busyIds[0] } : {}) } : {}) });
       continue;
     }
     // Same rule as the roster (utils/teamVoice.ts memberPresence): others still have work, the supervisor none.
@@ -293,6 +298,13 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       doing: finished && thread ? `${quote(thread.title)}做完了，手上没有别的活` : '手上没有活', detail: null, threadId: thread?.id });
   }
 
+  // Design 2.2 (P2): while somebody's work is in review, a supervisor with nothing of its own (resting or waiting
+  // for the team, not planning) sits in on it at the meeting table. Only where the data says so.
+  const sup = members.findIndex(m => m.isSupervisor);
+  if (sup >= 0 && (members[sup].activity === 'resting' || members[sup].activity === 'waitingColleague') && !members[sup].planning
+    && members.some(m => !m.isSupervisor && m.phase === 'reviewing')) {
+    members[sup] = { ...members[sup], joinsReview: true };
+  }
   return members.sort((a, b) => Number(b.isSupervisor) - Number(a.isSupervisor) || a.id.localeCompare(b.id));
 }
 

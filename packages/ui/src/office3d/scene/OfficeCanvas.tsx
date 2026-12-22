@@ -25,6 +25,8 @@ export interface ScenePerson {
   model: string;
   spot: Spot;
   working: boolean;
+  /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
+  carrying?: boolean;
 }
 
 export interface OfficeCanvasProps {
@@ -422,7 +424,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
       <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />

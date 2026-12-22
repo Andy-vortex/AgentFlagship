@@ -984,6 +984,27 @@ def wings_open(s, level):
     expect(tid(s, 'office3d-fallback')).to_have_count(0)
 
 
+def scene_episodes(s):
+    """WU6: a hand-over at L1 (page switch __AO_OFFICE3D_EPISODES__, 20 stand-in people): codex picks up a folder,
+    carries it to qwen's desk and hands it over. Pictures only; the walk is timed by the page, not asserted."""
+    def body(scene):
+        close_stage(s)
+        s.page.evaluate("""() => { window.__AO_OFFICE3D_LEVEL__ = 1;
+          window.__AO_OFFICE3D_EPISODES__ = [{ kind: 'handoff', id: 'codex', to: 'qwen', afterMs: 4000 }]; }""")
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '1')
+        s.page.wait_for_timeout(4000 + 1200 + 1500 - 2500)
+        s.shot(scene, 'office3d-episodes-carrying-light-1440')
+        s.page.wait_for_timeout(4000)
+        s.shot(scene, 'office3d-episodes-handover-light-1440')
+        s.page.wait_for_timeout(9000)
+        s.shot(scene, 'office3d-episodes-back-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_EPISODES__; }')
+    run_scene(s, 'office3d-episodes', body, console_ok=world_404)
+
+
 def scene_wings(s):
     """U2: the new rooms drawn at every level (page switch __AO_OFFICE3D_LEVEL__, 20 stand-in people), then the
     camera on each new area. L1-L4 are what users can buy today."""
@@ -1069,6 +1090,10 @@ with sync_playwright() as api:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
             lv.close()
+        if not only or 'office3d-episodes' in only:
+            ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
+            scene_episodes(ep)
+            ep.close()
         if not only or 'office3d-wings' in only:
             wg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wings'); pages.append(wg)
             scene_wings(wg)
