@@ -32,9 +32,9 @@ export function closeShop(): void {
   useShopEntry.setState({ shopOpen: false, tryMember: null });
 }
 
-/** From outside the 3D view (the wallet popover): show the office in 3D with the shop open. */
-export function goToShop(tab?: ShopTab): void {
-  openShop(tab ? { tab } : {});
+/** From outside the 3D view (the wallet popover, a member's profile): show the office in 3D with the shop open. */
+export function goToShop(tab?: ShopTab, memberId?: string): void {
+  openShop({ ...(tab ? { tab } : {}), ...(memberId ? { memberId } : {}) });
   useOfficeStore.getState().openStageFloat('3d');
 }
 

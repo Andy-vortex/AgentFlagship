@@ -46,6 +46,7 @@ import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
 
@@ -245,9 +246,9 @@ const chromeArgs = [
  * A new tab on `kernel` with `init` run before the page's own scripts: page errors are collected, every
  * request that does not go to that kernel is failed and listed, the viewport is VIEW. Connects with the
  * fixture's session token and returns once the kernel connection is up. `world: false`: every /api/world request is
- * answered with 404, as by a kernel without the world; `world` with a `fetch`: that one answers them.
+ * answered with 404, as by a kernel without the world; `world` with a `fetch`: that one answers them. `org`: what GET /api/org answers.
  */
-async function openPage(cdp, k, init, { world = true } = {}) {
+async function openPage(cdp, k, init, { world = true, org = null } = {}) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => cdp.send(method, params, sessionId);
@@ -264,6 +265,8 @@ async function openPage(cdp, k, init, { world = true } = {}) {
         void world.fetch(request.url.slice(k.url.length - 1), { method: request.method, body: request.postData })
           .then(async r => page('Fetch.fulfillRequest', { requestId, responseCode: r.status, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(await r.text()).toString('base64') }))
           .catch(() => {});
+      } else if (org && request.method === 'GET' && request.url === k.url + 'api/org') {
+        void page('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(org)).toString('base64') }).catch(() => {});
       } else if (request.url.startsWith(k.url)) void page('Fetch.continueRequest', { requestId }).catch(() => {});
       else {
         blocked.push(request.url);
@@ -450,6 +453,14 @@ async function furnishedWorld(level, looks) {
       return new Response(JSON.stringify(snapshot));
     },
   };
+}
+/** Everybody has a position, so everybody wears a badge on the chest (scene/chestBadge.ts). */
+function everybodyPlaced() {
+  const org = createFixtureOrgSnapshot();
+  return { ...org, members: TEAM_IDS.map((agentId, i) => {
+    const p = org.positions[i % org.positions.length];
+    return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 };
+  }) };
 }
 const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === slot).map(e => e.key);
 /** One picture for each surface, the lamps with the most parts, and something falling outside. */
@@ -640,10 +651,10 @@ try {
     await picture(third, `L${level}-close`);
   }
 
-  // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
+  // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) and a badge on every chest ──
   for (const level of [0, 3, 5, 6]) {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org: everybodyPlaced() });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor`;
     const at = await steady(p, TEAM, name);

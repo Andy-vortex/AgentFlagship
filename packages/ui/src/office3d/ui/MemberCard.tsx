@@ -5,6 +5,7 @@ import type { OfficeMember } from '../logic/members.ts';
 import type { MemberPosition } from '../logic/positions.ts';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { mention, openDeskAction, openProcess } from '../actions';
+import { MemberGrowthLine } from '../../components/world/MemberGrowthLine';
 import { Avatar } from './Avatar';
 import { StatusBadge } from './Lists';
 import { useEscape } from './useEscape';
@@ -17,7 +18,7 @@ interface MemberCardProps {
   connected: boolean;
   onClose: () => void;
   /** Opens the profile editor; the button is hidden when nobody provides one. */
-  onEditProfile?: (memberId: string) => void;
+  onEditProfile?: (memberId: string, tab?: 'form' | 'growth') => void;
   /** Opens the wardrobe on this member (design 2.4); the button is hidden without it (no ready world). */
   onWardrobe?: (memberId: string) => void;
 }
@@ -56,6 +57,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
           <X size={14} aria-hidden="true" />
         </button>
       </div>
+      <MemberGrowthLine agentId={member.id} onOpen={onEditProfile && (() => onEditProfile(member.id, 'growth'))} />
       <div>
         <StatusBadge member={member} className="o3d-chip" />
       </div>

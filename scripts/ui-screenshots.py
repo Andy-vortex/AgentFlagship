@@ -1526,6 +1526,17 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def zoom_in(s, ticks):
+    s.page.evaluate("""async (n) => {
+      const c = document.querySelector('[data-testid=office3d] canvas'), r = c.getBoundingClientRect();
+      for (let i = 0; i < n; i++) {
+        c.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
+        await new Promise(requestAnimationFrame);
+      }
+    }""", ticks)
+    s.page.wait_for_timeout(1000)
+
+
 def scene_positions(s, broken=False):
     """R15: seats and titles from the organization (page switch __AO_ORG_FIXTURE__ = 'demo', 8 stand-in people): the
     card says the position, the name tag does not, and two heads do not make the small office deeper."""
@@ -1550,6 +1561,14 @@ def scene_positions(s, broken=False):
         s.page.wait_for_timeout(800)
         each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-card-{theme}-1440'))
         s.page.keyboard.press('Escape')
+        # The badge on the chest, close: somebody who stands facing the camera.
+        key('gemini').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(1000)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-badge-close-{theme}-1440'))
+        tid(s, 'office3d-reset-view').click()
+        s.page.keyboard.press('Escape')
         key('cursor').focus()
         s.page.keyboard.press('Enter')
         expect(tid(s, 'office3d-card')).to_be_visible()
@@ -1567,6 +1586,90 @@ def scene_positions(s, broken=False):
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-positions-list' if broken else 'office3d-positions', body, console_ok=world_404)
+
+
+def open_profile(s, member, tab=None):
+    s.page.keyboard.press('Control+K')
+    tid(s, f'command-item-profile-{member}').click()
+    expect(tid(s, 'member-profile-panel')).to_be_visible()
+    if tab:
+        tid(s, f'member-profile-tab-{tab}').click()
+        expect(tid(s, f'member-profile-tab-{tab}')).to_have_attribute('aria-selected', 'true')
+
+
+def close_profile(s):
+    s.page.get_by_role('button', name='关闭成员资料').click()
+    expect(tid(s, 'member-profile-panel')).to_have_count(0)
+
+
+def scene_growth(s):
+    """U16: the profile panel's three pages (organization stand-in 'titles'), a badge put on the 3D card, the badge on the
+    chest seen close, and the milestones reached while the page was closed."""
+    def body(scene):
+        for tab in ('form', 'growth', 'position'):
+            def open_():
+                open_profile(s, 'codex', tab)
+                expect(tid(s, 'member-profile-enforcement')).to_have_text('职位限制：未生效')
+                expect(tid(s, 'member-profile-position')).to_contain_text('部门经理 · 前端部')
+            panel_matrix(s, scene, f'member-{tab}', open_, lambda: close_profile(s))
+        open_profile(s, 'codex', 'form')
+        tid(s, 'member-profile-scroll').evaluate('e => { e.scrollTop = e.scrollHeight; }')
+        s.shot(scene, 'member-form-end-light-1440')
+        # From the keyboard: the arrows move along the pages, a badge is a toggle.
+        tid(s, 'member-profile-tab-form').focus()
+        s.page.keyboard.press('ArrowRight')
+        expect(tid(s, 'member-profile-tab-growth')).to_be_focused()
+        first = s.page.locator('[data-testid=member-growth] li[data-reached=true] button').first
+        first.focus()
+        s.page.keyboard.press('Enter')
+        expect(first).to_have_attribute('aria-pressed', 'true')
+        s.page.wait_for_timeout(300)
+        s.shot(scene, 'member-growth-pinned-light-1440')
+        tid(s, 'member-growth').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-growth-end-light-1440')
+        close_profile(s)
+        open_profile(s, 'codex', 'position')
+        tid(s, 'member-position').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-position-end-light-1440')
+        close_profile(s)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card-growth')).to_contain_text('个任务')
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'member-card-growth-{theme}-1440'))
+        tid(s, 'office3d-card-growth').click()
+        expect(tid(s, 'member-growth')).to_be_visible()
+        close_profile(s)
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+
+        # Nothing is news the first time; what was reached since the page was last open is.
+        expect(tid(s, 'topbar-milestones')).to_have_attribute('aria-label', '里程碑')
+        s.page.evaluate("""() => { const k = 'ao.world.milestonesSeen'; const seen = JSON.parse(localStorage.getItem(k)); if (seen.length < 5) throw new Error('too few milestones'); localStorage.setItem(k, JSON.stringify(seen.slice(0, -3))); }""")
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        button = tid(s, 'topbar-milestones')
+        expect(button).to_have_attribute('aria-label', '里程碑，你不在的时候达成了 3 个')
+        s.shot(scene, 'milestone-record-button-light-1440')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            button.focus()
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'milestone-record')).to_be_visible()
+            expect(tid(s, 'milestone-missed')).to_have_count(1 if width == 1440 else 0)
+            each_theme(s, lambda theme: s.shot(scene, f'milestone-record-{theme}-{width}'))
+            if width == 1440:
+                tid(s, 'milestone-members').scroll_into_view_if_needed()
+                s.shot(scene, 'milestone-record-members-light-1440')
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'milestone-record')).to_have_count(0)
+            expect(button).to_be_focused()
+            expect(button).to_have_attribute('aria-label', '里程碑')
+        s.size(1440, 900)
+    run_scene(s, 'member-growth', body)
 
 
 def toolbar_rows(s):
@@ -1900,6 +2003,11 @@ with sync_playwright() as api:
                 pages.append(pos)
                 scene_positions(pos, broken=bool(extra))
                 pos.close()
+        if not only or 'member-growth' in only:
+            grown = World(); worlds.append(grown)
+            gr = Shots(browser, advice, grown, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'member-growth'); pages.append(gr)
+            scene_growth(gr)
+            gr.close()
         if not only or 'office3d-episodes' in only:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
             scene_episodes(ep)

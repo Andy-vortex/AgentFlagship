@@ -1,5 +1,6 @@
-// The member profile panel (design 6.1): display name, tone preset, tone text and catchphrase of one
-// member. A modal panel on the right, 360 wide under the top bar; below 1280 wide a full-height drawer.
+// The member profile panel (design 6.1, 6.4): who a member is (MemberProfileHead.tsx) over up to three pages: the
+// form (display name, tone, catchphrase, character, things at the desk), 「成长」 and 「职位」. A modal panel on
+// the right, 380 wide, under the top bar.
 // Data comes only from the world store (world/hooks.ts) and saves through its updateMemberProfile.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
@@ -23,14 +24,22 @@ import {
   TONE_PRIVACY,
   type ProfileDraft,
 } from './memberProfileForm.ts';
-import { closeMemberProfile, useProfilePanel } from './memberProfileEntry.ts';
+import { closeMemberProfile, useProfilePanel, type ProfileTab } from './memberProfileEntry.ts';
+import { useOrgSync } from '../../org/hooks';
+import { useOrgStore } from '../../org/store.ts';
+import { tabList } from '../tabList.ts';
 import type { ReturnTarget } from '../dialogLogic.ts';
-import { ProfileTextField, TonePicker } from './ProfileFields';
+import { DeskThings, ProfileTextField, TonePicker, VoicePreview } from './ProfileFields';
+import { MemberGrowthTab } from './MemberGrowthTab';
+import { MemberPositionTab } from './MemberPositionTab';
+import { MemberProfileHead } from './MemberProfileHead';
+import { goToShop } from './shopEntry.ts';
 import { CharacterPicker } from './CharacterPicker';
 
 /** Mounted once in App: renders the panel for whichever member an entry point opened. */
 export const MemberProfileHost: React.FC = () => {
   const agentId = useProfilePanel((s) => s.agentId);
+  const tab = useProfilePanel((s) => s.tab);
   const opener = useProfilePanel((s) => s.opener);
   const fallback = useProfilePanel((s) => s.fallback);
   const status = useWorldStatus();
@@ -39,8 +48,10 @@ export const MemberProfileHost: React.FC = () => {
     if (agentId && status === 'unavailable') closeMemberProfile();
   }, [agentId, status]);
   if (!agentId || status === 'unavailable') return null;
-  return <MemberProfilePanel key={agentId} agentId={agentId} onClose={closeMemberProfile} returnFocus={[opener, fallback]} />;
+  return <MemberProfilePanel key={agentId} agentId={agentId} initialTab={tab} onClose={closeMemberProfile} returnFocus={[opener, fallback]} />;
 };
+
+const TABS: ReadonlyArray<[ProfileTab, string]> = [['form', '资料'], ['growth', '成长'], ['position', '职位']];
 
 type Notice =
   | { kind: 'saved' }
@@ -50,6 +61,7 @@ type Notice =
 interface PanelProps {
   agentId: string;
   onClose: () => void;
+  initialTab?: ProfileTab;
   /** Where focus goes back on close, in order (the entry point's control, then a sure place). */
   returnFocus?: ReturnTarget[];
 }
@@ -59,7 +71,11 @@ interface PanelProps {
  * Tab kept inside, Esc (or a click on the dimmed page) closes (asking first when there are unsaved changes;
  * a second Esc while asking keeps editing), focus back to the entry point that opened it.
  */
-export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, returnFocus }) => {
+export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, initialTab = 'form', returnFocus }) => {
+  useOrgSync();
+  const hasOrg = useOrgStore((s) => s.org !== null);
+  const [chosenTab, setTab] = useState<ProfileTab>(initialTab);
+  const tab = chosenTab === 'position' && !hasOrg ? 'form' : chosenTab;
   const current = useMemberProfile(agentId);
   const name = useMemberDisplayName(agentId);
   const tool = useOfficeStore((s) => s.agents.find((a) => a.id === agentId)?.displayName) || agentId;
@@ -77,6 +93,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
   const savingRef = useRef(false);
   const mounted = useRef(true);
   const firstFieldRef = useRef<HTMLInputElement>(null);
+  const tabRef = useRef<HTMLButtonElement>(null);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -99,6 +116,13 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
   const requestClose = () => {
     if (form && closeNeedsConfirm(form)) setConfirming(true);
     else onClose();
+  };
+
+  /** Where unsaved text would be lost, it is asked about first (the button can be pressed again). */
+  const leaveFor = (go: () => void) => {
+    if (form && closeNeedsConfirm(form)) return setConfirming(true);
+    onClose();
+    go();
   };
 
   const edit = (patch: Partial<ProfileDraft>) => {
@@ -138,6 +162,11 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
     }
   };
 
+  const tabs = tabList<ProfileTab>({
+    keys: hasOrg ? ['form', 'growth', 'position'] : ['form', 'growth'], active: tab, onSelect: setTab, idPrefix: 'member-profile', label: '成员资料的几页',
+  });
+  const openOrg = () => leaveFor(() => useOfficeStore.getState().openSettings('org'));
+
   const titleId = 'member-profile-title';
   const noteId = 'member-profile-tone-note';
 
@@ -147,7 +176,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
       onClose={() => (confirming ? setConfirming(false) : requestClose())}
       labelledBy={titleId}
       placement="right"
-      initialFocus={firstFieldRef}
+      initialFocus={initialTab === 'form' ? firstFieldRef : tabRef}
       reclaimFocus
       returnFocus={returnFocus}
       testId="member-profile-panel"
@@ -155,12 +184,12 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
       // Below the top bar at every width, like the ledger drawer (block P3c; it used to cover the bar below 1280px).
       layerClassName="top-10 z-50"
       backdropClassName="bg-ao-scrim"
-      className="w-[360px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
+      className="w-[380px] max-w-full bg-ao-surface border-l border-ao-hairline shadow-ao-drawer flex flex-col min-h-0"
     >
         <div className="shrink-0 px-4 py-3 border-b border-ao-hairline flex items-start gap-2">
           <div className="flex-1 min-w-0">
             <h2 id={titleId} className="text-ao-title font-semibold text-ao-primary truncate">
-              {joinWithName(['修改', name, '的资料'])}
+              {joinWithName([name, '的资料'])}
             </h2>
             <p className="text-ao-caption text-ao-muted truncate" data-testid="member-profile-tool">
               工具：{tool}
@@ -182,8 +211,25 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
             暂时读不到这位成员的资料。关掉后稍等一下再打开。
           </div>
         ) : (
+          <>
+          <MemberProfileHead agentId={agentId} onOpenOrg={openOrg} />
+          <div {...tabs.list} className="shrink-0 px-4 pt-2 border-b border-ao-hairline flex items-center gap-1">
+            {TABS.filter(([key]) => key !== 'position' || hasOrg).map(([key, label]) => (
+              <button
+                key={key} type="button" ref={key === tab ? tabRef : undefined} data-testid={`member-profile-tab-${key}`} {...tabs.tab(key)} onClick={() => setTab(key)}
+                className={`h-8 px-3 -mb-px border-b-2 text-ao-body cursor-pointer transition-colors duration-ao-fast ${
+                  key === tab ? 'border-ao-accent text-ao-primary font-medium' : 'border-transparent text-ao-secondary hover:text-ao-primary'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {/* Unsaved text is kept while another page is looked at; the save row then stays in sight. */}
           <form onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
-            <div data-testid="member-profile-scroll" className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 space-y-4 ao-panel-scroll">
+            {/* key: each page starts at its top. */}
+            <div key={tab} data-testid="member-profile-scroll" className="flex-1 min-h-0 overflow-y-auto px-4 py-3 ao-panel-scroll" {...tabs.panel()}>
+              {tab === 'growth' ? <MemberGrowthTab agentId={agentId} /> : tab === 'position' ? <MemberPositionTab agentId={agentId} onOpenOrg={openOrg} /> : (
+              <div className="space-y-4">
               {!base.known && (
                 <p data-testid="member-profile-uninstalled" className="px-3 py-2 rounded-md bg-ao-subtle border border-ao-hairline text-ao-caption text-ao-secondary">
                   这位成员已经卸载了。它的资料和钱包还留着，重新装上后会接着用；现在改的资料也会保存。
@@ -249,6 +295,8 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
                 onChange={(catchphrase) => edit({ catchphrase })}
               />
 
+              <VoicePreview tone={draft.tonePreset} catchphrase={draft.catchphrase} />
+
               <div id={noteId} data-testid="member-profile-tone-note" className="text-ao-caption text-ao-muted space-y-1">
                 <p>{TONE_NOTE}</p>
                 <p>{TONE_PRIVACY}</p>
@@ -257,9 +305,12 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
               {characters.length > 0 && (
                 <CharacterPicker choices={characters} value={draft.characterKey} onChange={(characterKey) => edit({ characterKey })} />
               )}
+              <DeskThings profile={current ?? base} onChange={() => leaveFor(() => goToShop('gear', agentId))} />
+              </div>
+              )}
             </div>
 
-            <div className="shrink-0 px-4 py-3 border-t border-ao-hairline space-y-2">
+            {(tab === 'form' || confirming || notice || (form && closeNeedsConfirm(form))) && <div className="shrink-0 px-4 py-3 border-t border-ao-hairline space-y-2">
               <p role="status" aria-live="polite" data-testid="member-profile-status" className="text-ao-caption text-ao-muted min-h-[1em]">
                 {saving ? '正在保存…' : notice?.kind === 'saved' ? '已保存。' : ''}
               </p>
@@ -293,8 +344,9 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ret
                   </button>
                 </div>
               )}
-            </div>
+            </div>}
           </form>
+          </>
         )}
     </Dialog>
   );
