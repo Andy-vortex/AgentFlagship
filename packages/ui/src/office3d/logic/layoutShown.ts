@@ -23,7 +23,7 @@ export function shownPlacements(layout: Pick<WorldLayout, 'placements'> | null, 
 }
 
 /**
- * Pieces the kernel keeps where the room no longer allows them: the office grew since they were put out
+ * Pieces the kernel keeps where the room no longer allows them: the office grew or got a facility since they were put out
  * (ruling: the interface puts them away and says so once). Only pieces standing on each other are not among
  * them; the user moves those.
  */
@@ -40,6 +40,23 @@ export function piecesText(names: readonly string[], shown = 3): string {
 
 export function outgrownText(names: readonly string[]): string {
   return `办公室扩建后，${piecesText(names)}原来的位置放不下了，已经收回仓库。`;
+}
+
+/** A piece put away by itself, and whether a facility took its place (logic/putAwayTries.ts) rather than the grown room. */
+export interface PutAway { ownedId: string; name: string; facility: boolean }
+
+export function putAwayText(pieces: readonly PutAway[]): string {
+  const names = (facility: boolean) => pieces.filter(p => p.facility === facility).map(p => p.name);
+  const [pressed, others] = [names(true), names(false)];
+  return [
+    others.length ? outgrownText(others) : '',
+    pressed.length ? `新设施占了这块地方，${piecesText(pressed)}已经收回仓库。` : '',
+  ].join('');
+}
+
+/** The list after `more` went away too: a piece told about before counts once, with its latest reason. */
+export function withPutAway(before: readonly PutAway[], more: readonly PutAway[]): PutAway[] {
+  return [...before.filter(p => !more.some(m => m.ownedId === p.ownedId)), ...more];
 }
 
 /** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */

@@ -2,7 +2,9 @@
 // logic/habits.ts, the choices in logic/idle.ts and the stops of logic/handoff.ts. No clock and no chance anywhere:
 // every time below is a plain number.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { usePetsOut } from '../../src/office3d/hooks/usePetsOut.ts';
 import { FACILITY_IDS, facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import {
   ENTER_DOOR_MS, PRINT_MS, WELCOME_MS, doorSpot, episodeEnd, episodeViews, handoffArrival, nextEpisodeChange, walkMs, withStops, type Episode,
@@ -13,8 +15,8 @@ import { deskSeat, type Spot } from '../../src/office3d/logic/layout.ts';
 import type { Activity } from '../../src/office3d/logic/members.ts';
 import { planOffice, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import {
-  CUP_MS, STAY_BLOCK, STRETCH_AFTER_MS, STRETCH_EVERY_MS, STRETCH_MS, STRETCH_SOONER_MS, dozes, errandChoices, errandsOf, minutesAt, routineAt, staysOf,
-  type RoutineInput, type RoutineMember,
+  CUP_MS, STAY_BLOCK, STRETCH_AFTER_MS, STRETCH_EVERY_MS, STRETCH_MS, STRETCH_SOONER_MS, dozes, errandChoices, errandsOf, loopsNow, minutesAt, routineAt, staysOf,
+  type RoutineAct, type RoutineInput, type RoutineMember,
 } from '../../src/office3d/logic/routine.ts';
 import { TEXT_LIMITS } from '../../src/world/model.ts';
 
@@ -28,7 +30,7 @@ function office(hour: number, { level = 6, facilities = FACILITY_IDS as readonly
     const desk = layout.desks.find(d => d.memberId === r.id);
     return { id: r.id, activity: r.activity, spot: layout.spots.get(r.id)!, habit: habit ?? habitOf(r.id), desk: desk && deskSeat(desk, layout.plan) };
   });
-  return { now: 0, plan: layout.plan, members, enabled: true, dayStart: -hour * HOUR };
+  return { now: 0, plan: layout.plan, members, enabled: true, dayStart: -hour * HOUR, pets: true };
 }
 
 /** Everything that is done in `hours` hours, one entry per errand or stay. */
@@ -282,4 +284,43 @@ test('coming in: with a front desk bought somebody stops there after the door, t
   assert.equal(nextEpisodeChange([e], 0, places, plan), ENTER_DOOR_MS);
   assert.equal(episodeEnd(e, places, plan), ENTER_DOOR_MS + walkMs(doorSpot(plan), desk) + WELCOME_MS);
   assert.equal(at(episodeEnd(e, places, plan)), undefined);
+});
+
+test('pet corner: only with a pet does anybody bend down to it; without one they look at the sign and nod', () => {
+  for (const pets of [true, false]) {
+    const input = { ...office(15, { habit: 'pets' }), pets };
+    let visits = 0;
+    for (let slot = 0; slot < 400; slot++) for (const a of errandsOf(input, slot).actions.filter(x => x.kind === 'pet')) {
+      visits++;
+      const v = routineAt({ ...input, now: a.arrive });
+      const gestures = v.beats.filter(b => b.id === a.id).map(b => b.gesture);
+      assert.deepEqual(gestures, pets ? ['pick', 'pick'] : ['nod']);
+    }
+    assert.ok(visits > 10);
+  }
+  assert.equal(usePetsOut(), false, 'this build has no pets: nobody pets the air');
+});
+
+test('watering and the grill: the can pours over the flowers, the tongs are in the hand at the fire', () => {
+  const input = office(15, { habit: 'plants' });
+  const seen = new Map<string, number>();
+  for (let slot = 0; slot < 1500; slot++) for (const a of errandsOf(input, slot).actions.filter(x => ['garden', 'water', 'grill'].includes(x.kind))) {
+    seen.set(a.kind, (seen.get(a.kind) ?? 0) + 1);
+    const prop = (t: number) => routineAt({ ...input, now: t }).props.get(a.id);
+    if (a.kind === 'grill') assert.deepEqual([prop(a.start + 10), prop(a.arrive + 400), prop(a.leave - 400), prop(a.leave + 10)], [undefined, 'tongs', 'tongs', undefined]);
+    else assert.deepEqual([prop(a.start + 10), prop(a.arrive + 1000), prop(a.arrive + 5000), prop(a.arrive + 5200)], ['can', 'pour', 'pour', 'can']);
+  }
+  for (const kind of ['garden', 'water', 'grill']) assert.ok((seen.get(kind) ?? 0) > 3, `${kind}: ${seen.get(kind)}`);
+});
+
+test('what moves all the time wakes the animations: a new runner, player, listener or rider changes the token, a reader does not', () => {
+  const { plan, members } = office(15);
+  const at = (use: 'swing' | 'read') => facilitySpots(plan.facilities, use)[0];
+  const person = (id: string, act?: RoutineAct, spot: Spot = members[0].spot) => ({ id, act, spot });
+  assert.equal(loopsNow([person('a'), person('b', 'read', at('read')), person('c', 'nap')], plan), '');
+  for (const act of ['play', 'run', 'lift', 'sway'] as const) assert.equal(loopsNow([person('a'), person('b', act)], plan), `b:${act}`);
+  assert.equal(loopsNow([person('a', undefined, { ...at('swing') })], plan), 'a:swing');
+  const view = readFileSync(new URL('../../src/office3d/Office3DView.tsx', import.meta.url), 'utf8');
+  assert.match(view, /const loops = loopsNow\(scenePeople, layout\.plan\);/);
+  assert.match(view, /const activityToken = \[[^;]*\bloops,?\s*\]\.join\('#'\);/, 'and the view puts it into its token');
 });

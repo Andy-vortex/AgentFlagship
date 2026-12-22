@@ -12,7 +12,7 @@ import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import { facilitiesOverride } from './logic/facilities.ts';
 import { habitOf } from './logic/habits.ts';
 import { deskSeat } from './logic/layout.ts';
-import { LOOPING_ACTS } from './logic/routine.ts';
+import { SLEEPING_ACTS, loopsNow } from './logic/routine.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -63,6 +63,7 @@ import { LayoutNotice } from './ui/LayoutNotice';
 import { useCelebration } from './hooks/useCelebration';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
+import { usePetsOut } from './hooks/usePetsOut.ts';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
 import { OfficeSounds } from './sound/OfficeSounds';
 import './office3d.css';
@@ -188,13 +189,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const ownDesks = useMemo(() => new Map(layout.desks.map(d => [d.memberId, deskSeat(d, layout.plan)])), [layout]);
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  const pets = usePetsOut();
   const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, {
-    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks,
+    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets,
   });
-  // The looping ones (running, playing, nodding along) wake the animations once when they begin.
-  const loops = scenePeople.map(p => (p.act && LOOPING_ACTS.has(p.act) ? `${p.id}:${p.act}` : '')).join('');
+  // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
+  const loops = loopsNow(scenePeople, layout.plan);
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
+
+  // Who is asleep in the picture: the Zz over the name tag is theirs alone.
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.act && SLEEPING_ACTS.has(p.act)).map(p => p.id)), [scenePeople]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -491,6 +496,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             ref={tagsRef}
             members={shown}
             carrying={carrying}
+            asleep={asleep}
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
@@ -606,7 +612,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
       )}
 
-      {worldReady && !broken && <LayoutNotice names={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
+      {worldReady && !broken && <LayoutNotice pieces={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
       {card}
       {arranging && !card && (
         <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null} startPage={arrangePage}

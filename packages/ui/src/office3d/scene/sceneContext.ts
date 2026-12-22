@@ -21,6 +21,8 @@ export class SceneRuntime {
   private readonly nearListeners = new Set<() => void>();
   /** Ids of things that move right now (walking people, camera moves, damping). */
   private readonly moving = new Set<string>();
+  /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
+  swingTo: ((angle: number) => void) | null = null;
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
   readonly models: ModelCache;

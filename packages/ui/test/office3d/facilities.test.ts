@@ -1,5 +1,6 @@
 // The ten facilities (block U10): logic/facilities.ts in the plan of logic/officePlan.ts, and scene/facilityParts.ts.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
@@ -8,7 +9,9 @@ import {
 import { blockedCells } from '../../src/office3d/logic/furnitureGrid.ts';
 import { deskSeat, walkPath, type Spot, type Vec2 } from '../../src/office3d/logic/layout.ts';
 import { OCCUPANCY, occupancy, planOfficeRoom, type Bounds, type OfficeLevel, type OfficePlan } from '../../src/office3d/logic/officePlan.ts';
-import { drawnThings, facilityParts } from '../../src/office3d/scene/facilityParts.ts';
+import { DEFAULT_DIR } from '../../src/office3d/logic/cameraControl.ts';
+import { drawnThings, facilityParts, swingBeam, swingBenchParts } from '../../src/office3d/scene/facilityParts.ts';
+import { itemParts } from '../../src/office3d/scene/wingParts.ts';
 
 const ALL = new Set<string>(FACILITY_IDS);
 const LEVELS: readonly OfficeLevel[] = [1, 2, 3, 4, 5, 6];
@@ -139,6 +142,20 @@ test('every piece of every facility is drawn, on its own floor, below the walls,
       assert.ok(box.min.y >= -0.1 && box.max.y <= 1.1, `${f.id} ${t.name}: ${box.min.y}..${box.max.y}`);
     }
   }
+  // The bench of the swing is drawn by itself, because it moves; of the same material.
+  const bench = swingBenchParts(plan.facilities);
+  for (const p of bench) {
+    assert.deepEqual([p.roughness, p.receive, p.emissive], [0.9, true, undefined], 'one material, no new shader');
+    const n = (p.geometry.index?.count ?? p.geometry.getAttribute('position').count) / 3;
+    triangles += n;
+    if (p.cast) shadow += n;
+  }
+  assert.ok(new Set(bench.map(p => p.cast)).size === 1, 'one draw call');
+  assert.deepEqual([swingBeam(room(6).facilities), swingBenchParts(room(6).facilities)], [null, []]);
+  // And that is all the scene draws of them: counted here once, drawn there once.
+  const scene = readFileSync(new URL('../../src/office3d/scene/Facilities.tsx', import.meta.url), 'utf8');
+  assert.deepEqual(scene.match(/partsBatch\(.*?, 1\)/g), ['partsBatch(facilityParts(places), 1)', 'partsBatch(swingBenchParts(places), 1)']);
+  assert.equal(scene.match(/<primitive /g)?.length, 2);
   // The crowded scene of scripts/verify-office3d-perf.mjs has 90,000 for everything.
   assert.ok(triangles + shadow <= 21_000, `${triangles} + ${shadow} triangles for all ten`);
 });
@@ -153,4 +170,59 @@ test('places by use, and the page switch takes only known ids', () => {
   assert.deepEqual([...facilitiesOverride({ __AO_OFFICE3D_FACILITIES__: ['facility.tea-room', 'x', 3] })], ['facility.tea-room']);
   assert.equal(facilitiesOverride({}).size, 0);
   assert.equal(facilitiesOverride(undefined).size, 0);
+});
+
+test('the garden from the usual view: whoever waters stands clear of the umbrella, sideways to the flowers in front of them', () => {
+  const plan = room(6, ALL);
+  const table = plan.obstacles.find(o => o.what === 'terraceTable')!;
+  const [cx, cz] = [(table.minX + table.maxX) / 2, (table.minZ + table.maxZ) / 2];
+  // The umbrella (scene/wingParts.ts): a cone 0.55 wide, from 1.0 up to 1.22. Along the line of sight from every height of a person.
+  const behind = (x: number, z: number) => [0.05, 0.2, 0.35, 0.5, 0.65, 0.78].some(y => [1.0, 1.05, 1.1, 1.15, 1.2].some(h => {
+    const t = (h - y) / DEFAULT_DIR.y;
+    return Math.hypot(x + DEFAULT_DIR.x * t - cx, z + DEFAULT_DIR.z * t - cz) < 0.55 * ((1.22 - h) / 0.22) + 0.12;
+  }));
+  assert.ok(behind(plan.origin.x + 5.6, plan.origin.z + 9.5), 'the check is a real one: where they stood before');
+  const flowers = plan.facilities.find(f => f.id === 'facility.rooftop-garden')!.things.find(t => t.name === 'flowers')!;
+  const spots = facilitySpots(plan.facilities, 'garden');
+  assert.equal(spots.length, 2);
+  for (const s of spots) {
+    const [dx, dz] = [Math.sin(s.rotationY), Math.cos(s.rotationY)];
+    assert.ok(!behind(s.x, s.z), `${s.x - plan.origin.x} is behind the umbrella`);
+    assert.ok(inside({ x: s.x + dx * 0.42, z: s.z + dz * 0.42 }, flowers), 'the water falls on the flowers');
+    assert.ok(dx * DEFAULT_DIR.x + dz * DEFAULT_DIR.z > -0.45, 'not with their back to the view');
+  }
+});
+
+test('the grill: whoever cooks faces the view from right behind it, and it does not hide them', () => {
+  const plan = room(6, ALL);
+  const [cook] = facilitySpots(plan.facilities, 'grill');
+  const grill = plan.facilities.find(f => f.id === 'facility.rooftop-garden')!.things.find(t => t.name === 'grill')!;
+  assert.equal(cook.rotationY, 0);
+  assert.ok(grill.minZ - cook.z > 0.2 && grill.minZ - cook.z < 0.32, 'an arm away');
+  const place = plan.facilities.find(f => f.id === 'facility.rooftop-garden')!;
+  const box = new THREE.Box3();
+  for (const p of facilityParts([{ ...place, things: [grill] }])) { p.geometry.computeBoundingBox(); box.union(p.geometry.boundingBox!); }
+  // From the hip up nothing of it is in the line of sight.
+  const t = (box.min.z - cook.z) / DEFAULT_DIR.z;
+  assert.ok(box.max.y - DEFAULT_DIR.y * t < 0.32, `${box.max.y}`);
+});
+
+test('gym and music: arms stretched to both sides never reach the next person', () => {
+  const { facilities } = room(6, ALL);
+  const people = (['lift', 'run', 'music'] as const).flatMap(use => facilitySpots(facilities, use).map(s => ({ use, s })));
+  assert.equal(people.length, 4);
+  // An arm reaches 0.4 from the middle of the body; whoever lifts has a dumbbell at the end of it.
+  for (const [i, a] of people.entries()) for (const b of people.slice(i + 1)) {
+    const reach = a.use === 'lift' || b.use === 'lift' ? 0.62 : 0.45;
+    assert.ok(Math.hypot(a.s.x - b.s.x, a.s.z - b.s.z) >= reach, `${a.use} and ${b.use}: ${Math.hypot(a.s.x - b.s.x, a.s.z - b.s.z)}`);
+  }
+});
+
+test('the reception desk: its coloured band stands out of the counter instead of lying in the same plane', () => {
+  const [W, H, D] = [1, 0.45, 0.5];
+  const { solid } = itemParts({ kind: 'reception', x: 0, z: 0, y: 0, rotationY: 0, width: W, height: H, depth: D } as never);
+  const front = solid.map(p => { p.geometry.computeBoundingBox(); return p.geometry.boundingBox!; }).filter(b => b.max.z > D / 2 - 0.004 && b.max.x - b.min.x > W * 0.8);
+  const band = front.filter(b => b.max.y - b.min.y < 0.08 && b.max.y < 0.4);
+  assert.equal(band.length, 1);
+  assert.ok(band[0].max.z >= D / 2 + 0.004 && band[0].min.z < D / 2 - 0.002, `${band[0].min.z}..${band[0].max.z}`);
 });

@@ -9,11 +9,12 @@ import type { HabitId } from '../logic/habits.ts';
 import type { Spot } from '../logic/layout.ts';
 import { clockOverride } from '../logic/lighting.ts';
 import { benchOverride } from '../logic/demoTeam.ts';
-import { routineAt, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
+import { routineAt, type RoutineGesture, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
+import { RoutineLog } from '../logic/routineLog.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
-import { CLIPS, emoteForPhaseChange, playEmote } from '../scene/personMotion';
+import { CLIPS, emoteForPhaseChange, playEmote, type Emote } from '../scene/personMotion';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
@@ -41,11 +42,14 @@ class IdleClock {
 
   /** Benchmark mode (__AO_OFFICE3D_BENCH__): the clock stands still, so every frame has the same people in the same places. */
   readonly still: boolean;
+  /** What is under way, so nobody is called back because somebody else got work; none on a clock that stands still. */
+  readonly log: RoutineLog | undefined;
 
   constructor(base: number | null, minutes: number | null, still = false) {
     this.base = base;
     this.still = still;
     this.fixed = base !== null;
+    this.log = still ? undefined : new RoutineLog(this.fixed);
     this.t0 = performance.now();
     this.fixedDay = minutes === null ? null : this.now() - minutes * 60_000;
   }
@@ -77,6 +81,8 @@ class IdleClock {
   }
 }
 
+const GESTURE_CLIP: Readonly<Record<RoutineGesture, Emote>> = { reach: CLIPS.wave, pick: CLIPS.pickUp, nod: CLIPS.yes };
+
 function routineKey(view: RoutineView): string {
   return [
     ...[...view.spots].map(([id, s]) => `${id}@${s.x},${s.z}`), ...[...view.acts].map(([id, a]) => `${id}:${a}`), ...[...view.props].map(([id, p]) => `${id}+${p}`),
@@ -101,6 +107,8 @@ export interface IdleOptions {
   /** What each member likes to do while resting (logic/habits.ts), and their own desk. */
   habits: ReadonlyMap<string, HabitId>;
   desks: ReadonlyMap<string, Spot>;
+  /** A pet is out in the office (hooks/usePetsOut.ts). */
+  pets: boolean;
 }
 
 export interface IdleMotion {
@@ -114,7 +122,7 @@ export function useIdleMotion(
   people: readonly ScenePerson[],
   members: readonly OfficeMember[],
   plan: OfficePlan,
-  { enabled, habits, desks }: IdleOptions,
+  { enabled, habits, desks, pets }: IdleOptions,
 ): IdleMotion {
   const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window), benchOverride(window))));
   const [now, setNow] = useState(() => clock.now());
@@ -164,8 +172,8 @@ export function useIdleMotion(
   const views = shownEpisodeViews(enabled, track.episodes, now, track.places, plan);
   const doorOpen = enabled && doorOpenAt(track.episodes, now, track.places, plan);
 
-  const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled: enabled && (clock.fixed || !clock.still), dayStart: clock.dayStart(t) }), [plan, idleMembers, enabled, clock]);
-  const schedule = useMemo(() => routineAt(routine(now)), [routine, now]);
+  const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled: enabled && (clock.fixed || !clock.still), dayStart: clock.dayStart(t), pets }), [plan, idleMembers, enabled, clock, pets]);
+  const schedule = useMemo(() => routineAt(routine(now), clock.log), [routine, now, clock]);
   const { spots: targets, acts, props } = schedule;
   const key = routineKey(schedule);
 
@@ -179,14 +187,14 @@ export function useIdleMotion(
     const beats = new Map<string, number>();
     const check = () => {
       const t = clock.now();
-      const view = routineAt(routine(t));
+      const view = routineAt(routine(t), clock.log);
       if (routineKey(view) !== key) {
         setNow(t);
         return;
       }
       for (const b of view.beats) {
         const k = `${b.id}@${b.at}`;
-        if (!beats.has(k)) beats.set(k, window.setTimeout(() => playEmote(b.id, b.gesture === 'pick' ? CLIPS.pickUp : CLIPS.wave), b.at - t));
+        if (!beats.has(k)) beats.set(k, window.setTimeout(() => playEmote(b.id, GESTURE_CLIP[b.gesture]), b.at - t));
       }
       timer = window.setTimeout(check, Math.max(0, view.next - clock.now()) + 5);
     };

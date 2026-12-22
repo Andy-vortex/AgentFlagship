@@ -6,10 +6,10 @@ import { HABITS } from '../../src/office3d/logic/habits.ts';
 import type { RoutineProp } from '../../src/office3d/logic/routine.ts';
 import { mergeParts } from '../../src/office3d/scene/accessoryShapes.ts';
 import { HOLD_TURN } from '../../src/office3d/scene/personMotion.ts';
-import { HandProp } from '../../src/office3d/scene/routineHand.ts';
+import { HAND_USE, HandProp } from '../../src/office3d/scene/routineHand.ts';
 import { propParts, tokenParts } from '../../src/office3d/scene/routineShapes.ts';
 
-const PROPS: readonly RoutineProp[] = ['cup', 'book', 'can', 'dumbbell', 'pad'];
+const PROPS: readonly RoutineProp[] = ['cup', 'book', 'can', 'pour', 'dumbbell', 'pad', 'tongs'];
 
 function person() {
   const [right, left] = ['arm-right', 'arm-left'].map(name => Object.assign(new THREE.Bone(), { name }));
@@ -95,4 +95,42 @@ test('holding never piles up, whether the clip writes the arm each frame or stan
   p.hold(1);
   p.dispose();
   assert.ok(near(right.quaternion, clip));
+});
+
+test('in use: the can pours and the tongs are over the fire, each with an arm of its own that moves; taken up and put down without a jump', () => {
+  assert.deepEqual(Object.keys(HAND_USE).sort(), ['pour', 'tongs']);
+  for (const [name, use] of Object.entries(HAND_USE)) {
+    const { group, right } = person();
+    const p = new HandProp(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), false, use);
+    p.attach(group);
+    p.hold(1, { use, lift: 0, seconds: 0 });
+    assert.ok(near(right.quaternion, HOLD_TURN), 'begins where the arm held it');
+    p.hold(1, { use, lift: 1, seconds: 0 });
+    // The hand hangs along -x at bind pose: in use it is in front, not beside the hip.
+    const hand = new THREE.Vector3(-1, 0, 0).applyQuaternion(right.quaternion);
+    assert.ok(hand.z > 0.85 && hand.y > -0.1, `${name}: ${hand.toArray()}`);
+    const start = right.quaternion.clone();
+    let most = 0;
+    for (let t = 0; t < 4; t += 0.05) {
+      const before = right.quaternion.clone();
+      p.hold(1, { use, lift: 1, seconds: t });
+      assert.ok(t === 0 || before.angleTo(right.quaternion) < 0.05, 'smooth');
+      most = Math.max(most, start.angleTo(right.quaternion));
+    }
+    assert.ok(most > 0.08, `${name} moves`);
+    p.dispose();
+    assert.ok(near(right.quaternion, new THREE.Quaternion()), 'and the arm is given back');
+  }
+});
+
+test('the water falls in front of the hand and below the can, and only when it pours', () => {
+  const lowest = (p: RoutineProp) => {
+    const g = mergeParts(propParts(p));
+    g.computeBoundingBox();
+    const { min, max } = g.boundingBox!;
+    g.dispose();
+    return { y: min.y, z: max.z };
+  };
+  assert.ok(lowest('pour').y < lowest('can').y - 0.05);
+  assert.ok(lowest('pour').z > 0.15);
 });

@@ -19,18 +19,32 @@ import {
   IDLE_SLOT_MS, IDLE_START_SPREAD_MS, IDLE_WARMUP_MS, MAX_IDLE_WALKERS, canIdle, idleDue, idleHash, idlePlan, idleSlot, visitSpot, weightedOrder,
   type IdleAction, type IdleChoice, type IdleInput, type IdleKind, type IdleMember, type IdlePlan,
 } from './idle.ts';
-import { pathLength, walkPath, type Spot } from './layout.ts';
+import { pathLength, walkPath, type Spot, type Vec2 } from './layout.ts';
 import { phaseAt } from './lighting.ts';
 import { walkDuration } from './motion.ts';
+import type { RoutineLog } from './routineLog.ts';
 
 /** What the body does while standing or sitting somewhere (played by scene/personMotion.ts). */
 export type RoutineAct = 'stretch' | 'doze' | 'nap' | 'sip' | 'read' | 'play' | 'run' | 'lift' | 'sway' | 'water';
 /** Acts that move all the time while they last. */
 export const LOOPING_ACTS: ReadonlySet<RoutineAct> = new Set<RoutineAct>(['play', 'run', 'lift', 'sway']);
+/** Really asleep: the Zz over the name tag goes with these and with nothing else (logic/bubbles.ts persistentMoods). */
+export const SLEEPING_ACTS: ReadonlySet<RoutineAct> = new Set<RoutineAct>(['doze', 'nap']);
+/**
+ * What moves all the time in the room now, as part of the view's activity token: when somebody begins to run, play or
+ * swing, the animations of a quiet office wake up once more.
+ */
+export function loopsNow(people: ReadonlyArray<{ id: string; spot: Vec2; act?: RoutineAct }>, plan: Pick<IdleInput['plan'], 'facilities'>): string {
+  const swing = facilitySpots(plan.facilities, 'swing');
+  return people.flatMap(p => {
+    if (p.act && LOOPING_ACTS.has(p.act)) return [`${p.id}:${p.act}`];
+    return swing.some(s => s.x === p.spot.x && s.z === p.spot.z) ? [`${p.id}:swing`] : [];
+  }).join();
+}
 /** What somebody has in the hand for it (scene/RoutineProps.tsx). */
-export type RoutineProp = 'cup' | 'book' | 'can' | 'dumbbell' | 'pad';
-/** A single gesture: reach out, bend down to something. */
-export type RoutineGesture = 'reach' | 'pick';
+export type RoutineProp = 'cup' | 'book' | 'can' | 'pour' | 'dumbbell' | 'pad' | 'tongs';
+/** A single gesture: reach out, bend down to something, nod at it. */
+export type RoutineGesture = 'reach' | 'pick' | 'nod';
 /** What somebody stays at for a while. */
 export type StayUse = Extract<FacilityUse, 'nap' | 'read' | 'game' | 'run' | 'lift' | 'swing' | 'music'>;
 
@@ -46,6 +60,8 @@ export const STAY_CHANCE = 0.8;
 export const STAY_BACK = 5;
 /** What was fetched stays in the hand this long after coming back, with a sip now and then. */
 export const CUP_MS = 120_000;
+/** So far back an errand may still show: two slots of its own, then CUP_MS. */
+export const LOOK_BACK_SLOTS = 2 + Math.ceil(CUP_MS / IDLE_SLOT_MS);
 export const SIP_MS = 2600;
 const SIPS_AT = [7000, 46_000, 88_000] as const;
 /** Continuous work before a stretch, for everybody and for somebody who likes stretching; then once an hour. */
@@ -83,6 +99,8 @@ export interface RoutineInput extends Omit<IdleInput, 'members' | 'errands'> {
   members: readonly RoutineMember[];
   /** The caller's time of the last local midnight (ms), so the hour of any moment follows from the moment. */
   dayStart: number;
+  /** A pet is out in the office (hooks/usePetsOut.ts). Without one nobody bends down to the empty nest: they look at its sign. */
+  pets: boolean;
 }
 
 export interface RoutineStay { id: string; use: StayUse; target: Spot; start: number; arrive: number; leave: number; end: number }
@@ -161,7 +179,7 @@ export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & 
   const usedSpots = new Set<Spot>();
   for (let lane = 0; lane < STAYS_PER_BLOCK; lane++) {
     if (idleHash('stay', block, lane) % 1000 >= STAY_CHANCE * 1000) continue;
-    // Drawn per lane, so when one of them gets work the others stay where they are.
+    // Drawn per lane; that nobody is drawn anew later is up to logic/routineLog.ts.
     const who = able.filter(m => !out.some(s => s.id === m.id))
       .sort((a, b) => idleHash(a.id, block, lane) - idleHash(b.id, block, lane) || byId(a, b))[0];
     if (!who) continue;
@@ -183,10 +201,9 @@ export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & 
   return out;
 }
 
-/** Everybody who sets out for something short in this slot (idlePlan with the routine's choices). */
-export function errandsOf(input: RoutineInput, slot: number): IdlePlan {
+/** Everybody who sets out for something short in this slot (idlePlan with the routine's choices), next to the block's `stays`. */
+export function errandsOf(input: RoutineInput, slot: number, stays: ReadonlyArray<RoutineStay & { lane: number }> = staysOf(input, slot)): IdlePlan {
   const members = new Map(input.members.map(m => [m.id, m]));
-  const stays = staysOf(input, slot);
   const at = ((slot % STAY_BLOCK) + STAY_BLOCK) % STAY_BLOCK;
   const stayWalks = stays.some(s => s.lane === at || s.lane + STAY_BACK === at) ? 1 : 0;
   return idlePlan({
@@ -206,7 +223,7 @@ interface Span { id: string; from: number; to: number; spot?: Spot; act?: Routin
 export interface RoutineBeat { id: string; at: number; gesture: RoutineGesture }
 
 /** The order of small things in one errand: first reach, then wait, then take. */
-function errandDetail(a: IdleAction): { spans: Span[]; beats: RoutineBeat[] } {
+function errandDetail(a: IdleAction, pets: boolean): { spans: Span[]; beats: RoutineBeat[] } {
   const spans: Span[] = [];
   const beat = (after: number, gesture: RoutineGesture): RoutineBeat => ({ id: a.id, at: a.arrive + after, gesture });
   switch (a.kind) {
@@ -223,11 +240,13 @@ function errandDetail(a: IdleAction): { spans: Span[]; beats: RoutineBeat[] } {
       return { spans, beats: [beat(600, 'reach'), { id: a.id, at: a.leave - 1400, gesture: 'reach' }] };
     case 'garden':
     case 'water':
-      spans.push({ id: a.id, from: a.start, to: a.end, prop: 'can' }, { id: a.id, from: a.arrive + 900, to: a.arrive + 5100, act: 'water' });
+      spans.push({ id: a.id, from: a.start, to: a.end, prop: 'can' }, { id: a.id, from: a.arrive + 900, to: a.arrive + 5100, act: 'water', prop: 'pour' });
       return { spans, beats: [] };
-    case 'pet': return { spans, beats: [beat(900, 'pick'), beat(4600, 'pick')] };
+    case 'pet': return { spans, beats: pets ? [beat(900, 'pick'), beat(4600, 'pick')] : [beat(1800, 'nod')] };
     case 'tidy': return { spans, beats: [beat(700, 'pick'), beat(3600, 'pick')] };
-    case 'grill': return { spans, beats: [beat(900, 'reach'), beat(4600, 'reach')] };
+    case 'grill':
+      spans.push({ id: a.id, from: a.arrive + 300, to: a.leave - 300, prop: 'tongs' });
+      return { spans, beats: [] };
     default: return { spans, beats: [] };
   }
 }
@@ -255,20 +274,22 @@ export interface RoutineView {
   next: number;
 }
 
-export function routineAt(input: RoutineInput): RoutineView {
+/** The picture at `input.now`. With a `log` (logic/routineLog.ts) what is under way stays as it was drawn, whatever the others do. */
+export function routineAt(input: RoutineInput, log?: RoutineLog): RoutineView {
   const { now } = input;
   const slot = idleSlot(now);
   const view: RoutineView = { spots: new Map(), acts: new Map(), props: new Map(), beats: [], actions: [], stays: [], next: (slot + 1) * IDLE_SLOT_MS };
+  log?.update(input);
   if (!input.enabled) return view;
 
   const spans: Span[] = [];
   const beats: RoutineBeat[] = [];
-  const stays = staysOf(input, slot);
-  // Back as far as a cup may still be in somebody's hand: two slots of errand, then CUP_MS.
-  for (let s = slot - 2 - Math.ceil(CUP_MS / IDLE_SLOT_MS); s <= slot; s++) {
-    for (const a of errandsOf(input, s).actions) {
+  const stays = log ? log.staysAt(slot) : staysOf(input, slot);
+  // Back as far as a cup may still be in somebody's hand.
+  for (let s = slot - LOOK_BACK_SLOTS; s <= slot; s++) {
+    for (const a of log ? log.errandsAt(s) : errandsOf(input, s).actions) {
       if (a.end + CUP_MS <= now) continue;
-      const detail = errandDetail(a);
+      const detail = errandDetail(a, input.pets);
       spans.push(...detail.spans);
       beats.push(...detail.beats);
       if (a.end > now) {
@@ -284,8 +305,8 @@ export function routineAt(input: RoutineInput): RoutineView {
   }
   for (const m of input.members) spans.push(...stretches(m, now));
 
-  // Whatever began last wins (setting out again puts the cup away).
-  for (const s of spans.sort((a, b) => a.from - b.from || (a.id < b.id ? -1 : 1))) {
+  // Whatever began last wins. Setting out puts the cup away, and comes before what is taken along (the watering can).
+  for (const s of spans.sort((a, b) => a.from - b.from || Number(!a.spot) - Number(!b.spot) || byId(a, b))) {
     if (now >= s.from && now < s.to) {
       if (s.spot) {
         view.spots.set(s.id, s.spot);

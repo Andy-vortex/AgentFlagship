@@ -22,6 +22,7 @@ import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Room, type DeskView } from './Room';
 import { HabitTokens, RoutineProps } from './RoutineProps';
+import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
@@ -447,6 +448,7 @@ function SceneRoot(props: OfficeCanvasProps) {
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       <RoutineProps people={props.people} />
+      <SwingRide places={props.plan.facilities} />
       <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}

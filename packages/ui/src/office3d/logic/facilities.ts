@@ -39,6 +39,8 @@ const BACK = Math.PI;
 const FRONT = 0;
 const RIGHT = Math.PI / 2;
 const LEFT = -Math.PI / 2;
+/** At the flowers: half turned to the front, so the can and what comes out of it show from the usual view. */
+const AT_FLOWERS = BACK - 0.5;
 /** Lanes shared with the seats already there: in front of the meeting table, before the long sofa, along the terrace. */
 const HALL_LANE = 6.85;
 const LOUNGE_LANE = 8.15;
@@ -54,7 +56,8 @@ const SPECS: Readonly<Record<FacilityId, Spec>> = {
     level: 2,
     solid: { tree: [0.06, 0.6, 5.65, 6.2] },
     soft: { bed: [0.1, 0.72, 6.36, 6.84], bowls: [0.78, 0.98, 5.78, 6.04] },
-    spots: [{ use: 'pet', x: 1.18, z: 6.3, turn: LEFT, pose: 'stand', lane: 6.3 }],
+    // Looks at the nest and the little sign at its head.
+    spots: [{ use: 'pet', x: 1.02, z: 6.4, turn: LEFT + 0.38, pose: 'stand', lane: 6.4 }],
   },
   'facility.reading-corner': {
     level: 2,
@@ -86,8 +89,8 @@ const SPECS: Readonly<Record<FacilityId, Spec>> = {
     level: 3,
     solid: { deck: [7.55, 8.15, 5.5, 5.85], speakerA: [7.25, 7.5, 5.5, 5.78], speakerB: [8.2, 8.45, 5.5, 5.78] },
     spots: [
-      { use: 'music', x: 7.58, z: 6.28, turn: BACK, pose: 'stand', via: [[7.58, HALL_LANE]], lane: HALL_LANE },
-      { use: 'music', x: 8.12, z: 6.36, turn: BACK, pose: 'stand', via: [[8.12, HALL_LANE]], lane: HALL_LANE },
+      { use: 'music', x: 7.42, z: 6.28, turn: BACK, pose: 'stand', via: [[7.42, HALL_LANE]], lane: HALL_LANE },
+      { use: 'music', x: 7.94, z: 6.36, turn: BACK, pose: 'stand', via: [[7.94, HALL_LANE]], lane: HALL_LANE },
     ],
   },
   'facility.game-corner': {
@@ -105,19 +108,22 @@ const SPECS: Readonly<Record<FacilityId, Spec>> = {
     soft: { treadmill: [9.05, 9.5, 5.5, 6.55] },
     spots: [
       { use: 'run', x: 9.275, z: 6.12, turn: BACK, pose: 'stand', via: [[9.275, HALL_LANE]], lane: HALL_LANE },
-      { use: 'lift', x: 8.72, z: 6.26, turn: FRONT, pose: 'stand', via: [[8.72, HALL_LANE]], lane: HALL_LANE },
+      // In front of the rack, an arm's length and more from the treadmill and from whoever listens to music.
+      { use: 'lift', x: 8.6, z: 6.5, turn: FRONT, pose: 'stand', via: [[8.6, HALL_LANE]], lane: HALL_LANE },
     ],
   },
   'facility.rooftop-garden': {
     level: 4,
-    solid: { flowers: [3.25, 7.85, 8.9, 9.2], grill: [0.3, 0.9, 9.3, 9.7] },
+    solid: { flowers: [3.25, 7.85, 8.9, 9.2], grill: [0.3, 0.9, 9.42, 9.82] },
     soft: { swing: [8.05, 9.4, 9.2, 9.74] },
     spots: [
-      { use: 'garden', x: 3.62, z: 9.5, turn: BACK, pose: 'stand', lane: 9.5 },
-      { use: 'garden', x: 5.6, z: 9.5, turn: BACK, pose: 'stand', lane: 9.5 },
+      // Neither is behind the umbrella of the terrace table (x 5.1 to 6.2) from the usual view.
+      { use: 'garden', x: 3.62, z: 9.5, turn: AT_FLOWERS, pose: 'stand', lane: 9.5 },
+      { use: 'garden', x: 6.95, z: 9.5, turn: AT_FLOWERS, pose: 'stand', lane: 9.5 },
       { use: 'swing', x: 8.45, z: 9.55, turn: FRONT, pose: 'sit', via: [[8.45, TERRACE_LANE]], lane: TERRACE_LANE },
       { use: 'swing', x: 9.0, z: 9.55, turn: FRONT, pose: 'sit', via: [[9.0, TERRACE_LANE]], lane: TERRACE_LANE },
-      { use: 'grill', x: 0.6, z: 10.1, turn: BACK, pose: 'stand', lane: 10.1 },
+      // Behind the grill, facing the room's front: face, tongs and what is on the fire are all in view.
+      { use: 'grill', x: 0.6, z: 9.14, turn: FRONT, pose: 'stand', lane: 9.14 },
     ],
   },
   'facility.front-desk': {

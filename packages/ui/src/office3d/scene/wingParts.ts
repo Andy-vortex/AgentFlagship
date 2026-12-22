@@ -472,7 +472,8 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
       solid.push(
         bodyRound([W, 0.42, D], 0.02, M(T(0, 0.21, 0)), WING.counter),
         bodyBox([W, 0.03, D], M(T(0, 0.435, 0)), C.wood),
-        bodyBox([W - 0.1, 0.06, 0.005], M(T(0, 0.3, D / 2 - 0.0025)), WING.umbrella),
+        // Stands 8 mm out of the counter: in one plane with it the two would flicker in stripes.
+        bodyBox([W - 0.1, 0.06, 0.016], M(T(0, 0.3, D / 2)), WING.umbrella),
         bodyShape(ico(0.03, 0), M(T(W / 2 - 0.15, 0.47, D / 2 - 0.1)), WING.gold),
         bodyShape(new THREE.CylinderGeometry(0.015, 0.015, 0.14, 6), M(T(W / 2 - 0.12, 0.52, -D / 2 + 0.1)), WING.gold),
       );

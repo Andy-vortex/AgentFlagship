@@ -12,7 +12,7 @@ import { mergeParts } from './accessoryShapes.ts';
 import { DESK_TOP } from './instancing.ts';
 import type { ScenePerson } from './OfficeCanvas';
 import { nextGrip } from './personMotion';
-import { HandProp } from './routineHand.ts';
+import { HAND_USE, HandProp, type HandUse } from './routineHand.ts';
 import { propParts, tokenParts } from './routineShapes.ts';
 import { useSceneRuntime } from './sceneContext';
 import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
@@ -27,9 +27,11 @@ function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineP
   const invalidate = useThree(s => s.invalidate);
   const item = useRef<HandProp | null>(null);
   const grip = useRef(0);
+  /** The arm of the thing in use, kept until it is down again. */
+  const using = useRef<{ use: HandUse; lift: number; seconds: number } | undefined>(undefined);
   useEffect(() => {
     const key = 'routine:' + prop;
-    const made = new HandProp(acquireGeometry(key, () => mergeParts(propParts(prop))), material, prop === 'dumbbell');
+    const made = new HandProp(acquireGeometry(key, () => mergeParts(propParts(prop))), material, prop === 'dumbbell', HAND_USE[prop]);
     item.current = made;
     invalidate();
     return () => {
@@ -44,9 +46,20 @@ function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineP
     const person = runtime.people.get(id)?.group;
     if (!item.current || !person || !item.current.attach(person)) return;
     // During a pose of its own (drinking, reading) the arm belongs to that pose; otherwise it holds the thing upright.
-    grip.current = runtime.reducedMotion ? (acting ? 0 : 1) : nextGrip(grip.current, acting, Math.min(dt, 0.1));
-    item.current.hold(easeInOutSine(grip.current));
-    runtime.setMoving('prop:' + id, grip.current > 0 && grip.current < 1);
+    // Watering and turning things on the fire take a few seconds: the arm moves all the while.
+    const use = HAND_USE[prop];
+    const step = Math.min(dt, 0.1);
+    const away = acting && !use;
+    if (use && using.current?.use !== use) using.current = { use, lift: 0, seconds: 0 };
+    const u = using.current;
+    if (u) {
+      u.lift = runtime.reducedMotion ? Number(!!use) : nextGrip(u.lift, !use, step / 2);
+      if (!runtime.reducedMotion) u.seconds += step;
+      if (!use && u.lift === 0) using.current = undefined;
+    }
+    grip.current = runtime.reducedMotion ? (away ? 0 : 1) : nextGrip(grip.current, away, step);
+    item.current.hold(easeInOutSine(grip.current), u && { ...u, lift: easeInOutSine(u.lift) });
+    runtime.setMoving('prop:' + id, (!!using.current && !runtime.reducedMotion) || (grip.current > 0 && grip.current < 1));
   });
   return null;
 }

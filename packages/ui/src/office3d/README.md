@@ -20,10 +20,10 @@
 | `logic/furniture.ts` | 可选摆件、模型白名单、读写 `/api/office3d/diy-config`。 |
 | `logic/appearance.ts`、`logic/catalogArt.ts` | 外观键注册表和默认外观；商店目录里每件商品界面能画成什么（人物、颜色、配件、家具模型，或占位）。 |
 | `logic/furnitureGrid.ts`、`logic/companyFurniture.ts` | 「布置办公室」的格子版：公司家具按格子摆的校验、旧版存法的读和删、要画的件。 |
-| `logic/layoutShown.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
+| `logic/layoutShown.ts`、`logic/putAwayTries.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；被扩建或设施压住的家具收回仓库；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
 | `logic/storageFilter.ts`、`logic/decorChoices.ts` | 布置面板的仓库搜索、分类和分组；装修页每个位置能选什么。 |
 | `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西。 |
-| `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。 |
+| `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。`logic/routineLog.ts` 记着谁在做什么。 |
 | `logic/facilities.ts`、`scene/facilityParts.ts` | 公司设施十组：站在哪、谁能用、怎么走过去；怎么画。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
 | `logic/legacy.ts` | 清掉旧版本留在本地存储里的 3D 主题和画质键。 |
@@ -136,8 +136,11 @@
 
 ## 作息、小习惯和设施（`logic/routine.ts`、`logic/habits.ts`、`logic/facilities.ts`）
 
-- 设施是目录里的 `facility` 类，公司金库付，要先有对应的扩建。买了才出现在房间里，位置固定，升级后也不挪；没买的不画，也不留“敬请期待”。设施占的格子不能再放家具，已经摆在那儿的家具由 `useLayoutUpkeep` 收回仓库（内核不拦，只有界面算占用）。
-- 十组合成一个批次画（`scene/Facilities.tsx`），和墙、侧翼用同一种材质；小东西不投影。
+- 设施是目录里的 `facility` 类，公司金库付，要先有对应的扩建。买了才出现在房间里，位置固定，升级后也不挪；没买的不画，也不留“敬请期待”。设施占的格子不能再放家具，已经摆在那儿的家具由 `useLayoutUpkeep` 收回仓库，每次都说明原因（内核不拦，只有界面算占用）。
+- 十组合成一个批次画（`scene/Facilities.tsx`），和墙、侧翼用同一种材质；小东西不投影。只有秋千的座椅单独一个批次：有人坐时和人一起荡（`scene/SwingRide.tsx`），减少动态时静止。
+- 已经开始做的事记在 `logic/routineLog.ts`：别人接到活不会让谁半路折回，也不会多出第四个走动的人。
+- 名牌上的 “Zz” 只跟着画面里真在睡的人（打盹、午睡舱），不看钟点。
+- 有没有宠物问 `hooks/usePetsOut.ts`：没有宠物时，去宠物角的人只看看空窝的小牌子。
 - 只有歇着的人会动：短事（接水、翻书、浇花、看看猫碗、收拾桌面）走去做完就回；长事（午睡舱、懒人沙发、打游戏、跑步机、哑铃、秋千、听音乐）待两分多钟。同一时刻走动的不超过 3 人。结果只由时间、成员 id、习惯和房间里有什么决定。
 - 在做事的人只有一件：在这个视图里连续做满 45 分钟伸一次懒腰（伸展派 30 分钟），之后一小时最多一次。夜里不画“加班”。
 - 小习惯存在世界资料的 `habit`（最多 20 字，和语气设定同一套清洗），在名片上改；空着或认不出时由成员 id 定。只影响歇着时的样子，不进提示词，不影响派工。

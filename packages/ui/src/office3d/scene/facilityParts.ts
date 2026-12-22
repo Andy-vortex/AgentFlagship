@@ -81,6 +81,9 @@ function cup(a: Add, x: number, y: number, z: number, color: string): void {
   a.can(0.021, 0.017, 0.045, [x, y + 0.0225, z], color, 8);
 }
 
+/** The beam of the swing: its bench hangs from here and turns about it. */
+const SWING_BEAM_Y = 0.95;
+
 type Draw = (a: Add, w: number, d: number) => void;
 
 const DRAW: Readonly<Record<FacilityId, Readonly<Record<string, { turn?: number; draw: Draw }>>>> = {
@@ -137,6 +140,15 @@ const DRAW: Readonly<Record<FacilityId, Readonly<Record<string, { turn?: number;
       // A bone to chew on.
       a.can(0.013, 0.013, 0.1, [0.02, 0.112, 0.06], C.wallCap, 6, [0, 0.5, Math.PI / 2]);
       for (const s of [-1, 1]) for (const e of [-1, 1]) a.ball(0.018, [0.02 + s * 0.05, 0.112, 0.06 - s * 0.027 + e * 0.013], C.wallCap);
+      // At its head a little sign: a paw and a heart, for whoever comes to look while nobody lies here.
+      const z = -d / 2 + 0.05;
+      a.box([0.022, 0.3, 0.022], [0, 0.15, z - 0.012], C.wood);
+      a.box([0.25, 0.19, 0.022], [0, 0.34, z], C.wood, undefined, 0.01);
+      a.box([0.222, 0.162, 0.01], [0, 0.34, z + 0.008], F.paper);
+      a.can(0.027, 0.027, 0.008, [-0.045, 0.325, z + 0.015], F.ink, 9, [Math.PI / 2, 0, 0]);
+      for (const [x, y] of [[-0.08, 0.358], [-0.045, 0.374], [-0.01, 0.358]]) a.can(0.0118, 0.0118, 0.008, [x, y, z + 0.015], F.ink, 6, [Math.PI / 2, 0, 0]);
+      for (const s of [-1, 1]) a.can(0.017, 0.017, 0.008, [0.064 + s * 0.012, 0.352, z + 0.015], F.red, 8, [Math.PI / 2, 0, 0]);
+      a.box([0.034, 0.034, 0.008], [0.064, 0.341, z + 0.015], F.red, [0, 0, Math.PI / 4]);
     } },
     bowls: { turn: Math.PI / 2, draw: a => {
       a.box([0.27, 0.008, 0.18], [0, 0.005, 0], F.mint, undefined, 0.003);
@@ -335,34 +347,29 @@ const DRAW: Readonly<Record<FacilityId, Readonly<Record<string, { turn?: number;
       }
     } },
     swing: { draw: (a, w, d) => {
-      const seat = SEAT_Y + 0.07;
-      // Two A-frames and a striped roof; the bench hangs from it.
+      // Two A-frames and a striped roof; the bench hangs from it (swingBenchParts).
       for (const s of [-1, 1]) {
         for (const e of [-1, 1]) a.box([0.03, 0.98, 0.03], [s * (w / 2 - 0.03), 0.48, e * 0.13], C.wood, [e * 0.17, 0, 0]);
-        a.can(0.006, 0.006, 0.62, [s * (w / 2 - 0.12), seat + 0.36, 0.02], F.steel, 5);
       }
-      a.box([w, 0.03, 0.03], [0, 0.95, 0], C.wood);
+      a.box([w, 0.03, 0.03], [0, SWING_BEAM_Y, 0], C.wood);
       const stripes = 7;
       for (let i = 0; i < stripes; i++) a.box([w / stripes, 0.018, d * 0.95], [-w / 2 + ((i + 0.5) * w) / stripes, 0.985, 0], i % 2 ? WING.cream : F.peachDark, [0.14, 0, 0], 0.004);
-      a.box([w - 0.2, 0.05, 0.36], [0, seat - 0.02, 0.05], WING.cream, undefined, 0.022);
-      a.box([w - 0.2, 0.24, 0.05], [0, seat + 0.14, -0.15], WING.cream, [-0.12, 0, 0], 0.022);
-      a.box([0.16, 0.15, 0.05], [-w / 2 + 0.2, seat + 0.09, -0.09], F.rose, [-0.2, 0.3, 0.1], 0.022);
-      a.box([0.16, 0.15, 0.05], [w / 2 - 0.2, seat + 0.09, -0.09], F.skyDark, [-0.2, -0.3, -0.1], 0.022);
     } },
+    // Low, its lid open to the side away from the usual view, so whoever stands behind it is seen.
     grill: { draw: (a, _w, d) => {
-      for (const s of [-1, 1]) for (const e of [-1, 1]) a.box([0.024, 0.3, 0.024], [s * 0.15, 0.15, e * (d / 2 - 0.07)], F.ink);
-      a.box([0.4, 0.13, d - 0.06], [0, 0.34, 0], F.red, undefined, 0.035);
-      a.box([0.36, 0.012, d - 0.1], [0, 0.41, 0], F.ink, undefined, 0.004);
-      a.box([0.4, 0.11, 0.06], [0, 0.5, -d / 2 + 0.03], F.red, [-0.5, 0, 0], 0.03);
-      a.box([0.1, 0.018, 0.3], [0.255, 0.38, 0], C.wood);
+      for (const s of [-1, 1]) for (const e of [-1, 1]) a.box([0.024, 0.24, 0.024], [s * 0.15, 0.12, e * (d / 2 - 0.07)], F.ink);
+      a.box([0.4, 0.12, d - 0.06], [0, 0.26, 0], F.red, undefined, 0.035);
+      a.box([0.36, 0.012, d - 0.1], [0, 0.325, 0], F.ink, undefined, 0.004);
+      a.box([0.05, 0.2, d - 0.07], [-0.22, 0.4, 0], F.red, [0, 0, 0.35], 0.022);
+      a.box([0.1, 0.018, 0.3], [0.255, 0.3, 0], C.wood);
       // Skewers, a corn cob and a bottle of sauce.
       for (const [x, c] of [[-0.12, F.peachDark], [-0.05, F.yellow], [0.02, F.mintDark]] as const) {
-        a.can(0.004, 0.004, 0.26, [x, 0.425, 0], C.wood, 4, [Math.PI / 2, 0, 0]);
-        for (const z of [-0.06, 0, 0.06]) a.ball(0.02, [x, 0.43, z], z === 0 ? F.red : c);
+        a.can(0.004, 0.004, 0.26, [x, 0.34, 0], C.wood, 4, [Math.PI / 2, 0, 0]);
+        for (const z of [-0.045, 0.045]) a.ball(0.022, [x, 0.345, z], z < 0 ? F.red : c);
       }
-      a.can(0.022, 0.018, 0.12, [0.11, 0.43, 0], F.yellow, 8, [Math.PI / 2, 0, 0]);
-      a.can(0.018, 0.022, 0.08, [0.26, 0.43, 0.05], F.red, 8);
-      a.can(0.006, 0.014, 0.025, [0.26, 0.482, 0.05], F.yellow, 6);
+      a.can(0.022, 0.018, 0.12, [0.11, 0.345, 0], F.yellow, 8, [Math.PI / 2, 0, 0]);
+      a.can(0.018, 0.022, 0.08, [0.26, 0.35, 0.05], F.red, 8);
+      a.can(0.006, 0.014, 0.025, [0.26, 0.402, 0.05], F.yellow, 6);
     } },
   },
   'facility.front-desk': {
@@ -405,7 +412,7 @@ function beanbag(a: Add, w: number, color: string): void {
 /** An open egg to lie back in: a round shell behind and above, a soft cushion inside, a small foot. */
 function napPod(a: Add, w: number, d: number, light: string, dark: string): void {
   const seat = SEAT_Y + 0.05;
-  a.can(0.17, 0.22, 0.05, [0, 0.025, -0.02], C.wallCap, 16);
+  a.can(0.17, 0.22, 0.05, [0, 0.025, -0.02], C.wallCap, 11);
   a.ball(0.3, [0, 0.12, 0.02], C.wallCap, [w / 0.6, 0.42, (d - 0.1) / 0.6]);
   a.box([w - 0.16, 0.07, d - 0.3], [0, seat - 0.01, 0.05], light, undefined, 0.03);
   a.box([w - 0.18, 0.1, 0.34], [0, seat + 0.1, -0.24], light, [0.95, 0, 0], 0.045);
@@ -462,4 +469,28 @@ function thingParts(id: FacilityId, thing: FacilityThing): Part[] {
 
 export function facilityParts(places: readonly FacilityPlace[]): Part[] {
   return places.flatMap(p => p.things.flatMap(t => thingParts(p.id, t)));
+}
+
+const swingOf = (places: readonly FacilityPlace[]) => places.find(p => p.id === 'facility.rooftop-garden')?.things.find(t => t.name === 'swing');
+
+/** The middle of the swing's beam in the room; null without the garden. */
+export function swingBeam(places: readonly FacilityPlace[]): { x: number; y: number; z: number } | null {
+  const thing = swingOf(places);
+  return thing ? { x: (thing.minX + thing.maxX) / 2, y: SWING_BEAM_Y, z: (thing.minZ + thing.maxZ) / 2 } : null;
+}
+
+/** The part of the swing that moves (scene/Facilities.tsx), the middle of the beam at the origin; nothing without the garden. */
+export function swingBenchParts(places: readonly FacilityPlace[]): Part[] {
+  const thing = swingOf(places);
+  if (!thing) return [];
+  const w = thing.maxX - thing.minX;
+  const seat = SEAT_Y + 0.07;
+  const parts: Part[] = [];
+  const a = builder(parts, T(0, -SWING_BEAM_Y, 0));
+  for (const s of [-1, 1]) a.can(0.006, 0.006, 0.62, [s * (w / 2 - 0.12), seat + 0.36, 0.02], F.steel, 5);
+  a.box([w - 0.2, 0.05, 0.36], [0, seat - 0.02, 0.05], WING.cream, undefined, 0.022);
+  a.box([w - 0.2, 0.24, 0.05], [0, seat + 0.14, -0.15], WING.cream, [-0.12, 0, 0], 0.022);
+  a.box([0.16, 0.15, 0.05], [-w / 2 + 0.2, seat + 0.09, -0.09], F.rose, [-0.2, 0.3, 0.1], 0.022);
+  a.box([0.16, 0.15, 0.05], [w / 2 - 0.2, seat + 0.09, -0.09], F.skyDark, [-0.2, -0.3, -0.1], 0.022);
+  return parts;
 }

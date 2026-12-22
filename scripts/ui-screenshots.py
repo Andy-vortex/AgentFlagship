@@ -1045,7 +1045,8 @@ def scene_furniture(s):
 def scene_layout(s):
     """U5: furniture arranged with an older version (in the 3D settings) moves into the kernel's layout when the 3D view
     opens; then put out, move, turn and put away, change the decor, an office rearranged by another page (409), and an
-    expansion that leaves a piece without a place: it goes back to the store room and the view says so once."""
+    expansion that leaves a piece without a place: it goes back to the store room and the view says so. Two facilities
+    after that press the same piece off its place twice: put away and told both times."""
     diy = 'api/office3d/diy-config'
     auth = {'Authorization': 'Bearer ' + (Path(s.kernel.tmp) / 'fixture-session').read_text()}
 
@@ -1162,6 +1163,22 @@ def scene_layout(s):
         box = notice.bounding_box()
         assert box['width'] <= 1 and box['height'] <= 1, box
         assert notice.evaluate('e => getComputedStyle(e).visibility + getComputedStyle(e).display') == 'visibleblock'
+
+        # Two facilities on the same level, one after the other: the piece the first one pressed off its place is put
+        # out again and pressed again by the second. Both times it goes away, and the view says why.
+        buy('room.lounge')
+        s.pump()
+        for n, (facility, col, row_) in enumerate((('facility.tea-room', 8, 18), ('facility.reading-corner', 13, 14))):
+            s.world.call('PUT', f'/api/world/layout/placements/{plant}', {'col': col, 'row': row_, 'rotation': 0, 'revision': layout()['revision']})
+            s.pump()
+            expect(notice).to_have_text('')  # it stands again: nothing left to say about it
+            assert [p['ownedId'] for p in layout()['placements']] == [plant], layout()
+            buy(facility)
+            s.pump()
+            expect(notice).to_contain_text('新设施占了这块地方，「小绿植」已经收回仓库。')
+            until(lambda: layout()['placements'] == [], 'the plant is away')
+            s.page.wait_for_timeout(1500)
+            each_theme(s, lambda theme: s.shot(scene, f'arrange-facility-{n + 1}-{theme}-1440'))
         close_stage(s)
     run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
               console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])
