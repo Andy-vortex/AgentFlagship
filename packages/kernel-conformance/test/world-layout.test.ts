@@ -59,10 +59,13 @@ function add(file: string, change: (db: DatabaseSync, buy: (n: number, item: Cat
     const entry = db.prepare(`INSERT INTO world_ledger (id, entry_key, kind, agent_id, gross, member_delta, treasury_delta, item_id, request_json, created_at)
       VALUES (?, ?, 'purchase', ?, ?, ?, ?, ?, ?, ?)`);
     const owned = db.prepare('INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES (?, ?, ?, ?, ?)');
+    const nextId = db.prepare('SELECT max(id) + 1 AS id FROM world_ledger');
     change(db, (n, item, member) => {
       const payer = member ? { kind: 'member', agentId: member } : { kind: 'treasury' };
-      const ledgerId = 100 + n;
-      entry.run(ledgerId, `purchase:req-layout-${n}`, member, item.price, member ? -item.price : 0, member ? 0 : -item.price, item.id, JSON.stringify({ itemId: item.id, payer }), ledgerId);
+      // The kernel writes entries of its own (milestone bonuses) between two calls.
+      const ledgerId = nextId.get()!.id as number;
+      const { changes } = entry.run(ledgerId, `purchase:req-layout-${n}`, member, item.price, member ? -item.price : 0, member ? 0 : -item.price, item.id, JSON.stringify({ itemId: item.id, payer }), ledgerId);
+      assert.equal(changes, 1, `purchase ${n} is written`);
       owned.run(own(n), item.id, member ? 'member:' + member : 'treasury', ledgerId, ledgerId);
     });
     db.exec('COMMIT;');

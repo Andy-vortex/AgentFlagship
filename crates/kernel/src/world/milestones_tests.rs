@@ -250,6 +250,11 @@ fn purchases_rooms_and_the_layout_have_their_badges_and_pay_nothing() {
     layout::clear_decor(&mut conn, "floor").unwrap();
     layout::choose_decor(&mut conn, "floor", &json!({ "ownedId": floor })).unwrap();
     assert_eq!(stored(&conn), all);
+
+    // A later room without the ones before it (a hand-edited file) does not raise the level.
+    conn.execute("UPDATE world_owned_items SET item_id = ? WHERE item_id = ?", [layout::ROOM_CHAIN[3], layout::ROOM_CHAIN[1]]).unwrap();
+    settle_from(&conn, catalog::builtin(), Moment::Purchase, NOW);
+    assert_eq!(stored(&conn), all);
     assert_eq!(paid(&conn), []);
 }
 
