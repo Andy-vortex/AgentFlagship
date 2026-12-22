@@ -6,12 +6,17 @@ import type {
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
+// The kernel does not send these limits; local-folder.test.ts holds each one to the kernel's source.
+export const SINGLE_FILE_DEFAULT = 50 * MIB;
 export const SINGLE_FILE_CEILING = 200 * MIB;
+export const MIN_GIT = '2.31';
 /** Past either, nothing lets a folder in (`Thresholds::V1` in crates/kernel/src/local/scan.rs). */
 export const MOST_FILES = 20_000;
 export const MOST_BYTES = 2 * GIB;
 /** Room an import needs, as the kernel counts it (`needed_bytes` in crates/kernel/src/local/volume.rs). */
-export const neededBytes = (content: number) => content * 3 + 2 * GIB;
+const NEED_TIMES = 3;
+const NEED_EXTRA = 2 * GIB;
+export const neededBytes = (content: number) => content * NEED_TIMES + NEED_EXTRA;
 
 export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
 
@@ -64,14 +69,16 @@ export const CONSENT_TITLE = '把这个文件夹交给成员？';
 export function consentLines(path: string, dataDir: string, volume?: LocalProjectVolume): string[] {
   return [
     `文件夹：${path}`,
-    `我们会把里面的文件另存一份到本软件自己的文件夹（${dataDir}），成员只在这一份上改。请留出大约文件夹大小 3 倍再加 2 GB 的空间${
+    `我们会把里面的文件另存一份到本软件自己的文件夹（${dataDir}），成员只在这一份上改。请留出大约文件夹大小 ${NEED_TIMES} 倍再加 ${sizeText(NEED_EXTRA)} 的空间${
       typeof volume?.freeBytes === 'number' ? `，那块磁盘现在还剩 ${sizeText(volume.freeBytes)}` : ''}。`,
-    '检查和复核都通过后，才把改动写回你的文件夹；你自己改过的内容不会被直接覆盖。',
-    '写回的那一瞬间，文件旁边会短暂出现一个以点开头的隐藏临时文件，写完就没有了。除此之外，不会往你的文件夹里放别的东西。',
-    '默认不会另存：依赖和构建产物（例如 node_modules）、.env 等可能含密码的文件、超过 50 MB 的文件、只在云端的文件和快捷方式。导入后会分类列给你看，疑似敏感的可以逐个勾选纳入。',
+    '检查和复核都通过后，才把改动写回你的文件夹。写回时可能在你的文件夹里新建、修改或删除文件；你自己改过的内容不会被直接覆盖。',
+    '写回的那一瞬间，文件旁边会短暂出现一个以点开头的隐藏临时文件，正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理。除此之外，本软件不会在你的文件夹里放自己的东西。',
+    '默认不会另存：名叫 node_modules、build、dist、out、target 等的文件夹（一般是程序自动生成的），.env 等可能含密码的文件，超过 ' +
+      `${sizeText(SINGLE_FILE_DEFAULT)} 的文件，只在云端的文件，以及指向别处的链接。桌面快捷方式这类小文件会照常另存。导入后会分类列给你看，疑似敏感的可以逐个勾选纳入。`,
     volume?.writeBack === 'no'
-      ? `这个文件夹所在的磁盘${volume.fileSystem ? `是 ${volume.fileSystem} 格式，` : ''}不支持安全写回：可以导入，但成员的改动写不回去。`
-      : '如果文件夹在 exFAT 或 FAT32 的 U 盘、移动硬盘上，可以导入，但改动写不回去。',
+      ? `这个文件夹所在的磁盘${volume.fileSystem ? `是 ${volume.fileSystem} 格式，` : ''}不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹。`
+      : 'U 盘、移动硬盘上的文件夹大多能写回。少数磁盘写不回去，例如苹果电脑上 exFAT 格式的 U 盘、部分网络共享；遇到时会明说，并建议你换成电脑自带磁盘上的文件夹。' +
+        '写回时请不要拔盘：途中突然拔掉或断电，个别文件可能要从备份里恢复，本软件会告诉你是哪几个。',
     '如果这是搬过家或改过名的旧项目：这是一个新位置，需要重新导入。旧对话没有丢，还在原来的路径下。',
   ];
 }
@@ -128,6 +135,37 @@ export function phaseText(project: LocalProject): string {
   }
 }
 
+export type AwayState = 'running' | 'ask' | 'failed' | 'done';
+
+/** How an import whose panel was put away stands, for the title bar. */
+export function awayState(project: LocalProject): AwayState {
+  if (project.progress) return 'running';
+  if (project.ask) return 'ask';
+  return project.status === 'READY' && project.hasCopy && !project.problem ? 'done' : 'failed';
+}
+
+export function awayText(project: LocalProject): string {
+  const name = `「${folderName(project.path)}」`;
+  switch (awayState(project)) {
+    case 'running': return `${project.status === 'DELETING' ? '正在删除' : '正在导入'}${name}`;
+    case 'ask': return `${name}需要你确认，点开看`;
+    case 'failed': return `${name}没有导入成功，点开看`;
+    default: return `${name}导入好了，点开看`;
+  }
+}
+
+/** The names the default list skips, folders first, without the rules the user switched off. */
+export function skippedNames(rules: ReadonlyArray<{ rule: string }>, disabled: readonly string[]): string[] {
+  const names = rules.map(r => r.rule).filter(rule => !disabled.includes(rule));
+  return [...names.filter(n => n.endsWith('/')), ...names.filter(n => !n.endsWith('/'))].map(n => n.replace(/\/$/, ''));
+}
+
+/** Under a list that scrolls: how many there are, so that nobody takes the visible rows for all of them. */
+export function listNote(shown: number, total: number): string {
+  if (total > shown) return `共 ${countText(total)} 个，这里列出前 ${countText(shown)} 个，往下滚动查看。`;
+  return shown > 7 ? `共 ${countText(shown)} 个，往下滚动查看全部。` : '';
+}
+
 /** Rough time left while files are copied, once there is enough to go by; '' otherwise. */
 export function remainingText(project: LocalProject, now: number): string {
   const share = progressShare(project);
@@ -144,7 +182,7 @@ export function remainingText(project: LocalProject, now: number): string {
 export function problemText(problem: NonNullable<LocalProject['problem']>): string {
   switch (problem.code) {
     case 'LOCAL_PROJECT_TOO_LARGE': return '这个文件夹太大，不能导入。';
-    case 'LOCAL_PROJECT_DISK_FULL': return '磁盘空间不够，这次已经撤销。清理出一些空间后再试。';
+    case 'LOCAL_PROJECT_DISK_FULL': return '磁盘放不下，这次导入已经撤销。清理出一些空间后再试。';
     case 'LOCAL_PROJECT_CANCELLED': return '你取消了这次读取。';
     case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
@@ -164,7 +202,7 @@ export function volumeWarnings(volume: LocalProjectVolume | null): string[] {
   if (volume.enough === false && volume.freeBytes !== null && volume.neededBytes !== null) {
     out.push(`磁盘空间不够：大约需要 ${sizeText(volume.neededBytes)}，现在只剩 ${sizeText(volume.freeBytes)}。`);
   }
-  if (volume.writeBack === 'no') out.push(`这个文件夹所在的磁盘${volume.fileSystem ? `（${volume.fileSystem} 格式）` : ''}不支持安全写回，成员的改动写不回去。`);
+  if (volume.writeBack === 'no') out.push(`这个文件夹所在的磁盘${volume.fileSystem ? `（${volume.fileSystem} 格式）` : ''}不支持安全写回，成员的改动写不回去。建议换成电脑自带磁盘上的文件夹。`);
   return out;
 }
 
@@ -182,7 +220,7 @@ export function leftAfter(report: LocalProjectReport, picked: readonly string[])
   if (report.truncated) return '文件太多，没有全部数完；去掉勾选的之后再数一次。';
   const files = report.totalFiles - gone.reduce((n, d) => n + d.files, 0);
   const bytes = report.totalBytes - gone.reduce((n, d) => n + d.bytes, 0);
-  return `去掉勾选的，还剩 ${countText(files)} 个文件、共 ${sizeText(bytes)}${files > MOST_FILES || bytes > MOST_BYTES ? '，仍然超过上限，还要再去掉一些' : ''}。`;
+  return `去掉勾选的，还剩 ${countText(files)} 个文件、共 ${bytes > MOST_BYTES && bytes < MOST_BYTES * 1.05 ? `${sizeText(MOST_BYTES)} 多一点` : sizeText(bytes)}${files > MOST_FILES || bytes > MOST_BYTES ? '，仍然超过上限，还要再去掉一些' : ''}。`;
 }
 
 export type GitPlatform = 'windows' | 'macos' | 'linux';
@@ -222,7 +260,7 @@ const LEFT_OUT: Array<Pick<LeftOutSection, 'key' | 'title' | 'hint'>> = [
   { key: 'tooLarge', title: '太大的文件', hint: '超过单个文件上限，成员看不到。' },
   { key: 'cloudOnly', title: '只在云端的文件', hint: '读取会触发下载，所以没有碰。先在网盘里把它们下载到本机，再重新读取。' },
   { key: 'unreadable', title: '读不到的文件', hint: '正被别的程序占用或没有权限。处理好之后再重新读取。' },
-  { key: 'links', title: '快捷方式和链接', hint: '不会跟着链接去别的地方，也不能纳入。' },
+  { key: 'links', title: '指向别处的链接', hint: '不会跟着链接去别的地方，也不能纳入。' },
   { key: 'unsupportedNames', title: '名字无法识别的文件', hint: '改成普通的名字后再重新读取。' },
 ];
 
@@ -248,7 +286,7 @@ export function noteLines(report: LocalProjectReport): Array<{ key: string; text
 export function summaryText(report: LocalProjectReport): string {
   const out = leftOutSections(report, []).reduce((n, s) => n + s.list.total, 0);
   return `已纳入 ${countText(report.totalFiles)} 个文件（${sizeText(report.totalBytes)}）` +
-    (out ? `，另有 ${countText(out)} 项没有纳入` : '，没有漏掉的文件') +
+    (out ? `，另有 ${countText(out)} 项没有纳入` : report.ignored ? '' : '，没有漏掉的文件') +
     (report.ignored ? `；按忽略规则跳过 ${countText(report.ignored)} 项` : '') + '。';
 }
 

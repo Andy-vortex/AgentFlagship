@@ -3,6 +3,7 @@ progress, the report and its ticks, a large folder's question, one past the limi
 of the panel, answered by the script, in both themes at 1024 and 1440 wide. No models."""
 from pathlib import Path
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -36,7 +37,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     small = make(folders / '读书笔记', {'说明.txt': '你好', '章节/一.md': '# 一', '.env': 'KEY=1', 'my-secret-notes.txt': '随笔'})
     large = make(folders / '照片说明', {f'{n}.txt': n for n in '12345'})
     huge = make(folders / '素材库', {'说明.txt': 'x', **{f'旧素材/{n}.txt': str(n) for n in range(8)}})
-    before = {p: snapshot(p) for p in (git, small, large, huge)}
+    # Two spaces in a row: what is on the screen has to be what is hashed, name by name.
+    photos = make(folders / '活动  照片', {f'{n}.txt': n for n in '12345'})
+    minutes = make(folders / '会议  记录', {'一.txt': '1', 'build/a.txt': 'x'})
+    before = {p: snapshot(p) for p in (git, small, large, huge, photos, minutes)}
     # At most 3 files import directly, 6 after a yes.
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1', AGENTHUB_LOCAL_TEST_FILE_LIMITS='3,6')
     if os.environ.get('AF_KERNEL_BIN'):
@@ -57,6 +61,30 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
         # The desktop shell's folder picker, answered by the script.
         page.add_init_script("window.agentOfficeDesktop = { platform: 'windows', selectWorkspaceDirectory: async () => window.__picked };")
+        # While `held['on']`, the end of an import does not reach the page: time to put its panel away first.
+        held = dict(on=False, kept=[], ids=set())
+
+        def socket_route(ws):
+            server = ws.connect_to_server()
+
+            def on_message(text):
+                event = json.loads(text) if isinstance(text, str) and '"LOCAL_PROJECT_UPDATED"' in text else None
+                if event and held['on'] and (event['id'] in held['ids'] or not (event['project'] or {}).get('progress')):
+                    held['ids'].add(event['id'])
+                    held['kept'].append((ws, text))
+                else:
+                    ws.send(text)
+            server.on_message(on_message)
+
+        def release():
+            held['on'] = False
+            for ws, text in held['kept']:
+                ws.send(text)
+            held['kept'].clear()
+            held['ids'].clear()
+        page.route_web_socket(re.compile('.*'), socket_route)
+        agreed = []
+        page.on('request', lambda r: agreed.append(r) if r.method == 'POST' and re.search(r'/api/local-projects(/[^/]+/answer)?$', r.url) else None)
         page.goto(url, wait_until='domcontentloaded')
         connect(page, tmp)
         dialog = page.get_by_test_id('local-folder-dialog')
@@ -83,6 +111,27 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def tab(path):
             return tabs.filter(has_text=path.name)
 
+        def at_title(name):
+            """The panel opens, or goes on to a question, with the focus on its title: Enter agrees to nothing."""
+            expect(dialog.locator('h2')).to_be_focused()
+            count = len(agreed)
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(200)
+            assert len(agreed) == count, f'{name}: Enter agreed for the user'
+
+        def agree(button):
+            """Clicks it; the hash that is sent is of the very text on the screen."""
+            seen = '\n'.join([dialog.locator('h2').inner_text(), *body.locator('ul').first.locator('li').all_inner_texts()])
+            count = len(agreed)
+            page.get_by_test_id(button).click()
+            for _ in range(100):
+                if len(agreed) > count:
+                    break
+                page.wait_for_timeout(50)
+            assert len(agreed) == count + 1, f'{button}: {len(agreed) - count} requests'
+            sent = agreed[-1].post_data_json
+            assert sent.get('consent', sent)['textHash'] == hashlib.sha256(seen.encode()).hexdigest(), 'the text agreed to is not the text shown:\n' + seen
+
         pick(git)
         expect(tab(git).locator('[data-project-kind=git]')).to_have_count(1)
         expect(dialog).to_have_count(0)
@@ -91,6 +140,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         pick(small)
         step('consent')
         expect(body).to_contain_text('另存一份')
+        at_title('consent')
         assert not (Path(tmp) / '.agenthub' / 'local').exists(), 'nothing is written before the user agrees'
         shot('consent')
         page.get_by_test_id('local-folder-close').click()
@@ -125,8 +175,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.get_by_test_id('local-folder-agree').click()
         step('ask')
         expect(body).to_contain_text('5 个文件')
+        at_title('ask')
         shot('ask')
-        page.get_by_test_id('local-folder-answer').click()
+        agree('local-folder-answer')
         step('report')
         # The yes holds up to that size; one file more asks again.
         page.get_by_test_id('local-folder-refresh').click()
@@ -155,10 +206,61 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         step('report')
         expect(body).to_contain_text('已纳入 1 个文件')
         # A folder left out by mistake is still listed, by its own name.
+        expect(page.get_by_test_id('local-ignored')).to_have_count(1)
         page.get_by_test_id('local-ignored').locator('summary').click()
         expect(box('旧素材/', page.get_by_test_id('local-ignored'))).to_be_checked()
         page.get_by_test_id('local-folder-close').click()
         print('PASS: past the limits there is no "import anyway"; leaving out the largest folder lets it in')
+
+        # Put away, an import never comes back by itself: the title bar tells, and typing goes on.
+        pill = page.get_by_test_id('local-import-pill')
+        news = page.get_by_test_id('local-import-news')
+        composer = page.get_by_test_id('composer-textarea')
+        held['on'] = True
+        for folder in (photos, minutes):
+            pick(folder)
+            step('consent')
+            agree('local-folder-agree')
+            step('running')
+            page.get_by_test_id('local-folder-close').click()
+            expect(dialog).to_have_count(0)
+            expect(pill).to_have_attribute('data-state', 'running')
+        expect(pill).to_contain_text('共 2 个')
+        expect(news).to_have_text('')
+        composer.click()
+        page.keyboard.type('写到一半')
+        count = len(agreed)
+        release()
+        expect(pill).to_have_attribute('data-state', 'ask')
+        expect(news).to_contain_text('需要你确认')
+        expect(news).to_contain_text('导入好了')
+        expect(news).to_have_attribute('role', 'status')
+        expect(page.get_by_test_id('local-import-unread')).to_have_count(1)
+        page.keyboard.press('Enter')
+        page.keyboard.type('接着写')
+        page.wait_for_timeout(500)
+        expect(dialog).to_have_count(0)
+        expect(composer).to_be_focused()
+        expect(composer).to_have_value('写到一半\n接着写')
+        assert len(agreed) == count, 'Enter in the message box agreed for the user'
+        page.screenshot(path=out / 'local-folder-put-away.png')
+        composer.fill('')
+        pill.click()
+        step('ask')
+        at_title('ask, opened from the title bar')
+        agree('local-folder-answer')
+        step('report')
+        page.get_by_test_id('local-folder-close').click()
+        expect(pill).to_have_attribute('data-state', 'done')
+        pill.click()
+        step('report')
+        expect(pill).to_have_count(0)
+        expect(page.get_by_test_id('local-skipped-names')).to_have_count(1)
+        page.get_by_test_id('local-skipped-names').locator('summary').click()
+        expect(page.get_by_test_id('local-skipped-names')).to_contain_text('、build、')
+        page.get_by_test_id('local-folder-close').click()
+        expect(dialog).to_have_count(0)
+        print('PASS: put away, an import only tells in the title bar; focus and text stay, Enter agrees to nothing')
 
         pick(Path(tmp) / '.agenthub')
         step('unsupported')
@@ -204,8 +306,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             sensitive=listed('.env', '网站旧版/config/credentials.json', '策划/客户 secret 清单（第三版，含各地分公司联系人的完整名单）.xlsx', include='tick'),
             tooLarge=listed(dict(path='视频素材/开场.mp4', bytes=180 << 20), dict(path='视频素材/全程.mp4', bytes=3 * gib), include='raiseLimit'),
             cloudOnly=listed('历年照片/2019/'), unreadable=listed(dict(path='预算.xlsx', reason='正被别的程序占用')),
-            links=listed('桌面.lnk'), unsupportedNames=none),
+            links=listed('旧资料（指向移动硬盘）'), unsupportedNames=none),
             'notes': {**plain['notes'], 'nestedRepos': listed('网站旧版/'), 'kept': listed('预算.xlsx'), 'longPaths': listed('a/b')}}
+        many = {**plain, 'leftOut': {**plain['leftOut'], 'sensitive': listed(*[f'客户/{n:03}/secret.txt' for n in range(200)], include='tick', total=1340)}}
+        skipped = [dict(rule=r) for r in ('.git', 'node_modules/', '.venv/', '__pycache__/', 'dist/', 'build/', 'out/', 'target/', 'Thumbs.db', '*.tmp')]
         going = dict(files=8450, bytes=430 << 20, totalFiles=18200, totalBytes=820 << 20, startedAt=0)
         huge_report = {**plain, 'tier': 'refused', 'totalFiles': 44770, 'totalBytes': 15 * gib}
         project = lambda **over: {**base, **over}
@@ -230,6 +334,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'now-git': ('failed', {}, first(status='FAILED', problem=trouble('LOCAL_FOLDER_IS_GIT')), None, None),
             'report-clean': ('report', {}, project(), plain, None),
             'report-full': ('report', {}, project(include=['网站旧版/keys.pem'], ignore=['/历年照片/']), full, None),
+            'report-many': ('report', {}, project(), many, None),
             'report-stale': ('report', {}, project(problem=trouble('LOCAL_FOLDER_UNREADABLE')), full, {**volume, 'writeBack': 'no', 'fileSystem': 'exFAT'}),
             'offline': ('checking', None, None, None, None),
         }
@@ -244,7 +349,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 return route.fulfill(json={**look, **inspection, 'project': shown if shown and not shown['hasCopy'] else None})
             if route.request.url.endswith('/api/local-projects') and route.request.method == 'POST':
                 return route.fulfill(status=202, json=dict(project=shown))
-            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=[]))
+            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=skipped))
 
         page.route(re.compile(r'/api/local-projects(/inspect|/0123456789ab)?$'), answer)
         LUMA = """el => {
@@ -287,6 +392,16 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     step(state[0])
                     if state[0] == 'checking':
                         expect(page.get_by_test_id('local-folder-error')).to_be_visible()
+                    # Nothing that agrees to something, or starts something, has the focus to begin with.
+                    expect(dialog.locator('h2')).to_be_focused()
+                    if name == 'report-many':
+                        rows = body.locator('ul').first
+                        expect(rows.locator('input')).to_have_count(200)
+                        expect(rows.locator('input:checked')).to_have_count(0)
+                        assert rows.evaluate('e => e.scrollHeight > e.clientHeight'), 'a list of 200 does not scroll'
+                        expect(body).to_contain_text('共 1,340 个，这里列出前 200 个')
+                    if name == 'report-clean':
+                        page.get_by_test_id('local-skipped-names').locator('summary').click()
                     if name == 'too-large':
                         box('历年照片/').check()
                     if name == 'report-full':
@@ -304,6 +419,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.screenshot(path=out / f'state-{label}.png')
                     # Reached by the keyboard alone, and closed by it.
                     assert dialog.evaluate('e => e.contains(document.activeElement)'), label + ': focus is outside the panel'
+                    if name == 'consent-usb':
+                        agree('local-folder-agree')
+                        expect(page.get_by_test_id('local-folder-error')).to_be_visible()
                     page.keyboard.press('Escape')
                     expect(dialog).to_have_count(0)
         assert not errors, errors

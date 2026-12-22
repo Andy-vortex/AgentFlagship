@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import type { LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume } from '@agent-office/shared';
+import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, ThreadNode } from '@agent-office/shared';
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, summaryText, textHash, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createLocalFolderStore } from '../src/localFolder/store.ts';
 import { plainGitStart } from '../src/utils/gitStartText.ts';
+import { memberPresence } from '../src/utils/teamVoice.ts';
 
 const MIB = 1024 * 1024;
+const kernel = (file: string) => readFileSync(new URL('../../../crates/kernel/src/' + file, import.meta.url), 'utf8');
 
 function project(over: Partial<LocalProject> = {}): LocalProject {
   return {
@@ -51,6 +53,7 @@ test('the consent says what happens to the folder, and the hash is of exactly th
   const lines = consentLines('D:\\资料', 'C:\\data');
   const text = lines.join('\n');
   for (const part of ['D:\\资料', 'C:\\data', '另存一份', '写回你的文件夹', '以点开头的隐藏临时文件', '.env', '50 MB', '只在云端', 'exFAT',
+    '新建、修改或删除文件', '指向别处的链接', '桌面快捷方式这类小文件会照常另存',
     '这是一个新位置，需要重新导入', '旧对话没有丢']) assert.ok(text.includes(part), part);
   const { createHash } = await import('node:crypto');
   assert.equal(await textHash(CONSENT_TITLE, lines), createHash('sha256').update([CONSENT_TITLE, ...lines].join('\n')).digest('hex'));
@@ -68,6 +71,7 @@ test('sizes, progress and the summary read naturally', () => {
   assert.equal(progressShare(copying), 0.25);
   assert.equal(progressShare(running()), null);
   assert.equal(summaryText(report()), '已纳入 1,200 个文件（3 MB），没有漏掉的文件。');
+  assert.equal(summaryText({ ...report(), ignored: 3 }), '已纳入 1,200 个文件（3 MB）；按忽略规则跳过 3 项。', 'something was skipped');
   assert.equal(summaryText({ ...report({ links: list([{ path: 'a' }]), cloudOnly: list([{ path: 'b' }], 'no', 7) }), ignored: 3 }),
     '已纳入 1,200 个文件（3 MB），另有 8 项没有纳入；按忽略规则跳过 3 项。');
 });
@@ -101,14 +105,17 @@ const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => (
 
 test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
   const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
-  assert.match(plain, /如果文件夹在 exFAT 或 FAT32/);
+  assert.match(plain, /U 盘、移动硬盘上的文件夹大多能写回。少数磁盘写不回去，例如苹果电脑上 exFAT 格式的 U 盘、部分网络共享；遇到时会明说，并建议你换成电脑自带磁盘/);
+  assert.match(plain, /途中突然拔掉或断电，个别文件可能要从备份里恢复，本软件会告诉你是哪几个/);
+  assert.match(plain, /正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理/);
   assert.doesNotMatch(plain, /还剩/);
   const usb = consentLines('E:\\x', 'C:\\data', volume({ writeBack: 'no', fileSystem: 'exFAT', freeBytes: 5 * 1024 * MIB })).join('\n');
-  assert.match(usb, /是 exFAT 格式，不支持安全写回：可以导入，但成员的改动写不回去/);
+  assert.match(usb, /是 exFAT 格式，不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹/);
+  assert.doesNotMatch(usb, /大多能写回/, 'not on a disk known to refuse');
   assert.match(usb, /现在还剩 5 GB/);
   assert.deepEqual([volumeWarnings(null), volumeWarnings(volume()), volumeWarnings(volume({ writeBack: 'yes', enough: true }))], [[], [], []]);
   assert.deepEqual(volumeWarnings(volume({ writeBack: 'no', enough: false, freeBytes: 1024 * MIB, neededBytes: 5 * 1024 * MIB })), [
-    '磁盘空间不够：大约需要 5 GB，现在只剩 1 GB。', '这个文件夹所在的磁盘不支持安全写回，成员的改动写不回去。',
+    '磁盘空间不够：大约需要 5 GB，现在只剩 1 GB。', '这个文件夹所在的磁盘不支持安全写回，成员的改动写不回去。建议换成电脑自带磁盘上的文件夹。',
   ]);
 });
 
@@ -120,10 +127,51 @@ test('past the limits: how large it is, what is left without the picked folders,
   assert.equal(leftAfter(big, []), '');
   assert.equal(leftAfter(big, ['素材/']), '去掉勾选的，还剩 8,000 个文件、共 1 GB。');
   assert.equal(leftAfter(big, ['旧/']), '去掉勾选的，还剩 47,990 个文件、共 3.0 GB，仍然超过上限，还要再去掉一些。');
+  assert.match(leftAfter({ ...big, totalFiles: 9, totalBytes: 2 * 1024 * MIB + 2 * MIB, largestDirs: [{ path: '旧/', files: 1, bytes: MIB }] }, ['旧/']), /共 2 GB 多一点，仍然超过上限/);
   assert.doesNotMatch(leftAfter({ ...big, truncated: true }, ['素材/']), /还剩/);
-  // The limits shown are the ones the kernel applies.
-  const scan = readFileSync(new URL('../../../crates/kernel/src/local/scan.rs', import.meta.url), 'utf8');
-  assert.match(scan, /V1: Thresholds = Thresholds \{[^}]*confirm_files: 20_000, confirm_bytes: 2 \* GIB \}/);
+});
+
+test('every limit the user is told is the one in the source of the kernel, which does not send them', () => {
+  const units: Record<string, number> = { MIB, GIB: 1024 * MIB };
+  const number = (text: string) => text.split('*').reduce((n, part) => n * (units[part.trim()] ?? Number(part.replaceAll('_', ''))), 1);
+  const found = (file: string, pattern: RegExp) => {
+    const match = kernel(file).match(pattern);
+    assert.ok(match, `${file}: ${pattern}`);
+    return match.slice(1).map(number);
+  };
+  assert.deepEqual([MOST_FILES, MOST_BYTES], found('local/scan.rs', /V1: Thresholds = Thresholds \{[^}]*confirm_files: ([\d_]+), confirm_bytes: ([^}]+?) \}/));
+  assert.deepEqual([SINGLE_FILE_DEFAULT], found('local/scan.rs', /SINGLE_FILE_DEFAULT: u64 = ([^;]+);/));
+  assert.deepEqual([SINGLE_FILE_CEILING], found('local/scan.rs', /SINGLE_FILE_CEILING: u64 = ([^;]+);/));
+  const [times, extra] = found('local/volume.rs', /content\.saturating_mul\(([^)]+)\)\.saturating_add\(([^)]+)\)/);
+  assert.deepEqual([neededBytes(0), neededBytes(MIB)], [extra, MIB * times + extra]);
+  const [major, minor] = found('local/routes.rs', /MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\);/);
+  assert.equal(MIN_GIT, `${major}.${minor}`);
+  // The same numbers in the words of the consent.
+  const text = consentLines('D:\\x', 'C:\\data').join('\n');
+  assert.ok(text.includes(`文件夹大小 ${times} 倍再加 ${sizeText(extra)}`));
+  assert.ok(text.includes(`超过 ${sizeText(SINGLE_FILE_DEFAULT)} 的文件`));
+  assert.match(tooLargeText(null), /20,000 个文件、共 2 GB/);
+  // And the folder names it gives are on the kernel's list.
+  const rules = kernel('local/scan.rs').match(/DEFAULT_RULES[^[]*\[&str\] = &\[([\s\S]*?)\n\];/)?.[1] ?? '';
+  for (const name of text.match(/名叫 (.+?) 等的文件夹/)![1].split('、')) assert.ok(rules.includes(`"${name}/"`), name);
+});
+
+test('the names skipped by default, folders first; a rule that was switched off is not among them', () => {
+  const rules = ['.git', 'build/', 'Thumbs.db', 'out/'].map(rule => ({ rule }));
+  assert.deepEqual(skippedNames(rules, ['Thumbs.db']), ['build', 'out', '.git']);
+});
+
+test('a list that scrolls says how many there are', () => {
+  assert.deepEqual([listNote(7, 7), listNote(200, 200), listNote(200, 1340)],
+    ['', '共 200 个，往下滚动查看全部。', '共 1,340 个，这里列出前 200 个，往下滚动查看。']);
+});
+
+test('the title bar tells how an import that was put away stands', () => {
+  const ask = { id: 'q', files: 1, bytes: 1 };
+  const all = [running(), project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask }), project(), project({ status: 'FAILED', hasCopy: false }),
+    project({ status: 'TOO_LARGE' }), project({ problem: { code: 'LOCAL_FOLDER_UNREADABLE', message: '' } })];
+  assert.deepEqual(all.map(awayState), ['running', 'ask', 'done', 'failed', 'failed', 'failed']);
+  assert.deepEqual(all.slice(0, 4).map(awayText), ['正在导入「资料」', '「资料」需要你确认，点开看', '「资料」导入好了，点开看', '「资料」没有导入成功，点开看']);
 });
 
 test('a folder left out by mistake can be brought back', () => {
@@ -169,6 +217,17 @@ test('a Git project that cannot be started on says so in plain words; everything
   assert.equal(failed('Cannot start on a detached Git HEAD: git symbolic-ref failed'), '未启动：项目没有停在分支上，先切回一个分支再派工');
   assert.equal(failed('fatal: Needed a single revision'), '未启动：项目还没有任何提交，先提交一次再派工');
   assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
+  // Both ends of it: the words the kernel really writes, and a member's own sentence.
+  const outer = kernel('orchestrator/dispatch.rs').match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
+  const inner = kernel('orchestrator/git_run.rs').match(/checked_out_branch\(&workspace\)\.await\.map_err\(\|e\| GitError::Failed\(format!\("([^"]+)\{e\}"\)\)\)/)?.[1];
+  assert.ok(outer && inner, 'the kernel writes this somewhere else now');
+  const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
+  const says = (why: string) => memberPresence({
+    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
+  }).sentence;
+  assert.equal(says(inner + 'git symbolic-ref failed'), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
+  assert.equal(says('fatal: Needed a single revision'), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');
+  assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /\{plainGitStart\(thr\.latestLine\)\}/);
   assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
 });
 
@@ -233,12 +292,14 @@ test('nothing is created before the user agrees, and the request carries the has
   assert.deepEqual(h.calls[1], ['create', { path: 'D:\\资料', consent: { accepted: true, textHash: hash } }]);
   assert.equal(h.store.getState().flow!.projectId, '0123456789ab');
   assert.ok(h.store.getState().projects['0123456789ab'].progress);
-  // Put away while it runs, back with the report when it ends; the project opens only on a click.
+  // Put away while it runs: it never comes back by itself. A click opens the report, another one the project.
   h.store.getState().close();
-  assert.equal(h.store.getState().flow?.hidden, true);
+  assert.deepEqual([h.store.getState().flow, h.store.getState().away], [null, ['0123456789ab']]);
   h.store.getState().receive(event(project()));
   await settle();
-  assert.deepEqual([h.store.getState().flow!.hidden, h.store.getState().flow!.report?.totalFiles, h.opened], [false, 1200, []]);
+  assert.deepEqual([h.store.getState().flow, h.store.getState().away, h.opened], [null, ['0123456789ab'], []]);
+  await h.store.getState().show('0123456789ab');
+  assert.deepEqual([h.store.getState().flow!.report?.totalFiles, h.store.getState().away, h.opened], [1200, [], []]);
   await h.store.getState().open();
   assert.deepEqual([h.opened, h.store.getState().flow], [['D:\\资料'], null]);
 });
@@ -293,13 +354,58 @@ test('ticks are stored first, then the copy is refreshed; an error stays in the 
   assert.deepEqual([flow.busy, (flow.error as Error).message], [false, '这个文件夹正在导入']);
 });
 
-test('a reload after a lost connection finds the finished import', async () => {
-  const h = harness({ list: async () => ({ projects: [project()] }) });
+test('a reload after a lost connection finds the finished import: in the open panel, or in the title bar', async () => {
+  for (const away of [false, true]) {
+    const h = harness({ list: async () => ({ projects: [project()] }) });
+    await h.store.getState().pick('D:\\资料');
+    await h.store.getState().agree();
+    if (away) h.store.getState().close();
+    await h.store.getState().load();
+    const s = h.store.getState();
+    assert.deepEqual([s.flow?.report?.totalFiles, s.away.map(id => awayState(s.projects[id]))], away ? [undefined, ['done']] : [1200, []]);
+  }
+});
+
+test('an import that was put away is not forgotten when another folder or report is opened', async () => {
+  const second = running({ id: 'b', path: 'D:\\二' });
+  const h = harness({ create: async ({ path }) => ({ project: path === 'D:\\二' ? second : running() }) });
+  const s = h.store.getState;
+  await s().pick('D:\\资料');
+  await s().agree();
+  s().close();
+  await s().pick('D:\\二');
+  assert.deepEqual(s().away, ['0123456789ab']);
+  await s().agree();
+  // Another folder while the panel is still open puts that one away as well.
+  await s().pick('D:\\三');
+  assert.deepEqual(s().away, ['0123456789ab', 'b']);
+  s().receive(event(project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask: { id: 'q', files: 1, bytes: 1 } })));
+  assert.deepEqual([s().flow?.path, s().away.map(id => awayState(s().projects[id]))], ['D:\\三', ['ask', 'running']]);
+  s().receive(event(null, 'b'));
+  assert.deepEqual(s().away, ['0123456789ab'], 'a project that is gone has nothing to tell');
+});
+
+test('closed before the answer came: the import runs, and the title bar tells about it', async () => {
+  let reply = (_: { project: LocalProject }) => {};
+  const h = harness({ create: () => new Promise(resolve => { reply = resolve; }) });
   await h.store.getState().pick('D:\\资料');
-  await h.store.getState().agree();
+  const agreed = h.store.getState().agree();
+  while (!h.names().includes('create')) await settle();
   h.store.getState().close();
-  await h.store.getState().load();
-  assert.deepEqual([h.store.getState().flow?.hidden, h.store.getState().flow?.report?.totalFiles], [false, 1200]);
+  reply({ project: running() });
+  await agreed;
+  assert.deepEqual([h.store.getState().flow, h.store.getState().away], [null, ['0123456789ab']]);
+});
+
+test('picking a folder with an open question again opens it, and the question stays in the title bar', async () => {
+  const asking = project({ status: 'NEEDS_APPROVAL', ask: { id: 'q', files: 1, bytes: 1 } });
+  const h = harness({ inspect: async () => inspection({ project: asking }) });
+  await h.store.getState().showReport(project());
+  await h.store.getState().again(null);
+  h.store.getState().close();
+  h.store.getState().receive(event(asking));
+  await h.store.getState().pick('D:\\资料');
+  assert.deepEqual([h.opened, h.store.getState().away], [['D:\\资料'], ['0123456789ab']]);
 });
 
 test('only the 「仍然导入」 button answers, and every way to pick a folder goes through the check', () => {

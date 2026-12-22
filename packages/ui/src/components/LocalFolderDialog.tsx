@@ -1,11 +1,11 @@
-import React, { useEffect, useId, useState } from 'react';
-import { Folder, Loader2 } from 'lucide-react';
-import type { LocalProject, LocalProjectReport, UpdateLocalProjectRequest } from '@agent-office/shared';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { CircleAlert, CircleCheck, Folder, Loader2 } from 'lucide-react';
+import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalProjectRequest } from '@agent-office/shared';
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
-  noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, summaryText, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayState, awayText, canRaiseLimit, consentLines, countText, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
+  listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
   type FolderStep, type GitPlatform,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -39,6 +39,13 @@ const TITLES: Record<FolderStep, string> = {
 
 const toggled = (list: readonly string[], item: string) => (list.includes(item) ? list.filter(x => x !== item) : [...list, item]);
 
+// The height ends in the middle of a row, so that a longer list is seen to go on.
+const LIST = 'mt-1 max-h-[190px] overflow-y-auto space-y-0.5';
+const ListNote = ({ shown, total }: { shown: number; total: number }) => {
+  const text = listNote(shown, total);
+  return text ? <p className="mt-1 text-ao-caption text-ao-muted">{text}</p> : null;
+};
+
 /** The largest folders of the last scan, to leave out before importing again. */
 function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport; picked: string[]; onPick: (path: string) => void }) {
   if (!report.largestDirs.length) return <p className="text-ao-body text-ao-secondary">文件都直接放在最外层，没有可以单独去掉的子文件夹。把用不着的文件移到别处，再重新读取。</p>;
@@ -57,8 +64,8 @@ function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport
   );
 }
 
-function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored, onRestore }: {
-  project: LocalProject; report: LocalProjectReport; ticked: string[]; onTick: (path: string) => void; raise: boolean; onRaise: () => void;
+function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRaise, restored, onRestore }: {
+  project: LocalProject; report: LocalProjectReport; defaultRules: LocalProjectDetail['defaultRules']; ticked: string[]; onTick: (path: string) => void; raise: boolean; onRaise: () => void;
   restored: string[]; onRestore: (rule: string) => void;
 }) {
   return (
@@ -75,10 +82,10 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored,
             {key === 'tooLarge' && canRaiseLimit(project, report) && (
               <label className={'mt-1 ' + ROW}>
                 <input type="checkbox" className={BOX} data-testid="local-raise-limit" checked={raise} onChange={onRaise} />
-                把单个文件上限从 {sizeText(project.singleFileBytes)} 放宽到 200 MB
+                把单个文件上限从 {sizeText(project.singleFileBytes)} 放宽到 {sizeText(SINGLE_FILE_CEILING)}
               </label>
             )}
-            <ul className="mt-1 max-h-44 overflow-y-auto space-y-0.5">
+            <ul className={LIST}>
               {items.map(item => (
                 <li key={item.path} className="text-ao-body text-ao-secondary">
                   {list.include === 'tick' ? (
@@ -92,7 +99,7 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored,
                 </li>
               ))}
             </ul>
-            {list.total > list.items.length && <p className="mt-1 text-ao-caption text-ao-muted">只列出前 {countText(list.items.length)} 个。</p>}
+            <ListNote shown={items.length} total={items.length + list.total - list.items.length} />
           </details>
         );
       })}
@@ -100,7 +107,7 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored,
         <details data-testid="local-ignored" className="rounded-md border border-ao-hairline p-2">
           <summary className="cursor-pointer text-ao-body text-ao-primary">你加入忽略的：{countText(project.ignore.length)} 项</summary>
           <p className="mt-1 text-ao-caption text-ao-muted">取消勾选，下次读取时就会重新导入。</p>
-          <ul className="mt-1 max-h-44 overflow-y-auto">
+          <ul className={LIST}>
             {project.ignore.map(rule => (
               <li key={rule}>
                 <label className={ROW}>
@@ -110,6 +117,14 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored,
               </li>
             ))}
           </ul>
+          <ListNote shown={project.ignore.length} total={project.ignore.length} />
+        </details>
+      )}
+      {report.ignored > 0 && defaultRules.length > 0 && (
+        <details data-testid="local-skipped-names" className="rounded-md border border-ao-hairline p-2">
+          <summary className="cursor-pointer text-ao-body text-ao-primary">按名字跳过的有哪些</summary>
+          <p className="mt-1 text-ao-caption text-ao-muted">叫下面这些名字的文件夹和文件会整个跳过，成员看不到。如果你自己的资料正好用了这样的名字，改个名字再重新读取。文件夹里 .gitignore 写明的和你加入忽略的也会跳过。</p>
+          <p className="mt-1 break-words text-ao-body text-ao-secondary">{skippedNames(defaultRules, project.disabledRules).join('、')}</p>
         </details>
       )}
       {noteLines(report).map(note => (
@@ -122,13 +137,13 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored,
   );
 }
 
-/** Lines the user agrees to, exactly as hashed into the request. */
+/** Lines the user agrees to, exactly as hashed into the request: white space stays as it is in a folder's name. */
 const Lines = ({ lines }: { lines: string[] }) => (
-  <ul className="space-y-2">{lines.map(line => <li key={line} className="text-ao-body text-ao-secondary break-words">{line}</li>)}</ul>
+  <ul className="space-y-2">{lines.map(line => <li key={line} className="text-ao-body text-ao-secondary break-words whitespace-pre-wrap">{line}</li>)}</ul>
 );
 
 /** Everything about one picked folder. Keyed by folder and scan, so ticks never outlive the list they were made on. */
-function FolderPanel({ titleId }: { titleId: string }) {
+function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTMLHeadingElement> }) {
   const flow = useLocalFolders(s => s.flow);
   const project = useLocalFolders(s => (s.flow?.projectId ? s.projects[s.flow.projectId] : undefined)) ?? null;
   const heardAt = useLocalFolders(s => s.heardAt);
@@ -137,8 +152,14 @@ function FolderPanel({ titleId }: { titleId: string }) {
   const [raise, setRaise] = useState(false);
   const [skip, setSkip] = useState<string[]>([]);
   const [restored, setRestored] = useState<string[]>([]);
+  const step = folderStep(flow?.inspection ?? null, project);
+  // The control that had the focus went away with the last step: on to the new title, never to a button
+  // that agrees to something. Focus that is anywhere else stays there.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === title.current?.closest('[role="dialog"]')) title.current?.focus({ preventScroll: true });
+  }, [step, title]);
   if (!flow) return null;
-  const step = folderStep(flow.inspection, project);
   const report = flow.report;
   const share = project ? progressShare(project) : null;
   const busy = flow.busy;
@@ -156,7 +177,7 @@ function FolderPanel({ titleId }: { titleId: string }) {
     <>
       <header className="px-4 py-3 border-b border-ao-hairline flex items-center gap-2">
         <Folder className="w-4 h-4 shrink-0 text-ao-muted" aria-hidden="true" />
-        <h2 id={titleId} className="min-w-0 truncate text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : TITLES[step]}</h2>
+        <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : TITLES[step]}</h2>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3" data-step={step} data-testid="local-folder-body">
         {step !== 'consent' && step !== 'ask' && <p className="text-ao-body text-ao-muted break-all">{project?.path ?? flow.path}</p>}
@@ -166,7 +187,7 @@ function FolderPanel({ titleId }: { titleId: string }) {
           <>
           <p className="text-ao-body text-ao-secondary">
             {flow.inspection?.gitVersion
-              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 2.31 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
+              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 ${MIN_GIT} 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
               : '成员的改动靠 Git 来记录和核对，这台电脑上还没有找到它。它是免费的，装一次就行，以后不用管它。'}
           </p>
           <ol data-testid="local-git-steps" className="list-decimal pl-5 space-y-1 text-ao-body text-ao-secondary">
@@ -183,7 +204,7 @@ function FolderPanel({ titleId }: { titleId: string }) {
               className="h-1.5 rounded-full bg-ao-hover overflow-hidden">
               <div className={'h-full rounded-full bg-ao-accent-dot ' + (share === null ? 'w-1/3 ao-breathe' : '')} style={share === null ? undefined : { width: `${share * 100}%` }} />
             </div>
-            <p className="text-ao-caption text-ao-muted">可以先收起这个窗口，做完会再告诉你。你的文件夹只会被读取，不会改动。</p>
+            <p className="text-ao-caption text-ao-muted">可以先收起这个窗口，有结果时窗口最上面会提醒你。你的文件夹只会被读取，不会改动。</p>
           </div>
         )}
         {step === 'ask' && project && <Lines lines={askLines(project)} />}
@@ -198,7 +219,7 @@ function FolderPanel({ titleId }: { titleId: string }) {
         {warnings.map(line => <p key={line} role="alert" className={WARNING}>{line}</p>)}
         {(step === 'ask' || step === 'tooLarge') && report && <LargestFolders report={report} picked={skip} onPick={pickDir} />}
         {step === 'report' && project && report && (
-          <ReportBody project={project} report={report} ticked={ticked} onTick={path => setTicked(list => toggled(list, path))} raise={raise} onRaise={() => setRaise(on => !on)}
+          <ReportBody project={project} report={report} defaultRules={flow.defaultRules} ticked={ticked} onTick={path => setTicked(list => toggled(list, path))} raise={raise} onRaise={() => setRaise(on => !on)}
             restored={restored} onRestore={rule => setRestored(list => toggled(list, rule))} />
         )}
         {step === 'report' && !report && !busy && <p className="text-ao-body text-ao-muted">没有上次的导入记录，点「重新读取文件夹」会再读一次。</p>}
@@ -213,8 +234,8 @@ function FolderPanel({ titleId }: { titleId: string }) {
         {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy} onClick={() => void act().agree()}>开始导入</button>}
         {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange
-          ? <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>去掉勾选的，重新导入</button>
-          : <button type="button" data-testid="local-folder-answer" className={PRIMARY} disabled={busy} onClick={() => void act().answer()}>仍然导入</button>)}
+          ? <button key="skip" type="button" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>去掉勾选的，重新导入</button>
+          : <button key="answer" type="button" data-testid="local-folder-answer" className={PRIMARY} disabled={busy} onClick={() => void act().answer()}>仍然导入</button>)}
         {step === 'tooLarge' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>{skipChange ? '去掉勾选的，重新导入' : '重新读取'}</button>}
         {nowGit && (step === 'failed' || step === 'report') && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>按 Git 项目打开</button>}
         {step === 'failed' && !nowGit && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again()}>重新导入</button>}
@@ -236,6 +257,7 @@ function FolderPanel({ titleId }: { titleId: string }) {
 /** Mounted once in App: the panel for a picked folder, and the project list kept fresh across reconnects. */
 export const LocalFolderDialog: React.FC = () => {
   const titleId = useId();
+  const title = useRef<HTMLHeadingElement>(null);
   const flow = useLocalFolders(s => s.flow);
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   useEffect(() => {
@@ -244,28 +266,45 @@ export const LocalFolderDialog: React.FC = () => {
   }, [connected]);
   return (
     <Dialog
-      open={Boolean(flow && !flow.hidden)}
+      open={Boolean(flow)}
       onClose={() => useLocalFolders.getState().close()}
       closeOnBackdrop={false}
       labelledBy={titleId}
+      initialFocus={title}
       testId="local-folder-dialog"
       reclaimFocus
       className="w-full max-w-[600px] max-h-[82vh] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal flex flex-col overflow-hidden"
     >
-      <FolderPanel key={`${flow?.path}|${flow?.projectId}|${flow?.report?.scannedAt}`} titleId={titleId} />
+      <FolderPanel key={`${flow?.path}|${flow?.projectId}|${flow?.report?.scannedAt}`} titleId={titleId} title={title} />
     </Dialog>
   );
 };
 
-/** In the title bar while an import goes on with its panel put away. */
+/**
+ * In the title bar for imports whose panel was put away: how the next one stands, those that ended
+ * first. Nothing opens by itself; the outcome is read out politely, without moving the focus.
+ */
 export const LocalImportPill: React.FC = () => {
-  const flow = useLocalFolders(s => s.flow);
-  if (!flow?.hidden) return null;
+  const away = useLocalFolders(s => s.away);
+  const projects = useLocalFolders(s => s.projects);
+  const all = away.flatMap(id => (projects[id] ? [projects[id]] : []));
+  const ended = all.filter(p => awayState(p) !== 'running');
+  const next = ended[0] ?? all[0];
+  const state = next && awayState(next);
+  const Icon = state === 'running' ? Loader2 : state === 'done' ? CircleCheck : CircleAlert;
   return (
-    <button type="button" data-testid="local-import-pill" onClick={() => useLocalFolders.getState().show()}
-      className="ao-no-drag h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0">
-      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-      <span className="max-w-40 truncate">正在导入「{folderName(flow.path)}」</span>
-    </button>
+    <>
+      <span role="status" data-testid="local-import-news" className="sr-only">{ended.map(awayText).join('；')}</span>
+      {next && (
+        <button type="button" data-testid="local-import-pill" data-state={state} title={next.path} onClick={() => void useLocalFolders.getState().show(next.id)}
+          className={'ao-no-drag h-7 px-2 rounded-md flex items-center gap-1 text-ao-body ao-btn-quiet cursor-pointer shrink-0 ' +
+            (state === 'running' ? 'text-ao-muted hover:text-ao-primary' : 'text-ao-primary font-medium')}>
+          <Icon className={'w-3.5 h-3.5 shrink-0 ' + (state === 'running' ? 'animate-spin' : state === 'done' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')} aria-hidden="true" />
+          <span className="max-w-56 truncate">{awayText(next)}</span>
+          {ended.length > 0 && <span data-testid="local-import-unread" className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot shrink-0" aria-hidden="true" />}
+          {all.length > 1 && <span className="shrink-0 text-ao-muted">共 {all.length} 个</span>}
+        </button>
+      )}
+    </>
   );
 };
