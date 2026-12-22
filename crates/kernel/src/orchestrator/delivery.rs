@@ -235,7 +235,7 @@ fn local_part(run: &Value, receipt: &mut Value) {
     receipt["canCheck"] = json!(false);
     if run["writeBack"].is_object() {
         let mut record = crate::local::publish::shown(&run["writeBack"]);
-        record["undoAvailable"] = json!(run["phase"] == "PUBLISHED" && crate::local::publish::can_undo(run));
+        record["undoAvailable"] = json!(crate::local::publish::can_undo(run));
         receipt["writeBack"] = record;
     }
 }

@@ -13,6 +13,7 @@ use super::managed::{Run, get_thread, persist, persist_logged};
 use super::review::{self, ReviewInput};
 use super::text::js_head;
 use crate::local::publish::{self, Landing};
+use crate::local::settle;
 use crate::local::work::LOCAL_FOLDER;
 use crate::server::Shared;
 use crate::{consent, util};
@@ -43,6 +44,9 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
         Landing::Waiting(record) => ("REVIEWED", record),
     };
+    // Cancelled while it was written. A kernel that shuts down stops too, but takes nothing back.
+    let cancelled = run.aborted() && !state.orchestrator.shutting_down();
+    let record = if cancelled { settle::cancelled(record) } else { record };
     let told = format!("主控验收通过。{}", record["message"].as_str().unwrap_or_default());
     run.evidence.insert("writeBack".into(), record);
     (phase, told)

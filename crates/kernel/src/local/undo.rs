@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 
 use super::journal::{JournalOp, OpKind};
 use super::mirror::out::{self, Back};
-use super::publish::{Fate, Place, UNDO, blocking, names, new_id, settle_journals, store, text, writer};
+use super::publish::{Fate, Place, UNDO, blocking, names, new_id, store, text, writer};
 use super::scan::Native;
+use super::settle::{self, By};
 use super::writeback::{Conflict, Outcome, Request, WritebackError, undo_request};
 use super::{drift, work};
 use crate::server::Shared;
@@ -100,6 +101,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     Took::Not(format!("你正在改这些文件：{}，{AS_IT_IS}请停下来以后再撤销一次。", names(kept.iter().map(String::as_str))))
 }
 
+const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤到了哪一步。请看一眼文件夹里的内容，需要的话再撤销一次。";
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。请再撤销一次，程序会先把没做完的接着理好；重启程序也会。";
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool) -> Value {
@@ -170,10 +172,9 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     // A run at work, or one that waits for the user, needs the copy where it is.
     hold.free(state, "撤销").await?;
     let place = Place::new(&state.data_dir, hold.project())?;
-    let p = place.clone();
-    let fates = blocking(move || settle_journals(&p)).await?;
-    if fates.values().any(|fate| matches!(fate, Fate::Stuck(_))) {
-        return Err("上一次写回或撤销还没收拾完，请关掉正在用这些文件的程序后再试。".into());
+    let fates = settle::settle(&place, &state.db, By::Run(text(run, "runId"))).await?.told(state);
+    if let Some(why) = settle::stuck(&fates) {
+        return Err(why);
     }
     let mut record = run["writeBack"].clone();
     let (record_id, run_id) = (text(&record, "id").to_string(), text(run, "runId").to_string());
@@ -253,17 +254,21 @@ pub async fn record_after_restart(state: &Shared, run: &Value) -> Result<(), Str
     Ok(())
 }
 
-/// What a restart found of an undo that was being carried out. `restored` counts its files.
-pub(super) fn after_restart(place: &Place, record_id: &str, undo: &Value, fate: Option<&Fate>) -> Value {
+/// What became of an undo that stopped in the middle. At a `start` the copy follows once everything is
+/// up; at any other time the sync that comes next brings the same content in.
+pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&Fate>, start: bool) -> Value {
     let id = text(undo, "id");
     match fate {
         Some(Fate::Forward) => {
             let mut now = done(id, &left_alone(place, record_id), backs(place, record_id, id).len(), true);
-            // The copy follows once everything is up (`recovery_ops::reconcile`).
-            now["copyBehind"] = json!(true);
+            if start {
+                // For `recovery_ops::reconcile`.
+                now["copyBehind"] = json!(true);
+            }
             now
         }
-        Some(Fate::Stuck(_) | Fate::Unreadable) => json!({ "id": id, "state": "writing", "message": HALF }),
+        Some(Fate::Stuck(_)) => json!({ "id": id, "state": "writing", "message": HALF }),
+        Some(Fate::Unreadable) => json!({ "id": id, "state": "writing", "message": UNREADABLE }),
         // Nothing of it is in the folder: it can be asked for again.
         Some(Fate::Back { .. }) | None => Value::Null,
     }

@@ -21,6 +21,7 @@ use super::mirror::{self, Area, MirrorError, Outcome, Phase, Source};
 use super::registry::{self, LocalProject, Status};
 use super::rules::Rules;
 use super::scan::{self, ScanError, ScanOptions, ScanReport, Thresholds, UserApproval};
+use super::settle;
 use super::view::{self, Problem};
 use super::work;
 use crate::error::{ApiError, ApiResult};
@@ -384,7 +385,7 @@ pub async fn drifted(data_dir: &Path, project: &LocalProject, cancel: &AtomicBoo
 }
 
 /// Brings the copy up to date with the user's folder by the project's own rules, or imports it when
-/// there is no copy yet; for the routes and, on an existing copy, for `work::Hold::sync`. A large
+/// there is no copy yet, once nothing in the folder is half written any more; for the routes and, on an existing copy, for `work::Hold::sync`. A large
 /// folder goes in with `approval`, or with the size the user agreed to earlier for this folder.
 pub async fn operate(
     state: &Shared,
@@ -398,6 +399,7 @@ pub async fn operate(
     if !same_place(&project.root_path) {
         return Err(MirrorError::Scan(ScanError::NotADirectory));
     }
+    settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
     let approval = match approval {
         Some(given) => Some(given),
         None => {
@@ -440,6 +442,7 @@ fn explain(id: &str, error: MirrorError) -> Problem {
     };
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
+        MirrorError::HalfWritten(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
         MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
         MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
         MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {

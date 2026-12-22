@@ -109,6 +109,8 @@ pub enum MirrorError {
     Git(String),
     /// After recording, the mirror still had uncommitted differences.
     Unclean(String),
+    /// A write-back or an undo stopped in the middle and could not be ended; the words for the user.
+    HalfWritten(String),
 }
 
 impl std::fmt::Display for MirrorError {
@@ -126,6 +128,7 @@ impl std::fmt::Display for MirrorError {
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
             MirrorError::Io(e) => write!(f, "写内部副本失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
+            MirrorError::HalfWritten(why) => write!(f, "{why}"),
             MirrorError::Unclean(e) => write!(f, "内部副本记录后仍有差异: {e}"),
         }
     }

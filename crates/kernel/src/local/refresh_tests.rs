@@ -297,3 +297,28 @@ async fn a_deletion_says_first_what_was_never_written_back() {
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     f.end().await;
 }
+
+// Deleting the copy deletes the old contents a write-back kept: what is half written goes back first,
+// and while it cannot, nothing is deleted, whatever the user agreed to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_takes_back_first_what_is_half_written() {
+    use crate::local::writeback::{CrashPoint, TestHooks};
+    use crate::orchestrator::local_publish_tests::{contents, three};
+    use crate::orchestrator::local_run_tests::Fixture;
+    let f = Fixture::new("l6-delete-half").await;
+    let before = contents(&f.user);
+    f.delivered(three).await;
+    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
+    f.click("publish").await.unwrap_err();
+    assert_ne!(contents(&f.user), before, "nothing was half written");
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });
+    let refused = delete(f.state.clone(), project.id.clone(), true).await.unwrap_err();
+    assert_eq!(refused.code, Some("LOCAL_PROJECT_IN_USE"), "{}", refused.message);
+    assert!(f.mirror.join(".git").is_dir());
+    f.faults(TestHooks::default());
+    delete(f.state.clone(), project.id, true).await.unwrap();
+    assert!(!f.mirror.exists());
+    assert_eq!(contents(&f.user), before);
+    f.finished().await;
+}

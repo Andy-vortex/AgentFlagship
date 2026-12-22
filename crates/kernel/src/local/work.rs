@@ -108,6 +108,25 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
     }
 }
 
+/// The project whose internal copy is at `mirror`, with its lock, whatever state either is in; `None`
+/// when it was deleted.
+pub async fn lock_for(state: &Shared, mirror: &Path) -> Result<Option<(LocalProject, Turn)>, String> {
+    let find = async || {
+        let mirror = registry::normalize(mirror);
+        let rows = state.db.call(|conn| Ok(registry::list(conn)?)).await.map_err(|e| e.message)?;
+        Ok::<_, String>(rows.into_iter().find(|row| registry::normalize(&row.mirror_path) == mirror))
+    };
+    let Some(project) = find().await? else { return Ok(None) };
+    let turn = take(state, &project).await?;
+    match find().await? {
+        Some(now) if now.id == project.id => Ok(Some((now, turn))),
+        _ => {
+            lock::forget_project(&state.data_dir, &project.id);
+            Ok(None)
+        }
+    }
+}
+
 /// The project's lock for a refresh or a deletion: refused at once (`jobs::in_use`) while someone
 /// else has it or a run of the project works, in this process or another. A run that waits for the
 /// user's decision keeps a refresh out too; a deletion asks the user about it first (`undecided`).
@@ -403,6 +422,7 @@ fn told(error: &MirrorError) -> String {
         MirrorError::NeedsApproval(r) => {
             format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
         }
+        MirrorError::HalfWritten(why) => why.clone(),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
         e => format!("同步内部副本没有成功：{e}。你的文件夹没有改动，请重试。"),
     }

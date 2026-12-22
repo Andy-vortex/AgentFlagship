@@ -21,7 +21,7 @@ use super::registry::{self, Consent, LocalProject, RegistryError, Status};
 use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::Problem;
-use super::{ProjectKind, files, view, volume, work};
+use super::{ProjectKind, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{logging, util, worktree};
@@ -353,6 +353,7 @@ async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response>
     ask(&load(&state, &id).await?).await?;
     let (row, turn) = take(&state, &id, "DELETING").await?;
     ask(&row).await?;
+    settle::before_deletion(&state, &row, discard).await?;
     jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
     let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))

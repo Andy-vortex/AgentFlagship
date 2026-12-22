@@ -25,6 +25,11 @@ fn refuse(why: &str) -> io::Error {
     io::Error::other(why.to_string())
 }
 
+/// Nothing is at `path`, which is known only when its disk says so.
+pub fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| super::journal::is_absent(&e))
+}
+
 /// A link or, on Windows, a junction stands at `path`. Never follows it; nothing there is `false`.
 pub fn is_link(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {

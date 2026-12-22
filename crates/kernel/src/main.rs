@@ -417,7 +417,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         }
     }
     // A write-back into a user's folder that was cut off is ended first: the runs below are told by it.
-    if let Err(error) = local::publish::recover_all(&data_dir, &database).await {
+    if let Err(error) = local::settle::recover_all(&data_dir, &database).await {
         logging::error("LOCAL", "没做完的写回没有处理完", json!({ "error": error }));
     }
     // Runs that were active when the kernel stopped are marked interrupted before anyone connects.

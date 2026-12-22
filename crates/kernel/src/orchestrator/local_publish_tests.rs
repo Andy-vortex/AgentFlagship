@@ -9,24 +9,25 @@ use super::local_run_tests::{Fixture, files, git};
 use super::routing::POLICY_KEY;
 use super::{recovery, recovery_ops, runs};
 use crate::error::ApiError;
-use crate::local::publish::{self, FAULTS};
+use crate::local::publish::FAULTS;
+use crate::local::settle;
 use crate::local::work;
 use crate::local::writeback::{CrashPoint, TestHooks};
 
-const RUN: &str = "run_plan_a";
+pub(crate) const RUN: &str = "run_plan_a";
 
-fn read(path: PathBuf) -> String {
+pub(crate) fn read(path: PathBuf) -> String {
     String::from_utf8(std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).unwrap()
 }
 
 /// The files of the user's folder, by name and content.
-fn contents(root: &Path) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn contents(root: &Path) -> Vec<(String, Vec<u8>)> {
     files(root).into_iter().map(|(p, b, _)| (p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), b)).collect()
 }
 
 impl Fixture {
     /// A run whose member did `edit` in the candidate and whose review passed: it waits for the user.
-    async fn delivered(&self, edit: impl Fn(&Path)) -> Value {
+    pub(crate) async fn delivered(&self, edit: impl Fn(&Path)) -> Value {
         let policy = json!({"approvedVerificationChecksByWorkspace": {self.user.to_string_lossy(): ["test"]}}).to_string();
         self.state
             .db
@@ -65,26 +66,26 @@ impl Fixture {
         self.run(RUN).await.unwrap()
     }
 
-    async fn preview(&self) -> Value {
+    pub(crate) async fn preview(&self) -> Value {
         let run = self.run(RUN).await.unwrap();
         recovery::inspect(&self.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview
     }
 
     /// The user's click in the recovery list.
-    async fn click(&self, action: &str) -> Result<Value, ApiError> {
+    pub(crate) async fn click(&self, action: &str) -> Result<Value, ApiError> {
         let shown = self.preview().await;
         let request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
             "idempotencyKey": format!("k{}", shown["revision"])});
         recovery_ops::confirm(&self.state, &self.session, RUN, &request).await
     }
 
-    async fn undo(&self) -> Result<Value, String> {
+    pub(crate) async fn undo(&self) -> Result<Value, String> {
         let run = self.run(RUN).await.unwrap();
         let input = json!({"revision": run["revision"], "writeBackId": run["writeBack"]["id"]});
         recovery_ops::undo_write_back(&self.state, &self.session, RUN, &input).await
     }
 
-    fn faults(&self, hooks: TestHooks) {
+    pub(crate) fn faults(&self, hooks: TestHooks) {
         // The folder as the registry spells it.
         let root = self.user.to_path_buf();
         let mut all = FAULTS.lock().unwrap();
@@ -93,14 +94,14 @@ impl Fixture {
     }
 
     /// What a kernel does when it starts again, up to the point where anyone can click.
-    async fn restart(&self) {
+    pub(crate) async fn restart(&self) {
         self.faults(TestHooks::default());
-        publish::recover_all(&self.state.data_dir, &self.state.db).await.unwrap();
+        settle::recover_all(&self.state.data_dir, &self.state.db).await.unwrap();
         self.state.db.call(runs::recover).await.unwrap();
         recovery_ops::reconcile(&self.state).await;
     }
 
-    async fn finished(self) {
+    pub(crate) async fn finished(self) {
         let run = self.run(RUN).await.unwrap();
         if let Some(path) = run["candidatePath"].as_str().filter(|p| Path::new(p).exists()) {
             let dir = Path::new(path).parent().unwrap().to_path_buf();
@@ -110,7 +111,7 @@ impl Fixture {
     }
 }
 
-fn three(candidate: &Path) {
+pub(crate) fn three(candidate: &Path) {
     std::fs::write(candidate.join("说明.txt"), "成员写的\r\n").unwrap();
     std::fs::create_dir_all(candidate.join("新/里")).unwrap();
     std::fs::write(candidate.join("新/里/页.txt"), "新页\n").unwrap();
@@ -158,7 +159,7 @@ async fn a_file_the_user_changed_too_stops_the_whole_write_back() {
     std::fs::write(f.user.join("说明.txt"), "用户写的\r\n").unwrap();
     let before = files(&f.user);
     let refused = f.click("publish").await.unwrap_err();
-    assert_eq!(refused.code.as_deref(), Some("WRITEBACK_CONFLICT"), "{}", refused.message);
+    assert_eq!(refused.code, Some("WRITEBACK_CONFLICT"), "{}", refused.message);
     assert!(refused.message.contains("说明.txt：你也改了它"), "{}", refused.message);
     assert_eq!(files(&f.user), before, "something was written");
     assert_eq!(json!(f.head().await), run["originalSha"], "the copy moved");
@@ -169,7 +170,7 @@ async fn a_file_the_user_changed_too_stops_the_whole_write_back() {
 
     // Changed once more after it was shown: that version was never agreed to be replaced.
     std::fs::write(f.user.join("说明.txt"), "用户又写的\r\n").unwrap();
-    assert_eq!(f.click("overwrite").await.unwrap_err().code.as_deref(), Some("WRITEBACK_CONFLICT"));
+    assert_eq!(f.click("overwrite").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
     assert_eq!(read(f.user.join("说明.txt")), "用户又写的\r\n");
 
     f.click("overwrite").await.unwrap();
@@ -208,7 +209,7 @@ async fn a_folder_the_user_removed_is_a_conflict() {
     f.delivered(|c| std::fs::write(c.join("章/二.txt"), "二\n").unwrap()).await;
     std::fs::remove_dir_all(f.user.join("章")).unwrap();
     let refused = f.click("publish").await.unwrap_err();
-    assert_eq!(refused.code.as_deref(), Some("WRITEBACK_CONFLICT"));
+    assert_eq!(refused.code, Some("WRITEBACK_CONFLICT"));
     assert!(refused.message.contains("“章”已经不在了"), "{}", refused.message);
     assert!(!f.user.join("章").exists());
     f.click("overwrite").await.unwrap();
@@ -364,7 +365,7 @@ async fn a_file_that_is_open_elsewhere_is_named_and_nothing_is_written() {
     });
     let refused = f.click("publish").await.unwrap_err();
     if cfg!(windows) {
-        assert_eq!(refused.code.as_deref(), Some("WRITEBACK_FILE_BUSY"), "{}", refused.message);
+        assert_eq!(refused.code, Some("WRITEBACK_FILE_BUSY"), "{}", refused.message);
         assert!(refused.message.contains("正被其他程序打开"), "{}", refused.message);
     }
     assert_eq!(files(&f.user).len(), before.len());

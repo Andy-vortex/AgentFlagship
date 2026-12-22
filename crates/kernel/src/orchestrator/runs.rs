@@ -255,7 +255,7 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
             note.push_str(&format!("候选工作树：{p}。"));
         }
         if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER {
-            // What was found of the write-back (`local::publish::recover_all`, before this).
+            // What was found of the write-back (`local::settle::recover_all`, before this).
             note = run["writeBack"]["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("重启前正要写回你的文件夹，还没有写。").into();
         } else if phase == "PUBLISHING" {
             note.push_str("重启前有合入操作，请先核对实际 Git 提交。");

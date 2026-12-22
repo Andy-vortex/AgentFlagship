@@ -16,8 +16,8 @@ use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_la
 use super::runs;
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
-use crate::local::undo;
 use crate::local::work::LOCAL_FOLDER;
+use crate::local::{settle, undo};
 use crate::repo;
 use crate::server::Shared;
 
@@ -133,6 +133,11 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     {
         i.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
     }
+    // What its write-back has half written goes back first; a restart must not find it open and go on.
+    // Not for an outdated click, which the claim refuses.
+    let ending = action == "end" && run["targetKind"] == LOCAL_FOLDER && run["revision"] == request["revision"];
+    let put_away = if ending { settle::before_end(state, &run).await.map_err(conflict)? } else { None };
+    let write_back_then = put_away.as_ref().map(|p| p.record.clone());
     let still_pending = if action == "reassign" && active { live_pending(&task_id).await } else { true };
     let (st, sid, rid, req, act) = (state.clone(), session_id.to_string(), run_id.to_string(), request.clone(), action.clone());
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
@@ -146,6 +151,12 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
+            if let (Ok(()), Some(record)) = (&result, write_back_then) {
+                let mut ended = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
+                ended["writeBack"] = record;
+                runs::save_run(&tx, &rid, &ended)?;
+            }
             if result.is_ok() {
                 tx.commit()?;
             }
@@ -154,6 +165,7 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
         .await
         .map_err(|e| conflict(e.message))?
         .map_err(conflict)?;
+    drop(put_away);
     if !claimed {
         return Ok(duplicate);
     }
@@ -320,7 +332,7 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     if record["undo"]["state"] == "undone" {
         return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
     }
-    if run["revision"] != input["revision"] || run["phase"] != "PUBLISHED" {
+    if run["revision"] != input["revision"] || !publish::is_over(&run) {
         return Err("状态已变化，请刷新".into());
     }
     let record = undo::undo(state, &run).await?;

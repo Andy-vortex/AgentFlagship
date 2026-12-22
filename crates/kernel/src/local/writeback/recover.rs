@@ -158,7 +158,7 @@ impl Writer {
     pub(crate) fn recover(&self, journal_root: &Path) -> Result<Vec<Recovered>, WritebackError> {
         let mut results = Vec::new();
         let mut unreadable = Vec::new();
-        for (id, result) in self.recover_each(journal_root)? {
+        for (id, result) in self.recover_each(journal_root, |_| true)? {
             match result {
                 Ok(done) => results.push(done),
                 Err(WritebackError::Journal(why)) if why == UNREADABLE => unreadable.push(id),
@@ -172,9 +172,14 @@ impl Writer {
     }
 
     /// Ends every unfinished write-back under `journal_root`, each on its own: one that cannot be read
-    /// or ended says so under its id and keeps none of the others from being told.
+    /// or ended says so under its id and keeps none of the others from being told. One that nobody
+    /// `wanted` any more is never carried on, only taken back.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn recover_each(&self, journal_root: &Path) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
+    pub(crate) fn recover_each(
+        &self,
+        journal_root: &Path,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
         let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
         let mut results = Vec::new();
 
@@ -182,7 +187,10 @@ impl Writer {
             let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match loaded {
                 Ok(journal) if !validate_journal_names(&journal) => results.push((id, Err(WritebackError::Journal(UNREADABLE.into())))),
-                Ok(mut journal) => results.push((id, self.recover_one(&jdir, &mut journal))),
+                Ok(mut journal) => {
+                    let result = self.recover_one(&jdir, &mut journal, wanted(&id));
+                    results.push((id, result));
+                }
                 Err(_) => {
                     if is_leftover_journal_dir(&jdir) && discard_dir(&jdir).is_ok() {
                         crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
@@ -195,7 +203,7 @@ impl Writer {
         Ok(results)
     }
 
-    fn recover_one(&self, jdir: &Path, journal: &mut Journal) -> Result<Recovered, WritebackError> {
+    fn recover_one(&self, jdir: &Path, journal: &mut Journal, wanted: bool) -> Result<Recovered, WritebackError> {
         let real_root =
             git_run::realpath(&journal.root).map_err(|e| WritebackError::Journal(format!("cannot resolve journal root: {e}")))?;
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
@@ -313,7 +321,7 @@ impl Writer {
         }
 
         // Step 3: Decide direction (forward vs restore).
-        let should_forward = ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other);
+        let should_forward = wanted && ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other);
         let mut went_forward = should_forward;
 
         if should_forward {
