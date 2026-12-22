@@ -1819,6 +1819,28 @@ def gear_looks():
     return [{'agentId': who, 'equipment': dict(zip(('chair', 'monitor', 'deskset'), GEAR[i % 4]))} for i, who in enumerate(sorted(ACCESSORY_TEAM))]
 
 
+def closer(s, turns):
+    """So many turns of the wheel in the middle of the 3D view."""
+    box = tid(s, 'office3d').locator('canvas').bounding_box()
+    for _ in range(turns):
+        s.page.evaluate("""([x, y]) => document.querySelector('[data-testid=office3d] canvas').dispatchEvent(
+          new WheelEvent('wheel', { deltaY: -120, clientX: x, clientY: y, bubbles: true, cancelable: true }))""",
+          [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2])
+    s.page.wait_for_timeout(900)
+
+
+def turned(s, dx, dy=0):
+    """The camera dragged round what it looks at."""
+    box = tid(s, 'office3d').locator('canvas').bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    s.page.mouse.move(x, y)
+    s.page.mouse.down()
+    s.page.mouse.move(x + dx / 2, y + dy / 2, steps=4)
+    s.page.mouse.move(x + dx, y + dy, steps=4)
+    s.page.mouse.up()
+    s.page.wait_for_timeout(600)
+
+
 def scene_pets(s):
     """SW-B: the six pets close by, stroked by key, and everybody's own desk (page switches __AO_OFFICE3D_PETS__ and
     __AO_OFFICE3D_LOOKS__; pets given a place stay there)."""
@@ -1828,20 +1850,13 @@ def scene_pets(s):
         wings_open(s, level)
         expect(tid(s, 'office3d-pet-key')).to_have_count(len(pets))
 
-    def closer(turns):
-        box = tid(s, 'office3d').locator('canvas').bounding_box()
-        for _ in range(turns):
-            s.page.evaluate("""([x, y]) => document.querySelector('[data-testid=office3d] canvas').dispatchEvent(
-              new WheelEvent('wheel', { deltaY: -120, clientX: x, clientY: y, bubbles: true, cancelable: true }))""",
-              [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2])
-        s.page.wait_for_timeout(900)
-
     def body(scene):
         acts = ('stand', 'sit', 'lie', 'sit', 'stand', 'stand')
         for (kind, label), act in zip(PET_KINDS, acts):
             pets_open(2, [{'kind': kind, 'x': -2.4, 'z': 0.9, 'heading': 0.5, 'act': act}])
             wings_key_shot(s, scene, '4', 'lounge', f'office3d-pets-{kind}-lounge-light-1440')
-            closer(40)
+            # The parrot sits high up; a step back shows all of it.
+            closer(s, 14 if kind == 'parrot' else 40)
             s.shot(scene, f'office3d-pets-{kind}-close-light-1440')
             # Stroked by key: said in words for a screen reader, shown over the pet for everybody else.
             key = tid(s, 'office3d-pet-key')
@@ -1857,7 +1872,7 @@ def scene_pets(s):
         pets_open(2, ['orange-cat', 'shiba', 'goldfish', 'parrot'])
         each_theme(s, lambda theme: s.shot(scene, f'office3d-pets-gear-{theme}-1440'))
         wings_key_shot(s, scene, '1', 'desks', 'office3d-gear-desks-light-1440')
-        closer(14)
+        closer(s, 14)
         each_theme(s, lambda theme: s.shot(scene, f'office3d-gear-desks-close-{theme}-1440'))
         wings_key_shot(s, scene, '4', 'lounge', 'office3d-pets-home-light-1440')
         pets_open(6, ['orange-cat', 'tuxedo-cat', 'shiba', 'corgi'])
@@ -1876,14 +1891,22 @@ def scene_pet_life(s):
         s.page.evaluate('v => { Object.assign(window, v); }', switches)
         wings_open(s, 2)
 
+    def near_the_bar():
+        tid(s, 'office3d').focus()
+        s.page.keyboard.press('5')
+        s.page.wait_for_timeout(500)
+        closer(s, 3)
+
     def body(scene):
         life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_PETS__': ['shiba'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000})
+        near_the_bar()
         for n in range(1, 8):
             s.shot(scene, f'office3d-pet-follow-{n}-light-1440')
             s.page.wait_for_timeout(700)
         s.page.wait_for_timeout(3000)
         s.shot(scene, 'office3d-pet-follow-there-light-1440')
         life(scene, {'__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
+        near_the_bar()
         for n in range(1, 7):
             s.shot(scene, f'office3d-pet-lover-{n}-light-1440')
             s.page.wait_for_timeout(1200)
@@ -1918,6 +1941,10 @@ def scene_pets_bought(s):
         expect(tid(s, 'office3d-pet-said')).to_contain_text('柯基')
         s.page.wait_for_timeout(700)
         s.shot(scene, 'shop-pet-see-light-1440')
+        # In a view this narrow the shop made room for the pet.
+        expect(tid(s, 'shop-panel')).to_have_count(0)
+        tid(s, 'office3d-shop-btn').click()
+        tid(s, 'shop-tab-pet').click()
         for kind in ('goldfish', 'orange-cat', 'tuxedo-cat', 'shiba', 'parrot'):
             row = s.page.locator(f'[data-testid=shop-item][data-item-id="pet.{kind}"]')
             row.get_by_test_id('shop-buy').click()
@@ -1933,7 +1960,10 @@ def scene_pets_bought(s):
         roster.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
         s.page.get_by_role('button', name='关闭商店').click()
-        tid(s, 'office3d-reset-view').click()
+        tid(s, 'office3d').focus()
+        s.page.keyboard.press('1')
+        s.page.wait_for_timeout(900)
+        closer(s, 5)
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-lap', 'salaries': [
             {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
             for who in ('claude', 'codex')]})
@@ -1959,6 +1989,9 @@ def scene_executive_desk(s):
         s.pump()
         wings_open(s, 6)
         wings_key_shot(s, scene, '8', 'executive', 'executive-desk-before-light-1440')
+        turned(s, 230)
+        closer(s, 8)
+        s.shot(scene, 'executive-desk-before-side-light-1440')
         for item in ('drawers', 'corner', 'solid-wood', 'standing'):
             tid(s, 'office3d-shop-btn').click()
             tid(s, 'shop-tab-gear').click()
@@ -1974,6 +2007,10 @@ def scene_executive_desk(s):
             s.page.keyboard.press('0')
             s.page.wait_for_timeout(900)
             wings_key_shot(s, scene, '8', 'executive', f'executive-desk-{item}-light-1440')
+            # From the other side, past the bookcase.
+            turned(s, 230)
+            closer(s, 8)
+            s.shot(scene, f'executive-desk-{item}-side-light-1440')
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'executive-desk', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
