@@ -405,15 +405,16 @@ impl Writer {
         match self.cleanup_stage_dirs_checked(jdir, replaced_run_dir) {
             Ok(()) => Ok(outcome),
             Err(clean_err) => {
+                let mut cause = format!("cleanup journal dir failed: {clean_err}");
                 let conflicts = match outcome {
                     Outcome::Conflicts(c) => c,
+                    Outcome::Refused(refusals) => {
+                        cause = format!("refused: {refusals:?}; {cause}");
+                        Vec::new()
+                    }
                     _ => Vec::new(),
                 };
-                Err(WritebackError::Unfinished {
-                    conflicts,
-                    cause: Some(format!("cleanup journal dir failed: {clean_err}")),
-                    not_restored: Vec::new(),
-                })
+                Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored: Vec::new() })
             }
         }
     }
@@ -459,7 +460,7 @@ impl Writer {
                     if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
                         return Err(WritebackError::Unfinished {
                             conflicts: Vec::new(),
-                            cause: Some(format!("cleanup journal dir failed: {clean_err}")),
+                            cause: Some(format!("refused: {reason:?}; cleanup journal dir failed: {clean_err}")),
                             not_restored: Vec::new(),
                         });
                     }
@@ -519,7 +520,7 @@ impl Writer {
                         if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
                             return Err(WritebackError::Unfinished {
                                 conflicts: Vec::new(),
-                                cause: Some(format!("cleanup journal dir failed: {clean_err}")),
+                                cause: Some(format!("{HARD_LINKS_UNSUPPORTED_MSG} ({err}); cleanup journal dir failed: {clean_err}")),
                                 not_restored: Vec::new(),
                             });
                         }
@@ -547,7 +548,18 @@ impl Writer {
         let real_root = real_root.expect("real_root present when refusals is empty");
 
         // Step 0.5: Probe hard-link support in every target directory before touching user files.
+        // The journal directory is made here, by this call alone: every clean-up below deletes it, and
+        // must never delete the one another write-back with the same id is working with.
         let jdir = journal_root.join(&req.id);
+        fsutil::ensure_private_dir(journal_root).map_err(|e| io_err("create journal root", e))?;
+        match fs::create_dir(&jdir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let reason = RefusalReason::BadRequest("journal id already exists".into());
+                return Ok(Outcome::Refused(vec![Refusal { path: String::new(), reason }]));
+            }
+            Err(e) => return Err(io_err("create journal dir", e)),
+        }
         if let Some(refusal) = self.probe_hard_links(&jdir, &real_root, req)? {
             return Ok(Outcome::Refused(vec![refusal]));
         }

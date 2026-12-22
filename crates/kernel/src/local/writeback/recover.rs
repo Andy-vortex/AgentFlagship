@@ -8,8 +8,8 @@ use crate::orchestrator::git_run;
 #[cfg(test)]
 use super::CrashPoint;
 use super::helpers::{
-    classify_target, collect_residual_temp_ops, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs, rel_beside,
-    validate_journal_names,
+    classify_target, collect_residual_temp_ops, discard_dir, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs,
+    rel_beside, validate_journal_names,
 };
 use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
 
@@ -167,7 +167,7 @@ impl Writer {
                     results.push(rec);
                 }
                 Err(_) => {
-                    if is_leftover_journal_dir(&jdir) && fs::remove_dir_all(&jdir).is_ok() {
+                    if is_leftover_journal_dir(&jdir) && discard_dir(&jdir).is_ok() {
                         crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
                         continue;
                     }

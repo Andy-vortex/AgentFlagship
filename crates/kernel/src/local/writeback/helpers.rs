@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(unix))]
 use crate::local::journal::OpStatus;
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, sync_dir};
 use crate::orchestrator::git_run;
 use crate::{util, workspace_files};
 
@@ -469,16 +469,45 @@ pub(super) fn cleanup_stage_dirs(jdir: &Path, replaced_run_dir: Option<&Path>) -
     if let Some(rdir) = replaced_run_dir {
         let _ = fs::remove_dir_all(rdir);
     }
-    match fs::remove_dir_all(jdir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+    discard_dir(jdir)
+}
+
+/// Deletes a journal directory that is known to hold nothing of the user's, its mark last: wherever
+/// this is cut short, `is_leftover_journal_dir` still recognises what is left and `recover`
+/// finishes it. (`fs::remove_dir_all` goes in name order and takes the mark first.) A link in it is
+/// removed, never followed.
+pub(super) fn discard_dir(jdir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(jdir) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    sync_dir(jdir)?;
+    for entry in entries.iter().filter(|e| e.file_name() != DISCARDED_FILE) {
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else if let Err(e) = fs::remove_file(&path) {
+            // A link to a folder is a folder entry on Windows.
+            if !kind.is_symlink() || fs::remove_dir(&path).is_err() {
+                return Err(e);
+            }
+        }
     }
+    sync_dir(jdir)?;
+    match fs::remove_file(jdir.join(DISCARDED_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    fs::remove_dir(jdir)
 }
 
 /// Whether a journal directory without a `journal.json` can be deleted: `cleanup_stage_dirs` was
-/// cut short (its mark is there), or a crash came before the first journal was written (nothing in
-/// it but empty `pre/` and `new/`). Anything else may hold the only copy of the user's old files.
+/// cut short (its mark is there), or a crash came before or while the first journal was written
+/// (nothing in it but `journal.json.tmp` and empty `pre/` and `new/`; once there is a `journal.json`
+/// it is only ever replaced or turned into the mark). Anything else may hold the only copy of the
+/// user's old files.
 pub(super) fn is_leftover_journal_dir(jdir: &Path) -> bool {
     match fs::symlink_metadata(jdir.join(JOURNAL_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -497,10 +526,13 @@ pub(super) fn is_leftover_journal_dir(jdir: &Path) -> bool {
         let Ok(ft) = entry.file_type() else {
             return false;
         };
+        let name = entry.file_name();
+        if ft.is_file() && name.to_str().is_some_and(|n| n.strip_suffix(".tmp") == Some(JOURNAL_FILE)) {
+            continue;
+        }
         if ft.is_symlink() || !ft.is_dir() {
             return false;
         }
-        let name = entry.file_name();
         if name != "pre" && name != "new" {
             return false;
         }
