@@ -103,6 +103,12 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
   INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
   IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
+  INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
+  NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },
+  DECOR_SLOT_MISMATCH: { reason: '这件装修不能用在这个位置', hint: '换一件，或换一个位置。' },
+  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
+  PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
+  PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */

@@ -61,6 +61,12 @@
       "$ref": "#/$defs/message.LEDGER_APPENDED"
     },
     {
+      "$ref": "#/$defs/message.WORLD_LAYOUT_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_MILESTONE"
+    },
+    {
       "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
     }
   ],
@@ -476,6 +482,39 @@
         "balances"
       ]
     },
+    "message.WORLD_LAYOUT_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_LAYOUT_UPDATED"
+        },
+        "layout": {
+          "$ref": "#/$defs/WorldLayout"
+        }
+      },
+      "required": [
+        "type",
+        "layout"
+      ]
+    },
+    "message.WORLD_MILESTONE": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_MILESTONE"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorldMilestone"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "milestones"
+      ]
+    },
     "message.LOCAL_PROJECT_UPDATED": {
       "$ref": "#/$defs/LocalProjectServerEvent"
     },
@@ -663,6 +702,17 @@
         "localPath",
         "url",
         "createdAt"
+      ]
+    },
+    "BonusDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId"
       ]
     },
     "CallEntry": {
@@ -1240,6 +1290,38 @@
         "diff"
       ]
     },
+    "FurniturePlacement": {
+      "type": "object",
+      "properties": {
+        "ownedId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "col": {
+          "type": "number"
+        },
+        "row": {
+          "type": "number"
+        },
+        "rotation": {
+          "enum": [
+            0,
+            180,
+            90,
+            270
+          ]
+        }
+      },
+      "required": [
+        "ownedId",
+        "itemId",
+        "col",
+        "row",
+        "rotation"
+      ]
+    },
     "LandedAssetRef": {
       "type": "object",
       "properties": {
@@ -1271,7 +1353,9 @@
         "kind": {
           "enum": [
             "salary",
-            "purchase"
+            "purchase",
+            "bonus",
+            "reward"
           ]
         },
         "createdAt": {
@@ -1301,6 +1385,12 @@
         },
         "purchase": {
           "$ref": "#/$defs/PurchaseDetail"
+        },
+        "bonus": {
+          "$ref": "#/$defs/BonusDetail"
+        },
+        "reward": {
+          "$ref": "#/$defs/RewardDetail"
         }
       },
       "required": [
@@ -2132,6 +2222,25 @@
         "requestId"
       ]
     },
+    "RewardDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "ownedId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId",
+        "itemId",
+        "ownedId"
+      ]
+    },
     "RoutingCandidate": {
       "type": "object",
       "properties": {
@@ -2834,6 +2943,46 @@
         "members"
       ]
     },
+    "WorldLayout": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "number"
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FurniturePlacement"
+          }
+        },
+        "decor": {
+          "type": "object",
+          "properties": {
+            "floor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "wall": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "light": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "window": {
+              "$ref": "#/$defs/EquippedItem"
+            }
+          }
+        },
+        "revision": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "level",
+        "placements",
+        "decor",
+        "revision"
+      ]
+    },
     "WorldMemberProfile": {
       "type": "object",
       "properties": {
@@ -2894,6 +3043,18 @@
             },
             "desk": {
               "$ref": "#/$defs/EquippedItem"
+            },
+            "hand": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "chair": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "monitor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "deskset": {
+              "$ref": "#/$defs/EquippedItem"
             }
           }
         },
@@ -2925,6 +3086,40 @@
         "revision",
         "updatedAt",
         "known"
+      ]
+    },
+    "WorldMilestone": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "achievedAt": {
+          "type": "number"
+        },
+        "backfilled": {
+          "type": "boolean"
+        },
+        "bonus": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "achievedAt",
+        "backfilled",
+        "bonus"
       ]
     },
     "WorldProfile": {

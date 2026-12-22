@@ -2,6 +2,7 @@
 // payroll toast (B16) can reuse the salary sentence. All text from the kernel (task titles, names)
 // goes out as plain text; React escapes it.
 import type { LedgerEntry, SalaryDetail, WorldCatalogItem } from '@agent-office/shared';
+import { MILESTONES } from '@agent-office/shared/world';
 import { DEFAULT_CURRENCY, formatCoinAmount, formatCoins, formatCoinDelta, speakCoinDelta } from './walletFormat.ts';
 import { joinWithName } from '../uiNames.ts';
 
@@ -26,7 +27,7 @@ export interface LedgerLine {
   title: string;
   /** "难度 3 档 · 返工 1 次，按 2 档发" or "个人钱包付款" */
   detail: string;
-  kind: '薪水' | '购买' | '其他';
+  kind: '薪水' | '购买' | '里程碑奖金' | '里程碑奖励' | '其他';
   /** Signed amount for the list's side: "+270", "−60". */
   amount: string;
   /** The same for a screen reader: "收入 270 金币". */
@@ -75,6 +76,8 @@ export function ledgerDelta(entry: Pick<LedgerEntry, 'kind' | 'gross' | 'memberD
   if (view === 'member') return entry.memberDelta;
   if (view === 'treasury') return entry.treasuryDelta;
   // Everything: the kernel's gross as it is (the UI never adds amounts up); a purchase is money going out.
+  // A reward item moves no money (its gross is only what the item is worth).
+  if (entry.kind === 'reward') return 0;
   return entry.kind === 'purchase' ? -entry.gross : entry.gross;
 }
 
@@ -87,6 +90,8 @@ export function salarySentence(name: string, salary: Pick<SalaryDetail, 'taskTit
 /** What the right-hand number of a row is, in the list it is shown in (block P3c). */
 export function ledgerAmountLabel(kind: LedgerEntry['kind'] | string, view: LedgerView, delta: number): string {
   if (kind === 'purchase') return '花费';
+  if (kind === 'bonus') return '进金库';
+  if (kind === 'reward') return '花费';
   if (kind === 'salary') return view === 'member' ? '到手' : view === 'treasury' ? '进金库' : '共计';
   return delta < 0 ? '支出' : '收入';
 }
@@ -140,6 +145,22 @@ function describeLedgerEntryText(entry: LedgerEntry, ctx: LedgerTextContext): Om
       money: `花 ${formatCoinAmount(entry.gross, currency)}`,
       ids: idParts.join(' · '),
       ...amount,
+    };
+  }
+  if (entry.kind === 'bonus' || entry.kind === 'reward') {
+    const milestoneId = entry.bonus?.milestoneId ?? entry.reward?.milestoneId ?? '';
+    if (milestoneId) idParts.push(`里程碑 ${milestoneId}`);
+    const milestone = MILESTONES.find((m) => m.id === milestoneId)?.name;
+    const why = milestone ? `达成里程碑「${milestone}」` : '达成里程碑';
+    if (entry.kind === 'bonus') {
+      const money = formatCoinAmount(entry.gross, currency);
+      return { title: `${why}，金库得 ${money}`, detail: why, kind: '里程碑奖金', headline: why, money: `金库得 ${money}`, ids: idParts.join(' · '), ...amount };
+    }
+    const itemId = entry.reward?.itemId ?? '';
+    if (itemId) idParts.push(`商品 ${itemId}`);
+    const name = itemName(itemId ? ctx.itemOf(itemId) : null, ctx.catalogLoaded);
+    return {
+      title: `${why}，${who} 得到 ${name}`, detail: why, kind: '里程碑奖励', headline: joinWithName([who, '得到', name]), money: '不花钱', ids: idParts.join(' · '), ...amount,
     };
   }
   // A kind this screen does not know yet (a newer kernel): say what moved, nothing more.

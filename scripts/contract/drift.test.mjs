@@ -4,15 +4,18 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
+import { MILESTONES, checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
 import { contractDir, generate, repoRoot } from './generate.mts';
+import { gridFile, officeGridText } from './office-grid.mts';
 
 // Guards docs/kernel-contract against drift:
 // - ws/*.schema.json vs packages/shared/src/protocol.ts (generated)
 // - world-operations.json vs packages/shared/src/world.ts (WORLD_ROUTES / WORLD_ERROR_CODES) and self-consistency
 // - openapi.yaml vs packages/shared/src/local-projects.ts (LOCAL_PROJECT_ROUTES / LOCAL_PROJECT_ERROR_CODES)
 // - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
-//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts).
+//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts)
+// - crates/kernel/assets/office-grid.json vs the interface's floor plan (generated)
+// - crates/kernel/assets/world-milestones.json vs MILESTONES in packages/shared/src/world.ts
 
 const generated = generate();
 const requireFrom = name => createRequire(path.join(repoRoot, 'packages', name, 'package.json'));
@@ -28,6 +31,14 @@ test('WebSocket contract schemas are up to date with packages/shared/src/protoco
     })
     .map(([name]) => name);
   assert.deepEqual(stale, [], 'refresh with: node --experimental-strip-types scripts/contract/generate.mts --write');
+});
+
+test('the kernel\'s table of cells furniture may stand on is up to date with the interface\'s floor plan', () => {
+  assert.equal(readFileSync(gridFile, 'utf8'), officeGridText(), 'refresh with: node --experimental-strip-types scripts/contract/office-grid.mts --write');
+});
+
+test('the kernel\'s milestones are the ones of packages/shared/src/world.ts', () => {
+  assert.deepEqual(JSON.parse(readFileSync(path.join(repoRoot, 'crates', 'kernel', 'assets', 'world-milestones.json'), 'utf8')), MILESTONES);
 });
 
 test('WebSocket contract schemas have no opaque members', () => {

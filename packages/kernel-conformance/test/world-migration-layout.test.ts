@@ -184,7 +184,9 @@ describe('database version 9 (world layout and ledger rebuild)', { skip }, () =>
     downgradeToV8AndSeed(file);
 
     const second = await restart(t, first);
-    const expectedBalances = { treasury: 80, members: { codex: 940, claude: 500, gemini: 290, 'agent.x:y@z-1': 60 } };
+    // The start-up check finds the milestones of the twelve old deliveries and pays them once.
+    const backfilled = [['delivery-1', 200], ['delivery-10', 400], ['tier3-clean-1', 300]] as const;
+    const expectedBalances = { treasury: 80 + 900, members: { codex: 940, claude: 500, gemini: 290, 'agent.x:y@z-1': 60 } };
 
     const world = await second.api<any>('GET /api/world');
     assert.equal(world.status, 200, JSON.stringify(world.body));
@@ -209,7 +211,12 @@ describe('database version 9 (world layout and ledger rebuild)', { skip }, () =>
 
     const ledgerRes = await second.api<any>('GET /api/world/ledger', { query: { limit: '200' } });
     assert.equal(ledgerRes.status, 200, JSON.stringify(ledgerRes.body));
-    const entries = ledgerRes.body.entries as any[];
+    const bonuses = (ledgerRes.body.entries as any[]).filter(e => e.kind === 'bonus').reverse();
+    assert.deepEqual(bonuses.map(e => [e.id, e.bonus.milestoneId, e.gross]), backfilled.map(([id, coins], i) => [1001 + i, id, coins]));
+    const company = world.body.milestones.filter((m: any) => m.agentId === null && !m.id.startsWith('team-'));
+    assert.deepEqual(company.map((m: any) => [m.id, m.backfilled, m.bonus]).sort(), [...backfilled.map(([id, coins]) => [id, true, coins]), ['first-purchase', true, 0]].sort());
+    assert.equal(world.body.memberStats.codex.deliveries, SAMPLE_SALARIES.filter(s => s.agent === 'codex').length);
+    const entries = (ledgerRes.body.entries as any[]).filter(e => e.kind !== 'bonus');
     assert.equal(entries.length, 19);
     assert.deepEqual(entries.map(e => e.id), Array.from({ length: 19 }, (_, i) => 19 - i));
     const byId = new Map<number, any>(entries.map(e => [e.id, e]));
@@ -249,12 +256,12 @@ describe('database version 9 (world layout and ledger rebuild)', { skip }, () =>
     assert.equal(over.body.code, 'INSUFFICIENT_FUNDS');
     assert.deepEqual((await second.api<any>('GET /api/world')).body.balances, expectedBalances);
 
-    // 6. Sequence preserved: new purchase gets id 1001
+    // 6. Sequence preserved: after the three bonuses (1001 to 1003) a new purchase gets id 1004
     const freshBuy = await second.api<any>('POST /api/world/purchases', {
       body: { itemId: 'apparel.desk.duck-yellow', payer: { kind: 'member', agentId: 'codex' }, requestId: 'req-new-0001' },
     });
     assert.equal(freshBuy.status, 200, JSON.stringify(freshBuy.body));
-    assert.equal(freshBuy.body.entry.id, 1001);
+    assert.equal(freshBuy.body.entry.id, 1004);
 
     // 7. Stop and verify raw SQLite state
     await stopped(second);

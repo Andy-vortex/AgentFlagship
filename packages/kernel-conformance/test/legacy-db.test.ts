@@ -300,6 +300,10 @@ function relocateMoreCodeIndexCopy(folders: TempFolders, origWorkspace: string):
 const FILLED_TABLES = ['app_settings', 'attachments', 'context_packs', 'custom_agents', 'external_source_consents', 'messages', 'project_blueprints',
   'project_memories', 'providers', 'repo_edges', 'repo_files', 'repo_symbols', 'repo_symbols_fts', 'messages_fts', 'schema_migrations', 'sessions'];
 
+/** Rows of `world_milestones` other than the team ones, which a machine with enough CLIs reaches at once. */
+const withoutTeam = (table: string, found: unknown[]) => table !== 'world_milestones' ? found
+  : found.filter(row => { const { milestone_id, agent_id } = JSON.parse(String(row)); return !(['team-5', 'team-12'].includes(milestone_id) && agent_id === ''); });
+
 function checkWorldUpgraded(home: string): void {
   const latest = userVersion(home);
   assert.ok(latest >= LATEST_SCHEMA_VERSION, `user_version ${latest} >= ${LATEST_SCHEMA_VERSION}`);
@@ -307,7 +311,7 @@ function checkWorldUpgraded(home: string): void {
   const world = rows(home, allWorldTables);
   assert.ok(existsSync(dbPath(home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   assert.equal(world.world_profile.length, 1, 'the upgrade writes the office profile');
-  for (const table of allWorldTables.filter(name => name !== 'world_profile')) assert.deepEqual(world[table], [], `${table} starts empty`);
+  for (const table of allWorldTables.filter(name => name !== 'world_profile')) assert.deepEqual(withoutTeam(table, world[table]), [], `${table} starts empty`);
 }
 
 describe('legacy TS v6 database: drafts, uploads, skills, settings, code index', () => {
@@ -774,7 +778,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     assert.equal(profile.length, 1);
     assert.deepEqual([profile[0].id, profile[0].display_name, profile[0].revision], [1, '我的办公室', 1]);
     assert.ok(profile[0].economy_started_at > 0 && profile[0].economy_started_at === profile[0].updated_at);
-    for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(cb[table], [], `${table} starts empty`);
+    for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(withoutTeam(table, cb[table]), [], `${table} starts empty`);
     assert.deepEqual(cb.local_projects, [], 'local_projects starts empty');
   });
 });

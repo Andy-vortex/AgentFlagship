@@ -1,4 +1,4 @@
-//! Equipment: an owned item goes into one of a member's five slots (`validate::APPAREL_SLOTS`).
+//! Equipment: an owned item goes into one of a member's nine slots (`validate::EQUIPMENT_SLOTS`).
 //! Equipping costs nothing and writes no ledger entry.
 //!
 //! Order of the checks (each refusal changes nothing): the member id, the slot and the request
@@ -12,7 +12,8 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 
-use super::{catalog, ledger, profile, validate};
+use super::catalog::{self, Catalog};
+use super::{ledger, profile, validate};
 use crate::error::{ApiError, ApiResult};
 use crate::util;
 
@@ -22,16 +23,11 @@ fn invalid(message: &str) -> ApiError {
     ApiError::bad_request(message, INVALID)
 }
 
-/// `ownedId`: `own_` and 16 lower-case hex digits.
-fn is_owned_id(id: &str) -> bool {
-    id.len() == 20 && id.starts_with("own_") && id[4..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 fn check_path(agent_id: &str, slot: &str) -> ApiResult<()> {
     if !validate::is_agent_id(agent_id) {
         return Err(invalid("成员 id 无效"));
     }
-    if !validate::is_apparel_slot(slot) {
+    if !validate::is_equipment_slot(slot) {
         return Err(invalid("槽位无效"));
     }
     Ok(())
@@ -52,9 +48,14 @@ fn member(conn: &Connection, agent_id: &str, known: bool) -> ApiResult<Value> {
 /// there, and returns the member's `WorldMemberProfile` and whether anything changed. `known`: the
 /// member is in the current agent list. One IMMEDIATE transaction.
 pub fn equip(conn: &mut Connection, agent_id: &str, slot: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
+    equip_from(conn, catalog::builtin(), agent_id, slot, body, known)
+}
+
+/// `equip` with the slots of the items read from `catalog`.
+fn equip_from(conn: &mut Connection, catalog: &Catalog, agent_id: &str, slot: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
     check_path(agent_id, slot)?;
     let owned_id = match body.get("ownedId") {
-        Some(Value::String(id)) if is_owned_id(id) => id.clone(),
+        Some(Value::String(id)) if validate::is_owned_id(id) => id.clone(),
         _ => return Err(invalid("ownedId 应为 own_ 加 16 位小写十六进制")),
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -68,7 +69,7 @@ pub fn equip(conn: &mut Connection, agent_id: &str, slot: &str, body: &Value, kn
     if owner != ledger::member_account(agent_id) {
         return Err(ApiError::conflict("这件物品不属于该成员", Some("NOT_OWNER")));
     }
-    if !catalog::entry(&item_id).is_some_and(|item| item.fits_slot(slot)) {
+    if !catalog.item(&item_id).is_some_and(|item| item.fits_slot(slot)) {
         return Err(ApiError::conflict("这件物品不能装在这个槽位", Some("SLOT_MISMATCH")));
     }
     let current: Option<String> =
@@ -181,6 +182,53 @@ mod tests {
         assert_eq!((never, changed), (emptied, false));
         assert_eq!(ledger::head(&conn).unwrap(), head, "equipment writes no ledger entry");
         assert_eq!(ledger::balances(&conn).unwrap()["members"]["codex"], 270 - 120 - 150, "and moves no money");
+    }
+
+    /// The built-in catalog and one item for each slot it has none for yet: something to hold, a
+    /// chair, a screen and a desk.
+    fn catalog_with_gear() -> Catalog {
+        let mut catalog = catalog::builtin().clone();
+        for (category, slot) in [("apparel", "hand"), ("gear", "chair"), ("gear", "monitor"), ("gear", "deskset")] {
+            let item = json!({
+                "id": format!("{category}.{slot}.test"), "category": category, "name": "样品", "price": 100, "payer": "member",
+                "slot": slot, "stackable": false, "assetKey": format!("{slot}.test.default"),
+            });
+            catalog.items.push(serde_json::from_value(item).unwrap());
+        }
+        catalog
+    }
+
+    #[test]
+    fn hand_and_gear_are_paid_by_the_member_and_equipped_in_their_own_slot_only() {
+        let mut conn = util::test_conn("world-equip-gear");
+        earn(&conn, "codex", "r1");
+        earn(&conn, "codex", "r2");
+        let catalog = catalog_with_gear();
+        let items = ["apparel.hand.test", "gear.chair.test", "gear.monitor.test", "gear.deskset.test"];
+        for (i, (item, slot)) in items.into_iter().zip(["hand", "chair", "monitor", "deskset"]).enumerate() {
+            let tx = conn.transaction().unwrap();
+            let by_treasury = Request { item_id: item.into(), member: None, request_id: format!("req-gear-t{i}") };
+            assert_eq!(purchase::purchase_in(&tx, &catalog, &by_treasury, true, 5).unwrap_err().code, Some("PAYER_MISMATCH"), "{item}");
+            let request = Request { item_id: item.into(), member: Some("codex".into()), request_id: format!("req-gear-m{i}") };
+            let bought = purchase::purchase_in(&tx, &catalog, &request, true, 5).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(bought["owned"]["owner"], "member:codex");
+            let owned = bought["owned"]["id"].as_str().unwrap().to_string();
+            for wrong in validate::EQUIPMENT_SLOTS.into_iter().filter(|s| *s != slot) {
+                let refused = equip_from(&mut conn, &catalog, "codex", wrong, &body(&owned), true);
+                assert_eq!(code(refused), (409, "SLOT_MISMATCH"), "{item} in {wrong}");
+            }
+            let (member, changed) = equip_from(&mut conn, &catalog, "codex", slot, &body(&owned), true).unwrap();
+            assert!(changed);
+            assert_eq!(member["revision"], i + 1);
+            let worn: String = conn
+                .query_row("SELECT owned_id FROM member_equipment WHERE agent_id = 'codex' AND slot = ?", [slot], |r| r.get(0))
+                .unwrap();
+            assert_eq!(worn, owned);
+        }
+        assert_eq!(ledger::balances(&conn).unwrap()["members"]["codex"], 2 * 270 - 4 * 100);
+        let (_, changed) = unequip(&mut conn, "codex", "chair", true).unwrap();
+        assert!(changed, "gear comes off like clothes");
     }
 
     #[test]

@@ -6,9 +6,10 @@ import { repoRoot } from './generate.mts';
 const requireFromConformance = createRequire(path.join(repoRoot, 'packages', 'kernel-conformance', 'package.json'));
 const requireFromUi = createRequire(path.join(repoRoot, 'packages', 'ui', 'package.json'));
 const yaml = requireFromConformance('yaml') as { parse(text: string): unknown };
-const { WORLD_ERROR_CODES, WORLD_ROUTES } = (await import(
+export const { MILESTONES, WORLD_ERROR_CODES, WORLD_ROUTES } = (await import(
   pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href,
 )) as {
+  MILESTONES: readonly unknown[];
   WORLD_ERROR_CODES: readonly string[];
   WORLD_ROUTES: Record<string, { method: string; path: string }>;
 };

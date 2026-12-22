@@ -14,13 +14,13 @@
 //! work: the character before it is in U+2190–U+2BFF or U+1F000–U+1FAFF or is U+FE0F, and the
 //! character after it is in U+2190–U+2BFF or U+1F000–U+1FAFF.
 
-/// The five slots the equipment routes accept (`ApparelSlot`).
+/// `ApparelSlot`: clothes, headwear, glasses and the desk ornament.
 pub const APPAREL_SLOTS: [&str; 5] = ["top", "bottom", "head", "face", "desk"];
 /// Slots an apparel item may name: the five of `ApparelSlot` and the hand-held slot.
 pub const APPAREL_ITEM_SLOTS: [&str; 6] = ["top", "bottom", "head", "face", "desk", "hand"];
 /// `GearSlot`: a member's own desk equipment.
 pub const GEAR_SLOTS: [&str; 3] = ["chair", "monitor", "deskset"];
-/// `EquipmentSlot`: every slot of the catalog, in this order the CHECK on `member_equipment.slot`
+/// `EquipmentSlot`: every slot of the catalog and of the equipment routes, in this order the CHECK on `member_equipment.slot`
 /// (sql/009_world_rebuild.sql).
 pub const EQUIPMENT_SLOTS: [&str; 9] = ["top", "bottom", "head", "face", "desk", "hand", "chair", "monitor", "deskset"];
 
@@ -42,6 +42,15 @@ pub const AGENT_ID_MAX: usize = 128;
 
 pub fn is_apparel_slot(slot: &str) -> bool {
     APPAREL_SLOTS.contains(&slot)
+}
+
+pub fn is_equipment_slot(slot: &str) -> bool {
+    EQUIPMENT_SLOTS.contains(&slot)
+}
+
+/// An owned item's id: `own_` and 16 lower-case hex digits.
+pub fn is_owned_id(id: &str) -> bool {
+    id.len() == 20 && id.starts_with("own_") && id[4..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn is_apparel_item_slot(slot: &str) -> bool {
