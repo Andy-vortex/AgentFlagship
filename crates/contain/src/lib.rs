@@ -16,6 +16,8 @@
 
 pub mod common;
 
+pub mod volume;
+
 #[cfg(unix)]
 pub mod posix;
 
