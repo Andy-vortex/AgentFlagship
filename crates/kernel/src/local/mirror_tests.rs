@@ -144,6 +144,8 @@ struct Fake {
     cloud_at_scan: Vec<&'static str>,
     /// `Source::stamp` says "only in the cloud" (seen at copy time).
     cloud_at_copy: Vec<&'static str>,
+    /// `Source::stamp` fails as if the file were gone (seen at copy time).
+    gone_at_copy: Vec<&'static str>,
     /// `Source::read` fails with this error (seen at copy time).
     unreadable: Vec<(&'static str, MakeError)>,
     /// The file's size seems to change during the first `n` copy attempts.
@@ -172,6 +174,9 @@ impl Probe for Fake {
 
 impl Source for Fake {
     fn stamp(&self, path: &Path) -> io::Result<Stamp> {
+        if named(path, &self.gone_at_copy) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
         let mut stamp = Native.stamp(path)?;
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let call = {
@@ -959,4 +964,112 @@ async fn measure_two_thousand_files_of_two_gib() {
         worktree_ms,
         (finished - started).as_millis()
     );
+}
+
+// L3-R: git can leave a file out without an error (a path too long for it, a file gone from the work
+// tree before `git add`); the check after the import's commit fails it and nothing is left behind.
+#[tokio::test]
+async fn a_file_git_did_not_record_fails_the_import() {
+    let (user, _data, area) = setup("l3r-unrecorded");
+    put(&user, "a.txt", b"a");
+    put(&user, "b.txt", b"b");
+    let before = snapshot(&user, true);
+    let base = area.base().to_path_buf();
+    let fake = Fake {
+        after: Some(Box::new(move |rel, _| {
+            if rel == "b.txt" {
+                let staging = fs::read_dir(&base)?.flatten().find(|e| e.file_name().to_string_lossy().starts_with(STAGING_PREFIX)).unwrap();
+                fs::remove_file(staging.path().join("b.txt"))?;
+            }
+            Ok(())
+        })),
+        ..Fake::default()
+    };
+    let result = import_plain(&area, &ScanOptions::v1(), &fake).await;
+    assert!(matches!(&result, Err(MirrorError::Unclean(e)) if e.contains("b.txt")), "{result:?}");
+    assert!(names(area.base()).is_empty(), "left behind: {:?}", names(area.base()));
+    assert_eq!(snapshot(&user, true), before);
+}
+
+// L3-R: a sync whose check fails after its commit puts `main` back at the commit it had (not at the
+// new one), with the old content.
+#[tokio::test]
+async fn a_sync_that_fails_after_its_commit_goes_back_to_the_commit_before() {
+    let (user, _data, area) = setup("l3r-aftercommit");
+    put(&user, "a.txt", b"a");
+    put(&user, "b.txt", b"b");
+    let first = import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    let mirror = area.mirror();
+    let b = put(&user, "b.txt", b"b changed");
+    fs::File::options().write(true).open(&b).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+    let before = snapshot(&user, true);
+    let in_mirror = mirror.clone();
+    let fake = Fake {
+        after: Some(Box::new(move |rel, _| if rel == "b.txt" { fs::remove_file(in_mirror.join("b.txt")) } else { Ok(()) })),
+        ..Fake::default()
+    };
+    let result = sync_plain(&area, &ScanOptions::v1(), &fake).await;
+    assert!(matches!(&result, Err(MirrorError::Unclean(e)) if e.contains("b.txt")), "{result:?}");
+    assert_eq!(git_text(&mirror, &["rev-parse", "HEAD"]), first.head, "main was left at the failed commit");
+    assert_eq!(git_text(&mirror, &["status", "--porcelain", "--untracked-files=all", "--ignored"]), "");
+    assert_eq!(fs::read(mirror.join("b.txt")).unwrap(), b"b");
+    assert_eq!(snapshot(&user, true), before);
+}
+
+// L3-R: a file that is gone (or whose details cannot be read) when it is copied is listed; the rest
+// is imported.
+#[tokio::test]
+async fn a_file_gone_at_copy_time_is_listed() {
+    let (user, _data, area) = setup("l3r-gone");
+    put(&user, "a.txt", b"a");
+    put(&user, "gone.txt", b"g");
+    let before = snapshot(&user, true);
+    let fake = Fake { gone_at_copy: vec!["gone.txt"], ..Fake::default() };
+    let outcome = import_plain(&area, &ScanOptions::v1(), &fake).await.unwrap();
+    assert_eq!(outcome.skipped, vec![Skipped { rel: "gone.txt".into(), reason: GONE.into() }]);
+    assert_eq!(tracked(&area.mirror()), vec!["a.txt".to_string()]);
+    assert_eq!(snapshot(&user, true), before);
+}
+
+// L3-R: the mirror's .git renamed, emptied or missing HEAD, in a data folder that is itself a Git
+// repository with uncommitted edits: sync refuses and touches neither that repository nor the mirror.
+#[tokio::test]
+async fn a_broken_mirror_git_never_lets_sync_reach_the_repository_around_it() {
+    for case in ["renamed", "empty", "no-head"] {
+        let (user, data, area) = setup(&format!("l3r-broken-{case}"));
+        put(&user, "a.txt", b"a");
+        git_raw(&data, &["init", "-q"], &[]);
+        put(&data, "dotfile", b"committed");
+        git_raw(&data, &["add", "dotfile"], &[]);
+        git_raw(
+            &data,
+            &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "dot"],
+            &[],
+        );
+        put(&data, "dotfile", b"edited, not committed");
+        put(&data, "untracked-outer.txt", b"outer untracked");
+        let outer_head = git_text(&data, &["rev-parse", "HEAD"]);
+        let outer_index = fs::read(data.join(".git").join("index")).unwrap();
+        import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+        let mirror = area.mirror();
+        match case {
+            "renamed" => fs::rename(mirror.join(".git"), mirror.join(".git.bak")).unwrap(),
+            "empty" => {
+                fs::remove_dir_all(mirror.join(".git")).unwrap();
+                fs::create_dir(mirror.join(".git")).unwrap();
+            }
+            _ => fs::remove_file(mirror.join(".git").join("HEAD")).unwrap(),
+        }
+        put(&mirror, "stray.txt", b"x");
+        put(&user, "a.txt", b"changed");
+        let before = snapshot(&user, true);
+        let result = sync_plain(&area, &ScanOptions::v1(), &Native).await;
+        assert!(matches!(result, Err(MirrorError::NotImported) | Err(MirrorError::Git(_))), "{case}: {result:?}");
+        assert_eq!(fs::read(data.join("dotfile")).unwrap(), b"edited, not committed", "{case}: the outer work tree was reset");
+        assert!(data.join("untracked-outer.txt").exists(), "{case}: the outer repository was cleaned");
+        assert_eq!(git_text(&data, &["rev-parse", "HEAD"]), outer_head, "{case}: the outer HEAD moved");
+        assert_eq!(fs::read(data.join(".git").join("index")).unwrap(), outer_index, "{case}: the outer index changed");
+        assert!(mirror.join("stray.txt").exists(), "{case}: clean ran");
+        assert_eq!(snapshot(&user, true), before, "{case}");
+    }
 }
