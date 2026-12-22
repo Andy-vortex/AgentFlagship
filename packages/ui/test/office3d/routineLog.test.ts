@@ -138,3 +138,24 @@ test('another room: everything begins anew; a facility bought on the way leaves 
   }
   assert.ok(kept > 20);
 });
+
+test('whoever gets work leaves at once, and is not sent back to it when the work is over soon', () => {
+  const input = office(15);
+  let stays = 0;
+  for (let b = 0; b < 20; b++) {
+    const log = new RoutineLog(true);
+    const t = b * 8 * IDLE_SLOT_MS + 3 * IDLE_SLOT_MS;
+    const before = routineAt({ ...input, now: t }, log);
+    for (const [who, from] of [...before.stays, ...before.actions].filter(x => x.start < t && x.leave > t + 4000).map(x => [x.id, x.start] as const)) {
+      const at = (now: number, activity: 'working' | 'resting') => routineAt({
+        ...input, now, members: input.members.map(m => (m.id === who ? { ...m, activity, restingSince: activity === 'resting' ? now : undefined } : m)),
+      }, log);
+      for (const v of [at(t + 1000, 'working'), at(t + 2000, 'resting')]) {
+        assert.ok(!v.spots.has(who) && !v.acts.has(who) && !v.props.has(who), `${who} at ${t}, set out at ${from}`);
+        assert.ok(![...v.stays, ...v.actions].some(x => x.id === who));
+      }
+      stays++;
+    }
+  }
+  assert.ok(stays > 20, String(stays));
+});
