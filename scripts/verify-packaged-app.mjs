@@ -497,12 +497,20 @@ export function findDescendantProcesses(rootPid, processList) {
 }
 
 /**
- * Determine whether a process snapshot entry corresponds to the packaged Rust kernel binary.
+ * Determine whether a process snapshot entry corresponds to the packaged Rust kernel binary. The file
+ * it runs decides when the system told it; only without that do the command line and the name count. A
+ * process can rename itself, and Linux cuts the name to 15 characters, too short for the kernel's.
  */
 export function isKernelProcessEntry(entry, platform = process.platform) {
   if (!entry) return false;
   const expected = kernelBinaryName(platform).toLowerCase();
-  const candidates = [entry.executablePath, entry.command, entry.name].filter(
+  const executablePath = String(entry.executablePath ?? '').trim();
+  if (executablePath) {
+    // Linux adds the mark when the file was removed or replaced while it runs.
+    const file = platform === 'linux' ? executablePath.replace(/ \(deleted\)$/, '') : executablePath;
+    return path.win32.basename(file).toLowerCase() === expected;
+  }
+  const candidates = [entry.command, entry.name].filter(
     (v) => typeof v === 'string' && v.trim().length > 0,
   );
   for (const raw of candidates) {
@@ -513,27 +521,27 @@ export function isKernelProcessEntry(entry, platform = process.platform) {
   return false;
 }
 
-function listLinuxProcesses() {
+function listLinuxProcesses({ proc = fs }) {
   const result = [];
-  const entries = fs.readdirSync('/proc');
+  const entries = proc.readdirSync('/proc');
   for (const name of entries) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
     try {
-      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      const status = proc.readFileSync(`/proc/${pid}/status`, 'utf8');
       const ppidMatch = /^PPid:\s*(\d+)/m.exec(status);
       const nameMatch = /^Name:\s*(.+)$/m.exec(status);
       if (!ppidMatch) continue;
       const ppid = Number(ppidMatch[1]);
       let executablePath = '';
       try {
-        executablePath = fs.readlinkSync(`/proc/${pid}/exe`);
+        executablePath = proc.readlinkSync(`/proc/${pid}/exe`);
       } catch {
         // Permission or race; fall back to cmdline/comm
       }
       let command = '';
       try {
-        command = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
+        command = proc.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
       } catch {
         // ignore
       }
@@ -621,11 +629,12 @@ function listWindowsProcesses(limits) {
 /**
  * Every process of this machine. Throws with the reason when they cannot be read: an empty list would
  * say that a process is not there, which nobody has looked at. `limits.timeoutMs` is how long the
- * command may take (Linux reads /proc and runs none); `limits.exec` stands in for it in tests.
+ * command may take (Linux reads /proc and runs none); `limits.exec` stands in for it in tests,
+ * and `limits.proc` for the `fs` that reads /proc.
  */
 export function listSystemProcesses(platform = process.platform, limits = {}) {
   const asked = { ...limits, timeoutMs: limits.timeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] };
-  if (platform === 'linux') return listLinuxProcesses();
+  if (platform === 'linux') return listLinuxProcesses(asked);
   if (platform === 'darwin') return listDarwinProcesses(asked);
   if (platform === 'win32') return listWindowsProcesses(asked);
   throw new Error(`不会读 ${platform} 的进程列表`);
