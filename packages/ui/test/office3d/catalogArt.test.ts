@@ -6,6 +6,7 @@ import { GEAR_REGISTRY } from '../../src/office3d/logic/gear.ts';
 import { PET_REGISTRY } from '../../src/office3d/logic/pets.ts';
 import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, PET_CORNER_KEY, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
+import { CATALOG_COUNTS, CATALOG_TOTAL } from '../fixtures/catalogCounts.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 
@@ -21,16 +22,16 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: 189 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 195);
+test('catalog 2027.2: every item has art, only the 6 room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, CATALOG_TOTAL);
   const keys = placeholderAssetKeys(CATALOG.items);
   assert.equal(keys.length, 6);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing and gear, all 65 furniture items, all 30 pieces of decor, the pets and their corner have art.
+  // Every character, every piece of clothing and gear, all furniture items, all pieces of decor, the pets and their corner have art.
   for (const item of CATALOG.items) {
     if (item.category !== 'room') assert.ok(!isPlaceholder(item), item.id);
   }
-  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
+  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, CATALOG_COUNTS.furniture);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {

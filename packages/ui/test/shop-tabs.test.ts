@@ -14,6 +14,7 @@ import { itemIcon } from '../src/components/world/itemIcons.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
+import { CATALOG_COUNTS } from './fixtures/catalogCounts.ts';
 
 const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
@@ -165,8 +166,8 @@ test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by p
   const furniture = itemsForTab(CATALOG, 'furniture');
   assert.ok(itemsInGroup(furniture, 'pantry').every(i => i.zone === 'pantry'));
   assert.equal(itemsInGroup(furniture, 'pantry').length, 12);
-  assert.equal(itemsInGroup(furniture, null).length, 65);
-  assert.equal(itemsInGroup(furniture, 'hand').length, 65, 'a group of another tab hides nothing');
+  assert.equal(itemsInGroup(furniture, null).length, CATALOG_COUNTS.furniture);
+  assert.equal(itemsInGroup(furniture, 'hand').length, CATALOG_COUNTS.furniture, 'a group of another tab hides nothing');
 });
 
 test('the small picture beside an item is its own kind: no clothes, no gear, no furniture, no pet without one, and a book is no cup', () => {
