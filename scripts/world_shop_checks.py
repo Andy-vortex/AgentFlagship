@@ -192,11 +192,13 @@ def question_closed(s):
         'sets': lambda: s.tid('shop-view-sets').click(),
         'member': lambda: s.tid('shop-member-select').select_option('codex'),
     }
-    # Typed letter by letter: the first one closes the question, and the search keeps the focus for the rest.
+    # Typed letter by letter: the first one closes the question, and the search keeps the focus for the rest,
+    # with the item still in the list (its 买 is where the focus would go).
     ask()
     page.keyboard.press('/')
-    page.keyboard.type('红色 棒球')
-    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '红色 棒球'), (s.focused(), s.tid('shop-search').input_value())
+    page.keyboard.type('蓝色')
+    expect(s.item(CAP)).to_have_count(1)
+    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '蓝色'), (s.focused(), s.tid('shop-search').input_value())
     expect(s.tid('shop-confirm')).to_have_count(0)
     for name, go in ways.items():
         ask()
@@ -244,7 +246,8 @@ def while_buying(s):
 def scrolled_away(s):
     page = s.page
     s.open('apparel')
-    s.tid('shop-clear').click()
+    if s.tid('shop-clear').count():
+        s.tid('shop-clear').click()
     assert int(s.tid('shop-list').get_attribute('data-count')) >= COUNTS['longList']
     # The numbers on the items are what the arrow keys go by: from 0, without a gap.
     numbers = page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => Number(e.dataset.cellIndex))')
@@ -297,7 +300,9 @@ def after_it_is_gone(s, out):
     def ids():
         return page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => e.dataset.itemId)')
     s.tid('shop-search').fill('棒球帽')
-    a, b, c = ids()  # blue is owned by now
+    if s.item(CAP).count():  # owned by now, when the other parts ran before
+        buy(CAP)
+    a, b, c = ids()
     buy(a)
     assert (s.focused(), s.focused_item()) == ('shop-item', b), (s.focused(), s.focused_item())
     expect(s.tid('shop-said')).to_contain_text('已买到「')
