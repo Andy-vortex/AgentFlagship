@@ -31,8 +31,14 @@ export interface Picture { size: number; rgba: Uint8Array }
 const FINE = 4;
 /** Free pixels around the thing. */
 const MARGIN = 5;
-/** Colour and strength of the thin line that parts a white thing from a white ground, and of the shadow. */
+/**
+ * The thin line around the thing: dark around light parts, which so stand out on a white ground, and light around dark
+ * ones (black headphones, black trousers) for the dark theme. In between the one fades into the other.
+ */
 const EDGE = { rgb: [58, 48, 66], alpha: 0.34 } as const;
+const LIGHT_EDGE = { rgb: [226, 230, 240], alpha: 0.78 } as const;
+/** Brightness (sRGB, 0..255) of the parts next to it where the line is all light, and where it is all dark. */
+const DARK_PART = [84, 128] as const;
 const SHADOW = { rgb: [58, 48, 66], alpha: 0.2 } as const;
 
 const toSrgb = (l: number) => (l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055);
@@ -138,15 +144,21 @@ export function render(soup: Soup, view: View, size: number): Picture {
   const rgba = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const i = y * size + x;
-    let near = 0;
+    let [near, around, weight] = [0, 0, 0];
     for (const [ox, oy, k] of [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 0.7], [1, -1, 0.7], [-1, 1, 0.7], [-1, -1, 0.7]]) {
       const [a, b] = [x + ox, y + oy];
-      if (a >= 0 && b >= 0 && a < size && b < size) near = Math.max(near, cover[b * size + a] * k);
+      if (a < 0 || b < 0 || a >= size || b >= size) continue;
+      const [j, w] = [b * size + a, cover[b * size + a] * k];
+      near = Math.max(near, w);
+      around += w * (0.299 * color[j * 3] + 0.587 * color[j * 3 + 1] + 0.114 * color[j * 3 + 2]);
+      weight += w;
     }
+    const dark = weight ? clamp01((DARK_PART[1] - around / weight) / (DARK_PART[1] - DARK_PART[0])) : 0;
+    const blend = (a: number, b: number) => a + (b - a) * dark;
     const far = view.shadow ? Math.hypot((x + 0.5 - gx) / rx, (y + 0.5 - gy) / ry) : 2;
     const layers = [
       { rgb: [color[i * 3], color[i * 3 + 1], color[i * 3 + 2]], alpha: cover[i] },
-      { rgb: EDGE.rgb, alpha: near * EDGE.alpha },
+      { rgb: EDGE.rgb.map((v, k) => blend(v, LIGHT_EDGE.rgb[k])), alpha: near * blend(EDGE.alpha, LIGHT_EDGE.alpha) },
       { rgb: SHADOW.rgb, alpha: SHADOW.alpha * clamp01((1.05 - far) / 0.55) },
     ];
     let [alpha, r, g, b] = [0, 0, 0, 0];

@@ -5,8 +5,12 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { WorldCatalog } from '@agent-office/shared';
+import * as THREE from 'three';
+import type { CatalogCategory, WorldCatalog } from '@agent-office/shared';
 import { THUMB_PX, thumbExemption, thumbFile, thumbUrl } from '../../src/office3d/logic/thumbs.ts';
+import { DRAWERS, NOT_IN_THE_SHOP, soupOf } from '../../src/office3d/offscreen/itemModel.ts';
+import { render } from '../../src/office3d/offscreen/raster.ts';
+import { part } from '../../src/office3d/scene/accessoryShapes.ts';
 import { MODELS_BUDGET_BYTES, readAssetFacts } from '../../../../scripts/assets-notices.mjs';
 import { THUMBS_DIR, TOLERANCE, checkThumbs, difference, openModels, thumbOf } from '../../../../scripts/make-thumbs.mjs';
 import { decodePng } from '../../../../scripts/thumbs/png.mjs';
@@ -46,6 +50,39 @@ test('the pictures are what the shapes look like today, and a changed, missing o
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a kind of thing is drawn, or has its reason, or is not sold at all; a new one without a drawer stops the script', async () => {
+  const sold = new Set(CATALOG.items.map(i => i.category));
+  const all: Record<CatalogCategory, true> = { character: true, apparel: true, gear: true, furniture: true, decor: true, room: true, facility: true, pet: true };
+  for (const category of Object.keys(all) as CatalogCategory[]) {
+    const ways = [!!DRAWERS[category], thumbExemption({ category }) !== null, NOT_IN_THE_SHOP.includes(category)];
+    assert.equal(ways.filter(Boolean).length, 1, `${category}: drawn, exempt, not sold = ${ways}`);
+    if (ways[2]) assert.ok(!sold.has(category), `${category} is sold now: write its drawer (offscreen/itemModel.ts, DRAWERS)`);
+  }
+  const chair = { ...CATALOG.items.find(i => i.category === 'furniture')!, id: 'gear.chair.test', category: 'gear' as const, slot: 'chair' as const, assetKey: 'chair.test.red' };
+  await assert.rejects(thumbOf(chair, openModels()), /gear\.chair\.test: nothing to draw for chair\.test\.red; add its category to DRAWERS/);
+  assert.match((await checkThumbs(THUMBS_DIR, { ...CATALOG, items: [chair] }))[0], /gear\.chair\.test .*: no picture chair\.test\.red\.png/, 'its fallback in the shop is not enough');
+  // With a drawer it has one like everything else.
+  const box = part(new THREE.BoxGeometry(0.4, 0.5, 0.4), '#d9434a');
+  const png = await thumbOf(chair, openModels(), { gear: () => Promise.resolve({ soup: soupOf([box]), view: { yaw: 28, pitch: 20 } }) });
+  const { rgba } = decodePng(png);
+  assert.ok(rgba.filter((_: number, i: number) => i % 4 === 3 && rgba[i] > 128).length > 2000);
+});
+
+test('dark things have a light line around them, light things a dark one', () => {
+  const lineOf = (color: string) => {
+    const { rgba } = render(soupOf([part(new THREE.BoxGeometry(1, 1, 1), color)]), { yaw: 0, pitch: 0 }, 48);
+    // The last pixel of the middle row that shows at all, just outside the box.
+    for (let x = 47; x >= 0; x--) {
+      const i = (24 * 48 + x) * 4;
+      if (rgba[i + 3] > 40) return [...rgba.subarray(i, i + 4)];
+    }
+    return [];
+  };
+  const [black, white] = [lineOf('#2f3238'), lineOf('#ffffff')];
+  assert.ok(Math.min(...black.slice(0, 3)) > 190 && black[3] > 150, `around black: ${black}`);
+  assert.ok(Math.max(...white.slice(0, 3)) < 90 && white[3] < 110, `around white: ${white}`);
 });
 
 test('the same item gives the same bytes every time, and two items never the same picture', async () => {

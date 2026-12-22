@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FROM_MODELS, THUMB_PX, thumbExemption, thumbFile } from '../packages/ui/src/office3d/logic/thumbs.ts';
-import { itemModel } from '../packages/ui/src/office3d/offscreen/itemModel.ts';
+import { DRAWERS, itemModel } from '../packages/ui/src/office3d/offscreen/itemModel.ts';
 import { readModels } from '../packages/ui/src/office3d/offscreen/models.ts';
 import { reduceColors, render } from '../packages/ui/src/office3d/offscreen/raster.ts';
 import { decodePng, encodeIndexed } from './thumbs/png.mjs';
@@ -37,9 +37,9 @@ export const openModels = () => readModels((model) => readFileSync(path.join(MOD
 export const picturedItems = (catalog) => catalog.items.filter((item) => thumbExemption(item) === null);
 
 /** The picture of one item as the bytes of a PNG. */
-export async function thumbOf(item, models) {
-  const model = await itemModel(item, models);
-  if (!model) throw new Error(`${item.id}: nothing to draw for ${item.assetKey}; add its shape or an exemption (packages/ui/src/office3d/logic/thumbs.ts)`);
+export async function thumbOf(item, models, drawers = DRAWERS) {
+  const model = await itemModel(item, models, drawers);
+  if (!model) throw new Error(`${item.id}: nothing to draw for ${item.assetKey}; add its category to DRAWERS or its shape to the drawer (packages/ui/src/office3d/offscreen/itemModel.ts)`);
   return encodeIndexed(reduceColors(render(model.soup, model.view, THUMB_PX), COLORS), THUMB_PX);
 }
 
