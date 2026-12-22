@@ -202,6 +202,9 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       inventory: clone(owned),
       catalogVersion: catalog.version,
       ledgerHead: ledger.length ? ledger[ledger.length - 1].id : 0,
+      // The offline world has no layout routes yet: nothing stands, every place looks default.
+      layout: { level: owned.filter(o => o.itemId.startsWith('room.')).length, placements: [], decor: {}, revision: 0 },
+      quarantined: 0,
     };
   }
 
@@ -438,6 +441,11 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
           case 'equip': return equip(params.agentId, params.slot, body);
           case 'unequip': return unequip(params.agentId, params.slot);
           case 'updateMemberProfile': return updateMember(params.agentId, body);
+          // The offline world does not play the layout routes yet; nothing in the interface calls them.
+          case 'placeFurniture':
+          case 'putAwayFurniture':
+          case 'chooseDecor':
+          case 'clearDecor': return { status: 501, body: { error: '离线演示还不能布置办公室', code: 'NOT_IMPLEMENTED' } };
         }
       };
       return { name, run };

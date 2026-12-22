@@ -4,12 +4,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
 import { contractDir, generate } from './generate.mts';
+import { gridFile, officeGridText } from './office-grid.mts';
 
 // Guards docs/kernel-contract against drift:
 // - ws/*.schema.json vs packages/shared/src/protocol.ts (generated)
 // - world-operations.json vs packages/shared/src/world.ts (WORLD_ROUTES / WORLD_ERROR_CODES) and self-consistency
 // - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
-//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts).
+//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts)
+// - crates/kernel/assets/office-grid.json vs the interface's floor plan (generated)
 
 const generated = generate();
 
@@ -24,6 +26,10 @@ test('WebSocket contract schemas are up to date with packages/shared/src/protoco
     })
     .map(([name]) => name);
   assert.deepEqual(stale, [], 'refresh with: node --experimental-strip-types scripts/contract/generate.mts --write');
+});
+
+test('the kernel\'s table of cells furniture may stand on is up to date with the interface\'s floor plan', () => {
+  assert.equal(readFileSync(gridFile, 'utf8'), officeGridText(), 'refresh with: node --experimental-strip-types scripts/contract/office-grid.mts --write');
 });
 
 test('WebSocket contract schemas have no opaque members', () => {

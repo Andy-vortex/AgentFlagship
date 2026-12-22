@@ -67,6 +67,7 @@ function snap(over: Partial<WorldSnapshot> & { revision?: number; started?: numb
     inventory: [],
     catalogVersion: 'v',
     ledgerHead: over.head ?? 0,
+    layout: { level: 0, placements: [], decor: {}, revision: 0 }, quarantined: 0,
   };
 }
 

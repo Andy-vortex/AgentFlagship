@@ -59,6 +59,9 @@
     },
     {
       "$ref": "#/$defs/message.LEDGER_APPENDED"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_LAYOUT_UPDATED"
     }
   ],
   "$defs": {
@@ -471,6 +474,21 @@
         "type",
         "entries",
         "balances"
+      ]
+    },
+    "message.WORLD_LAYOUT_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_LAYOUT_UPDATED"
+        },
+        "layout": {
+          "$ref": "#/$defs/WorldLayout"
+        }
+      },
+      "required": [
+        "type",
+        "layout"
       ]
     },
     "AgentInfo": {
@@ -1232,6 +1250,38 @@
         "deletions",
         "status",
         "diff"
+      ]
+    },
+    "FurniturePlacement": {
+      "type": "object",
+      "properties": {
+        "ownedId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "col": {
+          "type": "number"
+        },
+        "row": {
+          "type": "number"
+        },
+        "rotation": {
+          "enum": [
+            0,
+            180,
+            90,
+            270
+          ]
+        }
+      },
+      "required": [
+        "ownedId",
+        "itemId",
+        "col",
+        "row",
+        "rotation"
       ]
     },
     "LandedAssetRef": {
@@ -2613,6 +2663,46 @@
         "members"
       ]
     },
+    "WorldLayout": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "number"
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FurniturePlacement"
+          }
+        },
+        "decor": {
+          "type": "object",
+          "properties": {
+            "floor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "wall": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "light": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "window": {
+              "$ref": "#/$defs/EquippedItem"
+            }
+          }
+        },
+        "revision": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "level",
+        "placements",
+        "decor",
+        "revision"
+      ]
+    },
     "WorldMemberProfile": {
       "type": "object",
       "properties": {
@@ -2672,6 +2762,18 @@
               "$ref": "#/$defs/EquippedItem"
             },
             "desk": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "hand": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "chair": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "monitor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "deskset": {
               "$ref": "#/$defs/EquippedItem"
             }
           }
