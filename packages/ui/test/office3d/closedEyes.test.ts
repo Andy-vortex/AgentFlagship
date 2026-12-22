@@ -88,3 +88,16 @@ test('closed eyes cost no triangle', async () => {
     undo();
   }
 });
+
+test('the open eyes do not stay on the GPU behind closed ones, and nothing is freed for no reason', async () => {
+  const head = await headOf(CHARACTER_MODELS[0]);
+  let freed = 0;
+  head.geometry.addEventListener('dispose', () => { freed += 1; });
+  const wake = cutMesh(head, { asleep: true });
+  assert.equal(freed, 1, 'asleep: the model as loaded is no longer shown');
+  const calm = cutMesh(head, { worried: true });
+  assert.equal(freed, 1, 'it was not shown before either');
+  calm();
+  wake();
+  assert.equal(freed, 1, 'awake: it is shown again');
+});

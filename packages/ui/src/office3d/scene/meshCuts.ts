@@ -74,6 +74,9 @@ function apply(mesh: THREE.SkinnedMesh, state: State): void {
   state.key = index ? `cut:${full.uuid}:${name}${cuts.worried ? '|worried' : ''}${cuts.asleep ? '|asleep' : ''}` : null;
   mesh.geometry = index && state.key ? acquireGeometry(state.key, () => copyWith(full, index, cuts)) : full;
   if (old) releaseGeometry(old);
+  // The model's own geometry leaves the GPU with the last person who shows it: otherwise what is uploaded would depend
+  // on who was seen before (somebody who comes in awake and then falls asleep). Whoever still shows it uploads it again.
+  else if (state.key) full.dispose();
 }
 
 /** Leaves `cuts` out of `mesh`, on top of what is left out already. Returns the undo of just these. */
