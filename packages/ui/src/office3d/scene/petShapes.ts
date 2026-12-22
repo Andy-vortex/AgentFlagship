@@ -263,8 +263,8 @@ function dog(kind: 'shiba' | 'corgi', near: boolean): Piece[] {
     ...leg(PART.legBL, -0.05, z1, top, 0.03, upper, c.pale, near), ...leg(PART.legBR, 0.05, z1, top, 0.03, upper, c.pale, near),
   );
   // A scarf (shiba) or a collar with a tag (corgi).
-  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(0.072, 0.079, corgi ? 0.018 : 0.026, 8, 1, true), c.collar, [0, B[1] + (corgi ? 0.046 : 0.064), corgi ? 0.086 : 0.064], [0.6, 0, 0])]);
-  if (corgi) out.push([PART.body, part(tag(0.0145), '#f2c33c', [0, B[1] + 0.012, 0.152])]);
+  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(corgi ? 0.078 : 0.072, corgi ? 0.085 : 0.079, corgi ? 0.02 : 0.026, 8, 1, true), c.collar, [0, B[1] + (corgi ? 0.026 : 0.064), corgi ? 0.094 : 0.064], [corgi ? 0.8 : 0.6, 0, 0])]);
+  if (corgi) out.push([PART.body, part(tag(0.0145), '#f2c33c', [0, B[1] - 0.044, 0.156])]);
   else out.push([PART.body, part(triangle(0.05, -0.07), c.collar, [0, B[1] + 0.052, 0.114], [-0.12, 0, 0])]);
   return out;
 }

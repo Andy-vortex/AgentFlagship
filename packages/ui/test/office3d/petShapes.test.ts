@@ -171,7 +171,7 @@ test('the collar of the corgi stays clear of its chin, also when it lifts its he
     assert.ok(collar.length > 0);
     const front = collar.reduce((m, v) => (v.z > m.z ? v : m));
     const chin = Math.min(...at.filter((v, i) => b.parts[i] === PART.head && Math.abs(v.x) < 0.05 && v.z > front.z - 0.05).map(v => v.y));
-    assert.ok(front.y < chin - 0.012, `${over.act}: collar at ${front.y.toFixed(3)}, chin at ${chin.toFixed(3)}`);
+    assert.ok(front.y < chin - 0.04, `${over.act}: collar at ${front.y.toFixed(3)}, chin at ${chin.toFixed(3)}`);
   }
 });
 
