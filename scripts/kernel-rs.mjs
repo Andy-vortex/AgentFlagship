@@ -69,6 +69,7 @@ export const FILE_SECONDS = {
   'flow-review-integrity.test.ts': 86,
   'flow-rework.test.ts': 90,
   'flow-run.test.ts': 37,
+  'flow-scheduling.test.ts': 400,
   'flow-team.test.ts': 34,
   'flow-usage.test.ts': 30,
   'flow-workers.test.ts': 64,
