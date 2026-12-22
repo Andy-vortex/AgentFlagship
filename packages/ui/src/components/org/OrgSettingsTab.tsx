@@ -9,6 +9,7 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useMemberNames } from '../../world/hooks';
 import { BadgeDot } from './BadgeDot';
 import { EnforceDialog } from './EnforceDialog';
+import { OrgChart } from './OrgChart';
 import { PositionEditor } from './PositionEditor';
 import {
   addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
@@ -168,7 +169,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const openTurn = (to: 'on' | 'off') => { setTurnProblem(null); setFindings(null); setTurning(to); };
 
   const people = [...agents.filter((a) => a.installed).map((a) => a.id)];
-  for (const m of draft.members) if (m.positionId && !people.includes(m.agentId)) people.push(m.agentId);
+  for (const m of draft.members) if ((m.positionId || m.departmentId || m.reportsTo) && !people.includes(m.agentId)) people.push(m.agentId);
   const inList = new Set(agents.filter((a) => a.installed).map((a) => a.id));
 
   return (
@@ -290,9 +291,11 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
         </ul>
       </section>
 
+      <OrgChart draft={draft} people={people} agents={agents} nameOf={nameOf} onChange={edit} />
+
       <section aria-label="全公司规则" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">全公司规则</h3>
-        {([['subtreeDispatch', '主控只能把活派给自己的下属', '按“汇报给谁”往下算'], ['reviewerOutranks', '复核人的职级要高过所有干活的人', '不满足就停在“受阻，未合入”']] as const).map(([key, label, note]) => (
+        {([['subtreeDispatch', '主控只能把活派给自己的下属', '按架构图里的连线往下算'], ['reviewerOutranks', '复核人的职级要高过所有干活的人', '不满足就停在“受阻，未合入”']] as const).map(([key, label, note]) => (
           <label key={key} className="flex items-start gap-2 py-1.5 cursor-pointer">
             <input
               type="checkbox" data-testid={`org-rule-${key}`} checked={draft.rules[key]} onChange={(e) => edit({ ...draft, rules: { ...draft.rules, [key]: e.target.checked } })}
