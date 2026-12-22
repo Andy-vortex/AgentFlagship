@@ -38,12 +38,13 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
-  const Icon = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
+  // One of the icons imported above or in itemIcons.ts, never a new component.
+  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   return (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
-      <Icon {...icon} />
+      {React.createElement(picture, icon)}
     </span>
   );
 }
