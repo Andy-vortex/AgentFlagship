@@ -17,6 +17,7 @@ import {
   resolvePackagedAppExecutable,
   sanitizeLogText,
   verifyPackagedApp,
+  resultLines,
 } from './verify-packaged-app.mjs';
 import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
 
@@ -498,6 +499,7 @@ function createMockCdp(onCloseTarget) {
   return () => ({
     async open() {},
     async send(method, params) {
+      if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ url: 'http://127.0.0.1:3001/' }] };
       if (method === 'Target.getTargets') {
         return { targetInfos: [{ targetId: 't-1', type: 'page', url: 'http://127.0.0.1:3001/' }] };
       }
@@ -654,6 +656,114 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
     } finally {
       cleanupDir(root);
     }
+  }
+});
+
+/**
+ * Runs the whole check against a fake app whose page answers through `answer(method, params, timeoutMs, next)`;
+ * `next` gives the answer of a page that is fine. Returns the result or error, and what the summary says.
+ */
+async function runWithPage(answer, options = {}) {
+  const root = makeTempDir('af-app-page-');
+  const logDir = path.join(root, 'logs');
+  const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
+  const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
+  try {
+    const outcome = await verifyPackagedApp(root, {
+      totalTimeoutMs: 10_000,
+      logDir,
+      spawnPlan: (plan) => {
+        const launch = harness.spawnPlan(plan);
+        return { ...launch, args: [launch.args[0], `console.error('fake app line');${launch.args[1]}`, ...launch.args.slice(2)] };
+      },
+      listProcesses: harness.listProcesses,
+      sendSignal: quit,
+      createCdp: () => {
+        const cdp = createMockCdp(quit)();
+        const fine = cdp.send;
+        cdp.send = async (method, params, sessionId, timeoutMs) => {
+          if (/^(Page|Runtime)\./.test(method)) assert.equal(sessionId, 's-1', method);
+          return answer(method, params, timeoutMs, () => fine(method, params));
+        };
+        return cdp;
+      },
+      ...options,
+    }).then((result) => ({ result }), (error) => ({ error }));
+    return { ...outcome, summary: JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8')) };
+  } finally {
+    cleanupDir(root);
+  }
+}
+const historyOf = (currentIndex, ...urls) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
+
+test('verifyPackagedApp: 应用界面的文档就位之前不向页面问话，就位用时打印在结果里', async () => {
+  const steps = [historyOf(-1), new Error('Not attached to an active page'), historyOf(0, ''), historyOf(0, 'http://127.0.0.1:3001.example/'), historyOf(0, 'about:blank', 'http://127.0.0.1:3001/')];
+  let inPlace = false;
+  const { result, error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') {
+      const step = steps.shift();
+      if (step instanceof Error) throw step;
+      if (step) return step;
+      inPlace = true;
+    } else if (/^(Page|Runtime)\./.test(method) && !inPlace) {
+      // The answer that never came in the failed CI run.
+      throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    }
+    return next();
+  });
+  assert.equal(error, undefined);
+  assert.equal(steps.length, 0);
+  assert.equal(result.exitCode, 0);
+  assert.equal(summary.startup.documentMs, result.startup.documentMs);
+  // No log folder is needed to see it: the line goes to standard output with the result.
+  assert.deepEqual(resultLines(result).filter((l) => l.includes('page document:')), [`  - page document:  ${result.startup.documentMs} ms after spawn`]);
+  assert.deepEqual(resultLines(result).slice(-3), measurementLines(result));
+});
+
+test('verifyPackagedApp: 文档一直不就位，在 wait-app-document 失败，写明当前文档并带上应用输出', async () => {
+  const { error, summary } = await runWithPage(
+    async (method, _params, _timeoutMs, next) => (method === 'Page.getNavigationHistory' ? historyOf(0, 'about:blank') : next()),
+    { uiTimeoutMs: 1000 },
+  );
+  assert.match(error?.message ?? '通过了', /步骤 \[wait-app-document\].*没有切换到应用界面的文档.*about:blank[\s\S]*fake app line/);
+  assert.equal(summary.step, 'wait-app-document');
+  assert.equal(summary.startup.documentMs, undefined);
+});
+
+test('verifyPackagedApp: 等文档时浏览器自己不回答，立即失败而不是接着等', async () => {
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /Page\.getNavigationHistory 超时（5000 ms）/);
+  assert.equal(summary.step, 'wait-app-document');
+});
+
+test('verifyPackagedApp: 文档就位后界面卡住 5.5 秒必须失败，不算在等文档上', async () => {
+  // The page's own clock: whatever its thread has to answer waits until the thread is free again. The
+  // navigation history is not among it, the browser process answers that.
+  let busyMs = 5500;
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (/^(Page|Runtime)\./.test(method) && method !== 'Page.getNavigationHistory') {
+      if (timeoutMs < busyMs) throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+      busyMs = 0;
+    }
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /CDP 调用 Runtime\.\w+ 超时（5000 ms）/);
+  assert.equal(summary.step, 'assert-ui-root-marker');
+  assert.equal(typeof summary.startup.documentMs, 'number');
+});
+
+test('verifyPackagedApp: 文档就位但没有 app-shell 或 preload 桥接，在 assert-ui-root-marker 失败', async () => {
+  for (const [hasAppShell, bridgeReady] of [[false, true], [true, false]]) {
+    const { error, summary } = await runWithPage(
+      async (_method, params, _timeoutMs, next) =>
+        String(params.expression).includes('hasAppShell') ? { result: { value: { hasAppShell, bridgeReady, rootText: '白屏' } } } : next(),
+      { uiTimeoutMs: 1000 },
+    );
+    assert.match(error?.message ?? '通过了', /步骤 \[assert-ui-root-marker\] 页面未出现/);
+    assert.equal(summary.step, 'assert-ui-root-marker');
   }
 });
 
