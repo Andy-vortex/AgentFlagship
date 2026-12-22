@@ -3,6 +3,7 @@
 // (logic/tags.ts) keeps tags disjoint, off the toolbar and the pending strip, within the room coverage cap,
 // and stable with hysteresis.
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, type CSSProperties } from 'react';
+import { FolderOpen } from 'lucide-react';
 import { getCliTheme } from '../../utils/cliTheme';
 import {
   TAG_PRIORITY,
@@ -15,6 +16,7 @@ import {
   type TagInput,
   type TagPriority,
 } from '../logic/tags.ts';
+import { HANDOFF_TAG_LABEL } from '../logic/handoff.ts';
 import { lineBesideStatus, memberStatus, type OfficeMember } from '../logic/members.ts';
 import type { MemberProfile } from '../logic/profile.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
@@ -31,6 +33,8 @@ export interface TagLayerHandle {
 
 interface TagLayerProps {
   members: readonly OfficeMember[];
+  /** Members carrying a folder over now (block WU6b): the tag says 送文件夹 instead of their state, no mood chip. */
+  carrying?: ReadonlySet<string>;
   /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
   zones?: ReadonlyMap<string, ZoneId>;
   profiles: ReadonlyMap<string, MemberProfile>;
@@ -47,6 +51,9 @@ interface TagLayerProps {
 
 /** Caption size (class) like the line; the waiting colour comes from the badge itself. */
 const TAG_STATUS = { flex: 'none', fontWeight: 600, color: 'var(--ao-text-secondary)' } as const;
+/** The 送文件夹 word, laid out as StatusBadge lays out a state. */
+const TAG_ERRAND: CSSProperties = { ...TAG_STATUS, display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' };
+const NOBODY: ReadonlySet<string> = new Set();
 
 /** Gap between the head point and the bottom of the tag (lifted high enough that badges clear hair/faces). */
 const HEAD_GAP = 14;
@@ -107,9 +114,10 @@ function accessibleTagLabel(m: OfficeMember, profile: MemberProfile): string {
 }
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, carrying = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
-  const bubbles = useBubbles(members);
+  const bubbles = useBubbles(members, carrying);
+  const carryKey = [...carrying].sort().join(',');
   const bubbleKey = `${bubbles.active.map(b => b.key).join(',')}|${bubbles.chips.map(c => `${c.memberId}:${c.mood}`).join(',')}`;
   const layer = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLButtonElement>());
@@ -367,7 +375,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   // Re-layout when selection, keyboard focus, member statuses or bubbles change even if the 3D scene draws no new frame.
   useEffect(() => {
     triggerRelayout();
-  }, [members, selectedId, focusedId, bubbleKey, triggerRelayout]);
+  }, [members, selectedId, focusedId, bubbleKey, carryKey, triggerRelayout]);
 
   // The toolbar wrapping to a second row, the strip growing, fonts arriving: lay out again with the last anchors.
   useEffect(() => {
@@ -427,6 +435,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         if (!profile) return null;
         const { name, tool } = nameWithTool(profile);
         const line = lineBesideStatus(m);
+        const errand = carrying.has(m.id);
         const brandColor = getCliTheme(profile.avatar.brand, profile.avatar.kind).brandColor;
         return (
           <button
@@ -449,7 +458,8 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             data-impacted={impacted.has(m.id) || undefined}
             data-selected={selectedId === m.id || undefined}
             data-focused={focusedId === m.id || undefined}
-            data-size-key={`${name}|${tool ?? ''}|${memberStatus(m).label}|${line ?? ''}`}
+            data-errand={errand ? 'handoff' : undefined}
+            data-size-key={`${name}|${tool ?? ''}|${errand ? HANDOFF_TAG_LABEL : memberStatus(m).label}|${line ?? ''}`}
             data-hidden=""
             disabled={!connected}
             className="o3d-tag"
@@ -465,7 +475,13 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
                   Short (data-size=short) keeps name + icon on one line; minimal (data-size=minimal) shows
                   a <= 32px avatar + status icon badge. */}
               <span className="o3d-tag__row">
-                <StatusBadge member={m} className="o3d-tag__status text-ao-caption" size={11} style={TAG_STATUS} />
+                {errand ? (
+                  <span className="o3d-tag__status text-ao-caption" style={TAG_ERRAND} data-status="handoff">
+                    <FolderOpen size={11} aria-hidden="true" style={{ flex: 'none' }} /><span className="o3d-status-word">{HANDOFF_TAG_LABEL}</span>
+                  </span>
+                ) : (
+                  <StatusBadge member={m} className="o3d-tag__status text-ao-caption" size={11} style={TAG_STATUS} />
+                )}
                 {line && <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{line}</span>}
               </span>
             </span>

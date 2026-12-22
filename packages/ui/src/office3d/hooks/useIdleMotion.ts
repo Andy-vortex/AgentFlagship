@@ -2,9 +2,9 @@
 // idle action runs, and Person walks there and back by itself. Also starts the head shake when a member
 // enters rework or fails (design 2.3). Wakes up only at the moments the schedule changes (a timer, not a
 // render loop), and hands back the very same `people` array when nothing changes, so a still office
-// renders nothing.
+// renders nothing. Also says when the door leaf stands open (block WU6b: somebody comes in or goes out).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { episodeEnd, episodeOverride, episodeViews, episodesBetween, handoffArrival, nextEpisodeChange, type Episode } from '../logic/handoff.ts';
+import { doorOpenAt, doorOverride, episodeEnd, episodeOverride, episodesBetween, handoffArrival, nextEpisodeChange, shownEpisodeViews, type Episode } from '../logic/handoff.ts';
 import { idlePlan, idleTargets, nextIdleChange, type IdleMember } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
 import type { OfficeMember } from '../logic/members.ts';
@@ -73,12 +73,19 @@ export interface IdleOptions {
   enabled: boolean;
 }
 
+export interface IdleMotion {
+  /** The people as the scene draws them now (the same array as `people` while nothing moves). */
+  people: readonly ScenePerson[];
+  /** The door leaf stands open (block WU6b); always false with motion off. */
+  doorOpen: boolean;
+}
+
 export function useIdleMotion(
   people: readonly ScenePerson[],
   members: readonly OfficeMember[],
   plan: OfficePlan,
   { enabled }: IdleOptions,
-): readonly ScenePerson[] {
+): IdleMotion {
   const [clock] = useState(() => new IdleClock(typeof window === 'undefined' ? null : idleClockOverride(window)));
   const [now, setNow] = useState(() => clock.now());
 
@@ -114,7 +121,16 @@ export function useIdleMotion(
     setTrack({ members, lastPeople: new Map(people.map(p => [p.id, p])), places, ghosts, episodes });
     if (fresh.length > 0) setNow(t);
   }
-  const views = episodeViews(track.episodes, now, track.places, plan);
+  // Motion back on: read the clock at once, so an episode that ran on meanwhile is drawn where it is now (or not at
+  // all once it is over), not where it was when motion stopped (block WU6b).
+  const [motionOn, setMotionOn] = useState(enabled);
+  if (motionOn !== enabled) {
+    setMotionOn(enabled);
+    if (enabled) setNow(clock.now());
+  }
+  // With motion off nobody is held by an episode and leaving members are gone (block WU6b).
+  const views = shownEpisodeViews(enabled, track.episodes, now, track.places, plan);
+  const doorOpen = enabled && doorOpenAt(track.episodes, now, track.places, plan);
 
   const schedule = useMemo(() => idlePlan({ now, plan, members: idleMembers, enabled }), [now, plan, idleMembers, enabled]);
   const targets = idleTargets(schedule, now);
@@ -140,13 +156,17 @@ export function useIdleMotion(
     return () => window.clearTimeout(timer);
   }, [key, plan, idleMembers, enabled, clock]);
 
-  // Test switch (logic/handoff.ts episodeOverride): hand-overs started a fixed time after the view mounts.
-  const [forced] = useState(() => (typeof window === 'undefined' ? [] : episodeOverride(window)));
+  // Test switches (logic/handoff.ts episodeOverride, doorOverride): hand-overs and people walking out through the
+  // door, started a fixed time after the view mounts.
+  const [forced] = useState(() => (typeof window === 'undefined' ? [] : [
+    ...episodeOverride(window).map(f => ({ ...f, make: (start: number): Episode => ({ kind: 'handoff', id: f.id, to: f.to, start }) })),
+    ...doorOverride(window).map(f => ({ ...f, make: (start: number): Episode => ({ kind: 'leave', id: f.id, start }) })),
+  ]));
   useEffect(() => {
     if (!enabled || forced.length === 0) return;
     const timers = forced.map(f => window.setTimeout(() => {
       const t = clock.now();
-      setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, { kind: 'handoff', id: f.id, to: f.to, start: t }] }));
+      setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, f.make(t)] }));
       setNow(t);
     }, f.afterMs));
     return () => { for (const t of timers) window.clearTimeout(t); };
@@ -170,7 +190,7 @@ export function useIdleMotion(
     };
     const timers: number[] = [];
     const t0 = clock.now();
-    const next = nextEpisodeChange(track.episodes, t0, track.places);
+    const next = nextEpisodeChange(track.episodes, t0, track.places, plan);
     if (next !== null) timers.push(window.setTimeout(() => setNow(clock.now()), Math.max(0, next - t0) + 5));
     for (const e of track.episodes) {
       if (e.start + 50 >= t0 && e.start <= t0) {
@@ -206,7 +226,7 @@ export function useIdleMotion(
   }, [members, enabled]);
 
   const viewKey = [...views].map(([id, v]) => `${id}@${v.spot.x},${v.spot.z}${v.carrying ? '+' : ''}`).join('|');
-  return useMemo(() => {
+  const shown = useMemo(() => {
     if (targets.size === 0 && views.size === 0) return people;
     const out = people.map(p => {
       const v = views.get(p.id);
@@ -223,4 +243,5 @@ export function useIdleMotion(
     // `targets` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [people, key, viewKey, track.ghosts]);
+  return { people: shown, doorOpen };
 }
