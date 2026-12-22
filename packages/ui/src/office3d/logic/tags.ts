@@ -159,6 +159,14 @@ function rectArea(r: Rect): number {
   return Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
 }
 
+/**
+ * The place on screen of somebody shown from head to foot, below the top of their head at `(x, y)`: who is being dressed
+ * is seen as large as the camera makes a person it looks at, and no tag may cover them.
+ */
+export function figureRect(head: { x: number; y: number }): Rect {
+  return { left: head.x - 48, top: head.y, right: head.x + 48, bottom: head.y + 130 };
+}
+
 /** Fraction of `roomRect` area covered by visible placements (exact when placements are disjoint). */
 export function roomCoverage(placements: readonly TagPlacement[], roomRect: Rect): number {
   const total = rectArea(roomRect);

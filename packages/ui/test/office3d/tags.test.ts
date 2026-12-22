@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anyOverlap, estimateRoomRect, headFaceRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
+import { anyOverlap, estimateRoomRect, figureRect, headFaceRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
 
 const view = { viewWidth: 800, viewHeight: 600 };
@@ -1044,4 +1044,16 @@ test('U-P6 #1: extreme narrow stage (inspector open at 346px and min 220px) keep
     assert.ok(box.left >= room220.left && box.right <= room220.right, `${p.id} stays inside 220px room X`);
     assert.ok(box.top >= room220.top && box.bottom <= room220.bottom, `${p.id} stays inside 220px room Y`);
   }
+});
+
+test('nobody\'s name covers who is being dressed: colleagues in front of them move aside, their own name stays above the head', () => {
+  const me = { ...tag('me', 400, 286), visible: true };
+  const colleagues = [tag('in-front', 420, 380), tag('beside', 330, 350), tag('below', 390, 420)];
+  const shown = figureRect({ x: 400, y: 300 });
+  const covering = (obstacles: Rect[]) => layoutTags([me, ...colleagues], { ...view, obstacles })
+    .filter(p => p.visible && p.left < shown.right && shown.left < p.left + 120 && p.top < shown.bottom && shown.top < p.top + 36).map(p => p.id);
+  assert.ok(covering([]).length >= 2, 'they would cover them');
+  assert.deepEqual(covering([shown]), []);
+  const own = layoutTags([me, ...colleagues], { ...view, obstacles: [shown] }).find(p => p.id === 'me')!;
+  assert.ok(own.visible && own.top + 36 <= 300);
 });
