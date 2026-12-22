@@ -127,14 +127,14 @@
 
 ## 外观、换装和商店（`logic/appearance.ts`、`ui/WardrobePanel.tsx`、`components/world/ShopPanel.tsx`）
 
-- 每位成员的样子 = 人物底模 + 五个位置（上衣、下装、头饰、眼镜、工位摆件）。世界资料里没装备的位置、或装的东西界面还不认识（目录比界面新），都退回由成员 id 算出的默认样子，开发时在控制台提醒一次，不报错。工位摆件立在自己桌子靠前、远离鼠标的那个角上。
+- 每位成员的样子 = 人物底模 + 六个位置（上衣、下装、头饰、脸部、手持、工位摆件）。戴帽子时帽檐以上的头发收进帽子，戴眼镜或口罩时收起人物自带的眼镜或胡子（`scene/hiddenPieces.ts`）。手持的东西走动和站着时拿在右手，坐到自己工位上就放在鼠标右边。世界资料里没装备的位置、或装的东西界面还不认识（目录比界面新），都退回由成员 id 算出的默认样子，开发时在控制台提醒一次，不报错。工位摆件立在自己桌子靠前、远离鼠标的那个角上。
 - 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
 - 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
 - 内核收九个槽位：上面五个，加手持、椅子、显示器、桌面。后四个在换装里只有「有东西可换」（目录在卖，或成员已经有）时才出现；界面还画不出的件照样能换上，写明先显示默认样子。
 - 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位。价格、余额、能不能买都以内核为准。
 - 世界没准备好（内核没有世界接口，或还在加载、加载失败）时，商店和换装两个按钮都不出现，「布置办公室」也只有自带小物件和灯。
 
-测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
+测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
 职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
 

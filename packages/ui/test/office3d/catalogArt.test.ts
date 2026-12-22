@@ -49,6 +49,10 @@ test('art of each kind: character label, top colour, wearable colour, furniture 
   assert.deepEqual(catalogArt(find('apparel.face.glasses-round')), { kind: 'wearable', color: '#3a3027', place: 'face' });
   assert.deepEqual(catalogArt(find('furniture.books')), { kind: 'furniture', model: FURNITURE_MODELS.books });
   assert.deepEqual(catalogArt(find('decor.wall.brick')), { kind: 'placeholder' });
+  // Things for the hand and the two accessory models of the character pack (block U12a) have a colour as well.
+  assert.deepEqual(catalogArt({ category: 'apparel', slot: 'hand', assetKey: 'hand.book.red' }), { kind: 'wearable', color: '#c8504a', place: 'hand' });
+  assert.deepEqual(catalogArt({ category: 'apparel', slot: 'face', assetKey: 'face.sunglasses.black' }), { kind: 'wearable', color: '#22252c', place: 'face' });
+  assert.equal(catalogArt({ category: 'apparel', slot: 'hand', assetKey: 'face.glasses.round' }).kind, 'placeholder');
   // A key in the wrong slot, or unknown, is a placeholder too.
   assert.equal(catalogArt({ category: 'apparel', slot: 'head', assetKey: 'top.shirt.red' }).kind, 'placeholder');
   assert.equal(catalogArt({ category: 'apparel', slot: 'head', assetKey: 'head.crown.gold' }).kind, 'placeholder');

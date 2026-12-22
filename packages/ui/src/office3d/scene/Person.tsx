@@ -1,14 +1,15 @@
 // One member as a person: a Kenney character that walks to its spot with soft easing and then sits or
 // stands; types and leans while working; nods or shakes its head once when asked (personMotion.ts).
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
+import type { HeldItem } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CLIPS, EMOTE_REPEATS, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CLIPS, EMOTE_REPEATS, HoldingArm, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -59,8 +60,12 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       if (clip) actions.set(name, mixer.clipAction(clip));
     }
     const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
-    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')) };
+    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')) };
   }, [loaded]);
+
+  /** What the person has in the right hand (look slot `hand`), set by Accessories. */
+  const held = useRef<HeldItem | null>(null);
+  const hold = useCallback((item: HeldItem | null) => { held.current = item; }, []);
 
   const workingRef = useRef(working);
   useEffect(() => {
@@ -185,9 +190,17 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     rig.holder.rotation.set(typing ? workLean(seconds) : 0, 0, 0);
     // With reduced motion the pose is applied but looping clips do not advance.
     rig.arms.reset();
+    rig.holding.reset();
     rig.mixer.update(runtime.animate || s.walk || e.action ? dt : 0);
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
     if (typing) rig.arms.apply(typingSwing(seconds, seed));
+    // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
+    const item = held.current;
+    if (item) {
+      const atDesk = target.kind === 'desk' && target.pose === 'sit' && !s.walk;
+      item.place(atDesk ? g : null);
+      if (!atDesk && !e.action) rig.holding.apply();
+    }
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
@@ -199,7 +212,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   return (
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
-      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} />}
       {carrying && (
         <mesh position={FOLDER_AT} rotation={[0, 0, 0.15]} castShadow={false} receiveShadow={false} name={'folder:' + id}>
           <boxGeometry args={[0.13, 0.17, 0.02]} />

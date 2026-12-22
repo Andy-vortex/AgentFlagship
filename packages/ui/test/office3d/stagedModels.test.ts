@@ -5,7 +5,7 @@ import test from 'node:test';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { FURNITURE_BY_ASSET_KEY, furnitureModelOf } from '../../src/office3d/logic/catalogArt.ts';
 import {
-  FURNITURE_MODELS, STAGED_ACCESSORY_MODELS, STAGED_FURNITURE_MODELS, isAllowedModelPath, isAllowedResourceUrl,
+  ACCESSORY_MODELS, FURNITURE_MODELS, STAGED_FURNITURE_MODELS, isAllowedModelPath, isAllowedResourceUrl,
 } from '../../src/office3d/logic/furniture.ts';
 import { CHARACTER_MODELS, STAGED_CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { CLIPS } from '../../src/office3d/scene/personMotion.ts';
@@ -66,7 +66,7 @@ const EXPECTED_STAGED_CHARACTERS = [
   '/models/characters/character-alien.glb',
 ] as const;
 
-const EXPECTED_STAGED_ACCESSORIES = [
+const EXPECTED_ACCESSORIES = [
   '/models/characters/aid-sunglasses.glb',
   '/models/characters/aid-mask.glb',
 ] as const;
@@ -74,8 +74,9 @@ const EXPECTED_STAGED_ACCESSORIES = [
 const STAGED_PATHS = [
   ...Object.values(STAGED_FURNITURE_MODELS),
   ...STAGED_CHARACTER_MODELS,
-  ...STAGED_ACCESSORY_MODELS,
 ];
+/** Shipped with the staged ones (block WM1), worn since block U12a: the file checks below still cover them. */
+const WM1_PATHS = [...STAGED_PATHS, ...ACCESSORY_MODELS];
 
 const toManifestFile = (modelPath: string): string => modelPath.replace(/^\/models\//, '');
 
@@ -98,21 +99,21 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 39 furniture, 8 characters and 2 accessories with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 39 furniture and 8 characters, the 2 accessories are in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
-  assert.deepEqual([...STAGED_ACCESSORY_MODELS], [...EXPECTED_STAGED_ACCESSORIES]);
+  assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
   assert.equal(stagedFurniture.length, 39);
   assert.equal(STAGED_CHARACTER_MODELS.length, 8);
-  assert.equal(STAGED_ACCESSORY_MODELS.length, 2);
+  assert.equal(ACCESSORY_MODELS.length, 2);
 
   const allGroups: ReadonlyArray<readonly string[]> = [
     Object.values(FURNITURE_MODELS),
     CHARACTER_MODELS,
     stagedFurniture,
     STAGED_CHARACTER_MODELS,
-    STAGED_ACCESSORY_MODELS,
+    ACCESSORY_MODELS,
   ];
   const seen = new Set<string>();
   for (const group of allGroups) {
@@ -122,7 +123,7 @@ test('S1: staged model lists match the 39 furniture, 8 characters and 2 accessor
     }
   }
 
-  for (const p of STAGED_PATHS) {
+  for (const p of WM1_PATHS) {
     assert.equal(isAllowedModelPath(p), true, `isAllowedModelPath(${p})`);
     assert.equal(isAllowedResourceUrl(ORIGIN + p, ORIGIN), true, `isAllowedResourceUrl(${p})`);
   }
@@ -137,6 +138,8 @@ test('S2: rendered views are unchanged (furniture keys, active characters and ap
     assert.equal(Object.hasOwn(APPEARANCE_REGISTRY, key), false, `${key} must not be in APPEARANCE_REGISTRY`);
   }
   assert.equal(furnitureModelOf('furniture.lounge-sofa-corner.default'), null);
+  const worn = Object.values(APPEARANCE_REGISTRY).flatMap((e) => (e.kind === 'accessory-model' ? [e.model] : []));
+  assert.deepEqual(worn, [...ACCESSORY_MODELS], 'each accessory model is worn by exactly one key');
 });
 
 test('S3: measured triangle counts stay within per-category limits', () => {
@@ -166,10 +169,10 @@ test('S3: measured triangle counts stay within per-category limits', () => {
   }
 });
 
-test('S4: total size of the 49 staged models is within the 2,800,000 byte budget', (t) => {
+test('S4: total size of the 49 models shipped by WM1 is within the 2,800,000 byte budget', (t) => {
   const STAGED_BUDGET_BYTES = 2_800_000;
   let totalBytes = 0;
-  for (const p of STAGED_PATHS) {
+  for (const p of WM1_PATHS) {
     const rel = toManifestFile(p);
     const facts = actualAssets.get(rel);
     assert.ok(facts, `missing actual asset facts for ${rel}`);
@@ -216,7 +219,7 @@ test('S5: all 8 staged characters match character-male-a.glb animation names (32
 });
 
 test('S6: staged characters and accessories reference only Textures/colormap.png; staged furniture references no images', () => {
-  for (const p of [...STAGED_CHARACTER_MODELS, ...STAGED_ACCESSORY_MODELS]) {
+  for (const p of [...STAGED_CHARACTER_MODELS, ...ACCESSORY_MODELS]) {
     const rel = toManifestFile(p);
     const facts = actualAssets.get(rel);
     assert.ok(facts, `missing facts for ${rel}`);
@@ -234,7 +237,7 @@ test('S7: every staged manifest entry is official, points at its zip path, has n
   const byFile = new Map(manifest.files.map((e) => [e.file, e]));
   const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
-  for (const p of STAGED_PATHS) {
+  for (const p of WM1_PATHS) {
     const rel = toManifestFile(p);
     const fileName = path.posix.basename(rel);
     const entry = byFile.get(rel);
