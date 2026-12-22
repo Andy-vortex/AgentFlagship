@@ -114,11 +114,14 @@ Stages 2 and 3 add world and member profiles, a ledger with salaries and purchas
 
 ## Local folder projects (Rust kernel only)
 
-A folder that is not a Git repository can be opened as a project through an internal copy (a private Git repository under `<data>/local/<id>/mirror`). The user's folder is only read; so far no run uses the copy.
+A folder that is not a Git repository can be opened as a project through an internal copy (a private Git repository under `<data>/local/<id>/mirror`). The user's folder is only read. Dispatching to such a project is still closed (`WRITE_BACK_READY` in `crates/kernel/src/local/work.rs`): the results cannot be written back yet.
 
 - Types, routes and codes: `packages/shared/src/local-projects.ts`. `LOCAL_PROJECT_ROUTES` and `LOCAL_PROJECT_ERROR_CODES` must match `openapi.yaml` (`scripts/contract/drift.test.mjs`).
 - Course: `POST …/inspect` (is it Git, can it be opened) → `POST /api/local-projects` with the user's consent to the copy → scan → copy → `READY`. Up to 10 000 files and 1 GiB import directly; up to 20 000 files and 2 GiB stop at `NEEDS_APPROVAL` with an `ask`; anything larger is `TOO_LARGE` and no answer lets it in.
-- The answer to an `ask` (`POST …/answer`) is the user's: only the UI sends it, no MCP tool does, and members never get the session token. It is for one project and one import; the next refresh of a large folder asks again.
+- The answer to an `ask` (`POST …/answer`) is the user's: only the UI sends it, no MCP tool does, and members never get the session token. It is for one project at one folder and holds up to the size the `ask` told: a refresh or sync asks again when it finds more files or more bytes, and past the limits it is refused whatever was answered.
+- Turns: every import, refresh, deletion and dispatch of a project holds one lock, against the other processes on the data folder too (`crates/kernel/src/local/lock.rs`). Refresh, deletion and an answer are refused with `LOCAL_PROJECT_IN_USE` while the lock is held or a run of the project has not reported its result.
+- Planning reads the copy, never the user's folder, so nothing that was left out of the copy reaches a supervisor's working directory or code tools. The copy is brought up to date first; when that is not possible (a run is working on it, or the user has to be asked) a system message in the session says how old the copy is and why.
+- The next stage of a plan starts only while the previous stage's commit is the copy's `HEAD`, or is followed by nothing but this program's own syncs (known by their ids in `local_sync_commits`, not by their message).
 - The report lists what was left out by reason. Sensitive names come in one by one (`include`); larger files by raising `singleFileBytes` up to 200 MiB; links, cloud-only and unreadable files cannot be brought in from here.
 - `volume` (file system, write-back, free space) is `unknown` / `null` until the kernel can tell; clients must not read "unknown" as "fine".
 

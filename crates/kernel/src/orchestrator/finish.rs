@@ -334,7 +334,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         Ok(Some((message, planned))) => {
             run.feedback_emitted = true;
             if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
-                ctl.feedback.store(true, Ordering::SeqCst);
+                ctl.reported();
             }
             run.evidence.insert("feedbackId".into(), message["id"].clone());
             (message, planned)

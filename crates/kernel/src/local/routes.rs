@@ -67,12 +67,15 @@ async fn load(state: &Shared, id: &str) -> ApiResult<LocalProject> {
 }
 
 /// The project and the turn to work on it; read again once the turn is held, so a project removed
-/// meanwhile is not worked on.
+/// meanwhile is not worked on. Refused while a run of the project works or one is being started.
 async fn take(state: &Shared, id: &str, status: &'static str) -> ApiResult<(LocalProject, Turn)> {
     load(state, id).await?;
     let turn = jobs::turn(id, status)?;
     match load(state, id).await {
-        Ok(row) => Ok((row, turn)),
+        Ok(row) => {
+            let (turn, _) = turn.claim(state, &row, None).await?;
+            Ok((row, turn))
+        }
         Err(error) => {
             drop(turn);
             jobs::forget(id);
@@ -211,7 +214,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
             Ok(row)
         })
         .await?;
-    let turn = jobs::turn(&row.id, "SCANNING")?;
+    let (turn, _) = jobs::turn(&row.id, "SCANNING")?.claim(&state, &row, None).await?;
     jobs::start(&state, row.clone(), turn, None);
     Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
 }
@@ -259,7 +262,8 @@ async fn change(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 }
 
 /// `POST /api/local-projects/{id}/refresh` → 202 `{ project }`: reads the folder again; imports it
-/// when there is no copy yet. A large folder asks again: an answer counts for one import.
+/// when there is no copy yet. A large folder asks again only when it has more files or more bytes
+/// than the user agreed to before.
 async fn refresh(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
     load(&state, &id).await?;
     need_git(&state).await?;
@@ -277,8 +281,9 @@ async fn cancel(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
 }
 
 /// `POST /api/local-projects/{id}/answer` → 202 `{ project }`: the user's own yes to the question
-/// this project has open. The question, and with it the yes, is used up by the import this starts;
-/// if the folder has grown past what the user saw, the import stops and asks again.
+/// this project has open. The question is used up by the import this starts. The size the user saw
+/// is kept for this folder: whenever it has grown past that, an import or refresh stops and asks
+/// again; until then it does not.
 async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let request = object(&headers, body).await?;
     let ask_id = request.get("askId").and_then(Value::as_str).unwrap_or_default();
@@ -293,7 +298,14 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
         NoTurn::Busy => jobs::busy(),
         NoTurn::NoSuchAsk => gone(),
     })?;
+    let (turn, ask) = turn.claim(&state, &row, Some(ask)).await?;
+    let ask = ask.ok_or_else(gone)?;
     let approval = UserApproval::from_user_answer(ask.report(), &hash).ok_or_else(gone)?;
+    let (kept, project) = (approval.clone(), row.clone());
+    if let Err(e) = state.db.call(move |conn| Ok(registry::record_size_consent(conn, &project, &kept, util::now_ms())?)).await {
+        turn.refuse(Some(ask));
+        return Err(e);
+    }
     logging::info(
         "LOCAL",
         "用户确认导入较大的文件夹",
@@ -304,7 +316,7 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 }
 
 /// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The
-/// user's folder is not touched.
+/// user's folder is not touched. Refused while a run of the project works or one is being started.
 async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
     let (row, turn) = take(&state, &id, "DELETING").await?;
     jobs::announce(&state, &row);
@@ -329,6 +341,7 @@ async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
         return Err(ApiError::conflict(problem.message, Some("LOCAL_PROJECT_DELETE_FAILED")));
     }
     state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;
+    super::lock::forget_project(&state.data_dir, &id);
     drop(turn);
     jobs::forget(&id);
     state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": id, "project": null }));

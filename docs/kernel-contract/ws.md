@@ -1,6 +1,6 @@
 # Kernel WebSocket interface
 
-Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 21 event types, 5 of them small-world events) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
+Machine-readable schemas: [`ws/server-events.schema.json`](./ws/server-events.schema.json) (kernel → client, 23 event types, 5 of them small-world events) and [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) (client → kernel, 3 message types). Both are generated from `WsServerEvent` and `WsClientEvent` in `packages/shared/src/protocol.ts`; each event type is `#/$defs/message.<TYPE>`. Do not edit them by hand.
 
 Source of the behaviour described here: `crates/kernel/src/server.rs` (WebSocket hub, subscribe/resume, and broadcast) and `crates/kernel/src/access.rs:94` (`check_upgrade`).
 

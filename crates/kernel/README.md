@@ -2,7 +2,7 @@
 
 The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
 local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
-database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, and version 10 for the organization),
+database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, and version 11 for work on local folder projects),
 serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
 relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
 work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and

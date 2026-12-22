@@ -181,6 +181,8 @@ pub struct RunCtl {
     /// `run.finalizing`, readable while the finish holds the run's lock.
     pub finalizing: AtomicBool,
     threads: StdMutex<Vec<String>>,
+    /// A run on a local folder project: what tells other processes that it works (`local::lock`).
+    mark: StdMutex<Option<crate::local::lock::FileLock>>,
 }
 
 impl RunCtl {
@@ -193,7 +195,19 @@ impl RunCtl {
             feedback: AtomicBool::new(false),
             finalizing: AtomicBool::new(false),
             threads: StdMutex::new(vec![]),
+            mark: StdMutex::new(None),
         }
+    }
+
+    pub fn marked(self, mark: Option<crate::local::lock::FileLock>) -> RunCtl {
+        *lock(&self.mark) = mark;
+        self
+    }
+
+    /// The run's result is posted: it no longer works.
+    pub fn reported(&self) {
+        self.feedback.store(true, std::sync::atomic::Ordering::SeqCst);
+        *lock(&self.mark) = None;
     }
 
     pub fn thread_ids(&self) -> Vec<String> {

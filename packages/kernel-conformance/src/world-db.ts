@@ -45,16 +45,27 @@ export function schema(home: string): string[] {
 export const objectName = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
 
 /** crates/kernel/src/db.rs LATEST_SCHEMA_VERSION. */
-export const LATEST_SCHEMA_VERSION = 10;
+export const LATEST_SCHEMA_VERSION = 11;
 /** The schema_migrations steps only the Rust kernel has (after the TypeScript kernel's six), as (version, name). */
 export const RUST_ONLY_STEPS = [
   { version: 7, name: 'world_profiles_and_ledger' },
   { version: 8, name: 'local_folder_projects' },
   { version: 9, name: 'world_layout_and_ledger_rebuild' },
   { version: 10, name: 'organization' },
+  { version: 11, name: 'local_folder_turns' },
 ];
-/** Schema version 8 (local folder projects, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
-export const LOCAL_OBJECTS = ['index | sqlite_autoindex_local_projects_1', 'index | sqlite_autoindex_local_projects_2', 'table | local_projects'];
+/** Schema versions 8 and 11 (local folder projects, Rust kernel only): the objects they add, as `type | name` in schema() order. */
+export const LOCAL_OBJECTS = [
+  'index | sqlite_autoindex_local_projects_1',
+  'index | sqlite_autoindex_local_projects_2',
+  'index | sqlite_autoindex_local_size_consents_1',
+  'index | sqlite_autoindex_local_sync_commits_1',
+  'table | local_projects',
+  'table | local_size_consents',
+  'table | local_sync_commits',
+];
+/** The tables of LOCAL_OBJECTS. */
+export const LOCAL_TABLES = LOCAL_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
 /** Schema version 9 (world layout, milestones and quarantine, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
 export const WORLD_V9_OBJECTS = [
   'index | sqlite_autoindex_world_decor_choice_1',
@@ -129,7 +140,7 @@ export const WORLD_TABLES = [
 
 /**
  * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
- * and `added`), the version 8 local-folder object names (`local`), the version 9 world object
+ * and `added`), the version 8 and 11 local-folder object names (`local`), the version 9 world object
  * names (`world9`), and the version 10 organization object names (`org`).
  */
 export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[]; org: string[] } {

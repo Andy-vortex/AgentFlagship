@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, ORG_TABLES, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES, WORLD_V9_OBJECTS } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, objectName, ORG_TABLES, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES, WORLD_V9_OBJECTS } from '../src/world-db.js';
 
 // Database migrations to the latest version (7 for the world, 8 for local folder projects), as
 // docs/kernel-contract/process.md ("SQLite database") and the design's section 2 describe it: a
@@ -160,14 +160,14 @@ describe('database version 7', { skip }, () => {
     const db = new DatabaseSync(file);
     try {
       for (const table of WORLD_TABLES) db.exec(`DROP TABLE ${table}`);
-      db.exec('DROP TABLE local_projects');
+      for (const table of LOCAL_TABLES) db.exec(`DROP TABLE ${table}`);
       for (const table of ORG_TABLES) db.exec(`DROP TABLE ${table}`);
       db.exec(`DELETE FROM sqlite_sequence WHERE name IN (${WORLD_TABLES.map(n => `'${n}'`).join(', ')})`);
       db.exec('DELETE FROM schema_migrations WHERE version >= 7');
       db.exec('PRAGMA user_version = 6');
     } finally { db.close(); }
     assert.ok(!names(schema(file)).some(n => n.startsWith('table | world_') || n.startsWith('table | member_')), 'the world tables are gone');
-    assert.ok(!names(schema(file)).includes('table | local_projects'), 'the local folder table is gone');
+    assert.ok(!names(schema(file)).some(n => LOCAL_OBJECTS.includes(n)), 'the local folder tables are gone');
     const from = Date.now();
     const second = await restart(t, first);
     const to = Date.now();

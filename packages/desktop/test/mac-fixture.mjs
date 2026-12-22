@@ -75,7 +75,7 @@ try {
   if (mode === 'drop-messages') {
     db.exec('DELETE FROM messages;');
   }
-  db.exec('PRAGMA user_version = 10;');
+  db.exec('PRAGMA user_version = 11;');
 } finally {
   db.close();
 }

@@ -657,3 +657,47 @@ fn git_init_after_registration_goes_back_to_the_git_path() {
     fs::remove_dir_all(dir.join(".git")).unwrap();
     assert_eq!(git_workspace(&conn, &dir).unwrap(), registered.mirror_path);
 }
+
+// L4b: version 11 adds two empty tables, changes nothing older and can run again.
+#[test]
+fn version_11_adds_exactly_the_two_turn_tables_and_keeps_every_older_row() {
+    let dir = util::test_dir("local-v10-upgrade");
+    let path = dir.join("history.db");
+    let rows = |conn: &Connection| -> Vec<(String, Vec<String>)> {
+        let tables: Vec<String> =
+            full_schema(conn).into_iter().filter(|(t, n, _)| t == "table" && !n.contains("_fts")).map(|o| o.1).collect();
+        let dump = |name: &String| {
+            let filter = if name == "schema_migrations" { " WHERE version <= 10" } else { "" };
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {name}{filter}")).unwrap();
+            let width = stmt.column_count();
+            let read = |r: &rusqlite::Row<'_>| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>();
+            stmt.query_map([], read).unwrap().map(|r| format!("{:?}", r.unwrap())).collect()
+        };
+        tables.iter().map(|name| (name.clone(), dump(name))).collect()
+    };
+    let (schema, before) = {
+        let conn = Connection::open(&path).unwrap();
+        db::run_migrations(&conn, &db::MIGRATIONS[..10]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s10', '十', '/w', 'claude', 1, 1);
+             INSERT INTO local_projects (id, root_path, mirror_path, consent_at, consent_text_hash, status, last_sync_at, created_at, updated_at)
+             VALUES ('0123456789ab', '/p', '/m', 10, 'h', 'READY', 7, 10, 10);",
+        )
+        .unwrap();
+        (full_schema(&conn), rows(&conn))
+    };
+    let opened = db::open_database(&dir).unwrap();
+    assert_eq!((opened.previous_version, opened.applied.first()), (Some(10), Some(&11)));
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db::v11(&conn).unwrap();
+    let after = full_schema(&conn);
+    assert!(schema.iter().all(|o| after.contains(o)), "an older object changed");
+    let added: Vec<&str> = after.iter().filter(|o| !schema.contains(o) && !o.1.starts_with("sqlite_stat")).map(|o| o.1.as_str()).collect();
+    let tables = ["local_size_consents", "local_sync_commits"];
+    assert_eq!(added, [&["sqlite_autoindex_local_size_consents_1", "sqlite_autoindex_local_sync_commits_1"][..], &tables[..]].concat());
+    let now = rows(&conn);
+    for (name, content) in &before {
+        assert_eq!(now.iter().find(|(n, _)| n == name).map(|(_, c)| c), Some(content), "{name}");
+    }
+    assert!(tables.iter().all(|t| now.iter().any(|(n, c)| n == t && c.is_empty())), "both start empty");
+}
