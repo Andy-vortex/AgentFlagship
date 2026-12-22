@@ -37,6 +37,8 @@ export interface WallDecor extends Entry<'wall'> {
   pattern: WallPattern;
   /** The main colour, then the colours of the pattern. */
   tones: readonly string[];
+  /** Hue its main colour gets in the dark theme; without it the picture is only taken down (pink would turn brown). */
+  night?: string;
 }
 
 export interface LightDecor extends Entry<'light'> {
@@ -71,10 +73,10 @@ const FLOORS: readonly FloorDecor[] = [
 ];
 
 const WALLS: readonly WallDecor[] = [
-  { key: 'decor.wall-paint.cream', slot: 'wall', label: '奶油色墙面', pattern: 'dots', tones: ['#fbeed3', '#fffaf0', '#f3dcb2'] },
+  { key: 'decor.wall-paint.cream', slot: 'wall', label: '奶油色墙面', pattern: 'dots', tones: ['#fbeed3', '#fffaf0', '#f3dcb2'], night: '#7d6a62' },
   { key: 'decor.wall-paint.mint', slot: 'wall', label: '薄荷绿墙面', pattern: 'leaves', tones: ['#c9ead9', '#f3fbf6', '#a3d6bd'] },
   { key: 'decor.wall-paint.sky', slot: 'wall', label: '天蓝墙面', pattern: 'clouds', tones: ['#bfe0f5', '#ffffff', '#a4cfec'] },
-  { key: 'decor.wall-paint.sakura', slot: 'wall', label: '樱花粉墙面', pattern: 'petals', tones: ['#fbd9e2', '#fff5f7', '#f2a9bf'] },
+  { key: 'decor.wall-paint.sakura', slot: 'wall', label: '樱花粉墙面', pattern: 'petals', tones: ['#fbd9e2', '#fff5f7', '#f2a9bf'], night: '#8c5f9a' },
   { key: 'decor.wall-paint.fog', slot: 'wall', label: '雾灰墙面', pattern: 'stripes', tones: ['#d5dae1', '#e4e8ed', '#c0c7d1'] },
   { key: 'decor.wall-brick.red', slot: 'wall', label: '红砖墙', pattern: 'brick', tones: ['#c9745a', '#d68368', '#bb654d', '#dd937a'] },
   { key: 'decor.wall-panel.walnut', slot: 'wall', label: '胡桃木墙板', pattern: 'panel', tones: ['#9a6b48', '#a87955', '#87593a'] },
@@ -176,6 +178,8 @@ export interface FloorShades {
   /** Glints on tiles, and the small diamond where they meet. */
   shine: string;
   accent: string;
+  /** Half the gap between two tiles, in pixels of the picture. */
+  seam: number;
 }
 
 const FLOOR_SHINE = '#ffffff';
@@ -191,26 +195,32 @@ export function floorGround(decor: FloorDecor, shades: Pick<FloorShades, 'tones'
  * the small differences between boards or tiles drawn wider, so the pattern still shows in the dark.
  */
 export function floorShades(decor: FloorDecor, theme: 'light' | 'dark'): FloorShades {
-  if (theme === 'light') return { tones: decor.tones, line: decor.line, shine: FLOOR_SHINE, accent: FLOOR_ACCENT };
+  if (theme === 'light') return { tones: decor.tones, line: decor.line, shine: FLOOR_SHINE, accent: FLOOR_ACCENT, seam: 2 };
   const ground = floorGround(decor, decor).map(lum);
   const mean = ground.reduce((a, c) => a + c, 0) / ground.length;
-  const wider = decor.pattern === 'checker' ? 1 : 4;
+  const wider = decor.pattern === 'checker' ? 1 : decor.pattern === 'tiles' ? 16 : decor.pattern === 'carpet' ? 9 : 4;
   const share = (l: number) => Math.pow(l / mean, wider);
   const norm = ground.reduce((a, l) => a + share(l), 0) / ground.length;
   const dark = (l: number) => Math.min(DARK_FLOOR_MAX, (DARK_FLOOR_LUMINANCE * share(l)) / norm);
   return {
     tones: decor.tones.map((t, i) => atLuminance(t, decor.pattern === 'terrazzo' && i > 0 ? DARK_FLOOR_MAX : dark(lum(t)))),
-    line: atLuminance(decor.line, Math.max(0.004, dark(lum(decor.line)))),
-    shine: atLuminance(FLOOR_SHINE, DARK_FLOOR_MAX), accent: atLuminance(FLOOR_ACCENT, DARK_FLOOR_MAX),
+    // White tiles are known by their grid: in the dark it is a little wider and lighter than they are.
+    line: atLuminance(decor.line, decor.pattern === 'tiles' ? DARK_FLOOR_MAX : Math.max(0.004, dark(lum(decor.line)))),
+    shine: atLuminance(FLOOR_SHINE, DARK_FLOOR_MAX), accent: atLuminance(FLOOR_ACCENT, DARK_FLOOR_MAX), seam: 4,
   };
 }
 
 /**
- * Grey (sRGB) a wall picture is multiplied by in the dark theme, so its main colour comes down to
- * DARK_WALL_LUMINANCE; a picture that is dark already is still taken down a little. White in the light theme.
+ * Colour (sRGB) a wall picture is multiplied by in the dark theme, so its main colour comes down to
+ * DARK_WALL_LUMINANCE: grey, or for a wall with a `night` hue whatever turns its main colour into that hue. A
+ * picture that is dark already is still taken down a little. White in the light theme.
  */
 export function wallTint(entry: WallDecor, theme: 'light' | 'dark'): string {
   if (theme === 'light') return '#ffffff';
+  if (entry.night) {
+    const [from, to] = [hexToRgb(entry.tones[0]), hexToRgb(atLuminance(entry.night, DARK_WALL_LUMINANCE))];
+    return '#' + to.map((c, i) => hex2(toSrgb(Math.min(1, toLinear(c / 255) / toLinear(from[i] / 255))))).join('');
+  }
   const c = hex2(Math.floor(toSrgb(Math.min(0.7, DARK_WALL_LUMINANCE / lum(entry.tones[0]))) * 255) / 255);
   return `#${c}${c}${c}`;
 }

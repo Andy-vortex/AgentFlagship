@@ -11,6 +11,7 @@ import {
   wallFaces, wallTint,
   type FloorDecor, type LightDecor, type WallDecor, type WindowScene,
 } from '../../src/office3d/logic/decor.ts';
+import { textureBytes } from '../../src/office3d/logic/frameStats.ts';
 import { SKY_STEP, lightAt, skyAt } from '../../src/office3d/logic/lighting.ts';
 import { createOfficePlanner, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import { NO_SEAT_HINTS } from '../../src/office3d/logic/officeWorld.ts';
@@ -229,8 +230,7 @@ test('D8: a wall picture covers exactly the full-height walls of every office le
   }
 });
 
-test('D9: lamps stay within their budget on every level and hang on the walls, never lower than people walk', () => {
-  const most: Record<string, number> = { stars: 1300, neon: 500, lanterns: 4000, pendants: 2200 };
+test('D9: every kind of lamps has at most 900 triangles in the whole room on every level and hangs on the walls, never lower than people walk', () => {
   for (const d of lights) {
     for (let level = 0; level <= 6; level++) {
       const { plan, faces } = facesAt(level);
@@ -242,7 +242,7 @@ test('D9: lamps stay within their budget on every level and hang on the walls, n
       assert.ok(parts, d.key);
       const all = [parts.solid, parts.glow, parts.halo].filter(g => g !== null);
       const n = all.reduce((sum, g) => sum + triangles(g), 0);
-      assert.ok(n > 40 && n <= most[d.fixture], `${d.key} L${level}: ${n} triangles`);
+      assert.ok(n > 40 && n <= 900, `${d.key} L${level}: ${n} triangles`);
       for (const g of all) {
         g.computeBoundingBox();
         const b = g.boundingBox!;
@@ -300,4 +300,32 @@ test('D11: the room as built mounts no decor, reads the choice in one place, and
   const view = read('Office3DView.tsx');
   assert.equal(view.match(/officeDecorOf\(/g)?.length, 1);
   assert.doesNotMatch(view, /inventory[^\n]*officeDecorOf|officeDecorOf[^\n]*inventory/, 'owning decor does not put it up');
+});
+
+test('D12: the pictures of the decor stay small: together at most 5 MB of video memory in the largest office', () => {
+  const windows = Math.max(...[0, 1, 2, 3, 4, 5, 6].map(level => planAt(level).windows.length));
+  const bytes = textureBytes(FLOOR_PX, FLOOR_PX, true) + textureBytes(WALL_PX.width, WALL_PX.height, true) + textureBytes(windows * PANE_PX.width, PANE_PX.height, false);
+  assert.ok(bytes <= 5 * 1024 * 1024, `${bytes} bytes`);
+});
+
+test('D13: in the dark theme the sakura wall stays rose, the cream wall warm without turning olive, and the others keep their own hue', () => {
+  const dark = (key: string) => shown(lookupDecor(key, 'wall')!.tones[0], wallTint(lookupDecor(key, 'wall')!, 'dark'));
+  const [r, g, b] = dark('decor.wall-paint.sakura');
+  assert.ok(r > g + 25 && b > g + 25, `rose is red and blue over green: ${[r, g, b]}`);
+  const [cr, cg, cb] = dark('decor.wall-paint.cream');
+  assert.ok(cr > cg && cg > cb && cr - cg > 0.8 * (cg - cb), `a warm grey brown: ${[cr, cg, cb]}`);
+  for (const w of walls.filter(x => !x.night)) assert.match(wallTint(w, 'dark'), /^#(..)\1\1$/, w.key);
+});
+
+test('D14: in the dark theme white tiles show their grid and the grass its blades, wider apart than by day', () => {
+  const l = (hex: string) => luminance(hexToRgb(hex)) + 0.05;
+  const spread = (key: string, theme: 'light' | 'dark') => {
+    const s = floorShades(lookupDecor(key, 'floor')!, theme);
+    const all = [...s.tones, s.line].map(l);
+    return Math.max(...all) / Math.min(...all);
+  };
+  for (const key of ['decor.floor-tile.white', 'decor.floor-carpet.grass']) assert.ok(spread(key, 'dark') >= 1.4, `${key}: ${spread(key, 'dark').toFixed(2)}`);
+  const tiles = floorShades(lookupDecor('decor.floor-tile.white', 'floor')!, 'dark');
+  for (const t of tiles.tones) assert.ok(l(tiles.line) >= l(t), 'the grid is the lightest part');
+  assert.ok(tiles.seam > floorShades(lookupDecor('decor.floor-tile.white', 'floor')!, 'light').seam);
 });

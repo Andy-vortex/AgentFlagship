@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightDecor, WallFace } from '../logic/decor.ts';
+import { withoutSlivers } from './accessoryShapes.ts';
 import { seeded, WALL_TILE } from './decorPaint.ts';
 
 /** The wall picture stands this far off the wall: in front of it, behind skirting, frames, door and board. */
@@ -107,7 +108,7 @@ function garland(length: number, span: number, sag: number, perSpan: number, y: 
   const curve = (t: number) => y - sag * 4 * t * (1 - t);
   let hung = 0;
   for (let s = 0; s < n; s++) {
-    const steps = 6;
+    const steps = perSpan > 2 ? 3 : 4;
     for (let k = 0; k < steps; k++) {
       const [x0, x1] = [(s + k / steps) * step, (s + (k + 1) / steps) * step];
       const [y0, y1] = [curve(k / steps), curve((k + 1) / steps)];
@@ -159,9 +160,9 @@ export function fixtureGeometry(decor: LightDecor, faces: readonly WallFace[], w
     switch (decor.fixture) {
       case 'stars':
         // Draped just under the wall's top edge, over the windows.
-        garland(length, 1.2, 0.1, 5, height - 0.02, 0.05, cord, (x, y, i, slope) => {
+        garland(length, 1.25, 0.1, 4, height - 0.02, 0.05, cord, (x, y, i, slope) => {
           const color = tones[(i + f) % tones.length];
-          glow.push(tinted(starShape(i % 2 ? 0.042 : 0.054), turned(at(x, y - 0.045, 0.056), slope * 0.6), color));
+          glow.push(tinted(starShape(i % 2 ? 0.048 : 0.062), turned(at(x, y - 0.045, 0.056), slope * 0.6), color));
           haloAt(at(x, y - 0.045, 0.052), 0.26, 0.26, color);
         });
         break;
@@ -180,20 +181,21 @@ export function fixtureGeometry(decor: LightDecor, faces: readonly WallFace[], w
       }
       case 'lanterns': {
         // Poles stand on the wall; the lanterns hang between them, above the windows.
-        const poles = garland(length, 1.6, 0.14, 2, height + 0.42, 0, cord, (x, y, i) => {
-          const r = i % 2 ? 0.088 : 0.108;
+        const poles = garland(length, 1.95, 0.16, 2, height + 0.42, 0, cord, (x, y, i) => {
+          const r = i % 2 ? 0.096 : 0.118;
           const color = new THREE.Color(tones[(i + f) % tones.length]);
           const pale = color.clone().lerp(new THREE.Color('#fff6df'), 0.55);
           cord(x, y - 0.03, 0.06, Math.PI / 2, 0.001);
           const body = at(x, y - 0.06 - r * 0.82, 0);
-          // Brightest in the middle, where the candle is.
-          glow.push(tinted(new THREE.SphereGeometry(r, 10, 4), body.clone().scale(new THREE.Vector3(1, 0.84, 1)), (_x, ly) => color.clone().lerp(pale, 1 - Math.min(1, Math.abs(ly) / r))));
-          for (const s of [-1, 1]) solid.push(tinted(new THREE.CylinderGeometry(r * 0.42, r * 0.42, 0.018, 6), body.clone().multiply(new THREE.Matrix4().makeTranslation(0, s * r * 0.84, 0)), '#8a5a3c'));
-          solid.push(tinted(new THREE.ConeGeometry(0.014, 0.07, 3), body.clone().multiply(new THREE.Matrix4().makeTranslation(0, -r * 0.84 - 0.04, 0)), '#d9634f'));
+          // A paper barrel of five sides, pale in the middle where the candle is, with a wooden lid; closed on top only,
+          // nobody looks at it from below.
+          const lid = new THREE.Color('#8a5a3c');
+          const barrel = [[0, 0.9], [0.58, 0.76], [1.04, 0], [0.58, -0.82]].map(([bx, by]) => new THREE.Vector2(bx * r, by * r)).reverse();
+          glow.push(tinted(withoutSlivers(new THREE.LatheGeometry(barrel, 5)), body, (_x, ly) => (ly > r * 0.8 ? lid : color.clone().lerp(pale, 1 - Math.min(1, Math.abs(ly) / r)))));
           haloAt(body.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, 0.02)), r * 4.4, r * 4.4, tones[(i + f) % tones.length]);
         });
         // The left wall ends in the corner, where the back wall's first pole already stands.
-        for (const x of face.facing === 'x' ? poles.slice(0, -1) : poles) solid.push(tinted(new THREE.CylinderGeometry(0.012, 0.015, 0.44, 5, 1, true), at(Math.min(length - 0.02, Math.max(0.02, x)), height + 0.22, 0), '#a9784f'));
+        for (const x of face.facing === 'x' ? poles.slice(0, -1) : poles) solid.push(tinted(new THREE.CylinderGeometry(0.012, 0.015, 0.44, 3, 1, true), at(Math.min(length - 0.02, Math.max(0.02, x)), height + 0.22, 0), '#a9784f'));
         break;
       }
       case 'pendants': {
@@ -204,12 +206,11 @@ export function fixtureGeometry(decor: LightDecor, faces: readonly WallFace[], w
         const neck = new THREE.CatmullRomCurve3([[0, 0, 0], [0, 0.2, 0.01], [0, 0.31, 0.1], [0, 0.29, 0.24], [0, 0.17, 0.28]].map(p => new THREE.Vector3(...p as [number, number, number])));
         gaps.forEach((x, i) => {
           const color = tones[(i + f * 2) % tones.length];
-          solid.push(tinted(new THREE.TubeGeometry(neck, 8, 0.011, 4, false), at(x, height, 0), '#5b6472'));
-          solid.push(tinted(new THREE.CylinderGeometry(0.03, 0.035, 0.02, 6), at(x, height + 0.02, 0), '#5b6472'));
+          solid.push(tinted(new THREE.TubeGeometry(neck, 6, 0.012, 4, false), at(x, height, 0), '#5b6472'));
           const shade = at(x, height + 0.13, 0.28);
-          solid.push(tinted(new THREE.CylinderGeometry(0.03, 0.115, 0.1, 14, 1, true), shade, color));
-          solid.push(tinted(new THREE.CylinderGeometry(0.02, 0.03, 0.03, 6), shade.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.06, 0)), '#5b6472'));
-          glow.push(tinted(new THREE.SphereGeometry(0.052, 8, 4), shade.clone().multiply(new THREE.Matrix4().makeTranslation(0, -0.045, 0)), '#ffe9bd'));
+          solid.push(tinted(new THREE.CylinderGeometry(0.022, 0.12, 0.11, 11, 1, true), shade, color));
+          // Only the lower half of the bulb shows.
+          glow.push(tinted(new THREE.ConeGeometry(0.06, 0.05, 6, 1, true).rotateX(Math.PI), shade.clone().multiply(new THREE.Matrix4().makeTranslation(0, -0.066, 0)), '#ffe9bd'));
           haloAt(shade.clone().multiply(new THREE.Matrix4().makeTranslation(0, -0.05, 0.03)), 0.36, 0.36, '#d9a866');
           // The pool of light on the wall below, behind the window frames.
           haloAt(at(x, height - 0.42, 0.0045), 0.95, 1.1, '#94703c');

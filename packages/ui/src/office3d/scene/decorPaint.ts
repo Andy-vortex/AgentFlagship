@@ -143,7 +143,7 @@ export function paintFloor(c: Paint, s: number, decor: FloorDecor, shades: Floor
       const q = s / n;
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
         rect(c, d.line, i * q, j * q, q, q);
-        roundRect(c, [a, b, e][(i * 2 + j) % 3], i * q + 2, j * q + 2, q - 4, q - 4, 7);
+        roundRect(c, [a, b, e][(i * 2 + j) % 3], i * q + d.seam, j * q + d.seam, q - 2 * d.seam, q - 2 * d.seam, 7);
         c.globalAlpha = 0.5;
         line(c, d.shine, 3, [[i * q + q * 0.16, j * q + q * 0.34], [i * q + q * 0.34, j * q + q * 0.16]]);
         c.globalAlpha = 1;
