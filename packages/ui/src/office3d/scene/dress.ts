@@ -13,7 +13,7 @@ import type { Detail } from '../logic/detail.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
-import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Part } from './accessoryShapes.ts';
+import { handParts, mergeParts, modelPart, ornamentParts, part, wearableParts, type Part } from './accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
 import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
@@ -252,6 +252,25 @@ export function holdInHand(root: THREE.Object3D, model: string, assetKey: string
       mesh.removeFromParent();
       uncut();
       releaseGeometry(key);
+      releaseMaterial();
+    },
+  };
+}
+
+/** The folder of a hand-over: upright in the hand that is held out (`holding-*` clips), in the arm's own frame. */
+const FOLDER_COLOR = '#f2b84b';
+const FOLDER_SIZE = [0.13, 0.17, 0.02] as const;
+
+/** A folder to carry over: with the material of everything worn, so it brings no shader program of its own. */
+export function makeFolder(): { mesh: THREE.Mesh; release: () => void } {
+  const geometry = acquireGeometry('folder', () => mergeParts([part(new THREE.BoxGeometry(...FOLDER_SIZE), FOLDER_COLOR)]));
+  const mesh = new THREE.Mesh(geometry, acquireMaterial());
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return {
+    mesh,
+    release: () => {
+      releaseGeometry('folder');
       releaseMaterial();
     },
   };

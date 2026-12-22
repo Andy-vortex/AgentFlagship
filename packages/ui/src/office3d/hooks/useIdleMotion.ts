@@ -79,6 +79,8 @@ export interface IdleMotion {
   people: readonly ScenePerson[];
   /** The door leaf stands open (block WU6b); always false with motion off. */
   doorOpen: boolean;
+  /** Whose desk chair is rolled back (hooks/useGestures.ts, block SW-F). */
+  chairsBack: readonly string[];
 }
 
 export function useIdleMotion(
@@ -245,7 +247,7 @@ export function useIdleMotion(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [people, key, viewKey, track.ghosts]);
   // ---- SW-F: small gestures (hooks/useGestures.ts) ----
-  const gesturing = useGestures({ members, people, shown, inEpisode: views, visits: schedule.actions, clock, enabled });
+  const gesturing = useGestures({ members, people, shown, inEpisode: views, visits: schedule.actions, clock, desks: plan.desks, enabled });
   // ---- /SW-F ----
-  return { people: gesturing, doorOpen };
+  return { ...gesturing, doorOpen };
 }

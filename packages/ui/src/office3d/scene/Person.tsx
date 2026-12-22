@@ -1,6 +1,6 @@
 // One member as a person: a Kenney character that walks to its spot with soft easing and then sits or
 // stands; types and leans while working; nods or shakes its head once when asked (personMotion.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -9,9 +9,10 @@ import { lookupAsset } from '../logic/appearance.ts';
 import { useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { RUN_SPEED, type Act } from './acts.ts';
-import { keepHeld, type HeldItem } from './dress';
+import { keepHeld, makeFolder, type HeldItem } from './dress';
 import { GestureRig, onGesture } from './gestures.ts';
 import { useLoadedModel } from './Model';
+import { cutMesh } from './meshCuts.ts';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
@@ -36,6 +37,8 @@ interface PersonProps {
   carrying?: boolean;
   /** Something went wrong (`failed`): a drop of sweat runs down the temple; with reduced motion it stays there. */
   sweating?: boolean;
+  /** The corners of the mouth down, the brows up (scene/meshCuts.ts). */
+  worried?: boolean;
   /** What the person is at for a while (scene/acts.ts). */
   act?: Act;
   /** A place on the floor to keep looking at. */
@@ -44,16 +47,13 @@ interface PersonProps {
   onPick: (id: string) => void;
 }
 
-/** The folder of a hand-over: upright in the hand that is held out (`holding-*` clips), in the arm's own frame. */
-const FOLDER_COLOR = '#f2b84b';
-const FOLDER_SIZE: [number, number, number] = [0.13, 0.17, 0.02];
 /** Where the hand is along the arm at bind pose (dress.ts GRIP), a little above it, and turned back so it faces ahead. */
 const folderMatrix = (side: 'left' | 'right') => {
   const s = side === 'left' ? 1 : -1;
   return { position: new THREE.Vector3(0.275 * s, 0.075, 0.03), turn: new THREE.Euler(0, 1.05 * s, 0) };
 };
 
-export function Person({ id, model, spot, working, carrying = false, sweating = false, act, gaze, selected, onPick }: PersonProps) {
+export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, act, gaze, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
@@ -120,7 +120,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const side = body.side;
     const arm = rig.bone('arm-' + side);
     if (!arm) return;
-    const folder = new THREE.Mesh(new THREE.BoxGeometry(...FOLDER_SIZE), new THREE.MeshStandardMaterial({ color: FOLDER_COLOR, roughness: 0.8 }));
+    const { mesh: folder, release } = makeFolder();
     folder.name = 'folder:' + id;
     const { position, turn } = folderMatrix(side);
     folder.position.copy(position);
@@ -129,8 +129,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     invalidate();
     return () => {
       folder.removeFromParent();
-      folder.geometry.dispose();
-      folder.material.dispose();
+      release();
       invalidate();
     };
   }, [rig, carrying, id, body, invalidate]);
@@ -147,6 +146,18 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       invalidate();
     };
   }, [rig, sweating, body, invalidate]);
+
+  // The face of somebody whose work went wrong; a still picture too, so it is there with reduced motion.
+  useLayoutEffect(() => {
+    const head = worried ? rig?.holder.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined : undefined;
+    if (!head) return;
+    const undo = cutMesh(head, { worried: true });
+    invalidate();
+    return () => {
+      undo();
+      invalidate();
+    };
+  }, [rig, worried, invalidate]);
 
   const currentClip = useRef<ClipName | null>(null);
   const play = (name: ClipName) => {
@@ -291,7 +302,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
-    const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && target.kind !== 'desk' });
+    const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {

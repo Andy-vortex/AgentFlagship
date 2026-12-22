@@ -9,6 +9,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
 import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
+import { approach } from '../logic/motion.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { leanGeometry } from './leanMesh.ts';
@@ -128,6 +129,32 @@ export interface RoomInstances {
   screens: THREE.Matrix4[];
 }
 
+/** How far in front of the desk's middle its chair stands: pushed in, somebody on it, rolled back. */
+export const CHAIR_AT = { in: 0.34, seat: 0.5, back: 0.76 } as const;
+
+/** A chair that moves no further than this rolls; anything else is another chair in its place. */
+const ROLL_MAX = 0.6;
+
+/** Moves the chairs drawn (`shown`, changed in place) a step of `dt` seconds towards `wanted`. True while one still rolls. */
+export function rollChairs(shown: THREE.Matrix4[], wanted: readonly THREE.Matrix4[], dt: number): boolean {
+  let rolling = false;
+  if (shown.length !== wanted.length) shown.splice(0, shown.length, ...wanted.map(m => m.clone()));
+  for (let i = 0; i < wanted.length; i++) {
+    const a = shown[i].elements;
+    const b = wanted[i].elements;
+    const left = Math.hypot(b[12] - a[12], b[14] - a[14]);
+    const sameTurn = Math.abs(b[0] - a[0]) < 1e-6 && Math.abs(b[2] - a[2]) < 1e-6;
+    if (left < 0.004 || left > ROLL_MAX || !sameTurn) {
+      shown[i].copy(wanted[i]);
+      continue;
+    }
+    a[12] = approach(a[12], b[12], 0.9995, dt);
+    a[14] = approach(a[14], b[14], 0.9995, dt);
+    rolling = true;
+  }
+  return rolling;
+}
+
 /** Desk-top things that do not cast shadows; keyboard, mouse and mugs also disappear from far away. */
 const DESK_SMALL = new Set<string>([FURNITURE_MODELS.computerKeyboard, FURNITURE_MODELS.computerMouse]);
 /** Optional pieces too small to cast a shadow worth a draw call. */
@@ -176,8 +203,8 @@ export function roomInstances(
       add(M.lampRoundTable, times(d, placeMatrix(0.28, DESK_TOP, 0.13, 0, 0.8)), false);
       out.bulbs.push(times(d, placeMatrix(0.28, DESK_TOP + 0.2, 0.13, 0, 0.03)));
     }
-    // The chair of an empty desk is pushed in.
-    out.chairs.push(times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34)));
+    // The chair of an empty desk is pushed in; rolled back, there is room to stand between it and the desk.
+    out.chairs.push(times(d, placeMatrix(0, 0, -(desk.chairBack ? CHAIR_AT.back : desk.occupied ? CHAIR_AT.seat : CHAIR_AT.in))));
   }
 
   for (const desk of extra.emptyDesks ?? []) {
@@ -186,7 +213,7 @@ export function roomInstances(
     const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
     add(M.computerScreen, screen, true);
     out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
-    out.chairs.push(times(d, placeMatrix(0, 0, -0.34)));
+    out.chairs.push(times(d, placeMatrix(0, 0, -CHAIR_AT.in)));
   }
   if (extra.chairs && extra.chairs.length > 0) out.chairs.push(...extra.chairs);
 

@@ -12,9 +12,10 @@ import { ACCESSORY_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { SEAT_Y } from '../../src/office3d/logic/layout.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
-import { accessoryResourceCount, dressMounted, dressPerson, holdInHand, keepHeld, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
+import { accessoryResourceCount, dressMounted, dressPerson, holdInHand, keepHeld, makeFolder, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
 import { SKULL_Y } from '../../src/office3d/scene/hiddenPieces.ts';
 import { DESK_TOP } from '../../src/office3d/scene/instancing.ts';
+import { hangSweat } from '../../src/office3d/scene/sweat.ts';
 import { HOLD_TURN, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 
 /** A shipped model; the colour texture is not needed (and Node has no image decoder), so it loads as an empty one. */
@@ -397,4 +398,26 @@ test('freckles are told from the skin they are on, dark and light', () => {
     const ratio = contrastRatio(hexToRgb('#' + freckle), hexToRgb(skin[tone]));
     assert.ok(ratio >= 1.8, `${nameOf(model)} (${tone}): ${ratio.toFixed(2)}`);
   }
+});
+
+test('a carried folder and a drop of sweat bring no shader program: their material is set up like that of everything worn', () => {
+  const folder = makeFolder();
+  const second = makeFolder();
+  const head = new THREE.Object3D();
+  const drop = hangSweat(head);
+  const material = folder.mesh.material as THREE.MeshStandardMaterial;
+  assert.equal(material.name, 'ao-accessory');
+  assert.equal(second.mesh.material, material);
+  assert.equal(second.mesh.geometry, folder.mesh.geometry);
+  // What three.js compiles a program by, of all that is set here.
+  const setup = (m: THREE.MeshStandardMaterial) => [m.type, m.vertexColors, m.flatShading, m.metalness, m.transparent, m.map, m.side, m.fog, m.defines];
+  const sweat = (head.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  assert.deepEqual(setup(sweat), setup(material));
+  for (const g of [folder.mesh.geometry, (head.children[0] as THREE.Mesh).geometry]) assert.ok(g.getAttribute('color') && g.getAttribute('normal'));
+  assert.equal(folder.mesh.castShadow || folder.mesh.receiveShadow, false);
+  assert.deepEqual(accessoryResourceCount(), { geometries: 1, materials: 1 });
+  folder.release();
+  second.release();
+  drop.remove();
+  assert.deepEqual(accessoryResourceCount(), { geometries: 0, materials: 0 });
 });

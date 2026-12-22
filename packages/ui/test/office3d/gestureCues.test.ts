@@ -3,9 +3,12 @@ import test from 'node:test';
 import type { AgentInfo, LedgerEntry, ThreadNode } from '@agent-office/shared';
 import { factsBetween, persistentMoods } from '../../src/office3d/logic/bubbles.ts';
 import {
-  AUDIENCE, AUDIENCE_REACH, CUE_SLOT_MS, DONE_HOLD_MS, DONE_STEP_MS, MAX_DONE, MAX_LOOKING, MAX_SWEATING, MAX_WAVING, audienceOf, cleanPaydays, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween, sweatingOf,
+  AUDIENCE, AUDIENCE_REACH, CHAIR_AFTER_MS, DONE_DELAY_MS, DONE_HOLD_MS, DONE_STEP_MS, MAX_DONE, MAX_SLEEVES, MAX_SWEATING, SLEEVES_DELAY_MS, SLEEVES_HOLD_MS, SLEEVES_STEP_MS,
+  audienceOf, chairsBack, cleanPaydays, cuesOverride, doneBetween, doneGesture, doneHolds, holdsAt, nextHoldChange, placesKept, reworkHolds, standingAtDesk, startedBetween, sweatingOf, worriedOf,
 } from '../../src/office3d/logic/gestureCues.ts';
 import { deriveMembers, type OfficeMember } from '../../src/office3d/logic/members.ts';
+import { deskSeat, pointAlong, walkPath, type Spot } from '../../src/office3d/logic/layout.ts';
+import { CHAIR_AT } from '../../src/office3d/scene/instancing.ts';
 import { GESTURE_SECONDS } from '../../src/office3d/scene/gestures.ts';
 
 const agents = ['claude', 'codex', 'gemini'].map(id => ({ id, name: id, displayName: id, installed: true, status: 'IDLE' }) as unknown as AgentInfo);
@@ -38,9 +41,54 @@ test('done: one after the other, at most three, and a held place outlasts the ge
   const holds = doneHolds(['a', 'b', 'c', 'd']);
   assert.deepEqual([...holds], [['a', DONE_HOLD_MS], ['b', DONE_HOLD_MS + DONE_STEP_MS], ['c', DONE_HOLD_MS + 2 * DONE_STEP_MS]]);
   assert.equal(holds.size, MAX_DONE);
-  assert.ok(DONE_HOLD_MS >= GESTURE_SECONDS.pump * 1000 + 100);
+  assert.ok(DONE_HOLD_MS >= DONE_DELAY_MS + Math.max(GESTURE_SECONDS.pump, GESTURE_SECONDS.cheer) * 1000 + 50);
   const seen = new Set(Array.from({ length: 40 }, (_, i) => doneGesture('codex', 't' + i)));
-  assert.deepEqual([...seen].sort(), ['pump', 'stretch']);
+  assert.deepEqual([...seen].sort(), ['cheer', 'pump']);
+});
+
+test('once more: the first three roll up their sleeves in their place, after the head shake', () => {
+  assert.deepEqual([...reworkHolds(['a', 'b', 'c', 'd'])], [['a', SLEEVES_HOLD_MS], ['b', SLEEVES_HOLD_MS + SLEEVES_STEP_MS], ['c', SLEEVES_HOLD_MS + 2 * SLEEVES_STEP_MS]]);
+  assert.equal(reworkHolds(['a', 'b', 'c', 'd']).size, MAX_SLEEVES);
+  assert.ok(SLEEVES_HOLD_MS >= SLEEVES_DELAY_MS + GESTURE_SECONDS.sleeves * 1000 + 50);
+});
+
+const room = { corridorX: -1 };
+const desks = [{ x: 0, z: 0 }, { x: 0.8, z: 0 }];
+
+test('getting up at the desk: on the spot, facing the room, and off sideways past the chair; only at a desk whose chair rolls', () => {
+  const seat = deskSeat(desks[1], room);
+  const up = standingAtDesk(seat, desks)!;
+  assert.deepEqual([up.x, up.z, up.pose, up.rotationY], [seat.x, seat.z, 'stand', 0], 'no step, so nobody walks');
+  const chair = { front: desks[1].z + CHAIR_AT.back - 0.075, side: 0.16 };
+  const path = walkPath(up, { x: -1.5, z: 3, kind: 'lounge', rotationY: 0, pose: 'sit', way: [{ x: -1, z: 3 }] });
+  for (let d = 0; d < 1.2; d += 0.02) {
+    const p = pointAlong(path, d);
+    assert.ok(p.z < chair.front || Math.abs(p.x - seat.x) > chair.side + 0.1, `through the chair at ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
+  }
+  assert.equal(standingAtDesk({ ...seat, x: 5 }, desks), null, 'an office of its own');
+  assert.equal(standingAtDesk({ ...seat, pose: 'stand' }, desks), null);
+  assert.equal(standingAtDesk({ ...seat, kind: 'lounge' }, desks), null);
+});
+
+test('the chair stays back until its owner has left it, or sits down again', () => {
+  const seat = deskSeat(desks[0], room);
+  const board: Spot = { x: -3, z: 0, kind: 'waiting', rotationY: 0, pose: 'stand', way: [] };
+  const holds = placesKept(new Map([['a', 1000], ['b', 1000], ['gone', 1000]]), new Map([['a', seat], ['b', board]]), desks, 5000);
+  assert.deepEqual([...holds.keys()], ['a', 'b']);
+  assert.equal(holds.get('a')!.spot.pose, 'stand');
+  assert.equal(holds.get('b')!.spot, board, 'who stands already stays there');
+  const away = new Map([['a', board]]);
+  const back = new Map([['a', seat]]);
+  assert.deepEqual(chairsBack(holds, away, 5500), ['a']);
+  assert.deepEqual(chairsBack(holds, back, 5500), ['a'], 'standing in front of it');
+  assert.deepEqual(chairsBack(holds, away, 6000 + CHAIR_AFTER_MS / 2), ['a'], 'leaving');
+  assert.deepEqual(chairsBack(holds, back, 6001), [], 'sits down again');
+  assert.deepEqual(chairsBack(holds, away, 6000 + CHAIR_AFTER_MS), []);
+  assert.equal(nextHoldChange(holds, 5000), 6000);
+  assert.equal(nextHoldChange(holds, 6000), 6000 + CHAIR_AFTER_MS);
+  assert.equal(nextHoldChange(holds, 9000), null);
+  assert.equal(holdsAt(holds, 5500), holds);
+  assert.deepEqual([...holdsAt(holds, 6000).keys()], ['a']);
 });
 
 test('news: rework, failure and arrival once each, nothing on opening', () => {
@@ -51,8 +99,14 @@ test('news: rework, failure and arrival once each, nothing on opening', () => {
   assert.deepEqual(startedBetween(null, b), { rework: [], failed: [], arrived: [] });
   const failed = b.map(m => (m.id === 'codex' ? { ...m, activity: 'waitingUser' as const, phase: 'failed' as const } : m));
   assert.deepEqual(startedBetween(b, failed).failed, ['codex']);
+  assert.deepEqual(startedBetween(failed, failed.map(m => ({ ...m }))).failed, [], 'only when it happens, not on every snapshot after');
   const gone = b.map(m => (m.id === 'gemini' ? { ...m, activity: 'absent' as const } : m));
   assert.deepEqual(startedBetween(gone, b).arrived, ['gemini']);
+  // Around a dropped connection nothing is news, whichever side of it a snapshot is on.
+  const off = team([thread('t1', 'codex', 'REVIEWING')], false);
+  const nothing = { rework: [], failed: [], arrived: [] };
+  assert.deepEqual(startedBetween(off, failed), nothing);
+  assert.deepEqual(startedBetween(a, off.map(m => ({ ...m, phase: 'failed' as const }))), nothing);
 });
 
 test('sweat: whoever failed, never more than six drops at once', () => {
@@ -60,6 +114,8 @@ test('sweat: whoever failed, never more than six drops at once', () => {
   assert.deepEqual([...sweatingOf(failed, new Set())], ['codex']);
   const crowd = Array.from({ length: 9 }, (_, i) => ({ ...failed.find(m => m.id === 'codex')!, id: 'm' + i }));
   assert.equal(sweatingOf(crowd, new Set()).size, MAX_SWEATING);
+  assert.equal(worriedOf(crowd, new Set()).size, 9, 'but all of them look worried');
+  assert.deepEqual([...worriedOf(failed, new Set())], ['codex']);
 });
 
 test('payday: a hop only for difficulty 3 without a rework', () => {
@@ -75,37 +131,6 @@ test('audience: the nearest few, never the one it is about, nobody who is busy o
   assert.deepEqual(audienceOf('me', places, new Set(['a'])), ['b', 'c', 'd']);
   assert.equal(audienceOf('me', places).length, AUDIENCE);
   assert.deepEqual(audienceOf('nobody', places), []);
-});
-
-test('waving and looking over: every 20 to 40 seconds each, few at a time, never two starting together, over within the slot', () => {
-  const members = Array.from({ length: 20 }, (_, i) => ({
-    id: 'm' + i, activity: i < 10 ? 'waitingUser' as const : i < 16 ? 'waitingColleague' as const : 'working' as const, waitingForId: i < 15 ? 'm19' : undefined,
-  }));
-  const last = new Map<string, number>();
-  const count = new Map<string, number>();
-  for (let slot = 0; slot < 400; slot++) {
-    const cues = lastingCues(members, slot);
-    const waves = cues.filter(c => c.gesture === 'wave');
-    const looks = cues.filter(c => c.gesture === 'glance');
-    assert.ok(waves.length <= MAX_WAVING && looks.length <= MAX_LOOKING);
-    assert.equal(new Set(waves.map(c => c.at)).size, waves.length);
-    for (const c of cues) {
-      const i = Number(c.id.slice(1));
-      assert.ok(c.gesture === 'wave' ? i < 10 : i >= 10 && i < 15 && c.to === 'm19', `${c.id} ${c.gesture}`);
-      assert.ok(c.at >= slot * CUE_SLOT_MS && c.at + GESTURE_SECONDS[c.gesture] * 1000 <= (slot + 1) * CUE_SLOT_MS);
-      if (last.has(c.id)) assert.ok(slot - last.get(c.id)! >= 2, `${c.id} again after ${slot - last.get(c.id)!} slots`);
-      last.set(c.id, slot);
-      count.set(c.id, (count.get(c.id) ?? 0) + 1);
-    }
-    assert.deepEqual(lastingCues([...members].reverse(), slot), cues, 'the order of the members does not matter');
-  }
-  for (let i = 0; i < 15; i++) assert.ok((count.get('m' + i) ?? 0) > 20, `m${i} has their turn`);
-  // Alone, a turn comes at least every 40 seconds.
-  let gap = 0;
-  for (let slot = 0; slot < 40; slot++) {
-    gap = lastingCues([members[0]], slot).length ? 0 : gap + 1;
-    assert.ok(gap < 4);
-  }
 });
 
 test('offline: a 「…」 on everybody in the room and no other chip', () => {

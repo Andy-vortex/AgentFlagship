@@ -6,7 +6,7 @@ import type { Spot, Vec2 } from '../logic/layout.ts';
 import { angleDelta } from '../logic/motion.ts';
 import { ACT_FADE, ACT_ONCE, actPose, scalePose, usesHands, type Act } from './acts.ts';
 import {
-  GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, emptyPose, followGaze, gazeYaw, gesturePose, headOnly, mirrorPose, passing, playGesture, type Cue, type GestureRig,
+  GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, clearPose, emptyPose, followGaze, gazeYaw, gentle, gesturePose, headOnly, mirrorPose, noteGesture, passing, playGesture, type Cue, type GestureRig,
 } from './gestures.ts';
 import { personSeed, type MotionState } from './personMotion.ts';
 import type { SceneRuntime } from './sceneContext.ts';
@@ -19,6 +19,9 @@ const HEAD_Y = 0.5;
 const LOOK_OUT_SECONDS = 0.2;
 /** Every sixth person or so is left-handed. */
 const LEFT_HANDED = 0.84;
+
+/** The shoulders go with the beat by this much of the head's nod. */
+const BEAT_LEAN = 0.35;
 
 /** Who greeted whom in passing, for everybody in the room. */
 const greetings = new PassingGreetings();
@@ -73,13 +76,14 @@ export class PersonBody {
   /** A gesture to play; false with reduced motion or when too much is waiting. */
   take(cue: Cue): boolean {
     if (this.runtime.reducedMotion || !this.queue.add(cue)) return false;
-    this.runtime.setMoving(this.key, true);
+    this.runtime.setMoving(this.key, true, gentle(cue.gesture));
     return true;
   }
 
   /** The drop of sweat to move, or null when it is gone. */
   sweats(drop: SweatDrop | null): void {
     this.sweat = drop;
+    if (drop) noteGesture(this.id, 'sweat');
   }
 
   stop(): void {
@@ -107,7 +111,9 @@ export class PersonBody {
     const acting = this.act(rig, group, walking, still, f.dt);
     if (walking && !still) this.greet(s, f.dt);
 
+    const last = this.queue.current;
     const now = still ? null : this.queue.step(f.dt, walking, f.emoting);
+    if (now && now !== last) noteGesture(this.id, now.cue.gesture);
     const arms = now !== null && !headOnly(now.cue.gesture);
     let yaw = 0;
     let pitch = 0;
@@ -115,6 +121,8 @@ export class PersonBody {
     if (now) {
       const p = gesturePose(now.cue.gesture, now.seconds, this.pose);
       if (arms && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
+      // A cup does not get longer with the arm.
+      if (f.handFull) p.reach = 0;
       const at = this.lookingAt(now.cue, camera);
       if (at) {
         const dx = at.x - s.pos.x;
@@ -135,7 +143,13 @@ export class PersonBody {
     if (f.emoting) yaw = pitch = 0;
     this.yaw = still ? yaw : followGaze(this.yaw, yaw, f.dt);
     this.pitch = still ? pitch : followGaze(this.pitch, pitch, f.dt);
-    rig.gestures.look(this.yaw, this.pitch + (f.typing && this.wanted.headphones && !f.emoting && !arms ? beatNod(f.seconds, this.seed) : 0));
+    const beat = f.typing && this.wanted.headphones && !f.emoting && !arms ? beatNod(f.seconds, this.seed) : 0;
+    if (beat > 0) {
+      clearPose(this.pose);
+      this.pose.torsoPitch = beat * BEAT_LEAN;
+      rig.gestures.add(this.pose);
+    }
+    rig.gestures.look(this.yaw, this.pitch + beat);
     group.rotation.y = s.heading + turn;
 
     const carry = this.wanted.carrying ? 1 : 0;
@@ -148,7 +162,8 @@ export class PersonBody {
       const h = group.rotation.y;
       this.sweat.move(still || !this.runtime.animate ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h));
     }
-    this.runtime.setMoving(this.key, acting || this.queue.busy || this.yaw !== yaw || this.pitch !== pitch || this.carry !== carry);
+    const moving = acting || this.queue.busy || this.yaw !== yaw || this.pitch !== pitch || this.carry !== carry;
+    this.runtime.setMoving(this.key, moving, !acting && this.carry === carry && (now === null || gentle(now.cue.gesture)));
     return arms || (this.actWeight > 0 && usesHands(this.doing));
   }
 

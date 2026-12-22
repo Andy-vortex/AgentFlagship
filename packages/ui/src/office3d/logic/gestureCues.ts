@@ -4,19 +4,24 @@
 //
 // Rules:
 // - nothing on the first snapshot, nothing around an offline snapshot;
-// - never everybody at once: at most MAX_DONE people celebrate one change, one after the other; at most MAX_WAVING
-//   people wave in a slot; at most AUDIENCE colleagues look up at somebody's news;
-// - what lasts (waiting for the user, waiting for a colleague) repeats only every 20–40 seconds per person.
+// - never everybody at once: at most MAX_DONE people celebrate one change, one after the other; at most AUDIENCE
+//   colleagues look up at somebody's news;
+// - what lasts (waiting for the user, waiting for a colleague) is in logic/waitingCues.ts.
 import type { LedgerEntry } from '@agent-office/shared';
 import type { Gesture } from '../scene/gestures.ts';
 import { idleHash } from './idle.ts';
-import type { Vec2 } from './layout.ts';
+import { PLAN, type Spot, type Vec2 } from './layout.ts';
 import type { OfficeMember } from './members.ts';
 
 type Snapshot = Pick<OfficeMember, 'id' | 'activity' | 'phase' | 'threadId' | 'taskTitle' | 'doneThreads'>;
 
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const offline = (list: readonly Snapshot[]) => list.some(m => m.activity === 'offline');
+
+/** Whose work went wrong: they look worried. */
+export function worriedOf(members: readonly Pick<OfficeMember, 'id' | 'phase'>[], forced: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(members.filter(m => m.phase === 'failed' || forced.has(m.id)).map(m => m.id));
+}
 
 /** Members whose own current task turned DONE between the two snapshots, by id, with the title it had. */
 export function doneBetween(before: readonly Snapshot[] | null, after: readonly Snapshot[]): Array<{ id: string; title: string | null }> {
@@ -46,22 +51,116 @@ export function startedBetween(before: readonly Snapshot[] | null, after: readon
   return out;
 }
 
-// ---- Done ----
+// ---- Done, and once more: what a person stays in their place for ----
 
 export const MAX_DONE = 3;
 /** The next one starts this much later. */
 export const DONE_STEP_MS = 450;
+/** First they get up and turn round. */
+export const DONE_DELAY_MS = 350;
 /** A person who just finished stays where they are for the gesture, then goes where they go. */
-export const DONE_HOLD_MS = 1900;
+export const DONE_HOLD_MS = 2350;
 
-/** The gesture after a finished task: mostly the fist, now and then a good stretch; fixed by member and task. */
-export function doneGesture(id: string, thread: string): Extract<Gesture, 'pump' | 'stretch'> {
-  return idleHash(id, thread, 'done') % 3 === 0 ? 'stretch' : 'pump';
+/** The gesture after a finished task: the fist, or both arms in the air; fixed by member and task. */
+export function doneGesture(id: string, thread: string): Extract<Gesture, 'pump' | 'cheer'> {
+  return idleHash(id, thread, 'done') % 2 === 0 ? 'cheer' : 'pump';
 }
 
 /** How long each of `ids` (the first MAX_DONE) stays put, from the moment of the change. */
 export function doneHolds(ids: readonly string[]): Map<string, number> {
   return new Map(ids.slice(0, MAX_DONE).map((id, i) => [id, i * DONE_STEP_MS + DONE_HOLD_MS]));
+}
+
+/** This many people roll up their sleeves standing, for all to see; anybody else does it at the desk. */
+export const MAX_SLEEVES = 3;
+export const SLEEVES_STEP_MS = 400;
+/** The head shake comes first (hooks/useIdleMotion.ts). */
+export const SLEEVES_DELAY_MS = 1450;
+export const SLEEVES_HOLD_MS = 3900;
+
+/** The same for those who begin a rework: up from the chair (or still at the board), sleeves up, then to work. */
+export function reworkHolds(ids: readonly string[]): Map<string, number> {
+  return new Map(ids.slice(0, MAX_SLEEVES).map((id, i) => [id, i * SLEEVES_STEP_MS + SLEEVES_HOLD_MS]));
+}
+
+/** Everybody who stays in their place because of a change of the team, and for how long. */
+export function holdsBetween(before: readonly Snapshot[] | null, after: readonly Snapshot[]): Map<string, number> {
+  return new Map([...reworkHolds(startedBetween(before, after).rework), ...doneHolds(doneBetween(before, after).map(d => d.id))]);
+}
+
+export interface NewsCue { id: string; gesture: Gesture; /** Seconds. */ delay: number; /** Whom they look at; without it, the user. */ to?: string }
+
+/** What a change of the team makes people do. `busy`: they have something else to do. `lookUp`: whether colleagues look over at it. */
+export function newsCues(before: readonly Snapshot[] | null, after: readonly Snapshot[], places: ReadonlyMap<string, Vec2>, busy: { has(id: string): boolean }, lookUp: boolean): NewsCue[] {
+  const done = doneBetween(before, after).filter(d => !busy.has(d.id));
+  const threads = new Map((before ?? []).map(m => [m.id, m.threadId ?? '']));
+  const started = startedBetween(before, after);
+  const cues: NewsCue[] = [
+    ...[...doneHolds(done.map(d => d.id)).keys()].map((id, i) => ({ id, gesture: doneGesture(id, threads.get(id) ?? ''), delay: (DONE_DELAY_MS + i * DONE_STEP_MS) / 1000 })),
+    ...started.rework.map((id, i) => ({ id, gesture: 'sleeves' as const, delay: (SLEEVES_DELAY_MS + i * SLEEVES_STEP_MS) / 1000 })),
+  ];
+  const news = started.failed[0] ?? done[0]?.id ?? started.arrived[0];
+  if (news && lookUp) {
+    const taken = new Set([...done.map(d => d.id), ...started.rework, ...started.failed, ...after.filter(m => m.phase === 'failed' || busy.has(m.id)).map(m => m.id)]);
+    cues.push(...audienceOf(news, places, taken).map((id, i) => ({ id, gesture: 'glance' as const, to: news, delay: 0.35 + i * 0.3 })));
+  }
+  return cues;
+}
+
+// ---- Getting up from the desk for it, and the chair ----
+
+/** Sideways out of the desk, past the chair that was pushed back. */
+const STEP_ASIDE = 0.4;
+/** The chair is rolled in again this long after somebody got up and left: they are past it by then. */
+export const CHAIR_AFTER_MS = 900;
+
+/**
+ * Where somebody who sits at a desk of the hall stands up for a gesture: on the spot, the chair rolled back behind them
+ * (scene/instancing.ts), facing the room. They leave sideways, past the chair. Null: not sitting at such a desk.
+ */
+export function standingAtDesk(spot: Spot, desks: readonly Vec2[]): Spot | null {
+  if (spot.kind !== 'desk' || spot.pose !== 'sit' || !desks.some(d => Math.hypot(d.x - spot.x, d.z + PLAN.seat - spot.z) < 0.01)) return null;
+  const x = spot.x - STEP_ASIDE;
+  return { ...spot, pose: 'stand', rotationY: 0, way: [{ x, z: spot.z }, { x, z: spot.way[0]?.z ?? spot.z }, ...spot.way.slice(1)] };
+}
+
+export interface Hold {
+  spot: Spot;
+  /** They stay until then. */
+  until: number;
+  /** They got up from their desk: the chair stays rolled back until then. Null: no chair in it. */
+  chairUntil: number | null;
+}
+
+/** The place kept for each of `ids`, from `places`, at `now`. */
+export function placesKept(ids: ReadonlyMap<string, number>, places: ReadonlyMap<string, Spot>, desks: readonly Vec2[], now: number): Map<string, Hold> {
+  return new Map([...ids].flatMap(([id, ms]): Array<[string, Hold]> => {
+    const at = places.get(id);
+    if (!at) return [];
+    const up = standingAtDesk(at, desks);
+    return [[id, { spot: up ?? at, until: now + ms, chairUntil: up ? now + ms + CHAIR_AFTER_MS : null }]];
+  }));
+}
+
+/** Holds that still matter at `now`; the same map when nothing ended. */
+export function holdsAt(holds: ReadonlyMap<string, Hold>, now: number): ReadonlyMap<string, Hold> {
+  const left = [...holds].filter(([, h]) => Math.max(h.until, h.chairUntil ?? 0) > now);
+  return left.length === holds.size ? holds : new Map(left);
+}
+
+/** The next moment one of `holds` changes something, after `now`; null: never. */
+export function nextHoldChange(holds: ReadonlyMap<string, Hold>, now: number): number | null {
+  const times = [...holds.values()].flatMap(h => [h.until, h.chairUntil ?? 0]).filter(t => t > now);
+  return times.length ? Math.min(...times) : null;
+}
+
+/** Whose chair is rolled back at `now`: they stand in front of it, or have just left. Whoever sits down again takes it along. */
+export function chairsBack(holds: ReadonlyMap<string, Hold>, places: ReadonlyMap<string, Spot>, now: number): string[] {
+  return [...holds].filter(([id, h]) => {
+    if (h.chairUntil === null || h.chairUntil <= now) return false;
+    const next = places.get(id);
+    return h.until > now || !(next && next.kind === 'desk' && next.pose === 'sit' && next.x === h.spot.x && next.z === h.spot.z);
+  }).map(([id]) => id);
 }
 
 // ---- Payday ----
@@ -106,45 +205,10 @@ export function audienceOf(who: string, places: ReadonlyMap<string, Vec2>, busy:
     .map(p => p.id);
 }
 
-// ---- What lasts: waving to the user, looking at the colleague one waits for ----
-
-/** Every slot some of the waiting people have their turn. */
-export const CUE_SLOT_MS = 10_000;
-/** A person's turn comes every 2 to 4 slots (20–40 s), fixed by the id. */
-export const CUE_PERIOD = { min: 2, max: 4 } as const;
-/** A turn starts within this much of its slot, so it is over (scene/gestures.ts GESTURE_SECONDS) before the next slot. */
-export const CUE_SPREAD_MS = 6000;
-export const MAX_WAVING = 2;
-export const MAX_LOOKING = 3;
-
-export interface TimedCue { id: string; gesture: Extract<Gesture, 'wave' | 'glance'>; /** Whom they look at (glance). */ to?: string; /** ms, the caller's clock. */ at: number }
-
-export const cueSlot = (now: number) => Math.floor(now / CUE_SLOT_MS);
-
-function due(id: string, slot: number): boolean {
-  const period = CUE_PERIOD.min + (idleHash(id, 'cue period') % (CUE_PERIOD.max - CUE_PERIOD.min + 1));
-  return (slot + (idleHash(id, 'cue offset') % period)) % period === 0;
-}
-
-/** The waves and looks of one slot, in order of time. */
-export function lastingCues(members: readonly Pick<OfficeMember, 'id' | 'activity' | 'waitingForId'>[], slot: number): TimedCue[] {
-  const turn = members.filter(m => due(m.id, slot));
-  const order = (m: { id: string }) => idleHash(m.id, slot, 'cue order');
-  const pick = (list: typeof turn, most: number) => [...list].sort((a, b) => order(a) - order(b) || byId(a, b)).slice(0, most);
-  const start = (id: string, i: number, n: number) =>
-    // Each in their own part of the slot: two waves never start together.
-    slot * CUE_SLOT_MS + Math.floor(((i + (idleHash(id, slot, 'cue start') % 100) / 100) * CUE_SPREAD_MS) / n);
-  const waves = pick(turn.filter(m => m.activity === 'waitingUser'), MAX_WAVING)
-    .map((m, i, all): TimedCue => ({ id: m.id, gesture: 'wave', at: start(m.id, i, all.length) }));
-  const looks = pick(turn.filter(m => m.activity === 'waitingColleague' && m.waitingForId), MAX_LOOKING)
-    .map((m, i, all): TimedCue => ({ id: m.id, gesture: 'glance', to: m.waitingForId, at: start(m.id, i, all.length) }));
-  return [...waves, ...looks].sort((a, b) => a.at - b.at || byId(a, b));
-}
-
 // ---- Test switch ----
 
 export type ForcedCue = { id: string; afterMs: number; to?: string } & ({ cue: Gesture } | { cue: 'sweat' });
-const FORCEABLE: ReadonlySet<string> = new Set<Gesture | 'sweat'>(['pump', 'stretch', 'sleeves', 'wave', 'hop', 'nod', 'glance', 'sweat']);
+const FORCEABLE: ReadonlySet<string> = new Set<Gesture | 'sweat'>(['pump', 'cheer', 'stretch', 'sleeves', 'wave', 'sorry', 'hop', 'nod', 'glance', 'sweat']);
 
 /**
  * Test-only: `window.__AO_OFFICE3D_CUES__ = [{ id, cue, to?, afterMs }]`, set before the view opens, plays those

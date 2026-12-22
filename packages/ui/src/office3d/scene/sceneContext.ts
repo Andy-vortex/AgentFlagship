@@ -19,8 +19,8 @@ export class SceneRuntime {
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
-  /** Ids of things that move right now (walking people, camera moves, damping). */
-  private readonly moving = new Set<string>();
+  /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
+  private readonly moving = new Map<string, boolean>();
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
   readonly models: ModelCache;
@@ -42,8 +42,8 @@ export class SceneRuntime {
     return rests;
   }
 
-  setMoving(id: string, on: boolean): void {
-    if (on) this.moving.add(id);
+  setMoving(id: string, on: boolean, gently = false): void {
+    if (on) this.moving.set(id, gently);
     else this.moving.delete(id);
   }
 
@@ -63,6 +63,12 @@ export class SceneRuntime {
   };
 
   get busy(): boolean {
+    return this.moving.size > 0;
+  }
+
+  /** Something moves, and all of it gently (a wave, a look round): SceneRuntime.busy at GENTLE_FPS. */
+  get gentle(): boolean {
+    for (const gently of this.moving.values()) if (!gently) return false;
     return this.moving.size > 0;
   }
 }

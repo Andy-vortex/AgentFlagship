@@ -1,6 +1,6 @@
-// Small human gestures the models have no clip for (block SW-F, design 3.1): the fist after a finished task,
-// rolling the sleeves up before a rework, a wave to the user, looking at a colleague, a nod in passing, a stretch,
-// and a hop with bent knees. A gesture is a pure function of its own time (gesturePose); GestureRig lays the result
+// Small human gestures the models have no clip for (block SW-F, design 3.1): the fist or both arms in the air after a
+// finished task, rolling the sleeves up before a rework, a wave to the user, an embarrassed look up at the user when
+// something went wrong, looking at a colleague, a nod in passing, a stretch, and a hop with bent knees. A gesture is a pure function of its own time (gesturePose); GestureRig lays the result
 // over whatever clip plays and takes it off again before the next frame. The characters have straight arms and a
 // large head: arms are given as directions from the shoulder and stay clear of the head
 // (test/office3d/gestures.test.ts measures that for every gesture and every moment).
@@ -8,15 +8,20 @@ import * as THREE from 'three';
 import type { Vec2 } from '../logic/layout.ts';
 import { angleDelta, approach, clamp01, easeInOutSine } from '../logic/motion.ts';
 
-export type Gesture = 'pump' | 'stretch' | 'sleeves' | 'wave' | 'hop' | 'nod' | 'glance';
+export type Gesture = 'pump' | 'cheer' | 'stretch' | 'sleeves' | 'wave' | 'sorry' | 'hop' | 'nod' | 'glance';
 
 /** Seconds each gesture takes, coming and going included. */
-export const GESTURE_SECONDS: Readonly<Record<Gesture, number>> = { pump: 1.7, stretch: 2.2, sleeves: 2.1, wave: 2.4, hop: 1.1, nod: 1.1, glance: 2.6 };
+export const GESTURE_SECONDS: Readonly<Record<Gesture, number>> = { pump: 1.9, cheer: 1.9, stretch: 2.2, sleeves: 2.3, wave: 2.4, sorry: 2.8, hop: 1.1, nod: 1.1, glance: 2.6 };
 export const GESTURES = Object.keys(GESTURE_SECONDS) as readonly Gesture[];
 
 /** Only the head takes part: fine while walking or typing. The others wait until the person has arrived. */
 export function headOnly(g: Gesture): boolean {
   return g === 'nod' || g === 'glance';
+}
+
+/** Slow enough to be drawn at half the frames (scene/sceneContext.ts setMoving): what people do over and over while they wait. */
+export function gentle(g: Gesture): boolean {
+  return g === 'wave' || g === 'sorry' || headOnly(g);
 }
 
 /** The head turns at most this far to the side (35°, design 3.1 P6) and this far up or down. */
@@ -32,6 +37,8 @@ export interface GesturePose {
   /** Direction from the shoulder to the hand, in the chest's frame: x to the person's left, y up, z forward. */
   left: ArmPose;
   right: ArmPose;
+  /** Both arms this much longer (0: as they are). They are too short to get a hand past the head, and a cartoon may stretch. */
+  reach: number;
   headPitch: number;
   headYaw: number;
   headRoll: number;
@@ -50,11 +57,11 @@ export interface GesturePose {
 }
 
 export function emptyPose(): GesturePose {
-  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, recline: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
+  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, reach: 0, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, recline: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
 }
 
 export function clearPose(p: GesturePose): void {
-  p.left.w = p.right.w = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.recline = p.crouch = p.lift = p.look = p.turn = 0;
+  p.left.w = p.right.w = p.reach = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.recline = p.crouch = p.lift = p.look = p.turn = 0;
 }
 
 /** Up in `rise` seconds, held, down again in `fall` seconds before `end`. */
@@ -84,12 +91,31 @@ export function aim(arm: ArmPose, x: number, y: number, z: number, w: number): v
 export const GESTURE_HOP = 0.12;
 export const CROUCH_DROP = 0.045;
 
-/** One arm held out in front and a little aside, the other hand strokes along it from the wrist to the elbow, twice. */
+/** The two jumps for a finished task go higher: they have to be seen from across the room. */
+export const CHEER_HOP = 0.15;
+
+/** Off the floor from `from` to `to`, `height` at the top. */
+function jump(t: number, from: number, to: number, height: number): number {
+  const air = clamp01((t - from) / (to - from));
+  return height * 4 * air * (1 - air);
+}
+
+/** How much longer the arms get at most: up over the brow after a finished task, across the chest to the other sleeve. */
+const REACH_UP = 0.5;
+const REACH_ACROSS = 0.35;
+
+/** Shoulders are this far apart, in lengths of such an arm. */
+const SHOULDERS = 0.2 / (0.285 * (1 + REACH_ACROSS));
+
+/** One arm held out to the side, the other hand pulls its sleeve up from the wrist to the elbow, twice. */
 function sleeve(held: ArmPose, hand: ArmPose, side: number, t: number, w: number): void {
   // `side` 1: the left arm is held out (its x is positive).
-  aim(held, 0.45 * side, -0.12, 0.88, w);
-  const up = bump(t, 0.05, 0.55) + bump(t, 0.5, 1);
-  aim(hand, side * mix(0.5, 0.74, up), 0.1 + 0.06 * up, mix(0.86, 0.64, up), w);
+  const x = 0.84, y = 0.14, z = 0.52;
+  aim(held, x * side, y, z, w);
+  const up = bump(t, -0.2, 0.62) + bump(t, 0.38, 1.2);
+  // The hand is on the other arm, `k` of the way along it.
+  const k = mix(0.75, 0.35, up);
+  aim(hand, side * (SHOULDERS + k * x), k * y + 0.06, k * z, w);
 }
 
 /**
@@ -102,14 +128,31 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
   if (!(t > 0) || t >= end) return out;
   switch (gesture) {
     case 'pump': {
-      // Yes! The fist goes up beside the head and is pulled down twice.
-      const w = hold(t, end, 0.22, 0.35);
-      const up = Math.max(bump(t, 0.02, 0.62), bump(t, 0.52, 1.12));
-      aim(out.right, -0.62 - 0.16 * up, -0.45 + 1.0 * up, 0.62 - 0.3 * up, w);
-      aim(out.left, 0.75, -0.5, 0.35, w * 0.7);
-      out.headPitch = w * (0.1 - 0.24 * up);
-      out.torsoPitch = w * (0.07 - 0.1 * up);
-      out.lift = 0.018 * up;
+      // Yes! Turned to the user, the fist goes up over the head twice, the second time with a jump.
+      const w = hold(t, end, 0.2, 0.3);
+      const up = Math.max(ramp(t, 0.12, 0.34) * (1 - ramp(t, 0.6, 0.8)), ramp(t, 0.86, 1.06) * (1 - ramp(t, 1.5, 1.75)));
+      aim(out.right, -0.62 + 0.02 * up, -0.35 + 1.17 * up, 0.62 - 0.38 * up, w);
+      out.reach = REACH_UP * w * up;
+      aim(out.left, 0.8, -0.42, 0.42, w * 0.8);
+      out.crouch = Math.max(0.6 * bump(t, 0.62, 0.98), 0.6 * bump(t, 1.28, 1.62));
+      out.lift = jump(t, 0.9, 1.34, CHEER_HOP) - CROUCH_DROP * out.crouch;
+      out.headPitch = w * (0.04 - 0.16 * up);
+      out.torsoRoll = 0.07 * w * up;
+      out.turn = out.look = hold(t, end, 0.25, 0.3);
+      break;
+    }
+    case 'cheer': {
+      // Turned to the user, both arms in the air, two jumps.
+      const w = hold(t, end, 0.22, 0.3);
+      const swing = 0.07 * Math.sin(t * 15);
+      aim(out.left, 0.64 + swing, 0.76, 0.3, w);
+      aim(out.right, -0.64 + swing, 0.76, 0.3, w);
+      out.reach = REACH_UP * w;
+      out.crouch = Math.max(0.7 * bump(t, 0.06, 0.4), 0.6 * bump(t, 0.72, 1.0), 0.6 * bump(t, 1.32, 1.66));
+      out.lift = jump(t, 0.32, 0.78, CHEER_HOP) + jump(t, 0.94, 1.4, CHEER_HOP) - CROUCH_DROP * out.crouch;
+      out.headPitch = -0.12 * w;
+      out.headRoll = 0.1 * w * Math.sin(t * 5);
+      out.turn = out.look = hold(t, end, 0.25, 0.3);
       break;
     }
     case 'stretch': {
@@ -124,16 +167,19 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
     }
     case 'sleeves': {
       const w = hold(t, end, 0.2, 0.3);
-      const swap = ramp(t, 0.95, 1.15);
+      const swap = ramp(t, 0.85, 1.05);
       const first = scratchArms.a;
       const second = scratchArms.b;
-      sleeve(first.left, first.right, 1, clamp01((t - 0.1) / 0.9), w);
-      sleeve(second.right, second.left, -1, clamp01((t - 1.05) / 0.9), w);
+      sleeve(first.left, first.right, 1, clamp01((t - 0.1) / 0.85), w);
+      sleeve(second.right, second.left, -1, clamp01((t - 0.95) / 0.85), w);
       aim(out.left, mix(first.left.x, second.left.x, swap), mix(first.left.y, second.left.y, swap), mix(first.left.z, second.left.z, swap), w);
       aim(out.right, mix(first.right.x, second.right.x, swap), mix(first.right.y, second.right.y, swap), mix(first.right.z, second.right.z, swap), w);
-      out.headPitch = 0.22 * w;
-      out.headYaw = w * mix(0.16, -0.16, swap);
-      out.torsoPitch = 0.05 * w;
+      out.reach = REACH_ACROSS * w;
+      // Turned to the user, eyes on the sleeve; a firm nod at the end: here we go.
+      out.headPitch = w * (0.12 + 0.2 * bump(t, 1.75, 2.15));
+      out.headYaw = w * mix(0.3, -0.3, swap);
+      out.torsoRoll = w * mix(-0.06, 0.06, swap);
+      out.turn = hold(t, end, 0.3, 0.3);
       break;
     }
     case 'wave': {
@@ -143,6 +189,20 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
       aim(out.right, -Math.cos(angle), Math.sin(angle), 0.45, w);
       out.headRoll = 0.1 * w;
       out.look = hold(t, end, 0.4, 0.45);
+      out.turn = hold(t, end, 0.45, 0.45);
+      break;
+    }
+    case 'sorry': {
+      // Something went wrong: the head hangs, a hand scratches it, and a careful look up at the user. No waving.
+      const w = hold(t, end, 0.4, 0.45);
+      const down = hold(clamp01(t / 1.5) * 1.5, 1.5, 0.4, 0.45);
+      const scratch = 0.09 * Math.sin(t * 17) * hold(t, end, 0.7, 0.7);
+      aim(out.right, -0.72 + scratch, 0.66, 0.05, w);
+      aim(out.left, 0.5, -0.82, 0.28, w * 0.8);
+      out.torsoPitch = 0.1 * w + 0.12 * down;
+      out.headPitch = 0.36 * down;
+      out.headRoll = -0.16 * w;
+      out.look = ramp(t, 1.0, 1.45) * hold(t, end, 0.4, 0.45);
       out.turn = hold(t, end, 0.45, 0.45);
       break;
     }
@@ -198,8 +258,8 @@ export function gazeYaw(from: Vec2, heading: number, to: Vec2): number | null {
 
 // ---- Headphones ----
 
-/** Nodding along to the music: how far, and how many beats a second. */
-export const BEAT_NOD = 0.085;
+/** Nodding along to the music: how far (from behind and across the room one has to see it), and how many beats a second. */
+export const BEAT_NOD = 0.26;
 export const BEAT_RATE = 1.45;
 
 /** The head's nod at `seconds` while working with headphones on: some bars with the beat, then a few without. */
@@ -261,6 +321,16 @@ export function playGesture(memberId: string, cue: Cue): boolean {
   let taken = false;
   for (const listener of cueListeners.get(memberId) ?? []) taken = listener(cue) || taken;
   return taken;
+}
+
+/**
+ * Test-only: while `window.__AO_OFFICE3D_GESTURE_LOG__` is an array (a browser check sets it before the view opens),
+ * everything somebody really begins to do is written into it, so the check sees that a change of the team moved a
+ * person (or a chair: `roll`) and not only that a bubble came up. Nothing reads it here.
+ */
+export function noteGesture(id: string, what: Gesture | 'sweat' | 'roll'): void {
+  const log = (globalThis as { __AO_OFFICE3D_GESTURE_LOG__?: unknown }).__AO_OFFICE3D_GESTURE_LOG__;
+  if (Array.isArray(log)) log.push({ id, what });
 }
 
 /** For Person: receive gestures for `memberId`. Returns the unsubscribe function. */
@@ -362,6 +432,7 @@ export class GestureRig {
   reset(): void {
     if (!this.touched) return;
     for (let i = 0; i < this.bones.length; i++) this.bones[i]?.quaternion.copy(this.saved[i]);
+    this.stretch(0);
     this.touched = false;
   }
 
@@ -377,6 +448,7 @@ export class GestureRig {
     }
     if (p.left.w > 0) left?.quaternion.slerp(turnTo.setFromUnitVectors(LEFT, dir.set(p.left.x, p.left.y, p.left.z)), p.left.w);
     if (p.right.w > 0) right?.quaternion.slerp(turnTo.setFromUnitVectors(RIGHT, dir.set(p.right.x, p.right.y, p.right.z)), p.right.w);
+    if (p.reach > 0) this.stretch(p.reach);
     if (p.torsoPitch !== 0 || p.torsoRoll !== 0) torso?.quaternion.multiply(turnTo.setFromEuler(euler.set(p.torsoPitch, 0, p.torsoRoll)));
     this.look(p.headYaw, p.headPitch, p.headRoll);
   }
@@ -394,6 +466,12 @@ export class GestureRig {
     if (!pose || grip <= 0) return;
     this.touch();
     this.bones[side === 'left' ? 2 : 3]?.quaternion.slerp(pose, grip);
+  }
+
+  /** The arms lie along x at bind pose. */
+  private stretch(by: number): void {
+    this.bones[2]?.scale.setX(1 + by);
+    this.bones[3]?.scale.setX(1 + by);
   }
 
   private touch(): void {

@@ -31,7 +31,9 @@ function stage(id: string, spot: Spot, reducedMotion = false) {
   };
   const pitch = () => new THREE.Euler().setFromQuaternion(bones.get('head')!.quaternion, 'YXZ').x;
   const yaw = () => new THREE.Euler().setFromQuaternion(bones.get('head')!.quaternion, 'YXZ').y;
-  return { runtime, body, rig, group, state, frame, yaw, pitch };
+  const torso = () => new THREE.Euler().setFromQuaternion(bones.get('torso')!.quaternion, 'YXZ').x;
+  const arm = () => bones.get('arm-left')!.scale.x;
+  return { runtime, body, rig, group, state, frame, yaw, pitch, torso, arm };
 }
 
 test('a wave: somebody standing turns round to the camera and back, and then the frames may stop', () => {
@@ -93,9 +95,86 @@ test('headphones: the head nods only while typing', () => {
   };
   assert.equal(most(), 0);
   s.body.want({ carrying: false, headphones: true }, false);
-  assert.ok(most() > 0.05);
+  assert.ok(most() > 0.2);
+  // The shoulders go along, a little.
+  s.frame(0.05, { typing: true, seconds: 0.35 });
+  let lean = 0;
+  for (let t = 0; t < 12; t += 0.05) {
+    s.frame(0.05, { typing: true, seconds: t });
+    lean = Math.max(lean, s.torso());
+  }
+  assert.ok(lean > 0.05 && lean < 0.15, String(lean));
   s.frame(0.05, { typing: false, seconds: 3 });
   assert.equal(Math.abs(s.pitch()), 0);
+});
+
+test('reduced motion: somebody seated who is at something sits still', () => {
+  for (const act of ['read', 'play', 'doze', 'nap', 'stretch'] as const) {
+    const s = stage('gemini', desk, true);
+    s.body.want({ carrying: false, headphones: true, act }, false);
+    for (let t = 0; t < 3; t += 0.1) {
+      assert.equal(s.frame(0.1, { seconds: t }), false, act);
+      assert.equal(Math.abs(s.torso()), 0, act);
+      assert.equal(Math.abs(s.pitch()), 0, act);
+      assert.equal(Math.abs(s.rig.holder.rotation.x), 0, act);
+    }
+    assert.equal(s.runtime.busy, false, act);
+  }
+});
+
+test('arms get longer for a raised hand, but not with a cup in it', () => {
+  for (const handFull of [false, true]) {
+    const s = stage('gemini', board);
+    s.body.take({ gesture: 'cheer', at: 'user' });
+    let longest = 1;
+    for (let i = 0; i < 40; i++) {
+      s.frame(0.05, { handFull });
+      longest = Math.max(longest, s.arm());
+    }
+    assert.ok(handFull ? longest === 1 : longest > 1.4, `${handFull} ${longest}`);
+    assert.equal(s.arm(), 1, 'and as before');
+  }
+});
+
+test('what comes again and again is drawn gently, a jump or a walk at the full rate', () => {
+  const s = stage('gemini', board);
+  const during = (cue: Cue) => {
+    s.body.take(cue);
+    s.frame(0.3);
+    const gentle = s.runtime.gentle;
+    for (let i = 0; i < 80; i++) s.frame(0.05);
+    assert.equal(s.runtime.busy, false);
+    assert.equal(s.runtime.gentle, false, 'nothing moves');
+    return gentle;
+  };
+  assert.equal(during({ gesture: 'wave', at: 'user' }), true);
+  assert.equal(during({ gesture: 'sorry', at: 'user' }), true);
+  assert.equal(during({ gesture: 'glance', at: { x: 3, z: 3 } }), true);
+  assert.equal(during({ gesture: 'cheer', at: 'user' }), false);
+  s.body.take({ gesture: 'wave', at: 'user' });
+  s.frame(0.3);
+  s.runtime.setMoving('walk:codex', true);
+  assert.equal(s.runtime.gentle, false, 'somebody walks at the same time');
+});
+
+test('gesture log: what somebody really begins to do, once; nothing without the test switch', () => {
+  const g = globalThis as { __AO_OFFICE3D_GESTURE_LOG__?: unknown };
+  const s = stage('gemini', board);
+  s.body.take({ gesture: 'pump', at: 'user' });
+  s.frame(0.1);
+  assert.equal(g.__AO_OFFICE3D_GESTURE_LOG__, undefined);
+  g.__AO_OFFICE3D_GESTURE_LOG__ = [];
+  try {
+    for (let i = 0; i < 30; i++) s.frame(0.1);
+    s.body.take({ gesture: 'sleeves', at: 'user', delay: 0.5 });
+    s.frame(0.1);
+    assert.deepEqual(g.__AO_OFFICE3D_GESTURE_LOG__, [], 'still waits');
+    for (let i = 0; i < 10; i++) s.frame(0.1);
+    s.body.sweats({ move: () => {} } as unknown as SweatDrop);
+    assert.deepEqual(g.__AO_OFFICE3D_GESTURE_LOG__, [{ id: 'gemini', what: 'sleeves' }, { id: 'gemini', what: 'sweat' }]);
+  } finally {
+    delete g.__AO_OFFICE3D_GESTURE_LOG__;
+  }
 });
 
 test('acts: come and go softly, one after the other, lying down tips the body, walking ends them', () => {

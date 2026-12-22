@@ -7,8 +7,10 @@ import type { IdleAction } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import {
-  AUDIENCE_GAP_MS, CUE_SLOT_MS, DONE_STEP_MS, MAX_HOPS, audienceOf, cleanPaydays, cueSlot, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween, sweatingOf,
+  AUDIENCE_GAP_MS, MAX_HOPS, chairsBack, cleanPaydays, cuesOverride, holdsAt, holdsBetween, newsCues, nextHoldChange, placesKept, sweatingOf, worriedOf, type Hold,
 } from '../logic/gestureCues.ts';
+import type { Vec2 } from '../logic/layout.ts';
+import { WaitingCues, waitingGesture } from '../logic/waitingCues.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
 import { playGesture } from '../scene/gestures.ts';
 
@@ -24,39 +26,45 @@ export interface GestureInput {
   visits: readonly IdleAction[];
   /** The clock of `visits`. */
   clock: { now(): number };
+  /** The desks of the hall, whose chairs roll. */
+  desks: readonly Vec2[];
   /** False with reduced motion, a hidden view or the lowest picture quality: nobody moves; sweat still shows. */
   enabled: boolean;
 }
 
-interface Hold { spot: Spot; until: number }
-interface Track { members: readonly OfficeMember[]; places: ReadonlyMap<string, Spot>; holds: ReadonlyMap<string, Hold> }
+export interface Gestures {
+  /** The people as the scene draws them now (the same array as `shown` while nobody is different). */
+  people: readonly ScenePerson[];
+  /** Whose desk chair is rolled back: they got up for a gesture. The same array while nothing changes. */
+  chairsBack: readonly string[];
+}
+
+interface Track { members: readonly OfficeMember[]; places: ReadonlyMap<string, Spot>; holds: ReadonlyMap<string, Hold>; /** The clock when `holds` was last looked at. */ now: number }
+
+const NOBODY: readonly string[] = [];
+/** Anywhere in the window: the user is there. */
+const USER_SIGNS = ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const;
 
 const placesOf = (people: readonly ScenePerson[]) => new Map(people.map(p => [p.id, p.spot]));
 
-export function useGestures({ members, people, shown, inEpisode, visits, clock, enabled }: GestureInput): readonly ScenePerson[] {
-  // Who just finished keeps their place for the gesture. Derived during render, like the episodes: an effect would
+export function useGestures({ members, people, shown, inEpisode, visits, clock, desks, enabled }: GestureInput): Gestures {
+  // Who just finished, or begins once more, keeps their place for the gesture. Derived during render, like the episodes: an effect would
   // come after the person has already set off.
-  const [track, setTrack] = useState<Track>(() => ({ members, places: placesOf(people), holds: new Map() }));
+  const [track, setTrack] = useState<Track>(() => ({ members, places: placesOf(people), holds: new Map(), now: 0 }));
   if (track.members !== members) {
     const t = clock.now();
-    const holds = new Map([...track.holds].filter(([, h]) => h.until > t));
-    if (enabled) {
-      for (const [id, ms] of doneHolds(doneBetween(track.members, members).map(d => d.id))) {
-        const spot = track.places.get(id);
-        if (spot) holds.set(id, { spot, until: t + ms });
-      }
-    }
-    setTrack({ members, places: placesOf(people), holds });
+    const fresh = enabled ? placesKept(holdsBetween(track.members, members), track.places, desks, t) : new Map<string, Hold>();
+    setTrack({ members, places: placesOf(people), holds: new Map([...holdsAt(track.holds, t), ...fresh]), now: t });
   }
   useEffect(() => {
-    if (track.holds.size === 0) return;
-    const next = Math.min(...[...track.holds.values()].map(h => h.until));
+    const next = nextHoldChange(track.holds, track.now);
+    if (next === null) return;
     const timer = window.setTimeout(() => setTrack(tr => {
       const t = clock.now();
-      return { ...tr, holds: new Map([...tr.holds].filter(([, h]) => h.until > t)) };
+      return { ...tr, holds: holdsAt(tr.holds, t), now: t };
     }), Math.max(0, next - clock.now()) + 5);
     return () => window.clearTimeout(timer);
-  }, [track.holds, clock]);
+  }, [track.holds, track.now, clock]);
 
   const now = useRef({ people, members, inEpisode });
   useEffect(() => { now.current = { people, members, inEpisode }; });
@@ -68,20 +76,10 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
     const before = seen.current;
     seen.current = members;
     if (!before || before === members || !enabled) return;
-    const done = doneBetween(before, members).filter(d => !inEpisode.has(d.id));
-    const threads = new Map(before.map(m => [m.id, m.threadId ?? '']));
-    const holds = doneHolds(done.map(d => d.id));
-    [...holds.keys()].forEach((id, i) => playGesture(id, { gesture: doneGesture(id, threads.get(id) ?? ''), delay: 0.1 + (i * DONE_STEP_MS) / 1000 }));
-    const started = startedBetween(before, members);
-    // After the head shake (useIdleMotion), and after walking back to the desk.
-    started.rework.forEach((id, i) => playGesture(id, { gesture: 'sleeves', delay: 0.2 + i * 0.4 }));
-    const news = started.failed[0] ?? done[0]?.id ?? started.arrived[0];
     const t = clock.now();
-    if (news && t - lookedUp.current >= AUDIENCE_GAP_MS) {
-      lookedUp.current = t;
-      const busy = new Set([...done.map(d => d.id), ...started.rework, ...started.failed, ...members.filter(m => m.phase === 'failed' || inEpisode.has(m.id)).map(m => m.id)]);
-      audienceOf(news, placesOf(people), busy).forEach((id, i) => playGesture(id, { gesture: 'glance', at: { id: news }, delay: 0.35 + i * 0.3 }));
-    }
+    const cues = newsCues(before, members, placesOf(people), inEpisode, t - lookedUp.current >= AUDIENCE_GAP_MS);
+    if (cues.some(c => c.to)) lookedUp.current = t;
+    for (const c of cues) playGesture(c.id, { gesture: c.gesture, at: c.to ? { id: c.to } : 'user', delay: c.delay });
     // `people` and `inEpisode` belong to the same render as `members`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [members, enabled]);
@@ -94,25 +92,28 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
     });
   }, [enabled]);
 
-  // What lasts: once per slot, the waves and looks of that slot.
-  const waiting = members.some(m => m.activity === 'waitingUser' || (m.activity === 'waitingColleague' && m.waitingForId));
+  // What lasts: a burst of waves and looks now and then while somebody waits (logic/waitingCues.ts), rarer while the
+  // user is away.
+  const waiting = members.some(m => waitingGesture(m) !== null);
+  const bursts = useRef<WaitingCues | null>(null);
   useEffect(() => {
     if (!enabled || !waiting) return;
-    let timers: number[] = [];
-    const slot = () => {
-      const t = Date.now();
-      const s = cueSlot(t);
-      timers = lastingCues(now.current.members, s).filter(c => c.at >= t).map(c => window.setTimeout(() => {
-        const state = now.current.members.find(m => m.id === c.id);
-        // Still waiting when their turn comes?
-        if (!state || now.current.inEpisode.has(c.id) || state.activity !== (c.gesture === 'wave' ? 'waitingUser' : 'waitingColleague')) return;
-        playGesture(c.id, { gesture: c.gesture, at: c.to ? { id: c.to } : 'user' });
-      }, c.at - t));
-      timers.push(window.setTimeout(slot, (s + 1) * CUE_SLOT_MS - t + 5));
-    };
-    slot();
-    return () => { for (const t of timers) window.clearTimeout(t); };
-  }, [enabled, waiting]);
+    const cues = bursts.current ??= new WaitingCues({
+      now: () => clock.now(),
+      setTimer: (run, ms) => window.setTimeout(run, ms),
+      clearTimer: timer => window.clearTimeout(timer),
+      members: () => now.current.members,
+      busy: id => now.current.inEpisode.has(id),
+      play: c => { playGesture(c.id, { gesture: c.gesture, at: c.to ? { id: c.to } : 'user' }); },
+    });
+    cues.start();
+    return () => cues.stop();
+  }, [enabled, waiting, clock]);
+  useEffect(() => {
+    const here = () => bursts.current?.touched();
+    for (const type of USER_SIGNS) window.addEventListener(type, here, { capture: true, passive: true });
+    return () => { for (const type of USER_SIGNS) window.removeEventListener(type, here, { capture: true }); };
+  }, []);
 
   // Somebody drops by: the host looks round to them when they have arrived.
   const visitKey = visits.filter(v => v.visiting).map(v => `${v.id}>${v.visiting}@${v.arrive}`).join('|');
@@ -131,21 +132,29 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
   useEffect(() => {
     const timers = forced.map(f => window.setTimeout(() => {
       if (f.cue === 'sweat') setForcedSweat(s => new Set([...s, f.id]));
-      else playGesture(f.id, { gesture: f.cue, at: f.to ? { id: f.to } : f.cue === 'wave' ? 'user' : undefined });
+      else playGesture(f.id, { gesture: f.cue, at: f.to ? { id: f.to } : 'user' });
     }, f.afterMs));
     return () => { for (const t of timers) window.clearTimeout(t); };
   }, [forced]);
 
-  return useMemo(() => {
-    const failed = sweatingOf(members, forcedSweat);
-    const held = (id: string) => (enabled && !inEpisode.has(id) ? track.holds.get(id) : undefined);
-    if (!shown.some(p => failed.has(p.id) || held(p.id))) return shown;
+  const out = useMemo(() => {
+    const sweating = sweatingOf(members, forcedSweat);
+    const worried = worriedOf(members, forcedSweat);
+    const held = (id: string) => {
+      const hold = enabled && !inEpisode.has(id) ? track.holds.get(id) : undefined;
+      return hold && hold.until > track.now ? hold : undefined;
+    };
+    if (!shown.some(p => worried.has(p.id) || held(p.id))) return shown;
     return shown.map(p => {
       const hold = held(p.id);
-      if (!hold && !failed.has(p.id)) return p;
-      return { ...p, ...(hold ? { spot: hold.spot, working: false } : {}), ...(failed.has(p.id) ? { sweating: true } : {}) };
+      if (!hold && !worried.has(p.id)) return p;
+      return { ...p, ...(hold ? { spot: hold.spot, working: false } : {}), ...(worried.has(p.id) ? { worried: true } : {}), ...(sweating.has(p.id) ? { sweating: true } : {}) };
     });
     // `inEpisode` is rebuilt each render; `shown` changes whenever it really does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, members, forcedSweat, track.holds, enabled]);
+  }, [shown, members, forcedSweat, track.holds, track.now, enabled]);
+
+  const chairKey = enabled ? chairsBack(track.holds, track.places, track.now).filter(id => !inEpisode.has(id)).join('|') : '';
+  const chairs = useMemo(() => (chairKey ? chairKey.split('|') : NOBODY), [chairKey]);
+  return { people: out, chairsBack: chairs };
 }

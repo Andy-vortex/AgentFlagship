@@ -179,7 +179,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [shown, profiles, layout]);
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
-  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
 
@@ -188,10 +188,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     const profile = profiles.get(d.memberId);
     return {
       ...d,
+      chairBack: chairsBack.includes(d.memberId),
       screen: m ? screenToneFor(m) : 'off',
       color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
     };
-  }), [layout, members, profiles]);
+  }), [layout, members, profiles, chairsBack]);
 
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);

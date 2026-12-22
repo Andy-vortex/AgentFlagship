@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ACT_ONCE, actPose, scalePose, type Act } from '../../src/office3d/scene/acts.ts';
 import {
   BEAT_NOD, GAZE_REACH, GAZE_YAW, GESTURES, GESTURE_SECONDS, GestureQueue, GestureRig, PASS_GAP_MS, PASS_PAIR_GAP_MS, PassingGreetings, QUEUE_MAX, STALE_SECONDS,
-  beatNod, emptyPose, followGaze, gazeYaw, gesturePose, headOnly, mirrorPose, onGesture, passing, playGesture, type Cue, type GesturePose,
+  beatNod, emptyPose, followGaze, gazeYaw, gesturePose, mirrorPose, onGesture, passing, playGesture, type Cue, type GesturePose,
 } from '../../src/office3d/scene/gestures.ts';
 import { STILL_SWEAT, SWEAT_SECONDS, hangSweat, sweatAt } from '../../src/office3d/scene/sweat.ts';
 
@@ -39,7 +39,7 @@ test('every gesture begins and ends at rest and never jumps in between', () => {
       gesturePose(g, t, p);
       gesturePose(g, t + step, q);
       most = Math.max(most, size(p));
-      for (const key of ['headPitch', 'headYaw', 'headRoll', 'torsoPitch', 'crouch', 'lift', 'look', 'turn'] as const) {
+      for (const key of ['headPitch', 'headYaw', 'headRoll', 'torsoPitch', 'crouch', 'lift', 'look', 'turn', 'reach'] as const) {
         assert.ok(Math.abs(p[key] - q[key]) < 0.12, `${g} ${key} jumps at ${t.toFixed(3)}: ${p[key]} -> ${q[key]}`);
       }
       assert.ok(Math.abs(p.left.w - q.left.w) < 0.12 && Math.abs(p.right.w - q.right.w) < 0.12, `${g} arms at ${t.toFixed(3)}`);
@@ -47,6 +47,13 @@ test('every gesture begins and ends at rest and never jumps in between', () => {
     assert.ok(most > 0.3, `${g} does something`);
   }
 });
+
+/** Whether the head turns to somebody during `g`, on top of its own pose. */
+function emptyPoseLooks(g: (typeof GESTURES)[number]): boolean {
+  const p = emptyPose();
+  for (let t = 0; t < GESTURE_SECONDS[g]; t += 0.05) if (gesturePose(g, t, p).look > 0.05) return true;
+  return false;
+}
 
 /** Closest an arm (a line from the shoulder to the hand) comes to the head, as a share of an ellipsoid as big as the head: below 1 is inside. */
 function headClearance(bone: (n: string) => THREE.Object3D | null, head: THREE.Box3, inverse: THREE.Matrix4): number {
@@ -97,12 +104,78 @@ test('no hand goes into the head, in any gesture or act, for every kind of head,
       mixer.clipAction(gltf.animations.find(a => a.name === clip)!).play();
       for (const g of GESTURES) {
         for (const mirrored of [false, true]) {
-          check(`${clip} ${g}`, GESTURE_SECONDS[g], t => (mirrored ? mirrorPose(gesturePose(g, t, p)) : gesturePose(g, t, p)), headOnly(g) || g === 'wave' ? GAZE_YAW : 0);
+          check(`${clip} ${g}`, GESTURE_SECONDS[g], t => (mirrored ? mirrorPose(gesturePose(g, t, p)) : gesturePose(g, t, p)), emptyPoseLooks(g) ? GAZE_YAW : 0);
         }
       }
       for (const act of ACTS) check(`${clip} ${act}`, 16, t => actPose(act, t, 0.4, p), 0);
     }
   }
+});
+
+/** Highest point of either hand and of the top of the skull above the floor, over a gesture. */
+async function reach(g: (typeof GESTURES)[number], what: (hand: number, body: number, p: GesturePose, t: number) => void) {
+  const { gltf, bone } = await character('character-male-a');
+  const rig = new GestureRig(bone, gltf.animations);
+  const p = emptyPose();
+  const v = new THREE.Vector3();
+  for (let t = 0; t <= GESTURE_SECONDS[g]; t += 0.02) {
+    rig.reset();
+    rig.add(gesturePose(g, t, p));
+    gltf.scene.updateMatrixWorld(true);
+    const hand = Math.max(...[1, -1].map(s => v.set(0.285 * s, 0, 0).applyMatrix4(bone(s > 0 ? 'arm-left' : 'arm-right')!.matrixWorld).y));
+    what(hand, p.lift, p, t);
+  }
+}
+
+test('done: turned to the user, a hand high up beside the head and off the floor, seen from across the room', async () => {
+  for (const g of ['pump', 'cheer'] as const) {
+    let hand = 0;
+    let lift = 0;
+    let facing = 0;
+    await reach(g, (h, l, p) => {
+      hand = Math.max(hand, h + l);
+      lift = Math.max(lift, l);
+      if (h > 0.58 && p.turn > 0.9 && p.look > 0.9) facing += 0.02;
+    });
+    assert.ok(hand > 0.7, `${g}: the hand gets to ${hand.toFixed(2)}`);
+    assert.ok(lift > 0.1, `${g}: ${lift.toFixed(2)} off the floor`);
+    assert.ok(facing > 0.5, `${g}: up and turned to the user for ${facing.toFixed(2)} s`);
+  }
+});
+
+test('sleeves: turned to the user, one hand strokes along the other arm, both arms in turn', () => {
+  const p = emptyPose();
+  const side = { left: 0, right: 0 };
+  for (let t = 0; t < GESTURE_SECONDS.sleeves; t += 0.02) {
+    gesturePose('sleeves', t, p);
+    if (p.turn < 0.9) continue;
+    // The held arm goes out to its own side, the hand on it comes across the chest.
+    if (p.left.x > 0.7 && p.right.x > 0.6) side.left += 0.02;
+    if (p.right.x < -0.7 && p.left.x < -0.6) side.right += 0.02;
+  }
+  assert.ok(side.left > 0.4 && side.right > 0.4, `${side.left.toFixed(2)} ${side.right.toFixed(2)}`);
+  assert.ok(GESTURE_SECONDS.sleeves <= 2.4, 'not much longer than before (2.1 s)');
+});
+
+test('sorry is no wave: the head hangs first, then looks up, one hand stays at the head and hardly moves', () => {
+  const p = emptyPose();
+  const arm = (g: 'wave' | 'sorry') => {
+    let low = Infinity;
+    let high = -Infinity;
+    let hung = 0;
+    let looked = 0;
+    for (let t = 0.6; t < 2; t += 0.02) {
+      gesturePose(g, t, p);
+      low = Math.min(low, Math.atan2(p.right.y, -p.right.x));
+      high = Math.max(high, Math.atan2(p.right.y, -p.right.x));
+      if (p.headPitch > 0.25 && p.look < 0.1) hung = Math.max(hung, t);
+      if (p.look > 0.9 && looked === 0) looked = t;
+    }
+    return { swing: high - low, hung, looked };
+  };
+  const sorry = arm('sorry');
+  assert.ok(sorry.hung > 0 && sorry.looked > sorry.hung, JSON.stringify(sorry));
+  assert.ok(sorry.swing < arm('wave').swing / 2, `${sorry.swing} ${arm('wave').swing}`);
 });
 
 test('the rig leaves no trace: after reset every bone is where the clip put it', async () => {
@@ -123,6 +196,11 @@ test('the rig leaves no trace: after reset every bone is where the clip put it',
   assert.notDeepEqual(bone('head')!.quaternion.toArray(), before[1]);
   rig.reset();
   assert.deepEqual(names.map(n => bone(n)!.quaternion.toArray()), before);
+  // Longer arms for a moment, and as long as they were again.
+  rig.add(gesturePose('cheer', 0.8, emptyPose()));
+  assert.ok(bone('arm-left')!.scale.x > 1.4 && bone('arm-right')!.scale.x > 1.4);
+  rig.reset();
+  for (const n of names) assert.deepEqual(bone(n)!.scale.toArray(), [1, 1, 1], n);
   // The folder arm is the `holding-*` clips' own.
   rig.hold('right', 1);
   const e = new THREE.Euler().setFromQuaternion(bone('arm-right')!.quaternion, 'YXZ');
@@ -161,6 +239,8 @@ test('headphones: the head goes with the beat, only down and a little, with bars
     if (Math.abs(v - beatNod(t, 0.7)) > BEAT_NOD / 2) apart++;
   }
   assert.ok(rest > 200 && nod > 100 && apart > 100, `${rest} ${nod} ${apart}`);
+  // The top of the head is about 0.33 above the neck: it has to move far enough to be seen from the usual view.
+  assert.ok(0.33 * Math.sin(BEAT_NOD) > 0.07 && BEAT_NOD < 0.35, String(BEAT_NOD));
 });
 
 test('passing: only somebody near and not behind; nobody greets twice in a row', () => {

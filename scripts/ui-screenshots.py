@@ -1662,21 +1662,49 @@ def wings_open(s, level):
 
 
 def scene_gestures(s):
-    """SW-F: real news on the STATES team: codex's task turns DONE, codex stays at the desk for the gesture and says so."""
+    """SW-F: real news on the STATES team, told as the kernel tells it (THREAD_UPDATED). For each piece the bubble comes up
+    and the person really does the gesture (window.__AO_OFFICE3D_GESTURE_LOG__, written by the body as it begins).
+    Later, qwen, whose task has failed from the start, looks sorry and never waves."""
     def body(scene):
         session = s.page.kernel_get(s.kernel.url + 'api/sessions').json()['sessions'][0]['id']
+        detail = s.page.kernel_get(s.kernel.url + 'api/sessions/' + session).json()['session']
+        threads = {t['id']: t for t in detail['threads']}
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; }')
+
+        def tell(member, status, line):
+            # The kernel's own thread, only further on: same createdAt, so nothing looks older or newer than it is.
+            thread = {**threads['thr_state_' + member], 'status': status, 'latestLine': line, 'updatedAt': int(time.time() * 1000)}
+            assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': thread}), 'no open office WebSocket'
+
+        def did(member, *what):
+            s.page.wait_for_function("([id, what]) => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.id === id && what.includes(g.what))",
+                                     arg=[member, list(what)], timeout=20000)
+
         open_view(s, '3d')
         wait_3d(s, 4500)  # the bubbles' quiet time after opening
-        now = int(time.time() * 1000)
-        assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': {
-            'id': 'thr_state_codex', 'sessionId': session, 'agentId': 'codex', 'agentName': 'Codex CLI', 'title': '实现预约接口',
-            'status': 'DONE', 'progress': 100, 'executionSpec': '截图场景', 'targetFiles': [], 'attachments': [], 'latestLine': '已回传',
-            'logSnapshot': '', 'attempt': 1, 'maxAttempts': 3, 'createdAt': now - 9000, 'updatedAt': now}}), 'no open office WebSocket'
+        tell('codex', 'DONE', '已回传')
         bubble = s.page.locator('[data-testid=office3d-bubble][data-kind=done]')
         expect(bubble).to_have_attribute('data-member', 'codex')
         expect(bubble).to_contain_text('「实现预约接口」')
-        s.page.wait_for_timeout(400)
+        did('codex', 'pump', 'cheer')
+        did('chairs', 'roll')  # out from under them as they stand up
+        s.page.wait_for_timeout(500)
         s.shot(scene, 'office3d-gesture-done-light-1440')
+        s.page.wait_for_timeout(5000)
+        tell('kimi', 'REWORKING', '按验收意见修改')
+        did('kimi', 'sleeves')
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'office3d-gesture-rework-light-1440')
+        s.page.wait_for_timeout(5000)
+        tell('kimi', 'FAILED', '未成功退出')
+        did('kimi', 'sweat')
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-gesture-failed-light-1440')
+        # The next time those who wait show it: at most a minute after the last.
+        s.page.wait_for_function("() => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.what === 'sorry')", timeout=75000)
+        log = s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__')
+        assert not [g for g in log if g['what'] == 'wave' and g['id'] in ('qwen', 'kimi')], log
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; }')
     run_scene(s, 'office3d-gestures', body, console_ok=world_404)
 
 

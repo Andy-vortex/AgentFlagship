@@ -33,6 +33,8 @@ export interface ScenePerson {
   carrying?: boolean;
   /** A drop of sweat (`failed`), what they are at for a while, and where they keep looking (block SW-F). */
   sweating?: boolean;
+  /** A worried face (`failed`, everybody; the drops are only for the first few). */
+  worried?: boolean;
   act?: Act;
   gaze?: { x: number; z: number };
 }
@@ -85,6 +87,8 @@ function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
 }
 const IDLE_FPS = 20;
+/** Waves and looks round of people who wait come again and again: they are drawn at this rate, not at the screen's. */
+const GENTLE_FPS = 30;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
@@ -236,7 +240,7 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
         invalidate();
         return;
       }
-      if (runtime.busy) {
+      if (runtime.busy && !runtime.gentle) {
         if (last > 0) samples.push(now - last);
         last = now;
         if (samples.length >= 45) {
@@ -246,7 +250,9 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
         invalidate();
       } else {
         last = 0;
-        if (runtime.animate && now - lastIdle >= 1000 / IDLE_FPS) {
+        // A little early is fine: two frames of a 60 Hz screen are not always quite 1/30 s.
+        const wait = runtime.gentle ? 1000 / GENTLE_FPS - 2 : runtime.animate ? 1000 / IDLE_FPS : Infinity;
+        if (now - lastIdle >= wait) {
           lastIdle = now;
           invalidate();
         }
@@ -441,7 +447,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}

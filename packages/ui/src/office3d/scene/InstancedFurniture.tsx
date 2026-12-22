@@ -11,7 +11,7 @@ import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
   bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
-  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
+  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, rollChairs, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
@@ -20,6 +20,8 @@ import type { LoadedModel } from './modelCache';
 import { mergePieces } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
+import { noteGesture } from './gestures.ts';
+import { useSceneRuntime } from './sceneContext';
 import type { WindowScene } from '../logic/decor.ts';
 
 /** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
@@ -42,9 +44,9 @@ function ModelInstances({ spec, small }: { spec: ModelBatchSpec; small: SmallThi
   return batch ? <primitive object={batch.object} /> : null;
 }
 
-const TEMPLATES = { chair: chairParts, mug: mugParts, bulb: bulbParts } as const;
+const TEMPLATES = { mug: mugParts, bulb: bulbParts } as const;
 
-/** Instances of one simple template (chair, mug or bulb); `lamps` sets the glow of bulbs. */
+/** Instances of one simple template (mug or bulb); `lamps` sets the glow of bulbs. */
 function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof TEMPLATES; matrices: readonly THREE.Matrix4[]; small?: SmallThings; lamps?: number }) {
   const count = matrices.length;
   const batch = useMemo(() => (count > 0 ? partsBatch(TEMPLATES[kind](), count) : null), [kind, count]);
@@ -55,6 +57,36 @@ function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof 
     batch.setLook({ emissiveIntensity: bulbIntensity(lamps) });
     invalidate();
   }, [batch, lamps, invalidate]);
+  return batch ? <primitive object={batch.object} /> : null;
+}
+
+/** The chairs roll to where they belong (pushed in, sat on, rolled back); with reduced motion they are just there. */
+function Chairs({ matrices }: { matrices: readonly THREE.Matrix4[] }) {
+  const runtime = useSceneRuntime();
+  const invalidate = useThree(s => s.invalidate);
+  const count = matrices.length;
+  const batch = useMemo(() => (count > 0 ? partsBatch(chairParts(), count) : null), [count]);
+  const shown = useRef<THREE.Matrix4[]>([]);
+  const rolling = useRef(false);
+  useEffect(() => () => batch?.dispose(), [batch]);
+  useLayoutEffect(() => {
+    if (!batch) return;
+    // Room for the new ones at once; what moved starts rolling with the next frame.
+    if (runtime.reducedMotion) shown.current.length = 0;
+    rolling.current = rollChairs(shown.current, matrices, 0);
+    batch.setMatrices(shown.current);
+    if (rolling.current) noteGesture('chairs', 'roll');
+    runtime.setMoving('chairs', rolling.current);
+    invalidate();
+  }, [batch, matrices, runtime, invalidate]);
+  useEffect(() => () => runtime.setMoving('chairs', false), [runtime]);
+  useFrame((_, dt) => {
+    if (!batch || !rolling.current) return;
+    if (runtime.reducedMotion) shown.current.length = 0;
+    rolling.current = rollChairs(shown.current, matrices, Math.min(dt, 0.1));
+    batch.setMatrices(shown.current);
+    runtime.setMoving('chairs', rolling.current);
+  });
   return batch ? <primitive object={batch.object} /> : null;
 }
 
@@ -103,7 +135,7 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
   return (
     <>
       {inst.models.map(spec => <ModelInstances key={spec.key} spec={spec} small={small} />)}
-      <SimpleInstances kind="chair" matrices={inst.chairs} />
+      <Chairs matrices={inst.chairs} />
       <SimpleInstances kind="mug" matrices={inst.deskMugs} small={small} />
       <SimpleInstances kind="mug" matrices={inst.roomMugs} />
       <SimpleInstances kind="bulb" matrices={inst.bulbs} lamps={lamps} />
