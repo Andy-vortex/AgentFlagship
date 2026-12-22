@@ -1,6 +1,6 @@
 // The React side of what a person wears, holds and keeps on the desk: reads the member's look and dresses
 // the cloned character (scene/dress.ts does the work and owns the shared resources).
-import { useEffect, useMemo, type MutableRefObject } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useMemberLook } from '../hooks/useMemberProfile';
@@ -8,10 +8,10 @@ import { EMPTY_GEOMETRY, dressPerson, holdInHand, holdOrnament, loadAccessoryPar
 import { useSceneRuntime } from './sceneContext';
 
 /**
- * The look of member `id` on its cloned character `root` (rendered inside Person). `held` receives what the
- * person has in the hand, for the frame loop to place.
+ * The look of member `id` on its cloned character `root` (rendered inside Person). `onHold` (keep it
+ * stable) is told what the person has in the hand, for the frame loop to place.
  */
-export function Accessories({ id, model, root, held }: { id: string; model: string; root: THREE.Object3D; held: MutableRefObject<HeldItem | null> }) {
+export function Accessories({ id, model, root, onHold }: { id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void }) {
   const look = useMemberLook(id);
   const { models } = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
@@ -34,14 +34,14 @@ export function Accessories({ id, model, root, held }: { id: string; model: stri
   }, [root, model, top, bottom, head, face, models, invalidate]);
   useEffect(() => {
     const holding = holdInHand(root, model, hand);
-    held.current = holding?.item ?? null;
+    onHold(holding?.item ?? null);
     invalidate();
     return () => {
-      held.current = null;
+      onHold(null);
       holding?.undo();
       invalidate();
     };
-  }, [root, model, hand, held, invalidate]);
+  }, [root, model, hand, onHold, invalidate]);
   return null;
 }
 

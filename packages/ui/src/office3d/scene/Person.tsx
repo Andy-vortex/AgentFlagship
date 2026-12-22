@@ -1,6 +1,6 @@
 // One member as a person: a Kenney character that walks to its spot with soft easing and then sits or
 // stands; types and leans while working; nods or shakes its head once when asked (personMotion.ts).
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -65,6 +65,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
   const held = useRef<HeldItem | null>(null);
+  const hold = useCallback((item: HeldItem | null) => { held.current = item; }, []);
 
   const workingRef = useRef(working);
   useEffect(() => {
@@ -211,7 +212,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   return (
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
-      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} held={held} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} />}
       {carrying && (
         <mesh position={FOLDER_AT} rotation={[0, 0, 0.15]} castShadow={false} receiveShadow={false} name={'folder:' + id}>
           <boxGeometry args={[0.13, 0.17, 0.02]} />
