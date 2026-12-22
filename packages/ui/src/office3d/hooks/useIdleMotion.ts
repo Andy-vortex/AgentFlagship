@@ -4,12 +4,13 @@
 // render loop), and hands back the very same `people` array when nothing changes, so a still office
 // renders nothing.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { episodeEnd, episodeOverride, episodeViews, episodesBetween, handoffArrival, nextEpisodeChange, type Episode } from '../logic/handoff.ts';
 import { idlePlan, idleTargets, nextIdleChange, type IdleMember } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
-import { emoteForPhaseChange, playEmote } from '../scene/personMotion';
+import { CLIPS, emoteForPhaseChange, playEmote } from '../scene/personMotion';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
@@ -55,6 +56,18 @@ function targetsKey(targets: ReadonlyMap<string, Spot>): string {
   return [...targets].map(([id, s]) => `${id}@${s.x},${s.z}`).join('|');
 }
 
+interface EpisodeTrack {
+  /** The members the episodes were last derived from (null before the first snapshot). */
+  members: readonly OfficeMember[] | null;
+  /** Places of the members at that moment, including the last place of members who are leaving. */
+  places: ReadonlyMap<string, Spot>;
+  /** Members who are leaving, as they were last drawn. */
+  ghosts: ReadonlyMap<string, ScenePerson>;
+  episodes: readonly Episode[];
+  /** Everyone drawn when the episodes were last derived. */
+  lastPeople: ReadonlyMap<string, ScenePerson>;
+}
+
 export interface IdleOptions {
   /** False with reduced motion, a hidden view or the lowest picture quality. */
   enabled: boolean;
@@ -81,6 +94,28 @@ export function useIdleMotion(
     }));
   }, [people, members, clock]);
 
+  // Episodes (logic/handoff.ts): coming in, leaving, handing a folder over. Derived from each change of
+  // `members` during render (the "adjust state when a prop changes" pattern), so no effect sets state.
+  const [track, setTrack] = useState<EpisodeTrack>(() => ({ members: null, lastPeople: new Map(), places: new Map(), ghosts: new Map(), episodes: [] }));
+  if (track.members !== members) {
+    const t = clock.now();
+    // The last look of everyone drawn so far; a leaving member is no longer laid out, so this is where they were.
+    const previous = new Map([...track.ghosts, ...track.lastPeople]);
+    const places = new Map(people.map(p => [p.id, p.spot]));
+    for (const [id, p] of previous) if (!places.has(id)) places.set(id, p.spot);
+    const live = track.episodes.filter(e => t < episodeEnd(e, places));
+    const fresh = enabled
+      ? episodesBetween(track.members, members, t, new Set(live.map(e => e.id)), live.filter(e => e.kind === 'handoff').length)
+      : [];
+    const episodes = [...live, ...fresh];
+    // Drawn walking out: members with a running leave episode who are no longer laid out.
+    const ghosts = new Map([...previous].filter(([id]) => !people.some(p => p.id === id)
+      && episodes.some(e => e.kind === 'leave' && e.id === id)));
+    setTrack({ members, lastPeople: new Map(people.map(p => [p.id, p])), places, ghosts, episodes });
+    if (fresh.length > 0) setNow(t);
+  }
+  const views = episodeViews(track.episodes, now, track.places, plan);
+
   const schedule = useMemo(() => idlePlan({ now, plan, members: idleMembers, enabled }), [now, plan, idleMembers, enabled]);
   const targets = idleTargets(schedule, now);
   const key = targetsKey(targets);
@@ -105,6 +140,58 @@ export function useIdleMotion(
     return () => window.clearTimeout(timer);
   }, [key, plan, idleMembers, enabled, clock]);
 
+  // Test switch (logic/handoff.ts episodeOverride): hand-overs started a fixed time after the view mounts.
+  const [forced] = useState(() => (typeof window === 'undefined' ? [] : episodeOverride(window)));
+  useEffect(() => {
+    if (!enabled || forced.length === 0) return;
+    const timers = forced.map(f => window.setTimeout(() => {
+      const t = clock.now();
+      setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, { kind: 'handoff', id: f.id, to: f.to, start: t }] }));
+      setNow(t);
+    }, f.afterMs));
+    return () => { for (const t of timers) window.clearTimeout(t); };
+  }, [forced, enabled, clock]);
+
+  // Wake up when an episode step changes; the gestures of an episode (a wave at the door, picking the folder
+  // up, handing it over and the colleague's nod) are played at their moments.
+  const playedEmotes = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const active = new Set(track.episodes.map(e => `${e.kind}:${e.id}:${e.start}:`));
+    for (const k of [...playedEmotes.current]) {
+      const sep = k.lastIndexOf(':');
+      if (sep < 0 || !active.has(k.slice(0, sep + 1))) playedEmotes.current.delete(k);
+    }
+    if (!enabled || track.episodes.length === 0) return;
+    const playOnce = (e: Episode, who: string, emote: typeof CLIPS.wave | typeof CLIPS.pickUp | typeof CLIPS.yes) => {
+      const k = `${e.kind}:${e.id}:${e.start}:${emote}`;
+      if (playedEmotes.current.has(k)) return;
+      playedEmotes.current.add(k);
+      playEmote(who, emote);
+    };
+    const timers: number[] = [];
+    const t0 = clock.now();
+    const next = nextEpisodeChange(track.episodes, t0, track.places);
+    if (next !== null) timers.push(window.setTimeout(() => setNow(clock.now()), Math.max(0, next - t0) + 5));
+    for (const e of track.episodes) {
+      if (e.start + 50 >= t0 && e.start <= t0) {
+        if (e.kind === 'enter') playOnce(e, e.id, CLIPS.wave);
+        if (e.kind === 'handoff') playOnce(e, e.id, CLIPS.pickUp);
+      }
+      if (e.kind === 'handoff') {
+        const arrive = handoffArrival(e, track.places);
+        if (arrive !== null) {
+          const onArrive = () => {
+            playOnce(e, e.id, CLIPS.wave);
+            playOnce(e, e.to, CLIPS.yes);
+          };
+          if (arrive > t0) timers.push(window.setTimeout(onArrive, arrive - t0));
+          else if (arrive + 200 >= t0) onArrive();
+        }
+      }
+    }
+    return () => { for (const t of timers) window.clearTimeout(t); };
+  }, [track, now, enabled, plan, clock]);
+
   // Head shake on entering rework or failure; nothing on first sight or with motion off.
   const phases = useRef<Map<string, string | undefined> | null>(null);
   useEffect(() => {
@@ -118,13 +205,22 @@ export function useIdleMotion(
     }
   }, [members, enabled]);
 
+  const viewKey = [...views].map(([id, v]) => `${id}@${v.spot.x},${v.spot.z}${v.carrying ? '+' : ''}`).join('|');
   return useMemo(() => {
-    if (targets.size === 0) return people;
-    return people.map(p => {
+    if (targets.size === 0 && views.size === 0) return people;
+    const out = people.map(p => {
+      const v = views.get(p.id);
+      if (v) return { ...p, spot: v.spot, working: false, carrying: v.carrying };
       const spot = targets.get(p.id);
       return spot ? { ...p, spot, working: false } : p;
     });
-    // `targets` is rebuilt each render; `key` says when it really changed.
+    // Leaving members are drawn walking to the door until their episode ends.
+    for (const [id, ghost] of track.ghosts) {
+      const v = views.get(id);
+      if (v && !out.some(p => p.id === id)) out.push({ ...ghost, spot: v.spot, working: false });
+    }
+    return out;
+    // `targets` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [people, key]);
+  }, [people, key, viewKey, track.ghosts]);
 }

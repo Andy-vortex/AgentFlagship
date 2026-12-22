@@ -26,11 +26,17 @@ interface PersonProps {
   spot: Spot;
   /** Working at the desk: a small, slow lean towards the screen and typing arms while animations run. */
   working: boolean;
+  /** Carries a folder (a hand-over, logic/handoff.ts): a small card held at the right hand, no shadow. */
+  carrying?: boolean;
   selected: boolean;
   onPick: (id: string) => void;
 }
 
-export function Person({ id, model, spot, working, selected, onPick }: PersonProps) {
+/** The folder of a hand-over: held at the right hand, in front of the body, at hip height (block WU6). */
+const FOLDER_AT: [number, number, number] = [0.14, 0.3, 0.1];
+const FOLDER_COLOR = '#f2b84b';
+
+export function Person({ id, model, spot, working, carrying = false, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
@@ -194,6 +200,12 @@ export function Person({ id, model, spot, working, selected, onPick }: PersonPro
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
       {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} />}
+      {carrying && (
+        <mesh position={FOLDER_AT} rotation={[0, 0, 0.15]} castShadow={false} receiveShadow={false} name={'folder:' + id}>
+          <boxGeometry args={[0.13, 0.17, 0.02]} />
+          <meshStandardMaterial color={FOLDER_COLOR} roughness={0.8} />
+        </mesh>
+      )}
       {selected && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
           <ringGeometry args={[0.3, 0.36, 48]} />

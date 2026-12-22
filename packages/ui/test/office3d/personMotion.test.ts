@@ -109,12 +109,12 @@ test('emotes: playEmote reaches the listeners of that member only and says wheth
   const offRefused = onEmote('claude', () => false);
   assert.equal(playEmote('codex', CLIPS.yes), true);
   assert.equal(playEmote('claude', CLIPS.no), false, 'refused (reduced motion)');
-  assert.equal(playEmote('codex', 'wave' as Emote), false, 'only the two emotes');
+  assert.equal(playEmote('codex', 'wave' as Emote), false, 'only the four emotes');
   off();
   offRefused();
   assert.equal(playEmote('codex', CLIPS.no), false, 'unsubscribed');
   assert.deepEqual(got, ['codex:emote-yes']);
-  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no']);
+  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no', 'interact-right', 'pick-up']);
 });
 
 test('a head shake when a member enters rework or fails, nothing otherwise', () => {

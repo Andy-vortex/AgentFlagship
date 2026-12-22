@@ -7,12 +7,18 @@ import { SEAT_Y, pathLength, pointAlong, walkPath, type Spot, type Vec2 } from '
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
-export const CLIPS = { idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no' } as const;
+export const CLIPS = {
+  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up',
+} as const;
 export type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 
-/** One-shot gestures: a nod (`emote-yes`, for example on payday) and a head shake (`emote-no`, rework or failure). */
-export type Emote = typeof CLIPS.yes | typeof CLIPS.no;
-export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no];
+/**
+ * One-shot gestures: a nod (`emote-yes`, for example on payday), a head shake (`emote-no`, rework or failure),
+ * a wave / hand-over (`interact-right`, coming in and handing a folder over) and picking something up
+ * (`pick-up`, before carrying a folder over; block WU6).
+ */
+export type Emote = typeof CLIPS.yes | typeof CLIPS.no | typeof CLIPS.wave | typeof CLIPS.pickUp;
+export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.pickUp];
 /** An emote plays its clip this many times, then the person goes back to sitting or standing. */
 export const EMOTE_REPEATS = 2;
 
