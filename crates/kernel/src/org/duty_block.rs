@@ -3,8 +3,8 @@
 //! prompt (`orchestrator/planner.rs`). Never the review prompt, and not the supervisor's direct
 //! answer; a test holds the `orchestrator` folder to that. Nothing calls it yet; R8b does.
 //!
-//! It is there only while the organization is enforced and only for a member with a position, so
-//! otherwise the prompts stay byte-identical.
+//! It is there only while the organization is enforced, and only for a member with a position or with
+//! duties of its own, so otherwise the prompts stay byte-identical.
 //!
 //! The text is the user's, or came with somebody else's template, so it is data inside a fixed
 //! frame, as `world/persona.rs` does it: one line, each field cut, no character that opens a section
@@ -51,19 +51,19 @@ pub(super) fn clean(raw: &str, max: usize) -> String {
         .collect()
 }
 
-/// The block for a position and the member's own addition.
-pub fn render(position: &Position, personal_duty: &str) -> String {
+/// The block for a position and the member's own addition, either of which may be missing; empty when
+/// nothing is left to say.
+pub fn render(position: Option<&Position>, personal_duty: &str) -> String {
     let mut left = DUTY_TEXT_MAX;
     let mut take = |raw: &str, max: usize| {
         let text = clean(raw, max.min(left));
         left -= text.chars().count();
         text
     };
-    let summary = take(&position.duties.summary, model::DUTY_SUMMARY.1);
+    let summary = take(position.map_or("", |p| p.duties.summary.as_str()), model::DUTY_SUMMARY.1);
     let items: Vec<String> = position
-        .duties
-        .items
         .iter()
+        .flat_map(|p| &p.duties.items)
         .take(model::DUTY_ITEMS_MAX)
         .map(|item| take(item, model::DUTY_ITEM.1))
         .filter(|item| !item.is_empty())
@@ -72,7 +72,7 @@ pub fn render(position: &Position, personal_duty: &str) -> String {
         .collect();
     let personal = take(personal_duty, model::PERSONAL_DUTY.1);
 
-    let mut line = format!("职位：{}。", clean(&position.name, model::POSITION_NAME.1));
+    let mut line = position.map_or_else(String::new, |p| format!("职位：{}。", clean(&p.name, model::POSITION_NAME.1)));
     if !summary.is_empty() {
         line.push_str(&format!("定位：{summary}。"));
     }
@@ -82,20 +82,20 @@ pub fn render(position: &Position, personal_duty: &str) -> String {
     if !personal.is_empty() {
         line.push_str(&format!("个人补充：{personal}。"));
     }
-    format!("{HEADER}\n{line}\n{RULE}")
+    if line.is_empty() { line } else { format!("{HEADER}\n{line}\n{RULE}") }
 }
 
-fn held<'a>(org: &'a Draft, agent_id: &str) -> Option<(&'a Position, &'a model::Member)> {
+/// The member's row and its position, if it holds one that is there.
+fn row<'a>(org: &'a Draft, agent_id: &str) -> Option<(Option<&'a Position>, &'a model::Member)> {
     let member = org.members.iter().find(|m| m.agent_id == agent_id)?;
-    let id = member.position_id.as_deref()?;
-    Some((org.positions.iter().find(|p| p.id == id)?, member))
+    Some((org.positions.iter().find(|p| Some(&p.id) == member.position_id.as_ref()), member))
 }
 
-/// The work prompt's block for `agent_id`; empty while nothing is enforced, without a position, or
-/// when the organization cannot be read (it is a hint; the limits are checked elsewhere).
+/// The work prompt's block for `agent_id`; empty while nothing is enforced, without a position and
+/// duties of its own, or when the organization cannot be read (it is a hint; the limits are checked elsewhere).
 pub fn block(conn: &Connection, agent_id: &str) -> String {
     let Ok(Some(org)) = effective::draft_now(conn) else { return String::new() };
-    held(&org, agent_id).map(|(position, member)| render(position, &member.personal_duty)).unwrap_or_default()
+    row(&org, agent_id).map(|(position, member)| render(position, &member.personal_duty)).unwrap_or_default()
 }
 
 /// [`block`] on the kernel's database; empty when the database cannot be reached.
@@ -108,7 +108,7 @@ pub async fn for_agent(state: &Shared, agent_id: &str) -> String {
 /// `员工，擅长：实现/文档，职责：按任务要求完成实现和文档`; `None` without a position. With G1 on it
 /// also names the superior.
 fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>) -> Option<String> {
-    let (position, member) = held(org, agent_id)?;
+    let (Some(position), member) = row(org, agent_id)? else { return None };
     let mut parts = vec![clean(&position.name, model::POSITION_NAME.1)];
     let focus: Vec<&str> = position
         .duties

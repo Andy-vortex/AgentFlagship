@@ -8,7 +8,9 @@
 //!   not restricted either.
 //! - A run is held to the organization as it was when the run began and as it is now; both have to
 //!   allow. So tightening takes hold in the middle of a run, and loosening does not widen it.
-//! - What cannot be read is refused, never taken for "no limit".
+//! - The switch is the user's way out: off, a run that began under limits is free of them at once,
+//!   and what it began under is not even read. On again, it is held to that again.
+//! - While it is on, what cannot be read is refused, never taken for "no limit".
 //!
 //! A member has one position at most (`org_members.agent_id` is the primary key), so there is no
 //! question of adding up or intersecting several.
@@ -352,9 +354,11 @@ pub enum Way {
     Auto,
     /// The user locked the member: on the plan card, with a team template, or by an accepted advice.
     Named,
-    /// `@name` (P7). The user's own order, so G1, which binds the supervisor, does not apply.
+    /// `@name` typed by the user (P7). The user's own order, so G1, which binds members, does not
+    /// apply. Only for that: whatever a member starts is [`Way::Mcp`].
     Mention,
-    /// The supervisor through MCP `dispatch_worker` (P8).
+    /// A member giving work to another through MCP `dispatch_worker` (P8, and G1 below the member who
+    /// asks: the session's supervisor, as workers run without MCP).
     Mcp,
     /// Taking over on a recovery card (P9).
     Recovery,
@@ -364,7 +368,9 @@ pub enum Way {
 
 impl Way {
     /// How a task of a running run came to its member. The id alone does not tell a mention: a plan
-    /// may call a task `direct` too, but only a plan's run may publish by itself.
+    /// may call a task `direct` too, but only a plan's run may publish by itself. Of the other runs
+    /// `orchestrator/mention.rs` alone uses the id `direct` (the MCP tool sets its own, and no
+    /// argument changes it; a test holds both to that), and anything else counts as a member's order.
     pub fn of_run_task(locked: bool, allow_auto_publish: bool, task_id: &str) -> Way {
         match (locked, allow_auto_publish, task_id) {
             (false, ..) => Way::Auto,
@@ -526,7 +532,7 @@ impl Company {
 }
 
 /// The organizations a question is put to: the one of now, and for a run also the one it began under.
-/// `None` is "nothing enforced"; with both `None` every method below changes nothing.
+/// `now` is `None` while nothing is enforced; then `start` is too, and every method below changes nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Applied {
     start: Option<Company>,
@@ -574,9 +580,13 @@ impl Applied {
         Ok(Applied { start: None, now: draft_now(conn)?.as_ref().and_then(Company::of) })
     }
 
-    /// For a run: `run` is its stored record.
+    /// For a run: `run` is its stored record, looked at only while the organization is enforced.
     pub fn for_run(conn: &Connection, run: &Value) -> ApiResult<Applied> {
-        Ok(Applied { start: of_run(run)?, ..Applied::now(conn)? })
+        let applied = Applied::now(conn)?;
+        if !applied.in_force() {
+            return Ok(applied);
+        }
+        Ok(Applied { start: of_run(run)?, ..applied })
     }
 
     /// The organization of now, to [`stamp`] on a run that begins.
@@ -586,7 +596,7 @@ impl Applied {
 
     /// Whether anything is restricted at all.
     pub fn in_force(&self) -> bool {
-        self.start.is_some() || self.now.is_some()
+        self.now.is_some()
     }
 
     fn each(&self) -> impl Iterator<Item = &Company> {
@@ -700,6 +710,7 @@ impl Applied {
 impl Applied {
     /// Two organizations given directly.
     pub fn sample(start: Option<&Draft>, now: Option<&Draft>) -> Applied {
-        Applied { start: start.and_then(Company::of), now: now.and_then(Company::of) }
+        let now = now.and_then(Company::of);
+        Applied { start: start.and_then(Company::of).filter(|_| now.is_some()), now }
     }
 }

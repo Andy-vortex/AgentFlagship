@@ -384,3 +384,67 @@ async fn the_cli_review_permission_counts_in_the_findings() {
         assert_eq!(found, blocked, "{allowed:?}: {}", org["diagnostics"]);
     }
 }
+
+// Ruling: while the switch is on, a change that adds an error-level finding (a template, a new
+// position for a session's supervisor) is stored only once that finding is accepted by name. What was
+// there before is not asked again, and a finding that now concerns another member is a new one.
+#[tokio::test]
+async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
+    let (_dir, state) = test_state("org-enforced-change");
+    *state.cli_store.write().unwrap() = ["claude", "codex"]
+        .map(|id| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") }))
+        .into();
+    state
+        .db
+        .call(|conn| {
+            for supervisor in ["claude", "codex"] {
+                let session = crate::repo::NewSession {
+                    title: None,
+                    workspace_path: None,
+                    supervisor_agent_id: Some(supervisor.into()),
+                    require_plan_approval: None,
+                };
+                crate::repo::create_session(conn, session, "/w", "claude")?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // On, with the one finding there is anyway: nobody can review here.
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = json!(["NO_REVIEWER_PATH"]);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+
+    let save = async |members: Value, acknowledge: Value| {
+        let mut body = request(&state).await;
+        body["members"] = members;
+        body["acknowledge"] = acknowledge;
+        put(&state, &body, true).await
+    };
+    let staff = |id: &str| member(id, Some("pos.staff"), None);
+    let lead = |id: &str| member(id, Some("pos.gm"), None);
+
+    // An ordinary change asks nothing, though the old finding is still there.
+    assert_eq!(save(json!([lead("claude")]), json!([])).await.0, StatusCode::OK);
+    // `claude` leads a session and may not lead any more.
+    let before = stored(&state).await;
+    for acknowledge in [json!([]), json!(["NO_REVIEWER_PATH"])] {
+        let (status, answer, event) = save(json!([staff("claude")]), acknowledge).await;
+        assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
+        assert!(error_codes(answer["diagnostics"].as_array().unwrap()).contains(&"CURRENT_SUPERVISOR_NOT_ELIGIBLE"));
+    }
+    assert_eq!(stored(&state).await, before, "nothing was stored");
+    assert_eq!(save(json!([staff("claude")]), json!(["CURRENT_SUPERVISOR_NOT_ELIGIBLE"])).await.0, StatusCode::OK);
+    // The same finding about the same member: known. About another one: new, although the code is not.
+    let mut limited = staff("claude");
+    limited["personalDuty"] = json!("看管接口");
+    assert_eq!(save(json!([limited]), json!([])).await.0, StatusCode::OK);
+    assert_eq!(save(json!([lead("claude"), staff("codex")]), json!([])).await.0, StatusCode::CONFLICT);
+    // A way out is never barred: fewer findings, or the switch off, whatever comes with it.
+    assert_eq!(save(json!([lead("claude")]), json!([])).await.0, StatusCode::OK);
+    let mut off = request(&state).await;
+    off["enforced"] = json!(false);
+    off["members"] = json!([staff("claude"), staff("codex")]);
+    assert_eq!(put(&state, &off, true).await.0, StatusCode::OK);
+}

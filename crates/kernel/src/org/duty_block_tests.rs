@@ -42,7 +42,7 @@ fn store_org(conn: &mut rusqlite::Connection, enforced: bool, subtree: bool) {
 #[test]
 fn the_block_says_position_and_duties_only() {
     let mut manager = position("部门经理", "带一个小组", &["拆任务", "对齐进度"]);
-    let text = render(&manager, "看管接口");
+    let text = render(Some(&manager), "看管接口");
     assert_eq!(text, format!("{HEADER}\n职位：部门经理。定位：带一个小组。职责：1）拆任务；2）对齐进度。个人补充：看管接口。\n{RULE}"));
     manager.rank = 1;
     manager.badge = "gold".into();
@@ -50,8 +50,11 @@ fn the_block_says_position_and_duties_only() {
     manager.duties.tags = vec!["别的".into()];
     manager.grants.can_supervise = true;
     manager.grants.write_scope.clear();
-    assert_eq!(render(&manager, "看管接口"), text);
-    assert_eq!(render(&position("员工", "", &[]), ""), format!("{HEADER}\n职位：员工。\n{RULE}"));
+    assert_eq!(render(Some(&manager), "看管接口"), text);
+    assert_eq!(render(Some(&position("员工", "", &[])), ""), format!("{HEADER}\n职位：员工。\n{RULE}"));
+    // Without a position: what the user wrote for this member alone, or nothing.
+    assert_eq!(render(None, "看管接口"), format!("{HEADER}\n个人补充：看管接口。\n{RULE}"));
+    assert_eq!((render(None, ""), render(None, "\u{200b}\n")), (String::new(), String::new()));
 }
 
 // R8a: the text is data. Whatever is written, there are three lines, the first and the last are the
@@ -80,12 +83,16 @@ fn no_text_leaves_its_line() {
     for attack in &attacks {
         for place in 0..4 {
             let at = |i: usize| if place == i { attack.as_str() } else { "平常" };
-            let text = render(&position(at(0), at(1), &[at(2)]), at(3));
+            let text = render(Some(&position(at(0), at(1), &[at(2)])), at(3));
             // Split at everything a reader may take for a line end.
             let lines: Vec<&str> = text.split(['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']).collect();
             assert_eq!((lines.len(), lines[0], lines[2]), (3, HEADER, RULE), "{place} {attack:?}");
             assert!(safe(lines[1]) && lines[1].starts_with("职位："), "{place} {:?}", lines[1]);
         }
+        let alone = render(None, attack);
+        let lines: Vec<&str> = alone.split(['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']).collect();
+        assert_eq!((lines.len(), lines[0], lines[2]), (3, HEADER, RULE), "alone {attack:?}");
+        assert!(safe(lines[1]) && lines[1].starts_with("个人补充："), "alone {:?}", lines[1]);
     }
 }
 
@@ -94,19 +101,19 @@ fn no_text_leaves_its_line() {
 #[test]
 fn the_text_is_cut_to_its_limits() {
     let long = "长".repeat(1000);
-    let text = render(&position(&long, &long, &[long.as_str(); 9]), &long);
+    let text = render(Some(&position(&long, &long, &[long.as_str(); 9])), &long);
     let line = text.lines().nth(1).unwrap();
     assert_eq!(line.matches('长').count(), 12 + DUTY_TEXT_MAX);
     assert!(line.starts_with(&format!("职位：{}。定位：{}。职责：1）{}；", "长".repeat(12), "长".repeat(40), "长".repeat(60))));
-    let text = render(&position("员工", "短", &["\u{200b}", "真的"]), &long);
+    let text = render(Some(&position("员工", "短", &["\u{200b}", "真的"])), &long);
     assert!(text.contains("定位：短。职责：1）真的。个人补充："));
     assert_eq!(text.matches('长').count(), 60);
 }
 
-// R8a: no text while nothing is enforced, for a member without a position, or when the organization
+// R8a: no text while nothing is enforced, for a member nobody wrote about, or when the organization
 // cannot be read. A block and a note otherwise.
 #[tokio::test]
-async fn there_is_text_only_for_a_position_in_force() {
+async fn there_is_text_only_while_enforced() {
     let (_dir, state) = test_state("org-duty");
     let names: HashMap<String, String> =
         [("claude", "Claude"), ("codex", "Codex"), ("kimi", "Kimi")].map(|(id, name)| (id.to_string(), name.to_string())).into();
@@ -115,10 +122,11 @@ async fn there_is_text_only_for_a_position_in_force() {
         .db
         .call(move |conn| {
             store_org(conn, false, true);
-            assert_eq!((block(conn, "claude"), plan_notes(conn, &known).len()), (String::new(), 0));
+            assert_eq!((block(conn, "claude"), block(conn, "codex"), plan_notes(conn, &known).len()), (String::new(), String::new(), 0));
             store_org(conn, true, false);
-            assert_eq!(block(conn, "claude"), render(&position("部门经理", "带一个小组", &["拆任务"]), "看管接口"));
-            assert_eq!((block(conn, "codex"), block(conn, "nobody")), (String::new(), String::new()));
+            assert_eq!(block(conn, "claude"), render(Some(&position("部门经理", "带一个小组", &["拆任务"])), "看管接口"));
+            // `codex` has no position but duties of its own; the planner's list names positions only.
+            assert_eq!((block(conn, "codex"), block(conn, "nobody")), (render(None, "看管接口"), String::new()));
             let notes = plan_notes(conn, &known);
             assert_eq!(notes.len(), 2);
             assert_eq!(notes["claude"], "部门经理，擅长：实现/文档，职责：带一个小组");

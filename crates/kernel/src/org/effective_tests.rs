@@ -489,7 +489,8 @@ fn a_run_keeps_the_organization_it_began_with() {
 }
 
 // R3a: a run asks its record and the database. Loosening later does not widen it, and the sentence says
-// so; tightening does take hold, and switching off later frees nothing that was fixed at the start.
+// so; tightening does take hold. Switching off frees the run at once, readable record or not, and
+// switching on again holds it to both again.
 #[tokio::test]
 async fn a_run_is_asked_from_its_record_and_the_database() {
     let (_dir, state) = test_state("org-effective-run");
@@ -522,10 +523,17 @@ async fn a_run_is_asked_from_its_record_and_the_database() {
             assert_eq!(Applied::for_run(conn, &before)?.may_review("claude", &[]), Ok(()));
             let refusal = Applied::for_run(conn, &strict)?.may_review("claude", &[]).unwrap_err();
             assert!(refusal.since_start && refusal.message("Claude").contains("按开始时的规定"), "{}", refusal.message("Claude"));
+            let damaged = json!({ "org": 1 });
+            assert!(Applied::for_run(conn, &damaged).is_err());
             set(conn, false, true)?;
-            assert!(Applied::for_run(conn, &strict)?.may_review("claude", &[]).is_err());
-            assert!(!Applied::for_run(conn, &before)?.in_force());
-            assert!(Applied::for_run(conn, &json!({ "org": 1 })).is_err());
+            for run in [&before, &strict, &damaged] {
+                let applied = Applied::for_run(conn, run)?;
+                assert!(!applied.in_force());
+                assert_unrestricted(&applied, "claude");
+            }
+            set(conn, true, true)?;
+            assert!(Applied::for_run(conn, &strict)?.may_review("claude", &[]).unwrap_err().since_start);
+            assert!(Applied::for_run(conn, &damaged).is_err());
             Ok(())
         })
         .await
@@ -592,6 +600,32 @@ fn how_a_task_came_is_read_from_the_run() {
     assert_eq!(Way::of_run_task(true, true, "direct"), Way::Named);
     assert_eq!(Way::of_run_task(true, false, "direct"), Way::Mention);
     assert_eq!(Way::of_run_task(true, false, "mcp_1"), Way::Mcp);
+}
+
+// Ruling: the user's own `@` is free of G1, a member's order through MCP is not, and P7 and P8 do not
+// stand in for each other. Which of the two a stored task was is told by an id only the kernel writes:
+// the mention's is `direct`, the tool's is fixed, and what is neither counts as a member's.
+#[test]
+fn a_member_giving_work_through_mcp_is_no_mention() {
+    let mut draft = org(json!([]), json!([seat("lead", None, None), seat("side", None, Some("~user")), seat("low", None, Some("lead"))]));
+    draft.rules.subtree_dispatch = true;
+    let applied = now(&draft);
+    let refused = |task_id: &str, agent: &str| {
+        let mut task = task(None, None);
+        task["id"] = json!(task_id);
+        applied.may_take(agent, &task, Way::of_run_task(true, false, task_id), "lead", 0).err().map(|r| r.rule)
+    };
+    assert_eq!((refused("direct", "side"), refused("task_1", "side"), refused("", "side")), (None, Some(Rule::G1), Some(Rule::G1)));
+    assert_eq!(refused("task_1", "low"), None);
+
+    let id = |text: &str| -> Vec<String> {
+        let task = regex::Regex::new(r#""id": ("[a-z_0-9]+"|[a-z_.]+), "agentId": "#).unwrap();
+        task.captures_iter(text).map(|c| c[1].to_string()).collect()
+    };
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let read = |file: &str| std::fs::read_to_string(src.join(file)).unwrap();
+    assert_eq!(id(&read("orchestrator/mention.rs")), ["\"direct\""]);
+    assert_eq!(id(&read("mcp/tools.rs")), ["\"task_1\""]);
 }
 
 // R3a: the planner is told of those who take work unasked; a focus is an order among them, and says
