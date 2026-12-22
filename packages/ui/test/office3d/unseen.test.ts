@@ -156,6 +156,11 @@ test('what is inside a box is left out, what looks out of an open one is not', (
   const left = hideInsideFaces(open);
   assert.ok(left < 22 - 6, `${left}: the ball is seen from above`);
   assert.equal(open.index?.count ?? open.getAttribute('position').count, (10 + 20) * 3, 'nothing is lost');
+  // A lid that only has its inner side is not drawn from above, so it covers nothing.
+  const lid = new THREE.PlaneGeometry(1, 1).rotateX(Math.PI / 2).translate(0, 0.5, 0).toNonIndexed().getAttribute('position');
+  const under = new THREE.BufferGeometry();
+  under.setAttribute('position', new THREE.Float32BufferAttribute([...lid.array, ...crate(false).getAttribute('position').array], 3));
+  assert.equal(hideInsideFaces(under), left + 2, 'the same as without it, and the lid itself');
 });
 
 test('pieces merged into one mesh each keep what they left out, and the shadow has everything', async () => {
