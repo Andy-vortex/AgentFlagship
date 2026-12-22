@@ -11,6 +11,8 @@
 //! - The switch is the user's way out: off, a run that began under limits is free of them at once,
 //!   and what it began under is not even read. On again, it is held to that again.
 //! - While it is on, what cannot be read is refused, never taken for "no limit".
+//! - How a task came to its member is written down where it starts ([`stamp_ways`]) and read from the
+//!   stored run ever after, never guessed. Where nothing is written, every way has to be open.
 //!
 //! A member has one position at most (`org_members.agent_id` is the primary key), so there is no
 //! question of adding up or intersecting several.
@@ -27,6 +29,9 @@ use crate::error::{ApiError, ApiResult};
 /// The key of the run record that keeps the organization a run began under. Absent = the run began
 /// before there was one, or while nothing was enforced.
 pub const RUN_KEY: &str = "org";
+/// The key of the run record that keeps how each task came to its member: task id to [`Way::as_str`].
+/// What starts a run writes it; a task without a word there is [`Way::Unknown`].
+pub const WAYS_KEY: &str = "taskWays";
 /// The rank of a member without a position, as in `diagnose`: nobody is lower.
 const LOWEST_RANK: i64 = model::RANK.1;
 /// Kernel tests see a stored `enforced` before `routes::ENFORCEABLE` is true, so that each block can
@@ -317,6 +322,8 @@ pub struct Refusal {
     position_name: Option<String>,
     /// Today's organization would allow it; the one the run began under does not.
     pub since_start: bool,
+    /// The run does not say how the task came to the member, and one way it may have come is closed.
+    pub way_unknown: bool,
 }
 
 impl Refusal {
@@ -332,7 +339,9 @@ impl Refusal {
             }
             None => format!("“{name}”的个人限制{words}"),
         };
-        let place = if self.since_start {
+        let place = if self.way_unknown {
+            "这一轮没有记下这项任务是怎么派来的，所以按最严的规定算；重新发起这项任务就会记下。"
+        } else if self.since_start {
             "这一轮按开始时的规定算，在“设置 → 团队 → 组织架构”里改了之后，要重新发起才算数。"
         } else {
             "可以在“设置 → 团队 → 组织架构”里改。"
@@ -347,12 +356,13 @@ impl Refusal {
     }
 }
 
-/// How a task comes to a member.
+/// How a task comes to a member. Whoever starts a run says it in so many words; neither the task's id
+/// nor anything else of the run stands in for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
     /// Nobody was named, the dispatcher picks (P5).
     Auto,
-    /// The user locked the member: on the plan card, with a team template, or by an accepted advice.
+    /// The user locked the member: on the plan card or with a team template.
     Named,
     /// `@name` typed by the user (P7). The user's own order, so G1, which binds members, does not
     /// apply. Only for that: whatever a member starts is [`Way::Mcp`].
@@ -362,22 +372,45 @@ pub enum Way {
     Mcp,
     /// Taking over on a recovery card (P9).
     Recovery,
-    /// Being suggested by dispatch advice (P6).
+    /// Being suggested by dispatch advice, or given the task by an accepted one (P6).
     Advice,
+    /// Nobody wrote it down, or nobody can read it: an old run, one edited by hand, a new start that
+    /// forgot. Every way above is asked, and one that is closed refuses.
+    Unknown,
 }
 
 impl Way {
-    /// How a task of a running run came to its member. The id alone does not tell a mention: a plan
-    /// may call a task `direct` too, but only a plan's run may publish by itself. Of the other runs
-    /// `orchestrator/mention.rs` alone uses the id `direct` (the MCP tool sets its own, and no
-    /// argument changes it; a test holds both to that), and anything else counts as a member's order.
-    pub fn of_run_task(locked: bool, allow_auto_publish: bool, task_id: &str) -> Way {
-        match (locked, allow_auto_publish, task_id) {
-            (false, ..) => Way::Auto,
-            (true, true, _) => Way::Named,
-            (true, false, "direct") => Way::Mention,
-            (true, false, _) => Way::Mcp,
+    /// Every way that can be written down.
+    pub const KNOWN: [Way; 6] = [Way::Auto, Way::Named, Way::Mention, Way::Mcp, Way::Recovery, Way::Advice];
+
+    /// The word a run record keeps; `None` for [`Way::Unknown`], which is the absence of one.
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            Way::Auto => Some("auto"),
+            Way::Named => Some("named"),
+            Way::Mention => Some("mention"),
+            Way::Mcp => Some("mcp"),
+            Way::Recovery => Some("recovery"),
+            Way::Advice => Some("advice"),
+            Way::Unknown => None,
         }
+    }
+
+    fn read(saved: &Value) -> Way {
+        let word = saved.as_str();
+        Way::KNOWN.into_iter().find(|way| word.is_some() && way.as_str() == word).unwrap_or(Way::Unknown)
+    }
+}
+
+/// Writes how tasks came to their members into a run record that begins, or, on a recovery card, how
+/// one of them came to another member; the other tasks keep their word. Written whether or not anything
+/// is enforced, as it may be by the time the run goes on.
+pub fn stamp_ways<'a>(run: &mut Map<String, Value>, ways: impl IntoIterator<Item = (&'a str, Way)>) {
+    if !run.get(WAYS_KEY).is_some_and(Value::is_object) {
+        run.insert(WAYS_KEY.into(), json!({}));
+    }
+    for (task_id, way) in ways {
+        run[WAYS_KEY][task_id] = json!(way.as_str());
     }
 }
 
@@ -387,6 +420,25 @@ fn role_of(task: &Value) -> Option<TaskRole> {
         "implement" => Some(TaskRole::Implement),
         "verify" => Some(TaskRole::Verify),
         "docs" => Some(TaskRole::Docs),
+        _ => None,
+    }
+}
+
+/// The kinds a task counts as: its role; none when it names none (a direct mention, the MCP tool); and
+/// every kind when what it names is not one of them.
+fn kinds_of(task: &Value) -> Vec<TaskRole> {
+    match role_of(task) {
+        Some(role) => vec![role],
+        None if task["role"].is_null() => vec![],
+        None => Effective::unrestricted().roles,
+    }
+}
+
+/// The files a task names; `None` when they cannot be read, which no limit lets pass.
+fn scope_of(task: &Value) -> Option<Vec<String>> {
+    match &task["writeScope"] {
+        Value::Null => Some(vec![]),
+        Value::Array(paths) => paths.iter().map(|p| p.as_str().map(str::to_string)).collect(),
         _ => None,
     }
 }
@@ -464,9 +516,10 @@ impl Company {
     }
 
     /// G2: the reviewer ranks higher (a smaller number) than each of them. The same rank is not
-    /// higher, so a reviewer without a position never is.
+    /// higher, so a reviewer without a position never is. Above nobody is not above everybody: a run
+    /// that cannot say who worked on it is not reviewed.
     fn outranks(&self, reviewer: &str, executors: &[&str]) -> bool {
-        executors.iter().all(|e| self.rank(reviewer) < self.rank(e))
+        !executors.is_empty() && executors.iter().all(|e| self.rank(reviewer) < self.rank(e))
     }
 
     /// G1: `agent_id` reports to `leader`, directly or through others. Nobody is below itself. Takes
@@ -492,6 +545,7 @@ impl Company {
             position_id: position.map(|p| p.id.clone()),
             position_name: position.map(|p| p.name.clone()),
             since_start: false,
+            way_unknown: false,
         }
     }
 
@@ -499,6 +553,7 @@ impl Company {
     fn against_taking(&self, agent_id: &str, task: &Value, way: Way, supervisor: &str, taken: usize) -> Option<Rule> {
         let e = self.effective(agent_id);
         let (open, rule) = match way {
+            Way::Unknown => return Way::KNOWN.iter().find_map(|way| self.against_taking(agent_id, task, *way, supervisor, taken)),
             Way::Auto => (e.auto_dispatch, Rule::P5),
             Way::Named => (true, Rule::P5),
             Way::Mention => (e.mentionable, Rule::P7),
@@ -509,18 +564,17 @@ impl Company {
         if !open {
             return Some(rule);
         }
-        let role = role_of(task);
-        let scope: Vec<String> =
-            task["writeScope"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
-        if !e.can_write && (matches!(role, Some(TaskRole::Implement | TaskRole::Docs)) || !scope.is_empty()) {
+        let (kinds, scope) = (kinds_of(task), scope_of(task));
+        let writes = kinds.iter().any(|kind| matches!(kind, TaskRole::Implement | TaskRole::Docs));
+        if !e.can_write && (writes || scope.as_ref().is_none_or(|scope| !scope.is_empty())) {
             return Some(Rule::P3);
         }
         // A task without a role (a direct mention) is anybody's who may take any at all.
-        if role.map_or(e.roles.is_empty(), |role| !e.roles.contains(&role)) {
+        if e.roles.is_empty() || kinds.iter().any(|kind| !e.roles.contains(kind)) {
             return Some(Rule::P4);
         }
         if let Some(allowed) = &e.write_scope
-            && scope.iter().any(|path| !covers(allowed, path))
+            && scope.is_none_or(|scope| scope.iter().any(|path| !covers(allowed, path)))
         {
             return Some(Rule::P10);
         }
@@ -537,17 +591,26 @@ impl Company {
 pub struct Applied {
     start: Option<Company>,
     now: Option<Company>,
+    /// [`WAYS_KEY`] of the run asked about.
+    ways: Value,
 }
 
 /// The organization if it is in force. Off, nothing but the switch is read, so rows damaged by hand
 /// cannot disturb a kernel that does not use them; on, they are an error. One transaction, as the MCP
 /// process reads while the kernel writes.
 pub(super) fn draft_in_force(conn: &Connection, applied: bool) -> rusqlite::Result<Option<Draft>> {
+    read_in_force(conn, applied, || ())
+}
+
+/// [`draft_in_force`]; `between` runs after the switch was read and before the rest is, where a test lets
+/// another process write.
+pub(super) fn read_in_force(conn: &Connection, applied: bool, between: impl FnOnce()) -> rusqlite::Result<Option<Draft>> {
     if !applied {
         return Ok(None);
     }
     let _tx = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
     let on: Option<bool> = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
+    between();
     if on == Some(true) { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }
 }
 
@@ -564,29 +627,47 @@ pub fn stamp(run: &mut Map<String, Value>, company: Option<&Company>) {
     }
 }
 
-/// The organization a stored run began under. One that cannot be read is refused.
-pub fn of_run(run: &Value) -> ApiResult<Option<Company>> {
-    match run.get(RUN_KEY).filter(|saved| !saved.is_null()) {
-        None => Ok(None),
-        Some(saved) => Company::deserialize(saved)
-            .map(Some)
-            .map_err(|_| ApiError::conflict("这一轮保存的组织架构规定读不出来，没有继续。请重新规划。", None)),
-    }
+fn unreadable(what: &str) -> ApiError {
+    ApiError::conflict(format!("{what}，没有继续。请重新规划。"), None)
+}
+
+/// The organization a stored run began under. One that cannot be read is refused, also when a member
+/// holds a position the record does not have: what that position forbade is not known any more.
+pub(super) fn of_run(run: &Value) -> ApiResult<Option<Company>> {
+    let Some(saved) = run.get(RUN_KEY).filter(|saved| !saved.is_null()) else { return Ok(None) };
+    let known = |c: &Company| c.members.iter().filter_map(|m| m.position_id.as_ref()).all(|id| c.positions.iter().any(|p| p.id == *id));
+    Company::deserialize(saved).ok().filter(known).map(Some).ok_or_else(|| unreadable("这一轮保存的组织架构规定读不出来"))
+}
+
+/// Whether `run` is a record as `runs::get_run` reads it. `Run::snapshot` and `Run::evidence` are not:
+/// they carry neither of these keys, nor what the run began under, and would pass for a run without limits.
+fn is_stored(run: &Value) -> bool {
+    run["runId"].as_str().is_some_and(|id| !id.is_empty()) && run["revision"].as_i64().is_some_and(|revision| revision > 0)
 }
 
 impl Applied {
     /// For what does not belong to a run: choosing a supervisor, planning, advice, approving.
     pub fn now(conn: &Connection) -> ApiResult<Applied> {
-        Ok(Applied { start: None, now: draft_now(conn)?.as_ref().and_then(Company::of) })
+        Ok(Applied { now: draft_now(conn)?.as_ref().and_then(Company::of), ..Applied::default() })
     }
 
-    /// For a run: `run` is its stored record, looked at only while the organization is enforced.
+    /// For a run: `run` is its stored record, just read with `runs::get_run`, and is looked at only while
+    /// the organization is enforced. Anything else, such as `Run::snapshot`, is refused.
     pub fn for_run(conn: &Connection, run: &Value) -> ApiResult<Applied> {
         let applied = Applied::now(conn)?;
         if !applied.in_force() {
             return Ok(applied);
         }
-        Ok(Applied { start: of_run(run)?, ..applied })
+        if !is_stored(run) {
+            return Err(unreadable("这一轮的记录不完整，核对不了开始时的组织架构规定"));
+        }
+        Ok(Applied { start: of_run(run)?, ways: run[WAYS_KEY].clone(), ..applied })
+    }
+
+    /// How the task came to its member, as the run's record says; [`Way::Unknown`] when it does not say,
+    /// and always outside a run. The only place to take the way of a running run's task from.
+    pub fn way_of(&self, task_id: &str) -> Way {
+        Way::read(&self.ways[task_id])
     }
 
     /// The organization of now, to [`stamp`] on a run that begins.
@@ -643,17 +724,22 @@ impl Applied {
     /// Whether `agent_id` may be given `task`: the way it comes (P5 to P9), P3, P4, P10, P12 and G1.
     /// `taken`: how many other tasks of the run it has already ([`tasks_taken`]).
     pub fn may_take(&self, agent_id: &str, task: &Value, way: Way, supervisor: &str, taken: usize) -> Result<(), Refusal> {
-        self.ask(|_| Code::AssignmentRefused, agent_id, |c| c.against_taking(agent_id, task, way, supervisor, taken))
+        let asked = self.ask(|_| Code::AssignmentRefused, agent_id, |c| c.against_taking(agent_id, task, way, supervisor, taken));
+        // P3, P4, P10 and P12 say the same of every way.
+        asked.map_err(|refusal| {
+            let by_way = matches!(refusal.rule, Rule::P5 | Rule::P6 | Rule::P7 | Rule::P8 | Rule::P9 | Rule::G1);
+            Refusal { way_unknown: way == Way::Unknown && by_way, ..refusal }
+        })
     }
 
-    /// The members' assignments of a plan taken together: each refused task with its refusal. A
+    /// The members' assignments of a plan taken together, each with its way: each refused task with its refusal. A
     /// refused task does not count against P12 for the ones after it.
-    pub fn refused_assignments(&self, assignments: &[(&Value, &str)], way: Way, supervisor: &str) -> Vec<(String, Refusal)> {
+    pub fn refused_assignments(&self, assignments: &[(&Value, &str, Way)], supervisor: &str) -> Vec<(String, Refusal)> {
         let mut taken: Vec<&str> = Vec::new();
         let mut refused = Vec::new();
-        for (task, agent_id) in assignments {
+        for (task, agent_id, way) in assignments {
             let count = taken.iter().filter(|a| *a == agent_id).count();
-            match self.may_take(agent_id, task, way, supervisor, count) {
+            match self.may_take(agent_id, task, *way, supervisor, count) {
                 Ok(()) => taken.push(agent_id),
                 Err(refusal) => refused.push((task["id"].as_str().unwrap_or_default().to_string(), refusal)),
             }
@@ -710,7 +796,11 @@ impl Applied {
 impl Applied {
     /// Two organizations given directly.
     pub fn sample(start: Option<&Draft>, now: Option<&Draft>) -> Applied {
-        let now = now.and_then(Company::of);
-        Applied { start: start.and_then(Company::of).filter(|_| now.is_some()), now }
+        Applied::between(start.and_then(Company::of), now.and_then(Company::of))
+    }
+
+    /// The same as a run keeps them.
+    pub fn between(start: Option<Company>, now: Option<Company>) -> Applied {
+        Applied { start: start.filter(|_| now.is_some()), now, ways: Value::Null }
     }
 }

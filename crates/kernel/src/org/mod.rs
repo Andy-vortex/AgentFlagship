@@ -32,6 +32,8 @@ mod duty_block_tests;
 #[cfg(test)]
 mod effective_tests;
 #[cfg(test)]
+mod effective_way_tests;
+#[cfg(test)]
 mod routes_tests;
 #[cfg(test)]
 mod tests;

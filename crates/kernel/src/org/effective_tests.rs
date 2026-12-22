@@ -1,11 +1,11 @@
 use serde_json::{Map, Value, json};
 
-use super::effective::{Applied, Code, Company, Effective, RUN_KEY, Rule, Way, draft_in_force, of_run, stamp, tasks_taken};
+use super::effective::{Applied, Code, Company, Effective, RUN_KEY, Rule, Way, draft_in_force, of_run, read_in_force, stamp, tasks_taken};
 use super::model::{Draft, TaskRole};
 use super::{model, store};
 use crate::orchestrator::exit_confirm::test_state;
 
-const WAYS: [Way; 6] = [Way::Auto, Way::Named, Way::Mention, Way::Mcp, Way::Recovery, Way::Advice];
+const WAYS: [Way; 6] = Way::KNOWN;
 
 fn grants() -> Value {
     json!({ "canSupervise": true, "canReview": true, "canWrite": true, "roles": ["design", "implement", "verify", "docs"],
@@ -14,29 +14,29 @@ fn grants() -> Value {
 }
 
 /// A position `p<rank>` with everything allowed but `change`.
-fn position(rank: i64, change: Value) -> Value {
+pub(super) fn position(rank: i64, change: Value) -> Value {
     let mut grants = grants();
     grants.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
     json!({ "id": format!("p{rank}"), "name": format!("职位{rank}"), "rank": rank, "badge": "teal", "grants": grants,
             "duties": { "summary": "职责", "items": [], "focusRoles": [], "tags": [] }, "payMultiplierPct": 100, "sortOrder": rank })
 }
 
-fn seat(id: &str, position: Option<&str>, to: Option<&str>) -> Value {
+pub(super) fn seat(id: &str, position: Option<&str>, to: Option<&str>) -> Value {
     json!({ "agentId": id, "positionId": position, "departmentId": null, "reportsTo": to, "personalDuty": "", "limits": {} })
 }
 
 /// An enforced organization with neither G1 nor G2.
-fn org(positions: Value, members: Value) -> Draft {
+pub(super) fn org(positions: Value, members: Value) -> Draft {
     serde_json::from_value(json!({ "enforced": true, "rules": { "subtreeDispatch": false, "reviewerOutranks": false },
         "positions": positions, "departments": [], "members": members }))
     .unwrap()
 }
 
-fn now(draft: &Draft) -> Applied {
+pub(super) fn now(draft: &Draft) -> Applied {
     Applied::sample(None, Some(draft))
 }
 
-fn task(role: Option<&str>, scope: Option<&[&str]>) -> Value {
+pub(super) fn task(role: Option<&str>, scope: Option<&[&str]>) -> Value {
     let mut task = json!({ "id": "t1" });
     if let Some(role) = role {
         task["role"] = json!(role);
@@ -47,18 +47,18 @@ fn task(role: Option<&str>, scope: Option<&[&str]>) -> Value {
     task
 }
 
-fn strings(list: &[&str]) -> Vec<String> {
+pub(super) fn strings(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
 /// Nothing is asked of `agent` that today's kernel does not ask, and no value it gives changes.
-fn assert_unrestricted(applied: &Applied, agent: &str) {
+pub(super) fn assert_unrestricted(applied: &Applied, agent: &str) {
     assert_eq!(applied.effective(agent), Effective::unrestricted());
     assert_eq!(applied.may_supervise(agent), Ok(()));
     assert_eq!(applied.may_review(agent, &["claude", "codex", agent]), Ok(()));
     assert!(applied.may_plan_for("claude", agent));
     assert_eq!(applied.good_at(agent, "docs"), None);
-    for way in WAYS {
+    for way in WAYS.into_iter().chain([Way::Unknown]) {
         for role in [None, Some("design"), Some("implement"), Some("verify"), Some("docs"), Some("other")] {
             for scope in [None, Some(&[] as &[&str]), Some(&["src/a.rs", ".//x"])] {
                 assert_eq!(applied.may_take(agent, &task(role, scope), way, "claude", 99), Ok(()));
@@ -197,6 +197,15 @@ fn the_write_scope_only_narrows() {
         assert_eq!(taken.err().map(|r| r.rule), (!open).then_some(Rule::P10), "{i}");
         assert_eq!(applied.delivery_scope("codex", scope.map(strings)), delivered.map(strings), "{i}");
     }
+    // The member's own list, empty (a write refuses it): nothing, not "no limit".
+    let none = applied(&["src/"], Some(&[]));
+    let taken = none.may_take("codex", &task(Some("implement"), Some(&["src/a"])), Way::Named, "claude", 0);
+    assert_eq!((taken.map_err(|r| r.rule), none.delivery_scope("codex", None)), (Err(Rule::P10), Some(vec![])));
+    let own = applied(&[], Some(&[]));
+    assert_eq!((own.effective("codex").write_scope, own.delivery_scope("codex", Some(strings(&["a"])))), (Some(vec![]), Some(vec![])));
+    // Edited by hand: only what a write would take is told as a folder at all.
+    let mixed = applied(&["", "/", "../", "src", "a\\", "C:/", "docs/"], None);
+    assert_eq!(mixed.effective("codex").write_scope, Some(strings(&["docs/"])));
     // P3 off: no file, also when the task names no scope.
     let reader =
         now(&org(json!([position(5, json!({ "canWrite": false, "writeScope": ["src/"] }))]), json!([seat("codex", Some("p5"), None)])));
@@ -204,6 +213,27 @@ fn the_write_scope_only_narrows() {
         (reader.delivery_scope("codex", None), reader.delivery_scope("codex", Some(strings(&["src/a"])))),
         (Some(vec![]), Some(vec![]))
     );
+}
+
+// R3a acceptance: a task whose files or kind cannot be read passes no limit on them.
+#[test]
+fn a_task_that_cannot_be_read_is_refused() {
+    let applied = |change: Value| now(&org(json!([position(5, change)]), json!([seat("codex", Some("p5"), None)])));
+    let rule = |applied: &Applied, task: &Value| applied.may_take("codex", task, Way::Named, "claude", 0).err().map(|r| r.rule);
+    let (folder, reader) = (applied(json!({ "writeScope": ["src/"] })), applied(json!({ "canWrite": false })));
+    for scope in [json!("src/a"), json!([1]), json!(["src/a", null]), json!([["src/a"]]), json!({ "0": "src/a" }), json!(true), json!(0)] {
+        let odd = json!({ "id": "t", "role": "verify", "writeScope": scope });
+        assert_eq!((rule(&folder, &odd), rule(&reader, &odd)), (Some(Rule::P10), Some(Rule::P3)), "{odd}");
+    }
+    let some = applied(json!({ "roles": ["design", "verify", "docs"] }));
+    for role in [json!("Implement"), json!("other"), json!(""), json!(1), json!(["docs"])] {
+        let odd = json!({ "id": "t", "role": role });
+        assert_eq!((rule(&some, &odd), rule(&reader, &odd)), (Some(Rule::P4), Some(Rule::P3)), "{odd}");
+        assert_eq!(rule(&folder, &odd), None, "nothing is said about kinds");
+    }
+    for plain in [json!({ "id": "t" }), json!({ "id": "t", "role": null, "writeScope": null })] {
+        assert_eq!((rule(&folder, &plain), rule(&reader, &plain), rule(&some, &plain)), (None, None, None), "{plain}");
+    }
 }
 
 // R3a: P11 to P13 make a number smaller and never larger; 0 of the global time limit is "no limit".
@@ -253,8 +283,9 @@ fn a_run_counts_the_tasks_a_member_took() {
     let applied =
         now(&org(json!([position(5, json!({ "maxTasksPerRun": 1, "roles": ["docs"] }))]), json!([seat("codex", Some("p5"), None)])));
     let plan = [("a", "verify"), ("b", "docs"), ("c", "docs"), ("d", "docs")].map(|(id, role)| json!({ "id": id, "role": role }));
-    let assigned = [(&plan[0], "codex"), (&plan[1], "codex"), (&plan[2], "kimi"), (&plan[3], "codex")];
-    let refused = applied.refused_assignments(&assigned, Way::Named, "claude");
+    let named = Way::Named;
+    let assigned = [(&plan[0], "codex", named), (&plan[1], "codex", named), (&plan[2], "kimi", named), (&plan[3], "codex", named)];
+    let refused = applied.refused_assignments(&assigned, "claude");
     assert_eq!(refused.iter().map(|(id, r)| (id.as_str(), r.rule)).collect::<Vec<_>>(), [("a", Rule::P4), ("d", Rule::P12)]);
 }
 
@@ -270,12 +301,16 @@ fn a_reviewer_ranks_above_everybody_who_worked() {
         seat("nine", Some("p9"), None)
     ]);
     let mut draft = org(positions, members);
-    let cases: [(&str, &[&str], bool); 9] = [
+    let cases: [(&str, &[&str], bool); 12] = [
         ("two", &["four"], true),
         ("two", &["four", "nine", "free"], true),
         ("four", &["two"], false),
         ("two", &["zwei"], false),
         ("two", &["four", "zwei"], false),
+        // Wherever the one who is not below stands, and when nobody is said to have worked.
+        ("two", &["zwei", "four"], false),
+        ("two", &["four", "zwei", "nine"], false),
+        ("two", &[], false),
         ("four", &["free"], true),
         ("nine", &["free"], false),
         ("free", &["nine"], false),
@@ -477,11 +512,22 @@ fn a_run_keeps_the_organization_it_began_with() {
     for old in [json!({}), json!({ "phase": "PREPARING" }), json!({ "org": null }), Value::Null] {
         assert_eq!(of_run(&old).unwrap(), None, "{old}");
     }
-    for damaged in [json!(1), json!({}), json!({ "rules": {}, "positions": [], "members": [] }), {
-        let mut newer = saved.clone();
-        newer["more"] = json!(true);
-        newer
-    }] {
+    for damaged in [
+        json!(1),
+        json!({}),
+        json!({ "rules": {}, "positions": [], "members": [] }),
+        {
+            let mut newer = saved.clone();
+            newer["more"] = json!(true);
+            newer
+        },
+        {
+            // A member's position the record does not have.
+            let mut lost = saved.clone();
+            lost["positions"] = json!([]);
+            lost
+        },
+    ] {
         let error = of_run(&json!({ "org": damaged })).unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
         assert!(error.message.contains("重新规划"));
@@ -507,13 +553,13 @@ async fn a_run_is_asked_from_its_record_and_the_database() {
                 Ok::<_, crate::error::ApiError>(())
             };
             let run_now = |conn: &rusqlite::Connection| {
-                let mut run = Map::new();
+                let mut run: Map<String, Value> = serde_json::from_value(json!({ "runId": "run_1", "revision": 1 })).unwrap();
                 stamp(&mut run, Applied::now(conn).unwrap().company());
                 Value::Object(run)
             };
             set(conn, false, false)?;
             let before = run_now(conn);
-            assert_eq!(before, json!({}));
+            assert_eq!(before, json!({ "runId": "run_1", "revision": 1 }));
             set(conn, true, false)?;
             let strict = run_now(conn);
             assert!(Applied::for_run(conn, &before)?.may_review("claude", &[]).is_err(), "the present counts for an older run too");
@@ -523,7 +569,7 @@ async fn a_run_is_asked_from_its_record_and_the_database() {
             assert_eq!(Applied::for_run(conn, &before)?.may_review("claude", &[]), Ok(()));
             let refusal = Applied::for_run(conn, &strict)?.may_review("claude", &[]).unwrap_err();
             assert!(refusal.since_start && refusal.message("Claude").contains("按开始时的规定"), "{}", refusal.message("Claude"));
-            let damaged = json!({ "org": 1 });
+            let damaged = json!({ "runId": "run_1", "revision": 1, "org": 1 });
             assert!(Applied::for_run(conn, &damaged).is_err());
             set(conn, false, true)?;
             for run in [&before, &strict, &damaged] {
@@ -560,6 +606,23 @@ async fn damaged_rows_matter_only_while_enforced() {
         .unwrap();
 }
 
+// R3a acceptance: the switch and what it switches on are read as one, whatever another process writes
+// between the two.
+#[test]
+fn the_switch_and_the_organization_are_read_as_one() {
+    let dir = crate::util::test_dir("org-one-read");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    let mut draft = store::load(&conn).unwrap().draft;
+    draft.enforced = true;
+    assert!(store::replace(&mut conn, 1, draft, |_, _| Ok(())).is_ok());
+    let other = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    let loosen =
+        || assert_eq!(other.execute("UPDATE org_settings SET rule_reviewer_outranks = 1 - rule_reviewer_outranks", []).unwrap(), 1);
+    let outranks = |draft: Option<Draft>| draft.unwrap().rules.reviewer_outranks;
+    assert!(!outranks(read_in_force(&conn, true, loosen).unwrap()), "as it was when the switch was read");
+    assert!(outranks(draft_in_force(&conn, true).unwrap()), "the write did take place");
+}
+
 // R3a: a refusal names the member, the position, the limit and the place to change it, takes no
 // instruction-like text from names, and every code and rule is one the page knows.
 #[test]
@@ -590,42 +653,6 @@ fn a_refusal_says_what_stopped_whom_and_where_to_change_it() {
     {
         assert!(shared.contains(&format!("'{}'", rule.as_str())), "{}", rule.as_str());
     }
-}
-
-// R3a: only a plan's run publishes by itself; a plan's task called `direct` is no mention.
-#[test]
-fn how_a_task_came_is_read_from_the_run() {
-    assert_eq!(Way::of_run_task(false, true, "t1"), Way::Auto);
-    assert_eq!(Way::of_run_task(true, true, "t1"), Way::Named);
-    assert_eq!(Way::of_run_task(true, true, "direct"), Way::Named);
-    assert_eq!(Way::of_run_task(true, false, "direct"), Way::Mention);
-    assert_eq!(Way::of_run_task(true, false, "mcp_1"), Way::Mcp);
-}
-
-// Ruling: the user's own `@` is free of G1, a member's order through MCP is not, and P7 and P8 do not
-// stand in for each other. Which of the two a stored task was is told by an id only the kernel writes:
-// the mention's is `direct`, the tool's is fixed, and what is neither counts as a member's.
-#[test]
-fn a_member_giving_work_through_mcp_is_no_mention() {
-    let mut draft = org(json!([]), json!([seat("lead", None, None), seat("side", None, Some("~user")), seat("low", None, Some("lead"))]));
-    draft.rules.subtree_dispatch = true;
-    let applied = now(&draft);
-    let refused = |task_id: &str, agent: &str| {
-        let mut task = task(None, None);
-        task["id"] = json!(task_id);
-        applied.may_take(agent, &task, Way::of_run_task(true, false, task_id), "lead", 0).err().map(|r| r.rule)
-    };
-    assert_eq!((refused("direct", "side"), refused("task_1", "side"), refused("", "side")), (None, Some(Rule::G1), Some(Rule::G1)));
-    assert_eq!(refused("task_1", "low"), None);
-
-    let id = |text: &str| -> Vec<String> {
-        let task = regex::Regex::new(r#""id": ("[a-z_0-9]+"|[a-z_.]+), "agentId": "#).unwrap();
-        task.captures_iter(text).map(|c| c[1].to_string()).collect()
-    };
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let read = |file: &str| std::fs::read_to_string(src.join(file)).unwrap();
-    assert_eq!(id(&read("orchestrator/mention.rs")), ["\"direct\""]);
-    assert_eq!(id(&read("mcp/tools.rs")), ["\"task_1\""]);
 }
 
 // R3a: the planner is told of those who take work unasked; a focus is an order among them, and says
@@ -660,4 +687,21 @@ fn skills_and_tools_have_their_place() {
     saved["positions"][0]["mcpTools"] = json!([]);
     let e = effective(&saved);
     assert_eq!((e.allows_skill("a"), e.allows_skill("b"), e.allows_tool("read_symbol")), (true, false, false));
+
+    // Kept by the start and by now: only what is in both, whichever is asked first.
+    let company = |skills: Value, tools: Value| {
+        let mut saved = saved.clone();
+        saved["positions"][0]["skills"] = skills;
+        saved["positions"][0]["mcpTools"] = tools;
+        of_run(&json!({ "org": saved })).unwrap()
+    };
+    let (left, right) = (company(json!(["a", "b"]), json!(["x", "y"])), company(json!(["b", "c"]), json!(["y", "z"])));
+    let open = company(json!(null), json!(null));
+    for (start, now, skills, tools) in
+        [(&left, &right, "b", "y"), (&right, &left, "b", "y"), (&left, &open, "ab", "xy"), (&open, &left, "ab", "xy")]
+    {
+        let e = Applied::between(start.clone(), now.clone()).effective("codex");
+        assert_eq!(["a", "b", "c"].into_iter().filter(|k| e.allows_skill(k)).collect::<String>(), skills);
+        assert_eq!(["x", "y", "z"].into_iter().filter(|k| e.allows_tool(k)).collect::<String>(), tools);
+    }
 }

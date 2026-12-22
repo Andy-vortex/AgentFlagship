@@ -31,13 +31,36 @@ pub const DUTY_TEXT_MAX: usize = 300;
 /// The longest display name of a superior in a note.
 const NAME_MAX: usize = 40;
 
+/// Characters that show nothing and can carry a hidden sentence, besides those `sanitize_text` takes
+/// out: soft hyphen, joiners, fillers, variation selectors, invisible operators, annotation marks, tags.
+fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{2061}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// A text of the organization on its way into a prompt or a message: `validate::sanitize_text` (no
-/// line break, control, bidi or zero-width character, cut to `max` code points), without the
-/// invisible tag characters that can carry a hidden sentence, and with the characters that mean
+/// line break, control, bidi or zero-width character, cut to `max` code points), without the other
+/// [`hidden`] characters, and with the characters that mean
 /// something to a prompt or a CLI made full-width: brackets (section headers), `<` `>` (tags like
 /// `<system-reminder>`) and `@` (some CLIs read the file named after it).
 pub(super) fn clean(raw: &str, max: usize) -> String {
-    let visible: String = raw.chars().filter(|c| !matches!(c, '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')).collect();
+    let visible: String = raw.chars().filter(|c| !hidden(*c)).collect();
     sanitize_text(&visible, max)
         .chars()
         .map(|c| match c {
@@ -107,7 +130,7 @@ pub async fn for_agent(state: &Shared, agent_id: &str) -> String {
 /// What the planning prompt says of a member in place of its `roleTag`, for example
 /// `员工，擅长：实现/文档，职责：按任务要求完成实现和文档`; `None` without a position. With G1 on it
 /// also names the superior.
-fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>) -> Option<String> {
+pub(super) fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>) -> Option<String> {
     let (Some(position), member) = row(org, agent_id)? else { return None };
     let mut parts = vec![clean(&position.name, model::POSITION_NAME.1)];
     let focus: Vec<&str> = position
