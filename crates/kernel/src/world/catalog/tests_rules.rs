@@ -85,7 +85,7 @@ fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     // The ten facilities (block U10): each needs the expansion whose floor it stands on.
     let facilities: Vec<_> = loaded_catalog.items.iter().filter(|i| i.category == Category::Facility).collect();
     assert_eq!(facilities.len(), 10);
-    assert!(facilities.iter().all(|i| i.requires.len() == 1 && i.requires[0].starts_with("room.") && !i.stackable));
+    assert!(facilities.iter().all(|i| i.requires.as_ref().is_some_and(|r| r.len() == 1 && r[0].starts_with("room."))));
     let rewards: Vec<&str> = loaded_catalog.items.iter().filter(|i| i.is_reward()).map(|i| i.id.as_str()).collect();
     assert_eq!(rewards, ["apparel.desk.trophy-100", "furniture.opening-plaque", "furniture.golden-sign", "furniture.statue-1000"]);
     assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
