@@ -24,7 +24,7 @@ leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside
 also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
 subtitle never cut mid-segment.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
+import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
@@ -167,12 +167,13 @@ class Kernel:
 
 
 class World:
-    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). stocked: with its sample items (U14)."""
+    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). stocked: with its sample items (U14).
+    sets: with sample sets and seasons (SW-G)."""
 
-    def __init__(self, stocked=False):
+    def __init__(self, stocked=False, sets=False):
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['stocked'] if stocked else []), cwd=root, stdout=subprocess.PIPE, text=True,
+                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['stocked'] if stocked else ['sets'] if sets else []), cwd=root, stdout=subprocess.PIPE, text=True,
                                      env=node_env(self.tmp))
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
@@ -772,6 +773,12 @@ def open_3d(s):
     expect(tid(s, 'office3d-shop-btn')).to_be_visible()
 
 
+def shop_item(s, item_id, name):
+    """An item of the open tab. A long list only draws what is in view (SW-G), so it is looked up by its name first."""
+    tid(s, 'shop-search').fill(name)
+    return s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+
+
 def scene_shop(s):
     def open_():
         tid(s, 'office3d-shop-btn').click()
@@ -791,7 +798,7 @@ def scene_shop(s):
         for kind in ('gear', 'facility', 'pet'):
             expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
         tid(s, 'shop-tab-furniture').click()
-        item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
+        item = shop_item(s, 'furniture.plant-small', '小盆栽')
         item.get_by_test_id('shop-buy').click()
         expect(item.get_by_test_id('shop-confirm')).to_be_visible()
         each_theme(s, lambda theme: s.shot(scene, f'shop-confirm-{theme}-1440'))
@@ -827,7 +834,7 @@ def scene_shop_tabs(s):
         # A milestone reward: labelled, no 买.
         tid(s, 'shop-tab-furniture').click()
         tid(s, 'shop-group-decor').click()
-        sign = s.page.locator('[data-testid=shop-item][data-item-id="furniture.golden-sign"]')
+        sign = shop_item(s, 'furniture.golden-sign', '金色招牌')
         expect(sign).to_have_attribute('data-status', 'reward')
         expect(sign.get_by_test_id('shop-reward')).to_have_text('里程碑奖励')
         expect(sign.get_by_test_id('shop-item-state')).to_contain_text('公司累计交付 500 次时送（里程碑「金字招牌」）；还差')
@@ -892,7 +899,7 @@ def scene_shop_try(s):
         tid(s, 'shop-tab-' + tab).click()
 
     def row(item_id):
-        r = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+        r = shop_item(s, item_id, {'decor.wall.brick': '红砖墙'}[item_id])
         r.scroll_into_view_if_needed()
         return r
 
@@ -922,6 +929,8 @@ def scene_shop_try(s):
         # Clothes: the view moves in on the member who tries them on.
         tid(s, 'shop-tab-apparel').click()
         tid(s, 'shop-member-select').select_option('claude')
+        tid(s, 'shop-search').fill('')
+        tid(s, 'shop-group-head').click()
         hat = s.page.locator('[data-testid=shop-item][data-item-id^="apparel.head."]:has([data-testid=shop-try])').first
         hat.scroll_into_view_if_needed()
         hat.get_by_test_id('shop-try').click()
@@ -945,6 +954,169 @@ def scene_shop_try(s):
         expect(brick).to_have_attribute('aria-pressed', 'false')
         s.shot(scene, 'decor-taken-down-elsewhere-light-1440')
     run_scene(s, 'shop-try', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/layout/')])
+
+
+def scene_shop_find(s):
+    """SW-G: finding things among 176 items. Search, filters and order; 往季 greyed with the month it comes back; the shop
+    spread out to 720; the sets with their progress and 整套试穿; buying by keyboard alone; and only what is in view drawn."""
+    page = s.page
+
+    def ids():
+        return page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => e.dataset.itemId)')
+
+    def focused(attr):
+        return page.evaluate('a => document.activeElement.getAttribute(a)', attr)
+
+    def scroll_through(scene, least):
+        """Down the whole list and back: every item is drawn at some point, never more than a part of them at once."""
+        total = int(tid(s, 'shop-list').get_attribute('data-count'))
+        assert total >= least, total
+        seen, most = set(), 0
+        for _ in range(200):
+            now = ids()
+            seen.update(now); most = max(most, len(now))
+            if page.evaluate("() => { const p = document.querySelector('[data-testid=shop-panel]'); const was = p.scrollTop; p.scrollTop += 400; return p.scrollTop === was; }"):
+                break
+            page.wait_for_timeout(40)
+        assert len(seen) == total, (len(seen), total)
+        assert most < total * 0.75, ('the whole list is drawn at once', most, total)
+        page.evaluate("() => { document.querySelector('[data-testid=shop-panel]').scrollTop = 0; }")
+        scene.setdefault('drawn', []).append([most, total])
+
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-find', 'salaries': [
+            {'taskId': f'find-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-find'}
+            for n in range(20)]})
+        s.pump()
+        open_3d(s)
+        tid(s, 'office3d-shop-btn').click()
+        panel = tid(s, 'shop-panel')
+        expect(panel).to_be_visible()
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-member-select').select_option('claude')
+        page.wait_for_timeout(200)
+        scroll_through(scene, 60)
+        # Search: 「/」 goes to the field; name, kind or description; what other tabs have; nothing found.
+        tid(s, 'shop-tab-apparel').press('/')
+        expect(tid(s, 'shop-search')).to_be_focused()
+        page.keyboard.type('棒球帽')
+        expect(tid(s, 'shop-found')).to_have_text('找到 4 件')
+        assert set(ids()) == {'apparel.head.cap-blue', 'apparel.head.cap-red', 'apparel.head.cap-mint', 'apparel.head.cap-black'}, ids()
+        tid(s, 'shop-search').fill('咖啡')
+        expect(tid(s, 'shop-elsewhere-furniture')).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-search-{theme}-1440'))
+        tid(s, 'shop-elsewhere-furniture').click()
+        expect(tid(s, 'shop-tab-furniture')).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('[data-item-id="furniture.coffee-machine"]')).to_be_visible()
+        tid(s, 'shop-search').fill('没有这种东西')
+        expect(tid(s, 'shop-empty')).to_have_text('没有符合条件的商品。')
+        tid(s, 'shop-clear').click()
+        expect(tid(s, 'shop-search')).to_be_focused()
+        # Filters and order.
+        tid(s, 'shop-filters-toggle').click()
+        tid(s, 'shop-filter-affordable').click()
+        tid(s, 'shop-sort').select_option('price-down')
+        expect(tid(s, 'shop-found')).to_contain_text('找到')
+        states = page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => e.dataset.status)')
+        assert states and set(states) == {'buyable'}, states
+        page.wait_for_timeout(200)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-filters-{theme}-1440'))
+        tid(s, 'shop-clear').click()
+        tid(s, 'shop-sort').select_option('default')
+        # 往季: named under the list, listed greyed with the month it comes back, not for sale.
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-group-head').click()
+        expect(tid(s, 'shop-past-more')).to_contain_text('往季还有 2 件')
+        tid(s, 'shop-past-more').click()
+        assert set(ids()) == {'apparel.head.pumpkin-hat-orange', 'apparel.head.flower-crown-spring'}, ids()
+        past = page.locator('[data-testid=shop-item][data-item-id="apparel.head.pumpkin-hat-orange"]')
+        expect(past).to_have_attribute('data-status', 'outOfSeason')
+        expect(past.get_by_test_id('shop-buy')).to_be_disabled()
+        assert re.fullmatch(r'\d+ 月再来', past.get_by_test_id('shop-buy').inner_text()), past.inner_text()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-past-{theme}-1440'))
+        tid(s, 'shop-clear').click()
+        tid(s, 'shop-filters-toggle').click()
+        # Spread out: three tiles a line, the filters beside them; the room stays in view and moves aside.
+        tid(s, 'shop-group-all').click()
+        tid(s, 'shop-widen').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '3')
+        assert panel.bounding_box()['width'] == 720, panel.bounding_box()
+        expect(tid(s, 'shop-filters')).to_be_visible()
+        page.wait_for_timeout(1200)
+        scroll_through(scene, 60)
+        page.wait_for_timeout(200)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-{theme}-1440'))
+        # A whole purchase by keyboard, from the search on.
+        page.keyboard.press('/')
+        page.keyboard.type('耳机')
+        page.keyboard.press('ArrowDown')
+        assert focused('data-item-id') == 'apparel.head.headphones-black', focused('data-item-id')
+        page.keyboard.press('ArrowRight')
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
+        spoken = focused('aria-label')
+        assert '白色耳机' in spoken and '头饰' in spoken and '300 金币' in spoken and '可以买' in spoken, spoken
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-confirm')).to_contain_text('以实际结算为准')
+        expect(tid(s, 'shop-confirm-buy')).to_be_focused()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-confirm-{theme}-1440'))
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_be_visible()
+        s.pump()
+        expect(tid(s, 'shop-equip-now')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_contain_text('已经穿上了')
+        s.pump()
+        expect(tid(s, 'shop-result-ok')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_have_count(0)
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
+        assert focused('aria-label').endswith('已拥有 · 正穿着'), focused('aria-label')
+        # Tab stays inside the panel, whatever is drawn below.
+        for _ in range(40):
+            page.keyboard.press('Tab')
+            assert page.evaluate("() => !!document.activeElement.closest('[data-testid=shop-panel]')"), 'Tab left the shop'
+        # The sets: progress, one open, the whole of it tried on and nothing stored.
+        tid(s, 'shop-search').fill('')
+        tid(s, 'shop-view-sets').click()
+        expect(tid(s, 'shop-set')).to_have_count(5)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-sets-{theme}-1440'))
+        coder = page.locator('[data-set-id=coder]')
+        expect(coder.get_by_test_id('shop-set-progress')).to_have_text('已有 0 / 5 件')
+        coder.get_by_test_id('shop-set-open').click()
+        expect(coder.get_by_test_id('shop-item')).to_have_count(5)
+        writes = len(s.writes)
+        coder.get_by_test_id('shop-set-try').click()
+        expect(tid(s, 'shop-set-trying')).to_contain_text('试穿整套：只是看看，不会保存')
+        page.wait_for_timeout(2500)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-set-try-{theme}-1440'))
+        assert len(s.writes) == writes, s.writes
+        duck = coder.locator('[data-testid=shop-item][data-item-id="apparel.desk.duck-yellow"]')
+        duck.get_by_test_id('shop-buy').click()
+        coder.get_by_test_id('shop-confirm-buy').click()
+        expect(coder.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        expect(coder.get_by_test_id('shop-set-progress')).to_have_text('已有 1 / 5 件')
+        coder.get_by_test_id('shop-result-ok').click()
+        tid(s, 'shop-set-try').click()
+        # The narrowest window: beside the chat there is room for one column only; with the whole window, for the wide shop.
+        s.size(1024, 768)
+        tid(s, 'shop-view-tabs').click()
+        page.wait_for_timeout(400)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-find-dock-{theme}-1024'))
+        page.get_by_role('button', name='关闭商店').click()
+        tid(s, 'view-tab-3d').click()  # docked -> floating window
+        tid(s, 'float-maximize-btn').click()
+        wait_3d(s, 800)
+        tid(s, 'office3d-shop-btn').click()
+        tid(s, 'shop-tab-furniture').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '3')
+        page.wait_for_timeout(600)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-{theme}-1024'))
+        tid(s, 'shop-widen').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '1')
+        page.get_by_role('button', name='关闭商店').click()
+        s.size(1440, 900)
+    run_scene(s, 'shop-find', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
 
 
 def scene_wardrobe(s):
@@ -1856,6 +2028,12 @@ with sync_playwright() as api:
             tried = Shots(browser, advice, looking, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-try'); pages.append(tried)
             scene_shop_try(tried)
             tried.close()
+
+        if not only or 'shop-find' in only:
+            shelves = World(sets=True); worlds.append(shelves)
+            found = Shots(browser, advice, shelves, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-find'); pages.append(found)
+            scene_shop_find(found)
+            found.close()
 
         if not only or 'settings-org-real' in only:
             bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)

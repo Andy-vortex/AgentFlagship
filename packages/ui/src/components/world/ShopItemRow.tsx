@@ -1,14 +1,17 @@
 // One item of the shop (block B15): picture, name, price, who pays, state, and the purchase flow of this
-// item (confirm, buying, bought, failed). The flow state lives in ShopPanel; this only draws it.
+// item (confirm, buying, bought, failed). The flow state lives in ShopPanel; this only draws it. It is one cell of the
+// list (ShopList.tsx, block SW-G): a line in the narrow shop, a tile in the wide one, where what goes on with the item
+// (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { DecorThumb } from '../../office3d/ui/DecorThumb';
+import { seasonText } from './shopSeason.ts';
 import { formatCoinAmount } from './walletFormat.ts';
-import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
+import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, spokenItem, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
 
 export type PurchaseFlow =
   | { itemId: string; stage: 'confirm'; text: string }
@@ -54,8 +57,23 @@ function showWhole(note: HTMLElement | null): void {
   note?.scrollIntoView({ block: 'nearest' });
 }
 
+export interface ItemPreviewControl {
+  label: string;
+  on: boolean;
+  note: string;
+  /** Why it cannot be shown now. */
+  blocked: string | null;
+  toggle: () => void;
+}
+
 interface RowProps {
   item: WorldCatalogItem;
+  /** Its place in the list; the arrow keys go by it. */
+  index: number;
+  /** The one item of the list Tab stops at (with its buttons); the arrow keys move this. */
+  current: boolean;
+  /** Drawn as a tile of the wide shop, without its detail. */
+  tile: boolean;
   status: ShopItemStatus;
   /** How to get it, for a milestone reward. */
   how?: string;
@@ -67,7 +85,7 @@ interface RowProps {
   /** Another item is being bought: this 买 waits (disabled), described by the element with this id. */
   waitNoteId?: string | null;
   /** Showing it in the office without buying (试穿 / 看看效果); absent for what cannot be shown that way. */
-  preview?: { label: string; on: boolean; note: string; /** Why it cannot be shown now. */ blocked: string | null; toggle: () => void };
+  preview?: ItemPreviewControl;
   onBuy: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -76,7 +94,7 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, index, current, tile, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
@@ -84,8 +102,17 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
   const busy = inFlight || flow?.stage === 'busy';
   const startable = canStartPurchase(status) && !busy && !flow && !waitNoteId;
   const placeholder = catalogArt(item).kind === 'placeholder';
+  const season = seasonText(item);
+  const stop = current ? 0 : -1;
+  // Enter on the item itself asks to buy it; on one of its buttons it is that button's.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Enter' || e.target !== e.currentTarget || !startable) return;
+    e.preventDefault();
+    onBuy();
+  };
   return (
-    <li className="o3d-shop-item" data-testid="shop-item" data-item-id={item.id} data-status={status.kind}>
+    <div className="o3d-shop-item" role="gridcell" tabIndex={stop} aria-label={spokenItem(item, state, ownedCount, currency)} onKeyDown={onKeyDown}
+      data-testid="shop-item" data-cell-index={index} data-item-id={item.id} data-status={status.kind} data-flow={flow ? '' : undefined}>
       <div className="o3d-shop-item__main">
         <ShopArt item={item} />
         <div className="o3d-shop-item__text">
@@ -99,6 +126,7 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
             {placeholder && ' · 外观制作中，暂以默认样式摆放'}
             {soon && <span data-testid="shop-item-equip-soon"> · 穿戴即将开放</span>}
           </div>
+          {season && <div className="o3d-shop-item__season" data-testid="shop-item-season"><CalendarDays size={11} aria-hidden="true" />{season}</div>}
           <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">
             {state}
             {ownedLabel && status.kind !== 'owned' && status.kind !== 'equipped' && (
@@ -117,11 +145,12 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
             className="o3d-btn o3d-shop-buy"
             data-testid="shop-buy"
             disabled={!startable}
+            tabIndex={stop}
             aria-describedby={waitNoteId && !busy ? waitNoteId : undefined}
-            aria-label={`买${item.name}，${formatCoinAmount(item.price, currency)}`}
+            aria-label={`买${item.name}，${formatCoinAmount(item.price, currency)}${status.kind === 'buyable' ? '' : `，${state}`}`}
             onClick={onBuy}
           >
-            {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买</> : '买'}
+            {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买</> : status.kind === 'outOfSeason' ? status.returns : '买'}
           </button>
         )}
         {preview && (
@@ -129,6 +158,7 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
             type="button"
             className="o3d-btn o3d-btn--quiet"
             data-testid="shop-try"
+            tabIndex={stop}
             aria-pressed={preview.on}
             aria-disabled={preview.blocked ? true : undefined}
             aria-label={`${preview.on ? '不看了：' : ''}${preview.label}${item.name}`}
@@ -140,9 +170,18 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
         )}
         </div>
       </div>
+      {!tile && <ShopItemDetail item={item} preview={preview} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
+    </div>
+  );
+}
+
+/** What goes on with an item: that it is being tried on, and the steps of buying it. */
+export function ShopItemDetail({ item, preview, flow, ...actions }: Pick<RowProps, 'item' | 'preview' | 'flow' | 'onConfirm' | 'onCancel' | 'onEquip' | 'onArrange' | 'onWardrobe'>) {
+  return (
+    <>
       {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying" ref={showWhole}>{preview.note}</p>}
-      {flow && <FlowBox item={item} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
-    </li>
+      {flow && <FlowBox item={item} flow={flow} {...actions} />}
+    </>
   );
 }
 

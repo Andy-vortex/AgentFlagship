@@ -15,7 +15,7 @@ WU11 (check_world_sound): office sounds are off by default with zero AudioContex
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
@@ -1129,6 +1129,78 @@ def check_world_sound(browser, url, tmp, out):
         page.close()
 
 
+def check_shop_by_keyboard(browser, url, tmp, out):
+    """SW-G: without touching the mouse once the shop is open: 「/」 to the search, ↓ to the goods, Enter to buy and to
+    confirm, the result, back to the item; the wallet goes down by the price once; the wide shop keeps the search and the
+    item; Tab never leaves the panel; Esc in the search closes only the shop."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.get_by_test_id('view-tab-3d').click()
+        page.get_by_test_id('office3d-shop-btn').click()
+        shop = page.get_by_test_id('shop-panel')
+        expect(shop).to_be_visible()
+        press = page.keyboard.press
+
+        def focused(attr):
+            return page.evaluate('a => document.activeElement.getAttribute(a)', attr)
+
+        def coins():
+            return int(re.search(r'：([\d,]+)', page.get_by_test_id('shop-balance').inner_text()).group(1).replace(',', ''))
+
+        before = coins()
+        press('/')
+        expect(page.get_by_test_id('shop-search')).to_be_focused()
+        page.keyboard.type('棒球帽')
+        expect(page.get_by_test_id('shop-item')).to_have_count(1)
+        press('ArrowDown')
+        assert focused('data-item-id') == 'apparel.head.cap-blue', focused('data-item-id')
+        assert focused('aria-label') == '蓝色棒球帽，头饰，60 金币，成员钱包付，可以买', focused('aria-label')
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
+        press('ArrowDown')  # no list key while the confirmation is asked
+        expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
+        press('Enter')
+        expect(page.get_by_test_id('shop-result')).to_be_visible()
+        expect(page.get_by_test_id('shop-equip-now')).to_be_focused()
+        assert coins() == before - 60, (before, coins())
+        press('Tab')
+        while page.evaluate("() => document.activeElement.dataset.testid") != 'shop-result-ok':
+            press('Tab')
+        press('Enter')
+        expect(page.get_by_test_id('shop-result')).to_have_count(0)
+        assert focused('data-item-id') == 'apparel.head.cap-blue' and '已拥有' in focused('aria-label'), focused('aria-label')
+        press('Enter')  # theirs already: nothing to buy
+        expect(page.get_by_test_id('shop-confirm')).to_have_count(0)
+        # Spread out: the search and what it found stay.
+        widen = page.get_by_test_id('shop-widen')
+        if widen.count():
+            widen.focus(); press('Enter')
+            expect(widen).to_have_attribute('aria-pressed', 'true')
+            expect(widen).to_be_focused()
+            expect(page.get_by_test_id('shop-search')).to_have_value('棒球帽')
+            expect(page.get_by_test_id('shop-item')).to_have_count(1)
+        for key in ('Tab', 'Shift+Tab'):
+            for _ in range(30):
+                press(key)
+                assert page.evaluate("() => !!document.activeElement.closest('[data-testid=shop-panel]')"), key + ' left the shop'
+        page.screenshot(path=str(out/'shop-by-keyboard.png'))
+        page.get_by_test_id('shop-search').focus()
+        press('Escape')
+        expect(shop).to_have_count(0)
+        expect(page.get_by_test_id('office3d')).to_be_visible()
+        assert not errors, errors
+        print('PASS shop by keyboard: search, buy, confirm, back to the item; one charge; wide keeps the search; Tab stays, Esc closes', flush=True)
+    finally:
+        page.close()
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -1428,6 +1500,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
         check_shop_escape_in_view(browser, url, tmp, out)
+        check_shop_by_keyboard(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
         check_dialog_reopen_at_fade_end(browser, url, tmp)
