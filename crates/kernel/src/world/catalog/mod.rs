@@ -23,7 +23,7 @@ mod tests;
 mod tests_rules;
 
 pub use check::check;
-pub use season::{Availability, month_day};
+pub use season::{Availability, Day, month_day, today};
 
 /// Display name of the currency.
 pub const CURRENCY_NAME: &str = "金币";

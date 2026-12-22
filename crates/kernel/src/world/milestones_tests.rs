@@ -284,7 +284,7 @@ fn purchases_rooms_and_the_layout_have_their_badges_and_pay_nothing() {
     conn.execute("INSERT INTO world_balances VALUES ('treasury', 100000)", []).unwrap();
     let buy = |conn: &mut Connection, item: &str| -> String {
         let request = purchase::Request { item_id: item.into(), member: None, request_id: format!("req-{item}") };
-        let answer = purchase::purchase_in(conn, catalog::builtin(), &request, false, NOW).unwrap();
+        let answer = purchase::purchase_in(conn, catalog::builtin(), &request, false, NOW, (5, 20)).unwrap();
         answer["owned"]["id"].as_str().unwrap().into()
     };
     let _ = (events::take_pending(), events::take_pending_milestones());
