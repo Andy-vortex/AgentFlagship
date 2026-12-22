@@ -112,6 +112,11 @@ test('a hat hides the hair above its rim on every character, buns and the police
         // Hair just under the rim lies against the skull: no fringe, bun or pigtail stands out of the hat.
         if (y > 0.51) assert.ok(Math.abs(x) < 0.175 && Math.abs(z) < 0.175, `${hat.key} on ${nameOf(model)}: ${x}, ${y}, ${z}`);
       }
+      // Everything from the eyes down, ears and cheeks included, is where it was: a hat squeezes nobody's face.
+      const own = full.getAttribute('position');
+      for (let i = 0; i < own.count; i++) {
+        if (own.getY(i) <= 0.5) assert.ok(position.getX(i) === own.getX(i) && position.getY(i) === own.getY(i) && position.getZ(i) === own.getZ(i), `${hat.key} on ${nameOf(model)}: corner ${i} at ${own.getX(i)}, ${own.getY(i)}`);
+      }
       let face = 0;
       for (let t = 0; t < index.count; t += 3) {
         const at = [0, 1, 2].map(k => index.getX(t + k));

@@ -164,6 +164,43 @@ test('from the front the simple head of every character has the same colour in t
   }
 });
 
+test('from all four sides the simple body has nearly the same outline and colours: sleeves, belt, hands and shoes keep their size', () => {
+  const sides = [[0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 0, -1]].map(d => new THREE.Vector3(...(d as [number, number, number])));
+  for (const model of CHARACTER_MODELS) {
+    const { body } = person(model);
+    const full = body.geometry;
+    const undo = cutMesh(body, { far: true });
+    const both = [full, body.geometry].map(g => new THREE.Mesh(g, new THREE.MeshBasicMaterial()));
+    let [seen, same] = [0, 0];
+    for (const d of sides) {
+      const right = new THREE.Vector3(0, 1, 0).cross(d);
+      for (let i = -25; i <= 25; i++) for (let y = 0.01; y < 0.4; y += 0.015) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(0, y, 0).addScaledVector(d, 2).addScaledVector(right, i * 0.012), d.clone().negate());
+        const [a, b] = both.map(m => ray.intersectObject(m)[0]?.uv).map(uv => (uv ? Math.floor(uv.x * 8) + 8 * Math.floor(uv.y * 4) : -1));
+        if (a < 0 && b < 0) continue;
+        seen++;
+        if (a === b) same++;
+      }
+    }
+    // female-a, with two crutches, has the most corners to lose; everybody else is above 88%.
+    assert.ok(seen > 800 && same / seen >= (model.endsWith('-female-a.glb') ? 0.84 : 0.88), `${model}: ${(100 * same / seen).toFixed(1)}% as before`);
+    undo();
+  }
+});
+
+test('nobody costs more than about 180 triangles of head and 225 of body from far away, however finely they were made', () => {
+  const most = { head: 0, body: 0 };
+  for (const model of CHARACTER_MODELS) {
+    const { head, body } = person(model);
+    const undo = [head, body].map(mesh => cutMesh(mesh, { far: true }));
+    assert.ok(triangles(head.geometry) <= 183 && triangles(body.geometry) <= 226, `${model}: ${triangles(head.geometry)} and ${triangles(body.geometry)}`);
+    most.head = Math.max(most.head, triangles(head.geometry));
+    most.body = Math.max(most.body, triangles(body.geometry));
+    undo.forEach(u => u());
+  }
+  assert.ok(most.head > 170 && most.body > 220, `and the finest ones use what they may: ${JSON.stringify(most)}`);
+});
+
 test('the skull under the hair is found, the hair and the face are not', () => {
   const box = (size: number, x = 0) => new THREE.BoxGeometry(size, size, size).translate(x, 0, 0);
   const [inner, outer] = [box(1), box(1.05)];
