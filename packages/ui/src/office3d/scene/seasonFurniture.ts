@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { SEASON_MODELS, type SeasonModel } from '../logic/furniture.ts';
 import { bent, lighten, part, ridged, shade, solidStar, star, type Part, type Vec3 } from './accessoryShapes.ts';
+import { discDrawing, laidOn, shapeDrawing } from './laidOn.ts';
 import { roundedBox } from './wingParts.ts';
 
 const WOOD = '#8a5f3f';
@@ -16,8 +17,6 @@ const soft = (w: number, h: number, d: number, r: number, color: string, at: Vec
 const ball = (r: number, color: string, at: Vec3, scale: Vec3 = [1, 1, 1], detail = 1): Part => part(new THREE.IcosahedronGeometry(r, detail), color, at, [0, 0, 0], scale);
 const rod = (top: number, bottom: number, h: number, sides: number, color: string, at: Vec3, rotation: Vec3 = [0, 0, 0]): Part => part(new THREE.CylinderGeometry(top, bottom, h, sides), color, at, rotation);
 const cone = (r: number, h: number, sides: number, color: string, at: Vec3, rotation: Vec3 = [0, 0, 0], scale: Vec3 = [1, 1, 1]): Part => part(new THREE.ConeGeometry(r, h, sides), color, at, rotation, scale);
-const flat = (points: ReadonlyArray<readonly [number, number]>, color: string, at: Vec3, rotation: Vec3 = [0, 0, 0]): Part =>
-  part(new THREE.ShapeGeometry(new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)))), color, at, rotation);
 
 /** A round red lantern with golden caps and a tassel, hanging with its middle at `at`. */
 function lantern(at: Vec3, size: number): Part[] {
@@ -51,13 +50,14 @@ function kumquat(): Part[] {
     [0.02, 0.46, 0.165], [-0.09, 0.4, 0.14], [0.11, 0.37, 0.14], [-0.03, 0.33, 0.165], [-0.15, 0.48, 0.05], [0.16, 0.47, 0.04], [0.06, 0.55, 0.115],
     [-0.07, 0.56, 0.1], [0.0, 0.64, 0.02], [0.13, 0.42, -0.09], [-0.13, 0.38, -0.1], [0.02, 0.5, -0.155],
   ];
+  const pot = rod(0.13, 0.1, 0.15, 10, RED, [0, 0.085, 0]);
   return [
-    rod(0.13, 0.1, 0.15, 10, RED, [0, 0.085, 0]),
+    pot,
     rod(0.143, 0.143, 0.03, 10, shade(RED, 0.85), [0, 0.165, 0]),
     rod(0.105, 0.115, 0.014, 10, GOLD, [0, 0.007, 0]),
     rod(0.123, 0.123, 0.012, 9, '#6d4c37', [0, 0.178, 0]),
     // A golden diamond on the pot.
-    flat([[0, -0.045], [0.04, 0], [0, 0.045], [-0.04, 0]], GOLD, [0, 0.085, 0.1215], [-0.2, 0, 0]),
+    laidOn(pot, shapeDrawing([[0, -0.045], [0.04, 0], [0, 0.045], [-0.04, 0]]), GOLD, [0, 0.085, 0.2]),
     rod(0.018, 0.024, 0.11, 5, WOOD, [0, 0.23, 0]),
     ball(0.165, '#4d9a4f', [0, 0.4, 0], [1, 0.85, 1]),
     ball(0.115, '#61ad57', [0, 0.54, 0], [1, 0.95, 1]),
@@ -72,16 +72,15 @@ function kumquat(): Part[] {
 /** 月亮灯: a full moon with a sleeping rabbit, on a cloud. */
 function moonLamp(): Part[] {
   const white = '#fbf8f1';
+  const moon = part(new THREE.SphereGeometry(0.17, 13, 7), '#ffdf83', [0, 0.29, 0]);
   return [
     rod(0.13, 0.145, 0.03, 12, '#5b6496', [0, 0.015, 0]),
     ...([[0, 0.075, 0, 0.075], [-0.1, 0.058, 0.02, 0.05], [0.1, 0.06, 0.01, 0.054], [0.05, 0.055, 0.075, 0.045], [-0.045, 0.055, 0.075, 0.042]] as const)
       .map(([x, y, z, r]) => part(new THREE.SphereGeometry(r, 7, 4), '#eef2fb', [x, y, z], [0, 0, 0], [1.1, 0.72, 1])),
-    part(new THREE.SphereGeometry(0.17, 13, 7), '#ffdf83', [0, 0.29, 0]),
+    moon,
     // Craters.
-    ...([[0.06, 0.05, 0.034], [-0.07, 0.0, 0.024], [0.02, -0.07, 0.028], [0.105, -0.03, 0.018]] as const).map(([x, y, r]) => {
-      const out = new THREE.Vector3(x, y, Math.sqrt(0.1695 ** 2 - x * x - y * y));
-      return part(new THREE.CircleGeometry(r, 7), '#f2c65f', [out.x, 0.29 + out.y, out.z + 0.0015], [-Math.asin(y / 0.17), Math.asin(x / 0.17), 0]);
-    }),
+    ...([[0.06, 0.05, 0.034], [-0.07, 0.0, 0.024], [0.02, -0.07, 0.028], [0.105, -0.03, 0.018]] as const).map(([x, y, r]) =>
+      laidOn(moon, discDrawing(r, 7), '#f2c65f', [x * 1.2, 0.29 + y * 1.2, 0.2], [-Math.asin(y / 0.17), Math.asin(x / 0.17), 0])),
     // The rabbit sits on top and looks at the room.
     part(new THREE.SphereGeometry(0.052, 8, 5), white, [0, 0.488, -0.008], [0, 0, 0], [1, 0.95, 1.1]),
     part(new THREE.SphereGeometry(0.041, 8, 5), white, [0, 0.55, 0.018]),
@@ -210,12 +209,14 @@ function pumpkins(): Part[] {
     part(ridged(new THREE.SphereGeometry(r, 14, 7), 14, 0.87), tone, [at[0], at[1] + r * 0.78, at[2]], [0, 0, 0], [1, 0.8, 1]),
     rod(r * 0.09, r * 0.16, r * 0.4, 5, '#5f7d3c', [at[0], at[1] + r * 1.6, at[2]], [0, 0, -0.25]),
   ];
-  const face = (points: ReadonlyArray<readonly [number, number]>, x: number, y: number, z: number): Part => flat(points, glow, [x, y, z], [-0.04, x * 3.2, 0]);
+  const big = pumpkin(0.17, [-0.03, 0, -0.04], orange);
+  // Carved a little above the middle and pushed on from the front and above, so the face looks up at whoever looks down into the room.
+  const face = (points: ReadonlyArray<readonly [number, number]>, x: number, y: number): Part => laidOn(big[0], shapeDrawing(points), glow, [-0.03 + x, 0.21 + y, 0.16], [-0.42, 0, 0]);
   return [
-    ...pumpkin(0.17, [-0.03, 0, -0.04], orange),
-    ...[-1, 1].map(s => face([[-0.032, -0.02], [0.032, -0.02], [0, 0.034]], -0.03 + s * 0.062, 0.168, 0.128)),
-    flat([[-0.016, -0.012], [0.016, -0.012], [0, 0.014]], glow, [-0.03, 0.132, 0.139]),
-    flat([[-0.085, 0.022], [-0.045, 0.002], [-0.028, 0.016], [-0.01, -0.002], [0.01, -0.002], [0.028, 0.016], [0.045, 0.002], [0.085, 0.022], [0.045, -0.034], [0.016, -0.04], [0.008, -0.026], [-0.01, -0.026], [-0.018, -0.04], [-0.045, -0.034]], glow, [-0.03, 0.092, 0.141], [0.12, 0, 0]),
+    ...big,
+    ...[-1, 1].map(s => face([[-0.034, -0.02], [0.034, -0.02], [0, 0.036]], s * 0.058, 0.052)),
+    face([[-0.015, -0.011], [0.015, -0.011], [0, 0.014]], 0, 0.018),
+    face([[-0.088, 0.03], [-0.045, 0.004], [-0.028, 0.018], [-0.01, 0], [0.01, 0], [0.028, 0.018], [0.045, 0.004], [0.088, 0.03], [0.047, -0.032], [0.016, -0.04], [0.008, -0.025], [-0.01, -0.025], [-0.018, -0.04], [-0.047, -0.032]], 0, -0.03),
     ...pumpkin(0.078, [0.155, 0, 0.09], shade(orange, 0.94)),
     ...pumpkin(0.06, [-0.16, 0, 0.135], '#f6b95d'),
     rod(0.026, 0.028, 0.09, 8, '#fbf4e4', [0.165, 0.045, -0.09]),

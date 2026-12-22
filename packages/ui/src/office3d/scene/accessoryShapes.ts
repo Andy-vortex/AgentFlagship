@@ -65,7 +65,8 @@ export function boxy(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
 export function ridged(geometry: THREE.BufferGeometry, steps: number, inner: number): THREE.BufferGeometry {
   const pos = geometry.getAttribute('position');
   for (let i = 0; i < pos.count; i++) {
-    const step = Math.round((Math.atan2(pos.getX(i), pos.getZ(i)) / (Math.PI * 2)) * steps);
+    // The hair keeps corners that lie half a step on (a ball of 14 begins there) on one side, so the ball closes.
+    const step = Math.round((Math.atan2(pos.getX(i), pos.getZ(i)) / (Math.PI * 2)) * steps + 1e-4);
     if (Math.abs(step) % 2 === 0) continue;
     pos.setX(i, pos.getX(i) * inner);
     pos.setZ(i, pos.getZ(i) * inner);

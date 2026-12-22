@@ -6,6 +6,7 @@ import type { SeasonHandShape, SeasonOrnamentShape, SeasonWearableShape } from '
 import {
   EYE_Y, FACE_Z, ball, bent, box, boxy, boxyArch, dome, lighten, part, ridged, ring, shade, star, tube, type Part, type Vec3,
 } from './accessoryShapes.ts';
+import { discDrawing, laidOn, shapeDrawing, tileDrawing, type Drawing } from './laidOn.ts';
 
 const CREAM = '#fff6e4';
 const INK = '#2b2320';
@@ -20,24 +21,28 @@ export function seasonWearableParts(shape: SeasonWearableShape, color: string, a
   switch (shape) {
     case 'tiger-hat': {
       // The hat of a small child at New Year: round ears, big eyes and the sign 王 on the forehead.
-      const face = (g: THREE.BufferGeometry, tone: string, x: number, y: number, z: number, turn = 0, lean = -0.32) => part(g, tone, [x, y, z], [lean, turn, 0]);
+      // A flat side looks to the front: the face is drawn on few faces of the cap.
+      const round = (g: THREE.BufferGeometry) => boxy(g.rotateY(Math.PI / 12));
+      const cap = part(round(dome(12, 3)), color, [0, 0.05, 0.01], [0, 0, 0], [0.193, 0.158, 0.207]);
+      const nose = part(octa(1), CREAM, [0, 0.105, 0.212], [0, 0, 0], [0.04, 0.022, 0.024]);
+      /** Drawn on the cap from the front and a little above. */
+      const face = (d: Drawing, tone: string, x: number, y: number, layer = 1) => laidOn(cap, d, tone, [x, y + 0.07, 0.35], [-0.42, 0, 0], layer);
       const parts = [
-        part(boxy(dome(12, 3)), color, [0, 0.05, 0.01], [0, 0, 0], [0.193, 0.158, 0.207]),
-        part(boxy(ring(1, 0.12, 12, 3)), CREAM, [0, 0.06, 0.01], [0, 0, 0], [0.188, 0.2, 0.204]),
-        part(boxy(tube(1, 1, 1, 12, true)), accent, [0, 0.088, 0.01], [0, 0, 0], [0.199, 0.014, 0.214]),
-        ...[0.178, 0.16, 0.142].map((y, i) => face(tile(i === 1 ? 0.044 : 0.058, 0.0085), accent, 0, y, 0.171 + i * 0.0135, 0, -0.75)),
-        face(tile(0.0085, 0.044), accent, 0, 0.16, 0.1845, 0, -0.75),
-        part(egg(5, 3), CREAM, [0, 0.105, 0.219], [0, 0, 0], [0.036, 0.02, 0.012]),
-        part(spot(0.011, 4), INK, [0, 0.112, 0.2325], [-0.2, 0, 0], [1.2, 0.8, 1]),
+        cap, nose,
+        part(round(new THREE.LatheGeometry([[0.94, -0.12], [1.12, 0], [0.94, 0.12]].map(([x, y]) => new THREE.Vector2(x, y)), 12)), CREAM, [0, 0.06, 0.01], [0, 0, 0], [0.188, 0.2, 0.204]),
+        part(round(tube(1, 1, 1, 12, true)), accent, [0, 0.088, 0.01], [0, 0, 0], [0.199, 0.014, 0.214]),
+        ...[0.178, 0.16, 0.142].map((y, i) => face(tileDrawing(i === 1 ? 0.044 : 0.058, 0.0085), accent, 0, y)),
+        face(tileDrawing(0.0085, 0.044), accent, 0, 0.16),
+        laidOn(nose, discDrawing(0.011, 4), INK, [0, 0.112, 0.25], [-0.2, 0, 0]),
       ];
       for (const side of [-1, 1]) {
         parts.push(
-          part(tube(0.058, 0.058, 0.034, 6), color, [side * 0.128, 0.195, 0.0], [Math.PI / 2, 0, side * 0.2]),
-          part(spot(0.038, 6), accent, [side * 0.128, 0.197, 0.0185]),
-          face(spot(0.028, 7), '#ffffff', side * 0.082, 0.128, 0.2, side * 0.2, -0.4),
-          face(spot(0.016, 6), INK, side * 0.079, 0.127, 0.2035, side * 0.2, -0.4),
+          part(tube(0.058, 0.058, 0.034, 5), color, [side * 0.128, 0.195, 0.0], [Math.PI / 2, 0, side * 0.2]),
+          part(spot(0.038, 6), accent, [side * 0.128, 0.195, 0.0185]),
+          face(discDrawing(0.028, 7), '#ffffff', side * 0.082, 0.128),
+          face(discDrawing(0.016, 6), INK, side * 0.079, 0.127, 2),
           // Stripes at the sides, a red pompon at each ear.
-          ...[0.05, -0.02].map(z => part(tile(0.018, 0.05).rotateY(side * Math.PI / 2), accent, [side * 0.196, 0.125, z], [0, 0, side * 0.42])),
+          ...[0.05, -0.02].map(z => laidOn(cap, tileDrawing(0.018, 0.05, side * 0.42), accent, [side * 0.3, 0.125, z], [0, side * Math.PI / 2, 0])),
           part(octa(0.026), accent, [side * 0.205, 0.028, 0.055]),
         );
       }
@@ -265,16 +270,18 @@ export function seasonHandParts(shape: SeasonHandShape, color: string, accent: s
       return parts;
     }
     case 'pumpkin-bucket': {
+      const bucket = part(ridged(new THREE.SphereGeometry(1, 14, 5, 0, Math.PI * 2, Math.PI * 0.2, Math.PI * 0.7), 14, 0.9), color, [0, -0.005, 0], [0, 0, 0], [0.068, 0.062, 0.066]);
+      const face = (points: Array<readonly [number, number]>, x: number, y: number) =>
+        laidOn(bucket, shapeDrawing(points), accent, [x, y, 0.1]);
       const parts = [
-        part(ridged(new THREE.SphereGeometry(1, 14, 5, 0, Math.PI * 2, Math.PI * 0.2, Math.PI * 0.7), 14, 0.9), color, [0, -0.005, 0], [0, 0, 0], [0.068, 0.062, 0.066]),
+        bucket,
         part(new THREE.CircleGeometry(0.04, 10).rotateX(-Math.PI / 2), shade(color, 0.55), [0, 0.034, 0]),
         part(new THREE.TorusGeometry(0.044, 0.004, 3, 9, Math.PI), accent, [0, 0.042, 0], [0, 0, 0], [1, 1.2, 1]),
         // Sweets that look over the edge.
         part(ball(0.0145), '#f27d9b', [-0.017, 0.043, 0.01]), part(ball(0.0135), '#7ecbe8', [0.015, 0.043, 0.014]), part(ball(0.0135), '#a8d977', [0.004, 0.044, -0.015]),
+        ...[-1, 1].map(s => face([[-0.012, -0.008], [0.012, -0.008], [0, 0.013]], s * 0.023, 0.01)),
+        face([[-0.026, 0.004], [-0.012, -0.003], [-0.004, 0.0], [0.004, -0.003], [0.012, 0.0], [0.026, 0.004], [0.014, -0.014], [-0.014, -0.014]], 0, -0.011),
       ];
-      const face = (points: Array<readonly [number, number]>) => new THREE.ShapeGeometry(new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y))));
-      for (const s of [-1, 1]) parts.push(part(face([[-0.012, -0.008], [0.012, -0.008], [0, 0.013]]), accent, [s * 0.023, 0.008, 0.0635], [0, s * 0.35, 0]));
-      parts.push(part(face([[-0.026, 0.004], [-0.012, -0.003], [-0.004, 0.0], [0.004, -0.003], [0.012, 0.0], [0.026, 0.004], [0.014, -0.014], [-0.014, -0.014]]), accent, [0, -0.013, 0.0675]));
       return parts;
     }
   }
