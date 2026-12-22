@@ -1867,8 +1867,35 @@ def scene_pets(s):
     run_scene(s, 'office3d-pets', body, console_ok=world_404)
 
 
+def scene_pet_life(s):
+    """SW-B: what pets do with people. The clock of the idle walks (page switch __AO_OFFICE3D_IDLE_CLOCK__) begins in a
+    half minute in which the shiba follows codex, who gets up, walks to the coffee bar and stands there; then cursor,
+    who is mad about pets (page switch __AO_OFFICE3D_PET_LOVERS__), has them around. Pictures only."""
+    def life(scene, switches):
+        close_stage(s)
+        s.page.evaluate('v => { Object.assign(window, v); }', switches)
+        wings_open(s, 2)
+
+    def body(scene):
+        life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_PETS__': ['shiba'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000})
+        for n in range(1, 8):
+            s.shot(scene, f'office3d-pet-follow-{n}-light-1440')
+            s.page.wait_for_timeout(700)
+        s.page.wait_for_timeout(3000)
+        s.shot(scene, 'office3d-pet-follow-there-light-1440')
+        life(scene, {'__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
+        for n in range(1, 7):
+            s.shot(scene, f'office3d-pet-lover-{n}-light-1440')
+            s.page.wait_for_timeout(1200)
+        close_stage(s)
+        s.page.evaluate('() => { for (const k of ["LEVEL", "PETS", "IDLE_CLOCK", "PET_LOVERS"]) delete window[`__AO_OFFICE3D_${k}__`]; }')
+    run_scene(s, 'office3d-pet-life', body, console_ok=world_404)
+
+
 def scene_pets_bought(s):
-    """SW-B: a pet bought with the treasury in the shop is in the office at once, and there again after a reload."""
+    """SW-B: a pet bought with the treasury in the shop is in the office at once, and there again after a reload. 「去看看」
+    goes to it. With all six the shop says who is out today and who rests; whoever was bought last is out. Payday
+    brings them round the members who were paid."""
     def body(scene):
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-pets', 'salaries': [
             {'taskId': f'pets-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
@@ -1886,13 +1913,70 @@ def scene_pets_bought(s):
             s.pump()
         s.page.wait_for_timeout(1500)
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-bought-{theme}-1440'))
+        tid(s, 'shop-result-see').click()
+        expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'free')
+        expect(tid(s, 'office3d-pet-said')).to_contain_text('柯基')
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'shop-pet-see-light-1440')
+        for kind in ('goldfish', 'orange-cat', 'tuxedo-cat', 'shiba', 'parrot'):
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="pet.{kind}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
+        expect(tid(s, 'shop-see')).to_have_count(3)
+        roster = tid(s, 'shop-pet-roster')
+        expect(roster).to_contain_text('一次最多出来 4 只，其它的在窝里休息，明天换班')
+        expect(roster).to_contain_text('今天在休息：柯基、金鱼缸')
+        expect(roster).to_contain_text('今天出来：橘猫、黑白猫、柴犬、鹦鹉')
+        roster.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
         s.page.get_by_role('button', name='关闭商店').click()
-        expect(tid(s, 'office3d-pet-key')).to_have_text('摸摸柯基')
+        tid(s, 'office3d-reset-view').click()
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-lap', 'salaries': [
+            {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
+            for who in ('claude', 'codex')]})
+        s.pump()
+        for n in range(1, 11):
+            s.page.wait_for_timeout(900)
+            s.shot(scene, f'office3d-pets-payday-{n}-light-1440')
+        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
         s.page.reload()
         connect(s.page, s.kernel.tmp)
         open_3d(s)
-        expect(tid(s, 'office3d-pet-key')).to_have_text('摸摸柯基')
+        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
     run_scene(s, 'pets-bought', body, allow=[('POST', '/api/world/purchases')])
+
+
+def scene_executive_desk(s):
+    """SW-B: a member with an executive office (page switch __AO_ORG_FIXTURE__ = 'demo') buys a desk from their own
+    wallet and puts it to use: it stands in that office, in place of the large one. All four desks, one after another."""
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-desk', 'salaries': [
+            {'taskId': f'desk-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-desk'}
+            for n in range(200)]})
+        s.pump()
+        wings_open(s, 6)
+        wings_key_shot(s, scene, '8', 'executive', 'executive-desk-before-light-1440')
+        for item in ('drawers', 'corner', 'solid-wood', 'standing'):
+            tid(s, 'office3d-shop-btn').click()
+            tid(s, 'shop-tab-gear').click()
+            tid(s, 'shop-member-select').select_option('claude')
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="gear.deskset.{item}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            row.get_by_test_id('shop-equip-now').click()
+            expect(row.get_by_test_id('shop-result')).to_contain_text('已经用上了')
+            s.pump()
+            s.page.get_by_role('button', name='关闭商店').click()
+            tid(s, 'office3d').focus()
+            s.page.keyboard.press('0')
+            s.page.wait_for_timeout(900)
+            wings_key_shot(s, scene, '8', 'executive', f'executive-desk-{item}-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'executive-desk', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
 
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2018,11 +2102,20 @@ with sync_playwright() as api:
             pages.append(pt)
             scene_pets(pt)
             pt.close()
+        if not only or 'office3d-pet-life' in only:
+            lf = Shots(browser, advice, 'off', clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'pet-life'); pages.append(lf)
+            scene_pet_life(lf)
+            lf.close()
         if not only or 'pets-bought' in only:
             keeper = World(); worlds.append(keeper)
             kept = Shots(browser, advice, keeper, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'pets-bought'); pages.append(kept)
             scene_pets_bought(kept)
             kept.close()
+        if not only or 'executive-desk' in only:
+            boss = World(); worlds.append(boss)
+            ex = Shots(browser, advice, boss, clock + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", 'executive-desk'); pages.append(ex)
+            scene_executive_desk(ex)
+            ex.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
