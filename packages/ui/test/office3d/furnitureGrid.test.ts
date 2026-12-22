@@ -104,7 +104,7 @@ test('stored in the 3D settings: round trip, put away, other items untouched, ke
 
 const catalog: Pick<WorldCatalog, 'items'> = { items: [
   { id: 'furniture.kitchen-bar', category: 'furniture', name: '吧台', price: 900, payer: 'treasury', stackable: false, footprint: { w: 2, d: 1 }, assetKey: 'furniture.kitchen-bar.default' },
-  { id: 'furniture.radio', category: 'furniture', name: '收音机', price: 220, payer: 'treasury', stackable: true, footprint: { w: 1, d: 1 }, assetKey: 'furniture.radio.default' },
+  { id: 'furniture.radio', category: 'furniture', name: '收音机', price: 220, payer: 'treasury', stackable: true, footprint: { w: 1, d: 1 }, assetKey: 'furniture.radio.unreleased' },
   { id: 'furniture.books', category: 'furniture', name: '一摞书', price: 100, payer: 'treasury', stackable: true, footprint: { w: 1, d: 1 }, assetKey: 'furniture.books.default' },
   { id: 'apparel.head.cap-blue', category: 'apparel', name: '帽子', price: 120, payer: 'member', slot: 'head', stackable: false, assetKey: 'head.cap.blue' },
 ] };

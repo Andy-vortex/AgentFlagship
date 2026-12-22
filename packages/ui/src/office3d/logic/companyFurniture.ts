@@ -5,7 +5,7 @@
 import type { OwnedItem, WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
 import type { Placement } from './layout.ts';
 import type { OfficePlan } from './officePlan.ts';
-import { furnitureModelOf, furnitureScale } from './catalogArt.ts';
+import { CABINET_MODEL, FURNITURE_MODEL_SIZE, ON_CABINET, fitScale, furnitureModelOf } from './catalogArt.ts';
 import { blockedCells, checkPlacement, placementAt, type Blocked, type Footprint, type GridPlacement, type PlaceProblem } from './furnitureGrid.ts';
 
 export interface FurnitureRow {
@@ -51,11 +51,23 @@ export function companyFurniture(
   return rows;
 }
 
-/** The pieces the scene draws for the rows that stand somewhere valid. */
+/**
+ * The pieces the scene draws for the rows that stand somewhere valid, each sized to stand inside its cells
+ * (catalogArt fitScale). A machine that belongs on a counter gets the kitchen cabinet under it.
+ */
 export function gridPieces(rows: readonly FurnitureRow[], plan: Pick<OfficePlan, 'origin' | 'cell'>): Array<{ id: string; model: string; at: Placement; scale: number }> {
-  return rows.flatMap(r => (r.model && r.placement && !r.problem
-    ? [{ id: 'grid:' + r.ownedId, model: r.model, at: placementAt(plan, r.placement, r.footprint), scale: furnitureScale(r.model) }]
-    : []));
+  return rows.flatMap(r => {
+    if (!r.model || !r.placement || r.problem) return [];
+    const at = placementAt(plan, r.placement, r.footprint);
+    const piece = { id: 'grid:' + r.ownedId, model: r.model, at, scale: fitScale(r.model, r.footprint, plan.cell) };
+    if (!ON_CABINET.has(r.model)) return [piece];
+    const base = fitScale(CABINET_MODEL, r.footprint, plan.cell);
+    const top = Math.round(FURNITURE_MODEL_SIZE[CABINET_MODEL].h * base * 1000) / 1000;
+    return [
+      { id: 'grid:' + r.ownedId + ':cabinet', model: CABINET_MODEL, at, scale: base },
+      { ...piece, at: { ...at, y: at.y + top } },
+    ];
+  });
 }
 
 /** 「第 3 列第 9 排」, counted from the back-left corner, starting at 1. */

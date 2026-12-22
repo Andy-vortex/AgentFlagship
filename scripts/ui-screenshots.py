@@ -617,6 +617,41 @@ def scene_arrange(s):
     run_scene(s, 'arrange-panel', body, allow=[('PUT', '/api/office3d/diy-config')])
 
 
+def scene_furniture(s):
+    """WU4: every catalog furniture item bought with the treasury and put in the room with 「摆上」; none waits in the
+    store room for a model. Rooms up to the meeting room are bought first (the meeting table needs it)."""
+    def body(scene):
+        items = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture']
+        assert len(items) == 30, items
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-furniture', 'salaries': [
+            {'taskId': f'furniture-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-furniture'}
+            for n in range(600)]})
+        for n, item_id in enumerate(['room.open-plan', 'room.lounge', 'room.meeting-room'] + items):
+            s.world.call('POST', '/api/world/purchases', {'itemId': item_id, 'payer': {'kind': 'treasury'}, 'requestId': f'furniture-buy-{n:03d}'})
+        s.pump()
+        open_3d(s)
+        tid(s, 'office3d-arrange-btn').click()
+        panel = tid(s, 'office3d-arrange')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_text('还没有模型，先放在仓库')).to_have_count(0)
+        assert panel.get_by_test_id('office3d-arrange-piece').count() >= 30
+        for _ in range(40):
+            put = panel.get_by_role('button', name='摆上')
+            if put.count() == 0:
+                break
+            put.first.click()
+            s.page.wait_for_timeout(250)
+        expect(panel.get_by_role('button', name='摆上')).to_have_count(0)
+        s.page.get_by_role('button', name='关闭布置').click()
+        expect(panel).to_have_count(0)
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-furniture-{theme}-1440'))
+        for key, zone in (('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-furniture-{zone}-light-1440')
+        close_stage(s)
+    run_scene(s, 'office3d-furniture', body, allow=[('PUT', '/api/office3d/diy-config')])
+
+
 def scene_payroll(s):
     """A payroll for two members while the 3D office is open: the toast (bottom right, or moved off the stage's
     name tags, coins and panels, P3b) and coins over their heads."""
@@ -1042,8 +1077,8 @@ with sync_playwright() as api:
             scene_matrix, scene_wallet, scene_profile, scene_rename, scene_palette, scene_settings,
             scene_roster, scene_floating, scene_wardrobe, scene_exit_confirmation,
         )
-        funded_world_scenes = (scene_ledger, scene_shop, scene_arrange, scene_payroll, scene_milestone)
-        funded_scene_names = {'ledger', 'shop', 'arrange-panel', 'payroll-toast', 'milestone-banner'}
+        funded_world_scenes = (scene_ledger, scene_shop, scene_arrange, scene_payroll, scene_milestone, scene_furniture)
+        funded_scene_names = {'ledger', 'shop', 'arrange-panel', 'payroll-toast', 'milestone-banner', 'office3d-furniture'}
         main = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'real-world-20')
         pages.append(main)
         for scene in real_world_scenes:

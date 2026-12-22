@@ -168,36 +168,56 @@ test('merging keeps every vertex, colours each part and makes one geometry per m
   assert.equal(mergeParts(mugParts()).length, 1, 'mug and handle: one draw call');
 });
 
-test('model instances: one InstancedMesh per primitive, placed like <Model>, sharing the cached resources', async () => {
+test('model instances: the model baked into one InstancedMesh, every vertex where <Model> put it, the cached model left alone', async () => {
   const desk = await loadModel(FURNITURE_MODELS.desk);
   const meshes: THREE.Mesh[] = [];
   desk.scene.traverse(o => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+  assert.ok(meshes.length > 1, 'the desk has several primitives');
   const shared = watch([...meshes.map(m => m.geometry), ...meshes.map(m => m.material as THREE.Material)]);
   const at = [new THREE.Matrix4().makeTranslation(1, 0, 2), new THREE.Matrix4().makeRotationY(Math.PI).setPosition(-1, 0, 0)];
   const batch = modelBatch(desk.scene, desk.offset, 2, true);
-  assert.equal(batch.meshes.length, meshes.length);
+  assert.equal(batch.meshes.length, 1, 'one draw call per pass');
   assert.equal(batch.object.visible, false, 'nothing drawn before it is placed');
   batch.setMatrices(at);
   assert.equal(batch.object.visible, true);
-  // Instance 0 of each primitive = placement x offset x the primitive's place in the model, as the clone had it.
-  desk.scene.updateMatrixWorld(true);
-  const expected = new THREE.Matrix4();
+  const mesh = batch.meshes[0];
+  assert.equal(mesh.count, 2);
+  assert.equal(mesh.castShadow, true);
   const got = new THREE.Matrix4();
-  batch.meshes.forEach((m, k) => {
-    assert.equal(m.count, 2);
-    assert.equal(m.castShadow, true);
-    m.getMatrixAt(0, got);
-    expected.copy(at[0]).multiply(new THREE.Matrix4().makeTranslation(desk.offset.x, desk.offset.y, desk.offset.z)).multiply(meshes[k].matrixWorld);
-    assert.ok(got.elements.every((v, i) => close(v, expected.elements[i])), 'primitive ' + k);
+  at.forEach((m, i) => {
+    mesh.getMatrixAt(i, got);
+    assert.ok(got.elements.every((v, j) => close(v, m.elements[j])), 'instance ' + i);
   });
+  // Every vertex of every primitive, in order: offset x the primitive's place in the model, coloured by its material.
+  desk.scene.updateMatrixWorld(true);
+  const shift = new THREE.Matrix4().makeTranslation(desk.offset.x, desk.offset.y, desk.offset.z);
+  const pos = mesh.geometry.getAttribute('position');
+  const col = mesh.geometry.getAttribute('color');
+  const v = new THREE.Vector3();
+  let k = 0;
+  let indices = 0;
+  for (const m of meshes) {
+    const place = shift.clone().multiply(m.matrixWorld);
+    const src = m.geometry.getAttribute('position');
+    const c = (m.material as THREE.MeshStandardMaterial).color;
+    indices += m.geometry.index!.count;
+    for (let i = 0; i < src.count; i++, k++) {
+      v.fromBufferAttribute(src, i).applyMatrix4(place);
+      assert.ok(close(pos.getX(k), v.x) && close(pos.getY(k), v.y) && close(pos.getZ(k), v.z), `vertex ${k}`);
+      assert.ok(close(col.getX(k), c.r) && close(col.getY(k), c.g) && close(col.getZ(k), c.b), `colour ${k}`);
+    }
+  }
+  assert.equal(k, pos.count, 'no vertex added or lost');
+  assert.equal(mesh.geometry.index!.count, indices, 'same triangles');
+  assert.equal((mesh.material as THREE.MeshStandardMaterial).vertexColors, true);
   // The bounds used for culling cover every instance.
-  batch.meshes[0].computeBoundingSphere();
-  assert.ok(batch.meshes[0].boundingSphere!.containsPoint(new THREE.Vector3(1, 0.3, 2)));
-  assert.ok(batch.meshes[0].boundingSphere!.containsPoint(new THREE.Vector3(-1, 0.3, 0)));
-  const own = watch(batch.meshes);
+  mesh.computeBoundingSphere();
+  assert.ok(mesh.boundingSphere!.containsPoint(new THREE.Vector3(1, 0.3, 2)));
+  assert.ok(mesh.boundingSphere!.containsPoint(new THREE.Vector3(-1, 0.3, 0)));
+  const own = watch([mesh, mesh.geometry, mesh.material as THREE.Material]);
   batch.dispose();
   batch.dispose();
-  assert.ok(own.every(n => n === 1), 'every InstancedMesh released once (frees its instance buffer)');
+  assert.ok(own.every(n => n === 1), 'the InstancedMesh, the baked geometry and its material released once: ' + JSON.stringify(own));
   assert.ok(shared.every(n => n === 0), 'the cached model geometry and materials are left to the model cache');
   assert.equal(modelBatch(desk.scene, desk.offset, 3, false).meshes.every(m => !m.castShadow), true, 'flat batch casts nothing');
 });

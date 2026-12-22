@@ -24,8 +24,8 @@ const legacyLocalUnknown: Office3DDiyItem = { ...legacyBox, id: 'diy_3', shape: 
 const oldConfig: Office3DDiyConfig = { lightingMode: 'on', items: [legacyBox, legacyRemote, legacyLocalUnknown],
   avatarGlbUrl: 'https://example.com/avatar.glb', updatedAt: 1 };
 
-test('only the 8 characters and the 16 Kenney furniture models can be loaded', () => {
-  assert.equal(Object.keys(FURNITURE_MODELS).length, 16);
+test('only the 8 characters and the 35 Kenney furniture models can be loaded', () => {
+  assert.equal(Object.keys(FURNITURE_MODELS).length, 35);
   for (const p of [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]) assert.ok(isAllowedModelPath(p), p);
   for (const bad of ['https://example.com/a.glb', '//example.com/models/furniture/desk.glb', '/models/furniture/pingPongTable.glb',
     '/models/furniture/../characters/x.glb', '/models/furniture/desk.glb?x=1', 'models/furniture/desk.glb', '', null, 42,

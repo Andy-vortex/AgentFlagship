@@ -530,25 +530,53 @@ class Batch implements InstanceBatch {
 }
 
 /**
- * Instances of a loaded model: one InstancedMesh per primitive, sharing the cached geometry and
- * material (the model cache frees those). Each primitive keeps its place inside the model, and the
- * model is moved so its footprint is centred and it stands on the floor.
+ * Instances of a loaded model: the model baked into one geometry (bakeModel), so one InstancedMesh and one
+ * draw call per pass whatever the number of its materials. The batch owns the baked geometry and its material
+ * and frees them; the cached model is left to the model cache. Each instance matrix is the placement itself.
  */
 export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
+  const geometry = bakeModel(scene, offset);
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  return new Batch(
+    [{ geometry, material, local: null, cast, receive: true }],
+    capacity,
+    { geometries: [geometry], materials: [material] },
+  );
+}
+
+/**
+ * A whole model as one geometry (block WU4): every mesh moved into the model's frame (with `offset`), its
+ * material's colour written into each of its vertices, then merged, so all instances of the model are one
+ * draw call per pass. The furniture models have plain-coloured materials (roughness 1, no textures); only the
+ * fridge and microwave windows were see-through, and are now opaque. Keeps position and normal.
+ */
+export function bakeModel(scene: THREE.Object3D, offset: THREE.Vector3): THREE.BufferGeometry {
   scene.updateMatrixWorld(true);
   const toScene = scene.matrixWorld.clone().invert();
   const shift = new THREE.Matrix4().makeTranslation(offset.x, offset.y, offset.z);
-  const pieces: Piece[] = [];
+  const parts: THREE.BufferGeometry[] = [];
   scene.traverse(o => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
-    pieces.push({
-      geometry: mesh.geometry, material: mesh.material,
-      local: times(shift, times(toScene, mesh.matrixWorld)),
-      cast, receive: mesh.receiveShadow,
-    });
+    const source = mesh.geometry;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', source.getAttribute('position').clone());
+    g.setAttribute('normal', source.getAttribute('normal').clone());
+    if (source.index) g.setIndex(source.index.clone());
+    g.applyMatrix4(times(shift, times(toScene, mesh.matrixWorld)));
+    const material = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+    const color = material?.color ?? new THREE.Color(1, 1, 1);
+    const n = g.getAttribute('position').count;
+    const colors = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) colors.set([color.r, color.g, color.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    parts.push(g);
   });
-  return new Batch(pieces, capacity, { geometries: [], materials: [] });
+  const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
+  if (merged !== parts[0]) for (const g of parts) g.dispose();
+  if (!merged) throw new Error('model parts could not be merged');
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 export interface LookBatch extends InstanceBatch {
