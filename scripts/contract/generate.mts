@@ -27,7 +27,14 @@ export interface Generated {
   serverEvents: string[];
   clientMessages: string[];
   sharedExports: string[];
+  /** The object types packages/shared exports, by name: every field, and which of them are always there. */
+  sharedShapes: Record<string, FieldShape>;
   opaque: string[];
+}
+
+export interface FieldShape {
+  fields: string[];
+  required: string[];
 }
 
 function createProgram(): ts.Program {
@@ -80,6 +87,23 @@ function wsSchemas(p: ts.Program, checker: ts.TypeChecker) {
   return { server: server.doc, client: client.doc, serverTypes: server.types, clientTypes: client.types, opaque: [...server.opaque, ...client.opaque] };
 }
 
+/** Field names of every exported object type; unions, arrays and maps have no one list of fields and are left out. */
+function fieldShapes(checker: ts.TypeChecker, exported: readonly ts.Symbol[]): Record<string, FieldShape> {
+  const shapes: Record<string, FieldShape> = {};
+  for (const sym of exported) {
+    const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+    if (!(target.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias))) continue;
+    const type = checker.getDeclaredTypeOfSymbol(target);
+    if (!(type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) || checker.isArrayType(type) || checker.isTupleType(type)) continue;
+    const schemas = new TypeSchemas(checker, '#/$defs/');
+    schemas.schema(type, sym.getName());
+    const def = schemas.defs[sym.getName()] as { properties?: Record<string, unknown>; required?: string[] } | undefined;
+    if (!def?.properties) continue;
+    shapes[sym.getName()] = { fields: Object.keys(def.properties).sort(), required: [...(def.required ?? [])].sort() };
+  }
+  return shapes;
+}
+
 export function generate(): Generated {
   const p = createProgram();
   const checker = p.getTypeChecker();
@@ -88,13 +112,11 @@ export function generate(): Generated {
   if (!sharedSource) throw new Error('missing shared index.ts: ' + sharedIndexFile);
   const sharedSym = checker.getSymbolAtLocation(sharedSource);
   if (!sharedSym) throw new Error('missing module symbol for shared index.ts');
-  const sharedExports = checker.getExportsOfModule(sharedSym)
+  const sharedTypes = checker.getExportsOfModule(sharedSym)
     .filter(sym => {
       const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
       return Boolean(target.flags & ts.SymbolFlags.Type);
-    })
-    .map(sym => sym.getName())
-    .sort();
+    });
   const files: Record<string, string> = {
     'ws/server-events.schema.json': JSON.stringify(ws.server, null, 2) + '\n',
     'ws/client-messages.schema.json': JSON.stringify(ws.client, null, 2) + '\n',
@@ -103,7 +125,8 @@ export function generate(): Generated {
     files,
     serverEvents: ws.serverTypes,
     clientMessages: ws.clientTypes,
-    sharedExports,
+    sharedExports: sharedTypes.map(sym => sym.getName()).sort(),
+    sharedShapes: fieldShapes(checker, sharedTypes),
     opaque: [...ws.opaque].sort(),
   };
 }
