@@ -3910,7 +3910,7 @@ paths:
       operationId: "getApiWorld"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision) and quarantined (damaged rows the upgrade to database version 9 set aside, normally 0). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
+      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
       responses:
         "200":
           description: "Success"
@@ -4008,6 +4008,7 @@ paths:
           $ref: "#/components/responses/InternalError"
       x-events:
         - "WORLD_LAYOUT_UPDATED"
+        - "WORLD_MILESTONE"
     delete:
       operationId: "deleteApiWorldLayoutDecorSlot"
       x-kernel: "rust-only"
@@ -4110,6 +4111,7 @@ paths:
           $ref: "#/components/responses/InternalError"
       x-events:
         - "WORLD_LAYOUT_UPDATED"
+        - "WORLD_MILESTONE"
     delete:
       operationId: "deleteApiWorldLayoutPlacementsOwnedId"
       x-kernel: "rust-only"
@@ -4150,7 +4152,7 @@ paths:
       operationId: "getApiWorldLedger"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world)."
+      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0 (so milestone bonuses, not reward items). A kind bonus entry is coins a milestone paid into the treasury; a kind reward entry is an item a milestone gave: both deltas 0, gross its catalog price. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world)."
       parameters:
         - name: "account"
           in: "query"
@@ -4513,6 +4515,7 @@ paths:
                   - "WORLD_LEDGER_CORRUPT"
       x-events:
         - "LEDGER_APPENDED"
+        - "WORLD_MILESTONE"
 components:
   securitySchemes:
     sessionToken:
@@ -4683,6 +4686,13 @@ components:
         - "localPath"
         - "url"
         - "createdAt"
+    BonusDetail:
+      type: "object"
+      properties:
+        milestoneId:
+          type: "string"
+      required:
+        - "milestoneId"
     BootstrapPayload:
       type: "object"
       properties:
@@ -5744,6 +5754,8 @@ components:
           enum:
             - "salary"
             - "purchase"
+            - "bonus"
+            - "reward"
         createdAt:
           type: "number"
         agentId:
@@ -5760,6 +5772,10 @@ components:
           $ref: "#/components/schemas/SalaryDetail"
         purchase:
           $ref: "#/components/schemas/PurchaseDetail"
+        bonus:
+          $ref: "#/components/schemas/BonusDetail"
+        reward:
+          $ref: "#/components/schemas/RewardDetail"
       required:
         - "id"
         - "kind"
@@ -6002,6 +6018,34 @@ components:
           $ref: "#/components/schemas/WorldMemberProfile"
       required:
         - "member"
+    MemberStats:
+      type: "object"
+      properties:
+        deliveries:
+          type: "number"
+        cleanTier3:
+          type: "number"
+        reworkedDelivered:
+          type: "number"
+        firstPaidAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        joinedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        badges:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "deliveries"
+        - "cleanTier3"
+        - "reworkedDelivered"
+        - "firstPaidAt"
+        - "joinedAt"
+        - "badges"
     ModelRouteDecision:
       type: "object"
       properties:
@@ -7218,6 +7262,19 @@ components:
         - "direct"
         - "downstream"
         - "threads"
+    RewardDetail:
+      type: "object"
+      properties:
+        milestoneId:
+          type: "string"
+        itemId:
+          type: "string"
+        ownedId:
+          type: "string"
+      required:
+        - "milestoneId"
+        - "itemId"
+        - "ownedId"
     RoutingCandidate:
       type: "object"
       properties:
@@ -8569,6 +8626,27 @@ components:
         - "revision"
         - "updatedAt"
         - "known"
+    WorldMilestone:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        agentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        achievedAt:
+          type: "number"
+        backfilled:
+          type: "boolean"
+        bonus:
+          type: "number"
+      required:
+        - "id"
+        - "agentId"
+        - "achievedAt"
+        - "backfilled"
+        - "bonus"
     WorldProfile:
       type: "object"
       properties:
@@ -8615,6 +8693,14 @@ components:
           $ref: "#/components/schemas/WorldLayout"
         quarantined:
           type: "number"
+        milestones:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestone"
+        memberStats:
+          type: "object"
+          additionalProperties:
+            $ref: "#/components/schemas/MemberStats"
       required:
         - "world"
         - "members"
@@ -8624,3 +8710,5 @@ components:
         - "ledgerHead"
         - "layout"
         - "quarantined"
+        - "milestones"
+        - "memberStats"

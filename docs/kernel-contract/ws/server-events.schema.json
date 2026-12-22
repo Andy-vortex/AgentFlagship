@@ -62,6 +62,9 @@
     },
     {
       "$ref": "#/$defs/message.WORLD_LAYOUT_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_MILESTONE"
     }
   ],
   "$defs": {
@@ -491,6 +494,24 @@
         "layout"
       ]
     },
+    "message.WORLD_MILESTONE": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_MILESTONE"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorldMilestone"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "milestones"
+      ]
+    },
     "AgentInfo": {
       "type": "object",
       "properties": {
@@ -675,6 +696,17 @@
         "localPath",
         "url",
         "createdAt"
+      ]
+    },
+    "BonusDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId"
       ]
     },
     "CallEntry": {
@@ -1315,7 +1347,9 @@
         "kind": {
           "enum": [
             "salary",
-            "purchase"
+            "purchase",
+            "bonus",
+            "reward"
           ]
         },
         "createdAt": {
@@ -1345,6 +1379,12 @@
         },
         "purchase": {
           "$ref": "#/$defs/PurchaseDetail"
+        },
+        "bonus": {
+          "$ref": "#/$defs/BonusDetail"
+        },
+        "reward": {
+          "$ref": "#/$defs/RewardDetail"
         }
       },
       "required": [
@@ -1959,6 +1999,25 @@
         "itemId",
         "ownedId",
         "requestId"
+      ]
+    },
+    "RewardDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "ownedId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId",
+        "itemId",
+        "ownedId"
       ]
     },
     "RoutingCandidate": {
@@ -2806,6 +2865,40 @@
         "revision",
         "updatedAt",
         "known"
+      ]
+    },
+    "WorldMilestone": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "achievedAt": {
+          "type": "number"
+        },
+        "backfilled": {
+          "type": "boolean"
+        },
+        "bonus": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "achievedAt",
+        "backfilled",
+        "bonus"
       ]
     },
     "WorldProfile": {

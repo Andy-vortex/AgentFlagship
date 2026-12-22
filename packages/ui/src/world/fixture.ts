@@ -205,6 +205,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       // The offline world has no layout routes yet: nothing stands, every place looks default.
       layout: { level: owned.filter(o => o.itemId.startsWith('room.')).length, placements: [], decor: {}, revision: 0 },
       quarantined: 0,
+      // Nor does it reach milestones yet.
+      milestones: [], memberStats: {},
     };
   }
 

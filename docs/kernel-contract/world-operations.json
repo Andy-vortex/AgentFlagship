@@ -4,7 +4,7 @@
     {
       "method": "GET",
       "path": "/api/world",
-      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision) and quarantined (damaged rows the upgrade to database version 9 set aside, normally 0). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
+      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
       "responses": { "200": "WorldSnapshot" },
       "errors": { "503": ["WORLD_LEDGER_CORRUPT"] }
     },
@@ -55,7 +55,7 @@
     {
       "method": "GET",
       "path": "/api/world/ledger",
-      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world).",
+      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0 (so milestone bonuses, not reward items). A kind bonus entry is coins a milestone paid into the treasury; a kind reward entry is an item a milestone gave: both deltas 0, gross its catalog price. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world).",
       "query": "LedgerQuery",
       "responses": { "200": "LedgerPage" },
       "errors": { "400": ["INVALID_LEDGER_QUERY"], "503": ["WORLD_LEDGER_CORRUPT"] }
@@ -72,7 +72,7 @@
         "409": ["ITEM_RETIRED", "ITEM_NOT_FOR_SALE", "PAYER_MISMATCH", "ITEM_LOCKED", "ALREADY_OWNED", "OWNED_LIMIT", "INSUFFICIENT_FUNDS", "IDEMPOTENCY_KEY_REUSED"],
         "503": ["WORLD_LEDGER_CORRUPT"]
       },
-      "events": ["LEDGER_APPENDED"]
+      "events": ["LEDGER_APPENDED", "WORLD_MILESTONE"]
     },
     {
       "method": "PUT",
@@ -82,7 +82,7 @@
       "requestBody": "PlaceFurnitureRequest",
       "responses": { "200": "WorldLayoutResponse" },
       "errors": { "400": ["INVALID_LAYOUT", "NOT_PLACEABLE"], "404": ["OWNED_ITEM_NOT_FOUND"], "409": ["LAYOUT_CONFLICT", "PLACEMENT_OUT_OF_ROOM", "PLACEMENT_LIMIT"] },
-      "events": ["WORLD_LAYOUT_UPDATED"]
+      "events": ["WORLD_LAYOUT_UPDATED", "WORLD_MILESTONE"]
     },
     {
       "method": "DELETE",
@@ -101,7 +101,7 @@
       "requestBody": "EquipRequest",
       "responses": { "200": "WorldLayoutResponse" },
       "errors": { "400": ["INVALID_LAYOUT", "DECOR_SLOT_MISMATCH"], "404": ["OWNED_ITEM_NOT_FOUND"] },
-      "events": ["WORLD_LAYOUT_UPDATED"]
+      "events": ["WORLD_LAYOUT_UPDATED", "WORLD_MILESTONE"]
     },
     {
       "method": "DELETE",

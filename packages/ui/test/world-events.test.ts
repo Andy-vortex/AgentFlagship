@@ -10,7 +10,7 @@ function readyStore() {
   useWorldStore.setState(applySnapshot(initialWorldData(), {
     world: { displayName: '原名', revision: 1, updatedAt: 0, economyStartedAt: 0 },
     members: [], balances: { treasury: 0, members: {} }, inventory: [], catalogVersion: 'v', ledgerHead: 0,
-    layout: { level: 0, placements: [], decor: {}, revision: 0 }, quarantined: 0,
+    layout: { level: 0, placements: [], decor: {}, revision: 0 }, quarantined: 0, milestones: [], memberStats: {},
   }));
 }
 

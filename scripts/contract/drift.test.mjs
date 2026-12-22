@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
-import { contractDir, generate } from './generate.mts';
+import { MILESTONES, checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
+import { contractDir, generate, repoRoot } from './generate.mts';
 import { gridFile, officeGridText } from './office-grid.mts';
 
 // Guards docs/kernel-contract against drift:
@@ -12,6 +12,7 @@ import { gridFile, officeGridText } from './office-grid.mts';
 // - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
 //   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts)
 // - crates/kernel/assets/office-grid.json vs the interface's floor plan (generated)
+// - crates/kernel/assets/world-milestones.json vs MILESTONES in packages/shared/src/world.ts
 
 const generated = generate();
 
@@ -30,6 +31,10 @@ test('WebSocket contract schemas are up to date with packages/shared/src/protoco
 
 test('the kernel\'s table of cells furniture may stand on is up to date with the interface\'s floor plan', () => {
   assert.equal(readFileSync(gridFile, 'utf8'), officeGridText(), 'refresh with: node --experimental-strip-types scripts/contract/office-grid.mts --write');
+});
+
+test('the kernel\'s milestones are the ones of packages/shared/src/world.ts', () => {
+  assert.deepEqual(JSON.parse(readFileSync(path.join(repoRoot, 'crates', 'kernel', 'assets', 'world-milestones.json'), 'utf8')), MILESTONES);
 });
 
 test('WebSocket contract schemas have no opaque members', () => {
