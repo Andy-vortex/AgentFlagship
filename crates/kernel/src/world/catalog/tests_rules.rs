@@ -1,0 +1,380 @@
+//! The rules of the 2027 catalog structure (gear, facilities, pets, seasons, rewards, sets).
+
+use super::check::check_with_counts;
+use super::tests::{assert_refused, at, broken, source_value};
+use super::*;
+
+fn with_items(extra: Vec<Value>, sets: Option<Value>) -> Vec<String> {
+    let mut value = source_value();
+    let mut counts = EXPECTED_COUNTS;
+    let items = value["items"].as_array_mut().unwrap();
+    for item in extra {
+        if let Some(cat_str) = item.get("category").and_then(Value::as_str)
+            && let Some((_, count)) = counts.iter_mut().find(|(c, _)| c.as_str() == cat_str)
+        {
+            *count += 1;
+        }
+        items.push(item);
+    }
+    if let Some(sets) = sets {
+        value["sets"] = sets;
+    }
+    match parse(&value.to_string()) {
+        Err(error) => vec![error],
+        Ok(catalog) => check_with_counts(&catalog, &counts),
+    }
+}
+
+fn join_problems(problems: Vec<String>) -> String {
+    assert!(!problems.is_empty(), "expected problems, got none");
+    problems.join("; ")
+}
+
+fn gear_item() -> Value {
+    serde_json::json!({
+        "id": "gear.chair.cushion",
+        "category": "gear",
+        "name": "工学坐垫",
+        "price": 120,
+        "payer": "member",
+        "slot": "chair",
+        "stackable": false,
+        "assetKey": "chair.cushion.default"
+    })
+}
+
+fn facility_item() -> Value {
+    serde_json::json!({
+        "id": "facility.tea-corner",
+        "category": "facility",
+        "name": "茶水角",
+        "price": 2500,
+        "payer": "treasury",
+        "stackable": false,
+        "requires": ["room.lounge"],
+        "assetKey": "facility.tea-corner.default"
+    })
+}
+
+fn pet_item() -> Value {
+    serde_json::json!({
+        "id": "pet.cat-orange",
+        "category": "pet",
+        "name": "橘猫",
+        "price": 1200,
+        "payer": "treasury",
+        "stackable": false,
+        "requires": ["facility.tea-corner"],
+        "assetKey": "pet.cat-orange.default"
+    })
+}
+
+#[test]
+fn the_2027_1_items_pass_the_new_rules_unchanged() {
+    let loaded_catalog = load().unwrap();
+    assert!(check(loaded_catalog).is_empty());
+    assert_eq!(loaded_catalog.items.len(), 72);
+    assert!(loaded_catalog.sets.is_none());
+    for item in &loaded_catalog.items {
+        assert!(
+            item.availability.is_none() && item.sets.is_none() && item.reward.is_none() && item.decorative.is_none() && item.zone.is_none()
+        );
+    }
+    for cat in [Category::Gear, Category::Facility, Category::Pet] {
+        assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), 0);
+    }
+    assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
+    assert_eq!(serde_json::to_string(catalog()).unwrap(), serde_json::to_string(&source_value()).unwrap());
+}
+
+#[test]
+fn gear_facility_and_pet_are_paid_and_priced_by_their_rules() {
+    assert_eq!(with_items(vec![gear_item(), facility_item(), pet_item()], None), Vec::<String>::new());
+
+    let mut bad = gear_item();
+    bad["payer"] = "treasury".into();
+    assert_refused(&join_problems(with_items(vec![bad], None)), "Gear is paid by Member, not Treasury");
+
+    let mut bad = facility_item();
+    bad["payer"] = "member".into();
+    assert_refused(&join_problems(with_items(vec![bad], None)), "Facility is paid by Treasury, not Member");
+
+    for (price, msg) in [(90, "the price 90 is outside 100..=800"), (810, "outside 100..=800")] {
+        let mut bad = gear_item();
+        bad["price"] = price.into();
+        assert_refused(&join_problems(with_items(vec![bad], None)), msg);
+    }
+    for price in [1490, 6010] {
+        let mut bad = facility_item();
+        bad["price"] = price.into();
+        assert_refused(&join_problems(with_items(vec![bad], None)), "outside 1500..=6000");
+    }
+    for price in [790, 3010] {
+        let mut bad = pet_item();
+        bad["price"] = price.into();
+        assert_refused(&join_problems(with_items(vec![facility_item(), bad], None)), "outside 800..=3000");
+    }
+}
+
+#[test]
+fn slots_for_apparel_and_gear() {
+    let cup = serde_json::json!({
+        "id": "apparel.hand.cup",
+        "category": "apparel",
+        "name": "马克杯",
+        "price": 80,
+        "payer": "member",
+        "slot": "hand",
+        "stackable": false,
+        "assetKey": "hand.cup.default"
+    });
+    assert_eq!(with_items(vec![cup], None), Vec::<String>::new());
+
+    let mut no_slot = gear_item();
+    no_slot.as_object_mut().unwrap().remove("slot");
+    assert_refused(&join_problems(with_items(vec![no_slot], None)), "gear needs a slot");
+
+    let mut bad_gear_slot = gear_item();
+    bad_gear_slot["slot"] = "top".into();
+    assert_refused(&join_problems(with_items(vec![bad_gear_slot], None)), "\"top\" is not a gear slot");
+
+    assert_refused(&broken(|v| at(v, "apparel.top.shirt-red")["slot"] = "chair".into()), "\"chair\" is not an apparel slot");
+
+    let mut fac_slot = facility_item();
+    fac_slot["slot"] = "chair".into();
+    assert_refused(&join_problems(with_items(vec![fac_slot], None)), "only apparel and gear have a slot");
+
+    let mut bad_id = gear_item();
+    bad_id["id"] = "gear.cushion".into();
+    assert_refused(&join_problems(with_items(vec![bad_id], None)), "the id does not start with gear.chair.");
+
+    let mut bad_key = gear_item();
+    bad_key["assetKey"] = "gear.cushion.default".into();
+    assert_refused(&join_problems(with_items(vec![bad_key], None)), "does not start with \"chair\"");
+
+    let gear: Item = serde_json::from_value(gear_item()).unwrap();
+    assert!(gear.fits_slot("chair"));
+    assert!(gear.apparel_slot().is_none());
+    assert_eq!(gear.equipment_slot(), Some("chair"));
+}
+
+#[test]
+fn decor_can_use_the_window() {
+    let sea = serde_json::json!({
+        "id": "decor.window.sea",
+        "category": "decor",
+        "name": "海景窗",
+        "price": 600,
+        "payer": "treasury",
+        "decorSlot": "window",
+        "stackable": false,
+        "assetKey": "decor.window.sea"
+    });
+    assert_eq!(with_items(vec![sea], None), Vec::<String>::new());
+    assert_refused(&broken(|v| at(v, "decor.floor.wood")["decorSlot"] = "door".into()), "does not match WorldCatalog");
+}
+
+#[test]
+fn availability_is_a_season_of_month_days() {
+    let mut value = source_value();
+    at(&mut value, "furniture.radio")["availability"] = serde_json::json!({ "from": "12-01", "to": "01-15" });
+    assert!(parse_and_check(&value.to_string()).is_ok());
+
+    assert_refused(
+        &broken(|v| at(v, "room.open-plan")["availability"] = serde_json::json!({ "from": "12-01", "to": "01-15" })),
+        "availability is only for apparel, gear, furniture and decor",
+    );
+    for bad in ["13-01", "00-10", "02-29", "04-31", "12-32", "1-01", "12-1", "1201", "12/01"] {
+        assert_refused(
+            &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": bad, "to": "01-15" })),
+            "is not a day of the year as MM-DD",
+        );
+    }
+    assert_refused(
+        &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "05-01", "to": "05-01" })),
+        "availability starts and ends on the same day",
+    );
+    assert_refused(
+        &broken(|v| at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "03-01", "to": "05-31", "year": 2027 })),
+        "unknown field",
+    );
+
+    let winter = Availability { from: "12-01".into(), to: "01-15".into() };
+    for (m, d) in [(12, 1), (12, 31), (1, 1), (1, 15)] {
+        assert!(winter.contains(m, d), "{m}-{d}");
+    }
+    for (m, d) in [(11, 30), (1, 16), (6, 1)] {
+        assert!(!winter.contains(m, d), "{m}-{d}");
+    }
+    let spring = Availability { from: "03-01".into(), to: "05-31".into() };
+    assert!(spring.contains(3, 1) && spring.contains(5, 31));
+    assert!(!spring.contains(2, 28) && !spring.contains(6, 1));
+    assert_eq!(month_day("02-28"), Some((2, 28)));
+    assert_eq!(month_day("02-29"), None);
+}
+
+#[test]
+fn a_reward_item_is_shown_but_never_sold() {
+    let trophy = serde_json::json!({
+        "id": "apparel.desk.trophy-100",
+        "category": "apparel",
+        "name": "百次交付奖杯",
+        "price": 300,
+        "payer": "member",
+        "slot": "desk",
+        "stackable": false,
+        "reward": true,
+        "assetKey": "desk.trophy.hundred"
+    });
+    assert_eq!(with_items(vec![trophy.clone()], None), Vec::<String>::new());
+    let parsed: Item = serde_json::from_value(trophy.clone()).unwrap();
+    assert!(parsed.is_reward() && !parsed.is_purchasable());
+
+    assert_refused(&broken(|v| at(v, "furniture.radio")["reward"] = false.into()), "reward is written only when true");
+
+    let mut g = gear_item();
+    g["reward"] = true.into();
+    assert_refused(&join_problems(with_items(vec![g], None)), "reward is only for apparel, furniture and decor");
+    assert_refused(&broken(|v| at(v, "room.open-plan")["reward"] = true.into()), "reward is only for apparel, furniture and decor");
+    let mut f = facility_item();
+    f["reward"] = true.into();
+    assert_refused(&join_problems(with_items(vec![f], None)), "reward is only for apparel, furniture and decor");
+    let mut p = pet_item();
+    p["reward"] = true.into();
+    assert_refused(&join_problems(with_items(vec![facility_item(), p], None)), "reward is only for apparel, furniture and decor");
+    assert_refused(&broken(|v| at(v, "character.male-a")["reward"] = true.into()), "reward is only for apparel, furniture and decor");
+
+    assert_refused(&broken(|v| at(v, "furniture.books")["reward"] = true.into()), "a reward item does not stack");
+    assert_refused(
+        &broken(|v| {
+            at(v, "furniture.radio")["reward"] = true.into();
+            at(v, "furniture.radio")["availability"] = serde_json::json!({ "from": "03-01", "to": "05-31" });
+        }),
+        "a reward item has no requires, availability or sets",
+    );
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([{ "id": "s1", "name": "套装一" }]);
+            at(v, "furniture.radio")["reward"] = true.into();
+            at(v, "furniture.radio")["sets"] = serde_json::json!(["s1"]);
+        }),
+        "a reward item has no requires, availability or sets",
+    );
+    assert_refused(
+        &broken(|v| {
+            at(v, "furniture.radio")["reward"] = true.into();
+            at(v, "furniture.radio")["requires"] = serde_json::json!(["room.open-plan"]);
+        }),
+        "a reward item has no requires, availability or sets",
+    );
+    assert_refused(
+        &broken(|v| {
+            at(v, "furniture.radio")["reward"] = true.into();
+            at(v, "furniture.speaker")["requires"] = serde_json::json!(["furniture.radio"]);
+        }),
+        "which is a reward",
+    );
+}
+
+#[test]
+fn decorative_and_zone_belong_to_furniture() {
+    let mut value = source_value();
+    at(&mut value, "furniture.radio")["decorative"] = true.into();
+    at(&mut value, "furniture.radio")["zone"] = "lounge".into();
+    at(&mut value, "apparel.desk.duck-yellow")["decorative"] = true.into();
+    assert!(parse_and_check(&value.to_string()).is_ok());
+
+    assert_refused(
+        &broken(|v| at(v, "apparel.top.shirt-red")["decorative"] = true.into()),
+        "decorative is only for furniture and desk ornaments",
+    );
+    assert_refused(&broken(|v| at(v, "furniture.radio")["decorative"] = false.into()), "decorative is written only when true");
+    assert_refused(&broken(|v| at(v, "decor.wall.mint")["zone"] = "decor".into()), "zone is only for furniture");
+    assert_refused(&broken(|v| at(v, "furniture.radio")["zone"] = "attic".into()), "does not match WorldCatalog");
+}
+
+#[test]
+fn sets_are_defined_once_and_hold_two_items() {
+    let mut value = source_value();
+    value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }]);
+    at(&mut value, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
+    at(&mut value, "furniture.speaker")["sets"] = serde_json::json!(["cozy-lounge"]);
+    assert!(parse_and_check(&value.to_string()).is_ok());
+
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区" }]);
+            at(v, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
+        }),
+        "set cozy-lounge: fewer than two items are in it",
+    );
+    assert_refused(
+        &broken(|v| at(v, "furniture.radio")["sets"] = serde_json::json!(["nope"])),
+        "sets names nope, which the catalog does not define",
+    );
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([
+                { "id": "cozy-lounge", "name": "温馨休息区" },
+                { "id": "cozy-lounge", "name": "另一个" }
+            ]);
+        }),
+        "the id is used twice",
+    );
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([
+                { "id": "a", "name": "套装甲" },
+                { "id": "b", "name": "套装甲" }
+            ]);
+        }),
+        "set b: the name \"套装甲\" is used twice",
+    );
+    assert_refused(&broken(|v| v["sets"] = serde_json::json!([{ "id": "Cozy", "name": "温馨休息区" }])), "is not 1-32 of [a-z0-9-]");
+    assert_refused(
+        &broken(|v| v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "十三个字的套装名称超出限制" }])),
+        "the name is longer than 12 characters",
+    );
+    assert_refused(
+        &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": "x".repeat(81) }])),
+        "set a: the description is longer than 80 characters",
+    );
+    assert_refused(
+        &broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "description": " 有空格 " }])),
+        "set a: the description has leading or trailing whitespace",
+    );
+    assert_refused(&broken(|v| v["sets"] = serde_json::json!([])), "sets is empty");
+    assert_refused(&broken(|v| at(v, "furniture.radio")["sets"] = serde_json::json!([])), "sets is empty; leave it out instead");
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲" }]);
+            at(v, "furniture.radio")["sets"] = serde_json::json!(["a", "a"]);
+            at(v, "furniture.speaker")["sets"] = serde_json::json!(["a"]);
+        }),
+        "sets names a set twice",
+    );
+    assert_refused(
+        &broken(|v| {
+            v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲" }]);
+            at(v, "room.open-plan")["sets"] = serde_json::json!(["a"]);
+            at(v, "furniture.radio")["sets"] = serde_json::json!(["a"]);
+        }),
+        "characters and rooms are not in sets",
+    );
+    assert_refused(&broken(|v| v["sets"] = serde_json::json!([{ "id": "a", "name": "套装甲", "extra": 1 }])), "unknown field");
+}
+
+#[test]
+fn facilities_need_a_room_and_pets_a_facility() {
+    let mut fac_no_req = facility_item();
+    fac_no_req.as_object_mut().unwrap().remove("requires");
+    assert_refused(&join_problems(with_items(vec![fac_no_req], None)), "a facility requires a room expansion");
+
+    let mut fac_furn_req = facility_item();
+    fac_furn_req["requires"] = serde_json::json!(["furniture.radio"]);
+    assert_refused(&join_problems(with_items(vec![fac_furn_req], None)), "a facility requires a room expansion");
+
+    let mut pet_room_req = pet_item();
+    pet_room_req["requires"] = serde_json::json!(["room.lounge"]);
+    assert_refused(&join_problems(with_items(vec![pet_room_req], None)), "a pet requires a facility");
+}
