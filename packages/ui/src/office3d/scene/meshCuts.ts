@@ -1,10 +1,12 @@
 // What is left out of a cloned character's own head and body: what a hat, glasses or a cup covers
 // (scene/hiddenPieces.ts), and the finer corners while the person is seen from far away (scene/simplify.ts); and the
-// smile of somebody whose work went wrong (scene/worriedFace.ts).
+// smile of somebody whose work went wrong (scene/worriedFace.ts), and the open eyes of somebody asleep
+// (scene/closedEyes.ts).
 // Several of these can hold for one mesh at a time and end in any order; the mesh always shows exactly those
 // that hold now. People of one model with the same cuts share the geometry; the model's own is never changed.
 // Covered by test/office3d/accessories.test.ts and test/office3d/farView.test.ts.
 import * as THREE from 'three';
+import { closeEyes } from './closedEyes.ts';
 import { freeRightHandIndex, tuckHair, visibleHeadIndex, type HeadCover } from './hiddenPieces.ts';
 import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
 import { simplifiedIndex } from './simplify.ts';
@@ -22,6 +24,8 @@ export interface Cuts {
   far?: boolean;
   /** A head: worried instead of smiling. */
   worried?: boolean;
+  /** A head: the eyes closed. */
+  asleep?: boolean;
 }
 
 interface State { full: THREE.BufferGeometry; cuts: Cuts; key: string | null }
@@ -32,10 +36,11 @@ const known = new WeakMap<THREE.BufferGeometry, Map<string, Uint16Array | null>>
 const coverName = (cover: HeadCover) => Object.entries(cover).filter(([, on]) => on).map(([k]) => k).sort().join('+');
 
 /** Its own copy of the attributes: disposing it must not take the model's buffers with it. */
-function copyWith(full: THREE.BufferGeometry, index: THREE.TypedArray, cover?: HeadCover, worried = false): THREE.BufferGeometry {
+function copyWith(full: THREE.BufferGeometry, index: THREE.TypedArray, { cover, worried, asleep }: Cuts): THREE.BufferGeometry {
   const copy = full.clone();
   copy.setIndex(new THREE.BufferAttribute(index, 1));
   if (cover?.hat) tuckHair(copy.getAttribute('position'));
+  if (asleep) closeEyes(copy);
   if (worried) worry(copy);
   return copy;
 }
@@ -49,7 +54,7 @@ function indexFor(full: THREE.BufferGeometry, name: string, cuts: Cuts, keep: nu
   const attrs = { position, uv, index: full.index };
   let index = cuts.cover ? visibleHeadIndex(attrs, cuts.cover) : cuts.freeHand ? freeRightHandIndex(attrs, cuts.freeHand) : null;
   if (cuts.far) {
-    const shown = index ? copyWith(full, index, cuts.cover) : full;
+    const shown = index ? copyWith(full, index, { cover: cuts.cover }) : full;
     index = simplifiedIndex(shown, keep);
     if (shown !== full) shown.dispose();
   }
@@ -63,11 +68,11 @@ function apply(mesh: THREE.SkinnedMesh, state: State): void {
   const ready = full.index && full.attributes.position && full.attributes.uv;
   const cut = name && ready ? indexFor(full, name, cuts, /head/i.test(mesh.name) ? FAR_KEEP.head : FAR_KEEP.body) : null;
   // A changed face needs a copy of its own even where nothing is left out.
-  const index = cut ?? (cuts.worried && ready ? full.index!.array as THREE.TypedArray : null);
+  const index = cut ?? ((cuts.worried || cuts.asleep) && ready ? full.index!.array as THREE.TypedArray : null);
   const old = state.key;
   // The model's geometry is one object per loaded file, so its uuid names the model.
-  state.key = index ? `cut:${full.uuid}:${name}${cuts.worried ? '|worried' : ''}` : null;
-  mesh.geometry = index && state.key ? acquireGeometry(state.key, () => copyWith(full, index, cuts.cover, cuts.worried)) : full;
+  state.key = index ? `cut:${full.uuid}:${name}${cuts.worried ? '|worried' : ''}${cuts.asleep ? '|asleep' : ''}` : null;
+  mesh.geometry = index && state.key ? acquireGeometry(state.key, () => copyWith(full, index, cuts)) : full;
   if (old) releaseGeometry(old);
 }
 

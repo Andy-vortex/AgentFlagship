@@ -102,6 +102,11 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose): Ge
   return out;
 }
 
+/** Asleep: the eyes are closed (scene/closedEyes.ts). */
+export function sleeps(act: Act | undefined): boolean {
+  return act === 'nap' || act === 'doze';
+}
+
 /** Whether the act uses the right hand (a held cup then moves with the arm instead of staying level). */
 export function usesHands(act: Act | null): boolean {
   return act !== null && act !== 'doze' && act !== 'run' && act !== 'sway';

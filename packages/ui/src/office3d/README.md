@@ -153,6 +153,7 @@
 
 - 什么时候做：`logic/gestureCues.ts`（纯函数，只看成员前后两次的状态和发薪记录，人数和间隔都有上限）；由 `hooks/useGestures.ts` 播放。
 - 还在等的人：`logic/waitingCues.ts`。一阵一阵地来：几个人在 3.4 秒内挥手或看过去，然后停到满 1 分钟，停的时候不请求新帧；2 分钟没有碰鼠标键盘就改成 4 分钟一阵，回来后恢复。这几种动作每秒只画 30 帧。出错的人不挥手，是低头再抬头、手挠头（`sorry`），嘴角朝下、眉毛皱起（`scene/worriedFace.ts`，改在头的几何体里，不多一次 draw call）。
+- 睡着的人闭眼：`scene/closedEyes.ts`，两条中间微微下弯的线，用眼睛原来的八个角重排，不多三角形、draw call 和材质。睡着 = `act` 是 `nap` 或 `doze`，或者午休时间里坐着歇的人；走路、做动作、欢呼时睁眼，减少动态时也闭眼。
 - 做完和返工：人先在工位上站起来、转向镜头做动作，椅子往后滚开（`DeskPlace.chairBack`、`instancing.ts` 的 `rollChairs`），人走开后椅子再推回去；返工的人做完坐回去。
 - 怎么做：`scene/gestures.ts`（一次性的）、`scene/acts.ts`（持续的，`ScenePerson.act`）、`scene/personBody.ts`（每帧叠在片段上）、`scene/sweat.ts`（汗滴）。模型没有肘关节、头很大，手臂用方向给，`gestures.test.ts` 会量手有没有进到头里。
 - 减少动态效果：都不播，汗滴停在脸侧，其余只剩名牌图标、气泡图标和离线的“…”。

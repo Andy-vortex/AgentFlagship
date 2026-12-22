@@ -4,7 +4,7 @@
 import type * as THREE from 'three';
 import type { Spot, Vec2 } from '../logic/layout.ts';
 import { angleDelta } from '../logic/motion.ts';
-import { ACT_FADE, ACT_ONCE, actPose, scalePose, usesHands, type Act } from './acts.ts';
+import { ACT_FADE, ACT_ONCE, actPose, scalePose, sleeps, usesHands, type Act } from './acts.ts';
 import {
   GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, clearPose, emptyPose, followGaze, gazeYaw, gentle, gesturePose, headOnly, mirrorPose, noteGesture, passing, playGesture, type Cue, type GestureRig,
 } from './gestures.ts';
@@ -26,7 +26,7 @@ const BEAT_LEAN = 0.35;
 /** Who greeted whom in passing, for everybody in the room. */
 const greetings = new PassingGreetings();
 
-export interface Wanted { act?: Act; gaze?: Vec2; carrying: boolean; headphones: boolean }
+export interface Wanted { act?: Act; gaze?: Vec2; carrying: boolean; headphones: boolean; /** Rests in the lunch break: asleep as long as they sit. */ napping?: boolean }
 
 export interface BodyFrame {
   /** Seconds since the last frame, and by the clock. */
@@ -42,6 +42,8 @@ export interface BodyFrame {
 export class PersonBody {
   /** The hand a folder is carried in. */
   side: 'left' | 'right' = 'right';
+  /** The eyes are closed: a state, so with reduced motion too. Awake on the way, during a gesture and while cheering. */
+  asleep = false;
   private readonly id: string;
   private readonly runtime: SceneRuntime;
   private sweat: SweatDrop | null = null;
@@ -114,6 +116,8 @@ export class PersonBody {
     const last = this.queue.current;
     const now = still ? null : this.queue.step(f.dt, walking, f.emoting);
     if (now && now !== last) noteGesture(this.id, now.cue.gesture);
+    const { act, napping, carrying } = this.wanted;
+    this.asleep = !walking && !now && !f.emoting && !carrying && (act ? sleeps(act) : !!napping && target.pose === 'sit');
     const arms = now !== null && !headOnly(now.cue.gesture);
     let yaw = 0;
     let pitch = 0;

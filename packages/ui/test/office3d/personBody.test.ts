@@ -239,3 +239,39 @@ test('a folder goes into the free hand', () => {
   s.body.want({ carrying: true, headphones: false }, true);
   assert.equal(s.body.handsOverLeft, true);
 });
+
+test('asleep: the eyes close for a nap and in the lunch break, with reduced motion too, and open for everything else', () => {
+  const quiet = { carrying: false, headphones: false };
+  for (const still of [false, true]) {
+    const s = stage('gemini', desk, still);
+    const after = (want: Parameters<PersonBody['want']>[0], f: Partial<BodyFrame> = {}) => {
+      s.body.want(want, false);
+      s.frame(1 / 60, f);
+      return s.body.asleep;
+    };
+    assert.equal(after(quiet), false, 'awake to begin with');
+    assert.equal(after({ ...quiet, act: 'nap' }), true, 'in the nap pod');
+    assert.equal(after({ ...quiet, act: 'doze' }), true);
+    assert.equal(after({ ...quiet, act: 'read' }), false);
+    assert.equal(after({ ...quiet, act: 'read', napping: true }), false, 'nobody reads asleep');
+    assert.equal(after({ ...quiet, napping: true }), true, 'resting in the lunch break');
+    assert.equal(after({ ...quiet, napping: true, carrying: true }), false);
+    assert.equal(after({ ...quiet, napping: true }, { emoting: true }), false);
+    assert.equal(after({ ...quiet, napping: true }), true);
+    s.state.walk = startWalk(s.state, desk, board);
+    assert.equal(after({ ...quiet, act: 'nap', napping: true }), false, 'on the way');
+    s.state.walk = null;
+    assert.equal(after(quiet), false, 'awake again');
+  }
+  const standing = stage('gemini', board);
+  standing.body.want({ ...quiet, napping: true }, false);
+  standing.frame(1 / 60);
+  assert.equal(standing.body.asleep, false, 'nobody sleeps on their feet');
+  const s = stage('gemini', desk);
+  s.body.want({ ...quiet, napping: true }, false);
+  s.body.take({ gesture: 'glance', at: { x: 9, z: 1 } });
+  s.frame(0.3);
+  assert.equal(s.body.asleep, false, 'a gesture is made with open eyes');
+  for (let t = 0; t < GESTURE_SECONDS.glance + 0.5; t += 1 / 60) s.frame(1 / 60);
+  assert.equal(s.body.asleep, true);
+});

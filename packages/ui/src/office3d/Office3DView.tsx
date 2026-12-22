@@ -5,6 +5,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { napsAt } from './logic/bubbles.ts';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
@@ -172,11 +173,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const layout = useMemo(() => planner(officeWorld, members, seats), [planner, officeWorld, members, seats]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
+  // Only the start and the end of the lunch break matter, not every minute.
+  const lunch = napsAt(minutes, 'resting');
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
-  }), [shown, profiles, layout]);
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(lunch && m.activity === 'resting' ? { napping: true } : {}) }] : [];
+  }), [shown, profiles, layout, lunch]);
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });

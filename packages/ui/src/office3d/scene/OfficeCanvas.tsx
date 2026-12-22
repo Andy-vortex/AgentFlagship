@@ -35,6 +35,8 @@ export interface ScenePerson {
   sweating?: boolean;
   /** A worried face (`failed`, everybody; the drops are only for the first few). */
   worried?: boolean;
+  /** Rests in the lunch break (logic/bubbles.ts napsAt). */
+  napping?: boolean;
   act?: Act;
   gaze?: { x: number; z: number };
 }
@@ -447,7 +449,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} napping={p.napping} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}

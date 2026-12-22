@@ -39,6 +39,8 @@ interface PersonProps {
   sweating?: boolean;
   /** The corners of the mouth down, the brows up (scene/meshCuts.ts). */
   worried?: boolean;
+  /** Rests in the lunch break: asleep while sitting. */
+  napping?: boolean;
   /** What the person is at for a while (scene/acts.ts). */
   act?: Act;
   /** A place on the floor to keep looking at. */
@@ -53,7 +55,7 @@ const folderMatrix = (side: 'left' | 'right') => {
   return { position: new THREE.Vector3(0.275 * s, 0.075, 0.03), turn: new THREE.Euler(0, 1.05 * s, 0) };
 };
 
-export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, act, gaze, selected, onPick }: PersonProps) {
+export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, napping = false, act, gaze, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
@@ -99,9 +101,9 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
   }, [headKey]);
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
-    body.want({ act, gaze, carrying, headphones }, held.current !== null);
+    body.want({ act, gaze, carrying, headphones, napping }, held.current !== null);
     invalidate();
-  }, [body, act, gaze, carrying, headphones, invalidate]);
+  }, [body, act, gaze, carrying, headphones, napping, invalidate]);
   useEffect(() => {
     const off = onGesture(id, cue => {
       if (!rig || !body.take(cue)) return false;
@@ -158,6 +160,19 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       invalidate();
     };
   }, [rig, worried, invalidate]);
+
+  // Closed eyes: the body says when (personBody.ts), a still picture has them too.
+  const [asleep, setAsleep] = useState(false);
+  useLayoutEffect(() => {
+    const head = asleep ? rig?.holder.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined : undefined;
+    if (!head) return;
+    const undo = cutMesh(head, { asleep: true });
+    invalidate();
+    return () => {
+      undo();
+      invalidate();
+    };
+  }, [rig, asleep, invalidate]);
 
   const currentClip = useRef<ClipName | null>(null);
   const play = (name: ClipName) => {
@@ -303,6 +318,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
     const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
+    if (body.asleep !== asleep) setAsleep(body.asleep);
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {
