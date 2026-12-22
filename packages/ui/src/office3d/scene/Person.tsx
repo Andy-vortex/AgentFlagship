@@ -8,7 +8,7 @@ import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
 import { useLoadedModel } from './Model';
 import {
-  CLIPS, HOP_SECONDS, TypingArms, baseClip, emoteClip, emoteRepeats, hopHeight, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CHEER_SECONDS, CLIPS, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -81,10 +81,11 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   };
 
   // One-shot emotes (personMotion.ts playEmote). The base clip keeps running underneath, so a seated person
-  // nods while staying seated. A walking person plays it on arrival. Never with reduced motion.
+  // nods while staying seated. A walking person plays it on arrival, but jumps for joy on the way: the moment
+  // of a delivery is when everybody leaves the desks. Never with reduced motion.
   const emote = useRef<{ pending: Emote | null; action: THREE.AnimationAction | null; left: number }>({ pending: null, action: null, left: 0 });
-  /** Seconds into a jump (personMotion.ts hopHeight); past HOP_SECONDS: on the floor. */
-  const hop = useRef(HOP_SECONDS);
+  /** Seconds into a cheer, the jump (hopHeight) and the raised arms (cheerSwing), and the pose it began in. */
+  const cheer = useRef<{ seconds: number; pose: Spot['pose'] }>({ seconds: CHEER_SECONDS, pose: 'stand' });
   useEffect(() => {
     const key = 'emote:' + id;
     const off = onEmote(id, name => {
@@ -159,24 +160,26 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
 
     // Emote: start once standing still, stop after its repeats.
     const e = emote.current;
-    if (e.pending && !s.walk) {
-      const clip = emoteClip(e.pending, target.pose);
+    if (e.pending && (!s.walk || e.pending === CLIPS.jump)) {
+      const pose = s.walk ? 'stand' : target.pose;
+      const clip = emoteClip(e.pending, pose);
       const action = rig.actions.get(clip);
       const jumps = e.pending === CLIPS.jump;
       e.pending = null;
       if (action && !runtime.reducedMotion) {
-        hop.current = jumps ? 0 : HOP_SECONDS;
+        cheer.current = { seconds: jumps ? 0 : CHEER_SECONDS, pose };
         e.action?.stop();
         action.reset().setLoop(THREE.LoopRepeat, emoteRepeats(clip));
         action.clampWhenFinished = false;
         action.fadeIn(EMOTE_FADE).play();
         e.action = action;
-        e.left = action.getClip().duration * emoteRepeats(clip);
+        e.left = Math.max(action.getClip().duration * emoteRepeats(clip), jumps ? CHEER_SECONDS : 0);
       } else runtime.setMoving('emote:' + id, false);
     }
-    if (hop.current < HOP_SECONDS) {
-      hop.current = runtime.reducedMotion ? HOP_SECONDS : hop.current + dt;
-      g.position.y = s.y + hopHeight(hop.current, target.pose);
+    const c = cheer.current;
+    if (c.seconds < CHEER_SECONDS) {
+      c.seconds = runtime.reducedMotion ? CHEER_SECONDS : c.seconds + dt;
+      g.position.y = s.y + hopHeight(c.seconds, c.pose);
     }
     if (e.action) {
       e.left -= dt;
@@ -184,7 +187,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
         e.action.stop();
         e.action = null;
         // On the floor before the frames may stop.
-        hop.current = HOP_SECONDS;
+        c.seconds = CHEER_SECONDS;
         g.position.y = s.y;
         runtime.setMoving('emote:' + id, false);
       }
@@ -199,7 +202,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     rig.arms.reset();
     rig.mixer.update(runtime.animate || s.walk || e.action ? dt : 0);
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
-    if (typing) rig.arms.apply(typingSwing(seconds, seed));
+    if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
+    else if (typing) rig.arms.apply(typingSwing(seconds, seed));
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {

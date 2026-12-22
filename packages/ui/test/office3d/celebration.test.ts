@@ -7,7 +7,7 @@ import {
   CONFETTI_COUNT, CONFETTI_SECONDS, LEVEL_ZONE, celebrationOf, confettiPieces, confettiPose, showOf, tourStart, type ConfettiPose,
 } from '../../src/office3d/logic/celebration.ts';
 import { ZONE_IDS, planOfficeRoom, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
-import { CLIPS, EMOTE_REPEATS, HOP_HEIGHT, HOP_SECONDS, emoteClip, emoteRepeats, hopHeight } from '../../src/office3d/scene/personMotion.ts';
+import { CHEER_RAISE, CHEER_SECONDS, CLIPS, EMOTE_REPEATS, HOP_HEIGHT, HOP_SECONDS, cheerSwing, emoteClip, emoteRepeats, hopHeight } from '../../src/office3d/scene/personMotion.ts';
 
 const reached = (id: string, agentId: string | null = null, backfilled = false): WorldMilestone => ({ id, agentId, achievedAt: 1, backfilled, bonus: 0 });
 const LEVELS = [1, 2, 3, 4, 5, 6] as const;
@@ -81,4 +81,14 @@ test('jump: once, up and down again; a seated person cheers with the arms and ba
   assert.deepEqual([hopHeight(0, 'stand'), hopHeight(HOP_SECONDS, 'stand'), hopHeight(5, 'stand')], [0, 0, 0]);
   assert.ok(Math.abs(hopHeight(HOP_SECONDS / 2, 'stand') - HOP_HEIGHT) < 1e-9);
   assert.ok(hopHeight(HOP_SECONDS / 2, 'sit') < HOP_HEIGHT / 2);
+});
+
+test('cheer: both arms go up and come down again; a person on the way cheers at once, not after the confetti', () => {
+  for (const t of [0, CHEER_SECONDS, 9]) assert.deepEqual(cheerSwing(t), { left: 0, right: 0 });
+  for (let t = 0.25; t < CHEER_SECONDS - 0.35; t += 0.05) {
+    const { left, right } = cheerSwing(t);
+    assert.ok(Math.min(left, right) > CHEER_RAISE * 0.8 && Math.max(left, right) < Math.PI / 2, 'up at ' + t);
+  }
+  const person = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
+  assert.match(person, /e\.pending && \(!s\.walk \|\| e\.pending === CLIPS\.jump\)/);
 });

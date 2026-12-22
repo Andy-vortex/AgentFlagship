@@ -22,7 +22,7 @@ export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.
 /** An emote plays its clip this many times, then the person goes back to sitting or standing. */
 export const EMOTE_REPEATS = 2;
 
-/** The clip an emote plays: a seated person cheers with the arms instead (the jump's legs would go through the chair). */
+/** The clip an emote plays: a seated person nods instead (the jump's legs would go through the chair) and raises the arms (cheerSwing). */
 export function emoteClip(emote: Emote, pose: Spot['pose']): Emote {
   return emote === CLIPS.jump && pose === 'sit' ? CLIPS.yes : emote;
 }
@@ -41,6 +41,18 @@ export const HOP_SECONDS = 0.5;
 export function hopHeight(seconds: number, pose: Spot['pose']): number {
   if (!(seconds > 0) || seconds >= HOP_SECONDS) return 0;
   return (pose === 'sit' ? HOP_SEATED : HOP_HEIGHT) * Math.sin((seconds / HOP_SECONDS) * Math.PI);
+}
+
+/** The arms go up for this long, with a small wave at the top. */
+export const CHEER_SECONDS = 1.4;
+export const CHEER_RAISE = 1.15;
+
+/** How far both arms are raised `seconds` into a cheer (TypingArms: positive raises the hand); 0 before, after and at both ends. */
+export function cheerSwing(seconds: number): { left: number; right: number } {
+  if (!(seconds > 0) || seconds >= CHEER_SECONDS) return { left: 0, right: 0 };
+  const up = easeInOutSine(Math.min(1, seconds / 0.2, (CHEER_SECONDS - seconds) / 0.3));
+  const wave = 0.18 * Math.sin(seconds * 16);
+  return { left: up * (CHEER_RAISE + wave), right: up * (CHEER_RAISE - wave) };
 }
 
 // ---- Walking and turning ----
