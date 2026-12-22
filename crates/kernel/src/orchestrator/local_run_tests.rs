@@ -13,7 +13,7 @@ use super::dispatch::{DispatchOptions, dispatch};
 use super::managed::{self, SlotGuard};
 use super::plan_json::Draft;
 use super::plans::{Proposal, Routing, propose};
-use super::{approve, exit_confirm, recovery, runs};
+use super::{approve, delivery, exit_confirm, recovery, runs};
 use crate::local::mirror::{self, Area};
 use crate::local::registry::{self, Consent, Status};
 use crate::local::scan::{Native, ScanOptions};
@@ -370,4 +370,62 @@ async fn the_approval_itself_names_the_target() {
 #[test]
 fn dispatch_stays_closed_until_the_write_back_is_wired() {
     assert!(include_str!("../local/work.rs").contains("pub const WRITE_BACK_READY: bool = cfg!(test);"));
+}
+
+// L7b: a receipt that waits for the merge counts only while the user left the run's files alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_receipt_names_the_files_the_user_changed_since() {
+    let f = Fixture::new("l7-drift").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let mut run = f.run("run_plan_a").await.unwrap();
+    let candidate = PathBuf::from(run["candidatePath"].as_str().unwrap());
+    std::fs::write(candidate.join("说明.txt"), "成员写的\r\n").unwrap();
+    std::fs::create_dir(candidate.join("新")).unwrap();
+    std::fs::write(candidate.join("新/a b.txt"), "成员新建\n").unwrap();
+    git(&candidate, &["add", "--all"]).await;
+    git(&candidate, &["commit", "-q", "-m", "work"]).await;
+    let sha = git(&candidate, &["rev-parse", "HEAD"]).await;
+    let folder = f.user.to_string_lossy().into_owned();
+    let gone = f.user.join("没有这个文件夹").to_string_lossy().into_owned();
+    run["phase"] = json!("REVIEWED");
+    run["candidateSha"] = json!(sha);
+    run["policy"] = json!({"approvedVerificationChecksByWorkspace": {&folder: ["test"], &gone: ["test"]}});
+    run["attempts"] = json!([{"taskId": "t1", "threadId": run["taskThreads"]["t1"], "agentId": "codex", "exitedAt": 5, "exitCode": 0,
+        "receipt": "PASSED", "after": sha}]);
+    run["review"] = json!({"sha": sha, "checks": ["test"], "passed": true, "reasons": ["ok"]});
+    run["qualityRequired"] = json!(false);
+
+    let untouched = delivery::live(&run).await;
+    assert_eq!(untouched["reason"], "AWAITING_MERGE", "{untouched}");
+    assert!(untouched.get("userChanged").is_none());
+    std::fs::write(f.user.join("别的.txt"), "用户改了别的文件\n").unwrap();
+    assert_eq!(delivery::live(&run).await, untouched, "a file the run did not touch");
+
+    std::fs::write(f.user.join("说明.txt"), "用户也改了\r\n").unwrap();
+    std::fs::create_dir(f.user.join("新")).unwrap();
+    std::fs::write(f.user.join("新/a b.txt"), "用户也建了\n").unwrap();
+    let changed = delivery::live(&run).await;
+    assert_eq!((&changed["reason"], &changed["integration"]), (&json!("TARGET_CHANGED"), &json!("none")));
+    let mut files: Vec<&str> = changed["userChanged"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    files.sort_unstable();
+    assert_eq!(files, ["新/a b.txt", "说明.txt"]);
+
+    // The same record without the local mark is a Git run: nobody looks at the folder.
+    let mut git_run = run.clone();
+    git_run.as_object_mut().unwrap().remove("targetKind");
+    assert_eq!(delivery::live(&git_run).await, untouched);
+
+    // Written back already (or the user made the same change): not the user's own version.
+    std::fs::write(f.user.join("说明.txt"), "成员写的\r\n").unwrap();
+    std::fs::write(f.user.join("新/a b.txt"), "成员新建\n").unwrap();
+    assert_eq!(delivery::live(&run).await, untouched);
+
+    run["workspaceKey"] = json!(gone);
+    let lost = delivery::live(&run).await;
+    assert_eq!(lost["reason"], "TARGET_CHANGED");
+    assert!(lost.get("userChanged").is_none());
+    // The candidate goes back to what the run knows, so it can be closed.
+    git(&candidate, &["reset", "-q", "--hard", run["originalSha"].as_str().unwrap()]).await;
+    f.end().await;
 }

@@ -3,6 +3,7 @@
 //! (`local_projects`, schema version 8) and the one mapping from a user's folder to the folder
 //! Git commands run in. The orchestrator reaches it through `work`.
 
+pub mod drift;
 pub mod mirror;
 pub mod registry;
 pub mod scan;
