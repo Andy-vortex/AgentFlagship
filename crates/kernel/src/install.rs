@@ -341,13 +341,14 @@ mod tests {
     async fn an_install_past_its_limit_is_stopped() {
         let (program, args) = node("setInterval(() => {}, 1000)");
         let (_, report) = recorder();
-        let started = std::time::Instant::now();
-        let ended = run_install(&program, &args, &std::env::temp_dir(), Duration::from_millis(300), report).await;
+        // The bound is on the wait itself: an installer that is never stopped must fail here, not hang the run.
+        let cwd = std::env::temp_dir();
+        let install = run_install(&program, &args, &cwd, Duration::from_millis(300), report);
+        let ended = tokio::time::timeout(Duration::from_secs(10), install).await.expect("run_install must stop at its limit");
         // Audit item 25: killing the process tree does not stop an installer that a system
         // service runs (msiexec), so the text says only that waiting stopped.
         let expected = "安装超时（超过 1 分钟），已停止等待；安装可能仍在后台进行，请稍后点「重新检测本机」查看结果";
         assert_eq!(ended, Ended::Failed { log_line: expected.into(), error: expected.into() });
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[tokio::test]
