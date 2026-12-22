@@ -17,7 +17,8 @@ import {
 import { useLoadedModel, useLoadedModels } from './Model';
 import { leanGeometry } from './leanMesh.ts';
 import type { LoadedModel } from './modelCache';
-import { mergePieces } from './placedFurniture.ts';
+import { drawFarOrFull } from './farFurniture.ts';
+import { farViewOf, mergePieces } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
 import type { WindowScene } from '../logic/decor.ts';
@@ -131,7 +132,11 @@ export function PlacedFurniture({ pieces }: { pieces: readonly PieceView[] }) {
 
 /** One instance: a plain mesh would need shader programs of its own beside those of the instanced furniture. */
 function PlacedQuarter({ geometry }: { geometry: THREE.BufferGeometry }) {
-  const batch = useMemo(() => bakedBatch(geometry, 1, true), [geometry]);
+  const batch = useMemo(() => {
+    const b = bakedBatch(geometry, 1, true);
+    drawFarOrFull(b.meshes[0], farViewOf(geometry));
+    return b;
+  }, [geometry]);
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }

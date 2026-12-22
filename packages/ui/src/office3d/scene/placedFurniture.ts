@@ -4,7 +4,13 @@
 // moved or taken away, which takes a few milliseconds. No React; test/office3d/placedFurniture.test.ts.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { farIndex, type FarView } from './farFurniture.ts';
 import { placeMatrix, type PieceView } from './instancing.ts';
+
+/** What the simple version of each quarter is made of (farFurniture.ts), in the order of its pieces. */
+export function farViewOf(merged: THREE.BufferGeometry): FarView {
+  return merged.userData.far as FarView;
+}
 
 /** Which quarter of the room a piece stands in, 0..3 ((0, 0) is the middle of the main room). */
 export function quarterOf(at: { x: number; z: number }): number {
@@ -17,15 +23,22 @@ export function quarterOf(at: { x: number; z: number }): number {
  */
 export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<string, THREE.BufferGeometry>): THREE.BufferGeometry[] {
   const quarters: THREE.BufferGeometry[][] = [[], [], [], []];
+  const far = quarters.map(() => ({ index: [] as number[], places: [] as THREE.Vector3[], corners: 0 }));
   for (const p of pieces) {
     const model = baked.get(p.model);
     if (!model) continue;
+    const f = far[quarterOf(p.at)];
+    for (const i of farIndex(model)) f.index.push(f.corners + i);
+    f.corners += model.getAttribute('position').count;
+    f.places.push(new THREE.Vector3(p.at.x, p.at.y, p.at.z));
     quarters[quarterOf(p.at)].push(model.clone().applyMatrix4(placeMatrix(p.at.x, p.at.y, p.at.z, (p.at.rotationY * Math.PI) / 180, p.scale)));
   }
-  return quarters.filter(q => q.length > 0).map(q => {
+  return quarters.flatMap((q, k) => {
+    if (q.length === 0) return [];
     const merged = mergeGeometries(q, false);
     if (!merged) throw new Error('office3d: furniture could not be merged');
     merged.computeBoundingSphere();
-    return merged;
+    merged.userData.far = { index: far[k].index, places: far[k].places } satisfies FarView;
+    return [merged];
   });
 }
