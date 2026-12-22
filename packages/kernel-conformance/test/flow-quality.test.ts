@@ -4,7 +4,7 @@
 // files a candidate holds, so one consent covers every case.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
@@ -270,6 +270,22 @@ describe('review, quality gate and self-repair', () => {
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
     await endsWith(k, sid, runId, 'MERGED');
     assert.deepEqual(since(from, 'worker').map(c => c.name), [WORKER]);
+  });
+
+  it('managed-run: a member named with @ whose CLI crashes is not run again, and its half-done work stays', { timeout: 900_000 }, async () => {
+    const sid = await session();
+    const head = git('rev-parse', 'HEAD');
+    const from = k.calls().length;
+    k.setScript({ workers: [{ match: 'half.txt', write: { 'half.txt': 'partial\n' }, lines: ['开始写入 half.txt'], exit: 17 }] });
+    const sent = await k.api<any>('POST /api/sessions/{id}/messages', { params: { id: sid }, body: { content: `@${WORKER} 在工作区根目录写入 half.txt` } });
+    assert.equal(sent.status, 201);
+    const failed = await withFlowDiagnostics(k, () => until(async () => (await detail(sid)).threads.find((x: any) => x.status === 'FAILED'), 'the task to fail', WAIT_MS));
+    // The session is set back once the run is over, so a second attempt would have started by then.
+    await until(async () => (await detail(sid)).session.planStatus !== 'EXECUTING' || undefined, 'the run to end', WAIT_MS);
+    assert.equal(since(from, 'worker').length, 1);
+    assert.equal(failed.receipt.summary, 'CLI 已退出（退出码 17），未交付，已保留现场。');
+    assert.equal(readFileSync(path.join(failed.worktreePath, 'half.txt'), 'utf8').trim(), 'partial');
+    assert.equal(git('rev-parse', 'HEAD'), head);
   });
 
   it('delivery-stress: a missing dependency keeps the candidate; doing nothing and restarting installs and runs nothing', { timeout: 900_000 }, async () => {

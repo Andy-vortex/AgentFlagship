@@ -765,7 +765,8 @@ where
         exit: &exit,
         log: &log,
         aborted,
-        checkpoint,
+        // Any CLI crash keeps its work tree and is not retried; only a planned run gets a checkpoint to resume.
+        checkpoint: crashed,
         started_at,
         agent: s(&job.agent, "id"),
         goal: &goal,

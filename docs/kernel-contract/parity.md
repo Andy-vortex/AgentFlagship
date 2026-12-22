@@ -177,7 +177,7 @@ section 7.
 | D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it) | parity, flow-answers |
 | D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:326, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |
 | D5 | direct answer checked by the delivery verifier; falls back to planning when it should have produced a file | ops-directives.ts:420 | differs: answer-only check ported line by line; files named in the answer are resolved by their real path, so a link out of the workspace does not count (hardening) | `delivery_check_tests.rs` (TS fixture) |
-| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | same | parity, flow-usage |
+| D6 | `@member` direct dispatch (skips planning, task `direct`, no auto publish) | ops-directives.ts:238 | same; a CLI that crashes is not run again and its work tree stays, without a checkpoint to resume | parity, flow-usage, flow-quality |
 | D7 | `/compact` and `/压缩记忆` | ops-directives.ts:188 | same | parity |
 | D8 | `/skill:<name>` and `skillName` | ops-directives.ts:111, server.ts:579 | same | parity, sessions |
 | D9 | `thinkingMode` | ops-directives.ts | same | `complexity.rs` tests |
