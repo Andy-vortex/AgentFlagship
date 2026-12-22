@@ -68,11 +68,11 @@ test('whoever was bought today is out today, on every day of the turn; tomorrow 
 
 test('the shop says so in plain words and names who rests', () => {
   const text = petRosterText(petRoster(six, day(2)));
-  assert.equal(text[0], '一次最多出来 4 只，其它的在窝里休息，明天换班；刚买的当天一定出来。');
+  assert.equal(text[0], '一次最多出来 4 只，其它的在窝里休息，明天换班；新买的当天先出来。');
   const roster = petRoster(six, day(2));
   assert.equal(text[1], `今天出来：${roster.out.map(p => PET_REGISTRY[p.kind].label).join('、')}`);
   assert.equal(text[2], `今天在休息：${roster.resting.map(p => PET_REGISTRY[p.kind].label).join('、')}`);
-  assert.deepEqual(petRosterText(petRoster(six.slice(0, 2), day(2))), ['一次最多出来 4 只，再多的就在窝里休息，每天换班；刚买的当天一定出来。']);
+  assert.deepEqual(petRosterText(petRoster(six.slice(0, 2), day(2))), ['一次最多出来 4 只，再多的就在窝里休息，每天换班；新买的当天先出来。']);
   const shop = readFileSync(new URL('../../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
   assert.match(shop, /\{tab === 'pet' && <PetRoster \/>\}/);
 });

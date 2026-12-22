@@ -46,9 +46,9 @@ const names = (pets: readonly Pet[]) => pets.map(p => PET_REGISTRY[p.kind].label
 
 /** What the shop says about it, line by line. */
 export function petRosterText(roster: PetRoster): string[] {
-  if (roster.resting.length === 0) return [`一次最多出来 ${MAX_PETS} 只，再多的就在窝里休息，每天换班；刚买的当天一定出来。`];
+  if (roster.resting.length === 0) return [`一次最多出来 ${MAX_PETS} 只，再多的就在窝里休息，每天换班；新买的当天先出来。`];
   return [
-    `一次最多出来 ${MAX_PETS} 只，其它的在窝里休息，明天换班；刚买的当天一定出来。`,
+    `一次最多出来 ${MAX_PETS} 只，其它的在窝里休息，明天换班；新买的当天先出来。`,
     `今天出来：${names(roster.out)}`, `今天在休息：${names(roster.resting)}`,
   ];
 }
