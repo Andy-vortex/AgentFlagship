@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.evaluate('p => { window.__picked = p; }', str(path))
             page.get_by_test_id('topbar-open-workspace-button').click()
 
+        def box(file, within=page, **how):
+            """The tick of one file or folder: its label is the user's own file name, not a text of the UI."""
+            return within.get_by_label(file, **how)
+
         def step(name):
             expect(body).to_have_attribute('data-step', name, timeout=60000)
 
@@ -98,11 +102,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         step('report')
         expect(body).to_contain_text('已纳入 2 个文件')
         shot('report')
-        page.get_by_label('my-secret-notes.txt').check()
+        box('my-secret-notes.txt').check()
         page.get_by_test_id('local-folder-refresh').click()
         expect(body).to_contain_text('已纳入 3 个文件', timeout=60000)
-        expect(page.get_by_label('my-secret-notes.txt')).to_be_checked()
-        expect(page.get_by_label('.env')).not_to_be_checked()
+        expect(box('my-secret-notes.txt')).to_be_checked()
+        expect(box('.env')).not_to_be_checked()
         page.get_by_test_id('local-folder-open').click()
         expect(dialog).to_have_count(0)
         expect(tab(small).locator('[data-project-kind=local]')).to_have_count(1)
@@ -111,6 +115,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tab(small)).to_have_attribute('aria-pressed', 'true')
         expect(page.get_by_test_id('composer-textarea')).to_be_enabled()
         assert [x['workspacePath'] for x in page.kernel_get(url + 'api/sessions').json()['sessions'] if x['title'] == small.name + ' · 协同会话'] == [str(small)]
+        page.wait_for_timeout(250)
+        page.screenshot(path=out / 'local-folder-conversation.png')
         print('PASS: consent, import, report, one ticked file, project tab with the folder icon')
 
         pick(large)
@@ -141,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         step('tooLarge')
         expect(page.get_by_test_id('local-folder-answer')).to_have_count(0)
         expect(body).to_contain_text('这个文件夹有 9 个文件')
-        page.get_by_label('旧素材/').check()
+        box('旧素材/').check()
         expect(page.get_by_test_id('local-folder-left-after')).to_have_text(re.compile('还剩 1 个文件'))
         shot('too-large')
         page.get_by_test_id('local-folder-again').click()
@@ -149,7 +155,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(body).to_contain_text('已纳入 1 个文件')
         # A folder left out by mistake is still listed, by its own name.
         page.get_by_test_id('local-ignored').locator('summary').click()
-        expect(page.get_by_test_id('local-ignored').get_by_label('旧素材/')).to_be_checked()
+        expect(box('旧素材/', page.get_by_test_id('local-ignored'))).to_be_checked()
         page.get_by_test_id('local-folder-close').click()
         print('PASS: past the limits there is no "import anyway"; leaving out the largest folder lets it in')
 
@@ -163,6 +169,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tab(small)).to_have_attribute('aria-pressed', 'true')
         page.get_by_test_id('project-overview').click()
         overview = page.get_by_test_id('project-dialog')
+        page.wait_for_timeout(250)
+        page.screenshot(path=out / 'local-folder-overview.png')
         overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
         step('report')
         page.set_viewport_size({'width': 420, 'height': 800})
@@ -279,15 +287,15 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if state[0] == 'checking':
                         expect(page.get_by_test_id('local-folder-error')).to_be_visible()
                     if name == 'too-large':
-                        page.get_by_label('历年照片/').check()
+                        box('历年照片/').check()
                     if name == 'report-full':
-                        page.get_by_label('.env', exact=True).check()
+                        box('.env', exact=True).check()
                     dialog.evaluate('e => Promise.all(e.getAnimations({ subtree: true }).filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))')
                     page.wait_for_timeout(200)
                     label = f'{name}-{theme}-{width}'
                     assert body.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), label + ' scrolls sideways'
-                    box = dialog.bounding_box()
-                    assert box['x'] >= 0 and box['y'] >= 0 and box['x'] + box['width'] <= width and box['y'] + box['height'] <= height, label + ' leaves the window'
+                    area = dialog.bounding_box()
+                    assert area['x'] >= 0 and area['y'] >= 0 and area['x'] + area['width'] <= width and area['y'] + area['height'] <= height, label + ' leaves the window'
                     low = dialog.evaluate(LUMA)
                     assert not low, f'{label}: contrast below 4.5: {low}'
                     unnamed = dialog.evaluate("e => [...e.querySelectorAll('button, input')].filter(b => !(b.labels?.length || b.textContent.trim() || b.ariaLabel)).length")
