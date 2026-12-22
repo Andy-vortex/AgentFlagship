@@ -890,8 +890,9 @@ fn respelled(gone: &[&str], wanted: &BTreeSet<&str>) -> bool {
     gone.iter().flat_map(|rel| with_folders(rel)).any(|name| names.get(&name.to_lowercase()).is_some_and(|now| *now != name))
 }
 
-/// Takes `names` out of git's index. `git add --all` cannot do it when a name changed only its case:
-/// on a disk that ignores case it finds the file under the old name and keeps that.
+/// Takes `names` out of git's index, for what `git add --all` would get wrong: a name that changed only
+/// its case (on a disk that ignores case it finds the file under the old name and keeps that), and new
+/// content with the size and the second of the old one (it compares no more, and calls it unchanged).
 async fn unrecord(mirror: &Path, names: &[&str]) -> Result<(), MirrorError> {
     let mut left = names;
     while !left.is_empty() {
@@ -953,6 +954,8 @@ async fn update(
     }
     skipped.extend(copying.skipped);
     progress(Phase::Recording, copying.copied, copying.bytes);
+    let replaced: Vec<&str> = copying.placed.intersection(&tracked).map(String::as_str).collect();
+    unrecord(mirror, &replaced).await?;
     git(mirror, &["add", "--all", "--force", "--", "."], SYNC_GIT_LIMIT).await?;
     let changed = !git(mirror, &["status", "--porcelain=v1", "-z"], SYNC_GIT_LIMIT).await?.is_empty();
     if changed {

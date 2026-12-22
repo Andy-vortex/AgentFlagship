@@ -740,6 +740,27 @@ async fn sync_records_only_what_changed() {
 
 // L3: a file that exists but cannot be read now (in use, no permission, only in the cloud) keeps its
 // last content in the mirror; it is not deleted.
+/// git takes a file with the size and the second it knows for unchanged (it compares no fractions), and
+/// the copies carry the times of the user's files: the second of two such edits was never recorded.
+#[tokio::test]
+async fn an_edit_of_the_same_size_in_the_same_second_is_recorded() {
+    let (user, _data, area) = setup("same-second");
+    let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let edit = |text: &str, millis: u64| {
+        let path = put(&user, "a.txt", text.as_bytes());
+        fs::File::options().write(true).open(path).unwrap().set_modified(second + Duration::from_millis(millis)).unwrap();
+    };
+    edit("0\n", 100);
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    for (text, millis) in [("1\n", 300), ("2\n", 500), ("3\n", 700)] {
+        edit(text, millis);
+        let out = sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+        assert!(out.committed && out.copied == 1, "{text:?}: {out:?}");
+        assert_eq!(git_raw(&area.mirror(), &["show", "HEAD:a.txt"], &[]).stdout, text.as_bytes());
+        assert_eq!(git_text(&area.mirror(), &["status", "--porcelain"]), "");
+    }
+}
+
 #[tokio::test]
 async fn sync_keeps_what_cannot_be_read_now() {
     let (user, _data, area) = setup("l3-keep");
