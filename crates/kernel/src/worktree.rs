@@ -57,9 +57,8 @@ pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Git {
     let mut argv = vec!["-c", "core.fsmonitor=false"];
     argv.extend_from_slice(args);
-    let spec = Spec::new("git", argv)
+    let spec = process::git::spec(argv, Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
         .cwd(cwd)
-        .env(Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
         .time_limit(limit)
         .output(Output::Capture(GIT_OUTPUT_BYTES));
     match process::run(spec).await {
@@ -604,7 +603,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// `runSetupCommands`, without a shell: one note per command.
-async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
+pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
     let mut notes = Vec::new();
     for Command { command, .. } in commands {
         let argv = match setup_argv(command) {
@@ -614,8 +613,10 @@ async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
                 continue;
             }
         };
+        // A setup command may be git itself or start it (`git submodule update`, an npm script).
         let spec = Spec::new(argv[0].clone(), argv[1..].iter().cloned())
             .cwd(dir)
+            .env(process::git::without_local_vars(Env::Worker(Vec::new())))
             .time_limit(SETUP_TIME_LIMIT)
             .output(Output::Capture(1024 * 1024));
         let note = match process::run(spec).await {

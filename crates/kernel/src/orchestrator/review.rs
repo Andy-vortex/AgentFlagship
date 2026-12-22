@@ -304,13 +304,9 @@ struct Ran {
     truncated: bool,
 }
 
-async fn run(program: &str, args: &[&str], cwd: &Path, env: &[(String, String)], limit: Duration) -> Ran {
-    let spec = Spec::new(program, args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
-        .cwd(cwd)
-        .env(Env::Exact(env.to_vec()))
-        .time_limit(limit)
-        .output(Output::Capture(CHECK_OUTPUT_BYTES));
-    match process::run(spec).await {
+async fn run(spec: Spec, cwd: &Path, limit: Duration) -> Ran {
+    let program = spec.program.clone();
+    match process::run(spec.cwd(cwd).time_limit(limit).output(Output::Capture(CHECK_OUTPUT_BYTES))).await {
         Ok(f) => {
             let mut output = format!("{}{}", f.stdout, f.stderr);
             let mut truncated = f.truncated;
@@ -396,7 +392,7 @@ pub async fn run_trusted_checks(
     if std::fs::create_dir(&scratch).is_err() {
         return names.iter().map(|n| record(n, "无法启动可信检查。")).collect();
     }
-    let env = consent::checks_env(&scratch);
+    let env = Env::Exact(consent::checks_env(&scratch));
     let git_limit = limit.min(Duration::from_secs(10));
     let line_endings = checkout_line_endings(&cwd, git_limit).await;
     let git = |args: Vec<String>| {
@@ -405,8 +401,7 @@ pub async fn run_trusted_checks(
             let mut all = vec!["-c".to_string(), "core.fsmonitor=false".into()];
             all.extend(line_endings);
             all.extend(args);
-            let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-            run("git", &refs, &cwd, &env, git_limit).await
+            run(process::git::spec(all, env), &cwd, git_limit).await
         }
     };
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
@@ -458,7 +453,8 @@ pub async fn run_trusted_checks(
                 out.push(record(name, "候选检查脚本缺失，或与可信基础提交不一致。"));
                 continue;
             }
-            let result = run("npm", &["--offline", "--ignore-scripts", "--no-workspaces", "run", name], &cwd, &env, limit).await;
+            let check = Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", name]).env(env.clone());
+            let result = run(check, &cwd, limit).await;
             let stable = result.code.is_some() && matches_candidate().await;
             let script = trusted.unwrap_or_default();
             let bin = re(r"^([a-zA-Z0-9_-]+)(?:\s|$)").captures(&script).map(|c| c[1].to_string());

@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::review::MAX_REVIEW_DIFF_BYTES;
-use crate::process::{self, Env, Output, Spec};
+use crate::process::{self, Env, Output};
 use crate::util;
 
 /// Bytes per integrity block.
@@ -118,9 +118,8 @@ async fn diff_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let file: PathBuf = std::env::temp_dir().join(format!("af-diff-{}", util::uuid_prefix(16)));
     let mut argv = vec!["-c".to_string(), "core.fsmonitor=false".into(), args[0].to_string(), format!("--output={}", file.display())];
     argv.extend(args[1..].iter().map(|a| a.to_string()));
-    let spec = Spec::new("git", argv)
+    let spec = process::git::spec(argv, Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
         .cwd(cwd)
-        .env(Env::Worker(vec![("GIT_TERMINAL_PROMPT".into(), Some("0".into()))]))
         .time_limit(GIT_LIMIT)
         .output(Output::Capture(64 * 1024));
     let done = process::run(spec).await.ok().filter(|d| d.success());
