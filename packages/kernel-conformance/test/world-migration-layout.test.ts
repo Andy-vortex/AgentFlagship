@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { repoRoot } from '../src/contract.js';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, objectName, schemaOf, userVersionOf, V7_OBJECTS, WORLD_V9_OBJECTS } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, objectName, ORG_TABLES, schemaOf, userVersionOf, V7_OBJECTS, WORLD_V9_OBJECTS } from '../src/world-db.js';
 
 // Schema version 9 (the world layout tables, quarantine, and ledger/equipment rebuild): checks
 // that a fresh database lands on version 9 with all new objects and columns, that a realistic
@@ -83,6 +83,7 @@ function downgradeToV8AndSeed(file: string): void {
       'world_owned_items',
       'world_ledger',
       'member_profiles',
+      ...ORG_TABLES,
     ]) {
       db.exec(`DROP TABLE ${table};`);
     }

@@ -619,3 +619,7 @@ mod local;
 // Scheduled tasks: schedule shapes and due times only, wired in by later blocks (O4c-O4e).
 #[allow(dead_code)]
 mod schedule;
+
+// The organization: its tables, model and storage only, wired in by later blocks (R2 routes, R3 permissions).
+#[allow(dead_code)]
+mod org;

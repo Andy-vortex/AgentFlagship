@@ -46,10 +46,10 @@ export const PRESET_DUTIES: Record<PresetRoleKey, OrgDuties> = {
     tags: ['设计', '把关'],
   },
   manager: {
-    summary: '带领本部门完成具体任务',
+    summary: '接手本部门的具体任务',
     items: ['接手本部门的设计、实现、验证和文档任务'],
     focusRoles: ['implement', 'verify'],
-    tags: ['带队'],
+    tags: ['骨干'],
   },
   staff: {
     summary: '按任务要求完成实现和文档',
@@ -127,7 +127,7 @@ export const FIXTURE_ORG_PRESETS: OrgPresetCatalog = {
     {
       key: 'standard',
       name: '标准公司',
-      summary: '总经理统筹，总监把关，部门经理带队，员工干活',
+      summary: '总经理统筹，总监把关，部门经理和员工分头干活',
       document: STANDARD_DOCUMENT,
     },
     {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES, WORLD_V9_OBJECTS } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, objectName, ORG_TABLES, schemaOf, seedVersion4, userVersionOf, V7_OBJECTS, WORLD_TABLES, WORLD_V9_OBJECTS } from '../src/world-db.js';
 
 // Database migrations to the latest version (7 for the world, 8 for local folder projects), as
 // docs/kernel-contract/process.md ("SQLite database") and the design's section 2 describe it: a
@@ -146,7 +146,7 @@ describe('database version 7', { skip }, () => {
 
   it('a version 6 database is backed up as schema-v6.bak and upgraded to the latest version; its schema and data end up as before, payroll starting at the upgrade', async t => {
     // A version 6 database as the Rust kernel's own steps 1..6 leave it: a new database with the
-    // version 7 objects, the local folder table, and the records of steps 7..latest taken out again.
+    // version 7 objects, the local folder table, the organization, and the records of steps 7..latest taken out again.
     const first = await startKernel(t);
     const created = await first.api<any>('POST /api/sessions', { body: { title: '六版会话', workspacePath: first.workspace } });
     assert.equal(created.status, 201);
@@ -161,6 +161,7 @@ describe('database version 7', { skip }, () => {
     try {
       for (const table of WORLD_TABLES) db.exec(`DROP TABLE ${table}`);
       db.exec('DROP TABLE local_projects');
+      for (const table of ORG_TABLES) db.exec(`DROP TABLE ${table}`);
       db.exec(`DELETE FROM sqlite_sequence WHERE name IN (${WORLD_TABLES.map(n => `'${n}'`).join(', ')})`);
       db.exec('DELETE FROM schema_migrations WHERE version >= 7');
       db.exec('PRAGMA user_version = 6');

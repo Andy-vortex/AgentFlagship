@@ -45,12 +45,13 @@ export function schema(home: string): string[] {
 export const objectName = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
 
 /** crates/kernel/src/db.rs LATEST_SCHEMA_VERSION. */
-export const LATEST_SCHEMA_VERSION = 9;
+export const LATEST_SCHEMA_VERSION = 10;
 /** The schema_migrations steps only the Rust kernel has (after the TypeScript kernel's six), as (version, name). */
 export const RUST_ONLY_STEPS = [
   { version: 7, name: 'world_profiles_and_ledger' },
   { version: 8, name: 'local_folder_projects' },
   { version: 9, name: 'world_layout_and_ledger_rebuild' },
+  { version: 10, name: 'organization' },
 ];
 /** Schema version 8 (local folder projects, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
 export const LOCAL_OBJECTS = ['index | sqlite_autoindex_local_projects_1', 'index | sqlite_autoindex_local_projects_2', 'table | local_projects'];
@@ -66,6 +67,18 @@ export const WORLD_V9_OBJECTS = [
   'table | world_placements',
   'table | world_quarantine',
 ];
+/** Schema version 10 (the organization, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
+export const ORG_OBJECTS = [
+  'index | sqlite_autoindex_org_departments_1',
+  'index | sqlite_autoindex_org_members_1',
+  'index | sqlite_autoindex_org_positions_1',
+  'table | org_departments',
+  'table | org_members',
+  'table | org_positions',
+  'table | org_settings',
+];
+/** The organization's tables, in an order that drops a table before the one it refers to. */
+export const ORG_TABLES = ['org_members', 'org_positions', 'org_departments', 'org_settings'];
 /** The tables of WORLD_V9_OBJECTS. */
 export const WORLD_V9_TABLES = WORLD_V9_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
 
@@ -116,17 +129,18 @@ export const WORLD_TABLES = [
 
 /**
  * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
- * and `added`), the version 8 local-folder object names (`local`), and the version 9 world object
- * names (`world9`).
+ * and `added`), the version 8 local-folder object names (`local`), the version 9 world object
+ * names (`world9`), and the version 10 organization object names (`org`).
  */
-export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[] } {
+export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[]; org: string[] } {
   const v7 = rows.filter(row => V7_OBJECTS.includes(objectName(row)));
   const local = rows.filter(row => LOCAL_OBJECTS.includes(objectName(row))).map(objectName);
   const world9 = rows.filter(row => WORLD_V9_OBJECTS.includes(objectName(row))).map(objectName);
+  const org = rows.filter(row => ORG_OBJECTS.includes(objectName(row))).map(objectName);
   const base = rows.filter(
-    row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)),
+    row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)) && !ORG_OBJECTS.includes(objectName(row)),
   );
-  return { base, v7, added: v7.map(objectName), local, world9 };
+  return { base, v7, added: v7.map(objectName), local, world9, org };
 }
 
 /**
