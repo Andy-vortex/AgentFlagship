@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
+import { GLOW_ATTRIBUTE, screenMaterial } from '../../src/office3d/scene/instancing.ts';
 import { BadgeMesh, CARD, PIECES_PER_BADGE, badgeGeometry, chestOf, type Chest } from '../../src/office3d/scene/chestBadge.ts';
 
 async function loadModel(modelPath: string) {
@@ -89,6 +90,16 @@ test('one draw call for everybody, a small one: nothing without a wearer, two bo
   assert.equal(mesh.count, 4);
   mesh.getColorAt(2, color);
   assert.equal(color.getHexString(), '3b82e6', 'colours move with the instances');
+});
+
+test('drawn with the shader program of the desk screens: the program count is at its limit in a full office', () => {
+  const mesh = new BadgeMesh({ chests: new Map(), isNear: () => true }, 2);
+  const screens = screenMaterial();
+  assert.equal(mesh.material.customProgramCacheKey(), screens.customProgramCacheKey());
+  assert.equal(String(mesh.material.onBeforeCompile), String(screens.onBeforeCompile));
+  assert.deepEqual([mesh.material.vertexColors, mesh.material.flatShading, mesh.material.side], [screens.vertexColors, screens.flatShading, screens.side]);
+  const glow = mesh.geometry.getAttribute(GLOW_ATTRIBUTE) as THREE.InstancedBufferAttribute;
+  assert.ok(glow.isInstancedBufferAttribute && glow.count === 2 * PIECES_PER_BADGE && glow.getX(0) > 0);
 });
 
 test('a model without a chest wears nothing', () => {

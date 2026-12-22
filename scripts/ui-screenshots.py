@@ -1595,6 +1595,7 @@ def open_profile(s, member, tab=None):
     if tab:
         tid(s, f'member-profile-tab-{tab}').click()
         expect(tid(s, f'member-profile-tab-{tab}')).to_have_attribute('aria-selected', 'true')
+        s.page.wait_for_timeout(300)  # the tab's colour transition
 
 
 def close_profile(s):
@@ -1721,7 +1722,7 @@ def scene_org_members(s):
         refused = tid(s, 'supervisor-option-gemini')
         expect(refused).to_have_attribute('aria-disabled', 'true')
         expect(refused).to_contain_text('被「员工」的职位限制拦下')
-        refused.click()
+        refused.click(force=True)  # greyed out for a reader, yet it can be pressed: nothing may happen
         expect(refused).to_be_visible()
         each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-active-{theme}-1440'))
         escape()

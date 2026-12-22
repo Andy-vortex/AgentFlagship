@@ -1,8 +1,10 @@
 // The position badge on a person's chest (block U16): a card in the position's colour with a photo and a name
 // line, on a lanyard. All badges are one InstancedMesh of one box, so they cost one draw call however many people
-// wear one, none to the shadow pass, and nothing at all when nobody has a position. Cosmetic: the colour comes
-// from logic/positions.ts and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
+// wear one, none to the shadow pass, and nothing at all when nobody has a position. Drawn with the shader program
+// of the desk screens, like the confetti: no program of its own. Cosmetic: the colour comes from logic/positions.ts
+// and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
 import * as THREE from 'three';
+import { GLOW_ATTRIBUTE, screenMaterial } from './instancing.ts';
 
 /** Where the card hangs at bind pose, the same height on every character (they share one skeleton). */
 export const CARD = { x: 0, y: 0.226, width: 0.074, height: 0.088, depth: 0.008 } as const;
@@ -12,6 +14,8 @@ const SHOULDER = { x: 0.05, y: 0.335 };
 const GAP = 0.005;
 const WHITE = '#fbfbf8';
 const INK = '#4a5264';
+/** Bright enough by itself to tell the colours apart at night. */
+const GLOW = 0.12;
 
 interface Piece { at: [number, number, number]; size: [number, number, number]; turn?: number; color: string | null }
 
@@ -112,7 +116,12 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
   private written = '';
 
   constructor(room: BadgeRoom, people: number) {
-    super(badgeGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0 }), people * PIECES_PER_BADGE);
+    const capacity = people * PIECES_PER_BADGE;
+    const geometry = badgeGeometry();
+    geometry.setAttribute(GLOW_ATTRIBUTE, new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(GLOW), 1));
+    const material = screenMaterial();
+    material.roughness = 0.62;
+    super(geometry, material, capacity);
     this.room = room;
     this.name = 'ao-chest-badges';
     this.count = 0;

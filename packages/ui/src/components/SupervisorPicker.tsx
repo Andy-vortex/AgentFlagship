@@ -99,7 +99,8 @@ export const SupervisorPicker: React.FC<{ className?: string }> = ({ className =
             {options.length === 0 && <p className="px-2 py-3 text-ao-body text-ao-muted">还没有能带队的成员</p>}
             {options.map((agent, idx) => {
               const selected = agent.id === current?.id;
-              const refusal = supervisorRefusal(org, agent.id);
+              // Who is not installed cannot lead anyway: one reason is enough.
+              const refusal = agent.installed ? supervisorRefusal(org, agent.id) : null;
               const duty = orgOf(agent.id)?.position?.duties.summary;
               return (
                 <button

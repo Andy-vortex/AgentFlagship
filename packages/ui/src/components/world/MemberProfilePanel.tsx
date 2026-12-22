@@ -189,7 +189,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
         <div className="shrink-0 px-4 py-3 border-b border-ao-hairline flex items-start gap-2">
           <div className="flex-1 min-w-0">
             <h2 id={titleId} className="text-ao-title font-semibold text-ao-primary truncate">
-              {joinWithName([name, '的资料'])}
+              {joinWithName(tab === 'form' ? ['修改', name, '的资料'] : [name, '的资料'])}
             </h2>
             <p className="text-ao-caption text-ao-muted truncate" data-testid="member-profile-tool">
               工具：{tool}
