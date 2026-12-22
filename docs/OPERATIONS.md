@@ -1,6 +1,6 @@
 # 运行手册：在自己电脑上使用 AgentFlagship
 
-给在自己电脑上运行本应用的人看。内容按提交 `cc87b8a` 的代码核对（2026-12-17）。这里写的报错文字都能在代码里找到；没有写进来的情况，不代表不会发生。
+给在自己电脑上运行本应用的人看。报错文字、设置页名称和数据库版本按提交 `f29b182` 核对（2026-12-22）。这里写的报错文字都能在代码里找到；没有写进来的情况，不代表不会发生。
 
 ## 数据放在哪里
 
@@ -16,9 +16,9 @@
 | --- | --- |
 | 历史数据库 | `history.db`，以及运行中的 `history.db-wal`、`history.db-shm` |
 | 升级前快照 | `history.db.schema-v<N>.bak`（Rust 内核在每次升级已有数据库前生成并校验，`N` 为升级前的版本） |
-| 旧版升级前快照 | `history.db.pre-1.7.0.bak`（旧版 TS 内核时代可能留下，已于 D1 移除，基准 `5cd67ea`；Rust 内核不生成、不修改） |
+| 旧版升级前快照 | `history.db.pre-1.7.0.bak`（1.7.0 到 2.0.0 的旧版程序可能留下；现在的内核不生成它，也不改它的内容） |
 | API Key 的主密钥 | `secret.key` |
-| 内核日志 | `logs/kernel.log`、`logs/kernel.1.log` … `logs/kernel.4.log`（旧版 TS 内核可能留下 `logs/kernel.prev.log`） |
+| 内核日志 | `logs/kernel.log`、`logs/kernel.1.log` … `logs/kernel.4.log`（旧版程序可能留下 `logs/kernel.prev.log`） |
 | 桌面外壳日志 | `logs/desktop-main.log`、`logs/desktop-kernel.log`，以及对应的 `.prev.log` |
 | 附件 | `uploads/<会话ID>/` |
 | Skill 文件 | `skills/*.md`（项目里还可以有 `.agenthub/skills/*.md`） |
@@ -39,13 +39,13 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 - 启动时，内核读取数据库的结构版本（`PRAGMA user_version`），按顺序补上缺少的迁移步骤；每一步是一个事务，失败就回滚这一步并停止启动。当前结构版本是 11（版本 7 为小世界，版本 8 为本地文件夹项目登记表，版本 9 重建小世界账本与装备表并新增布局、里程碑和隔离表，版本 10 新增组织架构四张表，版本 11 新增本地文件夹项目的两张表）。
 - **每次升级已有数据库前自动备份**：Rust 内核在把已有数据库从旧版本 `N` 升级之前，会用 `VACUUM INTO` 生成并校验 `history.db.schema-v<N>.bak`（该版本已有有效备份时直接复用；全新数据库不生成备份），并在启动时封存其中残留的明文 API Key（[`process.md`](./kernel-contract/process.md#sqlite-database)）。即便如此，仍建议每次升级前按上一节自己做一份完整备份。
-- 旧版 TS 内核（已于 D1 移除，基准 `5cd67ea`）曾在首次升级到 1.7.0 及以后版本时生成一次性快照 `history.db.pre-1.7.0.bak`；它早于 API Key 加密，里面的 Key 可能是明文，Rust 内核从不生成、也不修改它。不再需要时可以自己删除。
+- 数据目录里可能有旧版程序首次升级到 1.7.0 及以后版本时生成的一次性快照 `history.db.pre-1.7.0.bak`。它早于 API Key 加密，里面的 Key 可能是明文。现在的内核不生成它，也不改它的内容；macOS 和 Linux 上启动时只把它的权限收紧为仅本人可读写（0600）。不再需要时可以自己删除。
 - **回退到旧版**：退出应用，留存当前的 `.agenthub`，再恢复升级前做的完整备份，装回旧版应用。
-- **什么时候不能直接回退**：Rust 内核会拒绝打开比自己支持的版本（当前为 11）更新的数据库，不修改原文件也不生成 `-wal`/`-shm` 就退出（报错原文：`数据库版本 <found> 高于本内核支持的版本 11，请使用更新的内核；数据库未被改动`）。旧版 TS 内核（已于 D1 移除，基准 `5cd67ea`）过去不检查数据库是否比程序新，直接打开新版数据库不会拒绝，也不会执行新版同意规则。回退到旧版时请先退出应用，恢复对应的 `history.db.schema-v<N>.bak`（复制为 `history.db`，配同期的 `uploads`）或升级前做的完整备份（若回退到 1.7.0 以前的版本，可用旧版留下的 `history.db.pre-1.7.0.bak`）。
+- **什么时候不能直接回退**：Rust 内核会拒绝打开比自己支持的版本（当前为 11）更新的数据库，不修改原文件也不生成 `-wal`/`-shm` 就退出（报错原文：`数据库版本 <found> 高于本内核支持的版本 11，请使用更新的内核；数据库未被改动`）。上游 v2.0.0 及更早的程序不做这项检查：它会直接打开新版数据库，也不执行本 fork 的同意规则，所以不要用它打开升级过的数据库。回退到旧版时请先退出应用，恢复对应的 `history.db.schema-v<N>.bak`（复制为 `history.db`，配同期的 `uploads`）或升级前做的完整备份（若回退到 1.7.0 以前的版本，可用旧版留下的 `history.db.pre-1.7.0.bak`）。
 
 ## 日志怎么看，哪些会打码
 
-- 内核写 `logs/kernel.log`（JSON 行），超过 5 MiB 时按 `kernel.1.log` … `kernel.4.log` 轮换，最老的丢弃（旧版 TS 内核可能留下 `kernel.prev.log`）。桌面外壳写 `desktop-main.log` 和 `desktop-kernel.log`（后者包含内核的标准输出和错误输出），同样 5 MB 轮换。
+- 内核写 `logs/kernel.log`（JSON 行），超过 5 MiB 时按 `kernel.1.log` … `kernel.4.log` 轮换，最老的丢弃（旧版程序可能留下 `kernel.prev.log`）。桌面外壳写 `desktop-main.log` 和 `desktop-kernel.log`（后者包含内核的标准输出和错误输出），同样 5 MB 轮换。
 - 菜单「视图 → 打开运行日志目录」可以直接打开这个文件夹。已连接的界面也能通过 `GET /api/logs/recent` 读取 `kernel.log` 的最后几行（最多 1000 行）。
 - **内核日志每一行写盘前都会打码**：会隐去会话令牌、`Bearer`、`afsec:`、WebSocket 子协议令牌和常见 Key 形态；但工作目录路径、命令名、CLI 输出原文和错误原文不做打码，桌面外壳日志（`desktop-main.log`、`desktop-kernel.log`）也不做打码；如果你在 Shell 里导出了密钥，CLI 自己的输出也可能带出来。分享前请逐行检查。
 
@@ -68,14 +68,18 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 | `内核启动失败`（在 `kernel.log` 或终端里），后面是系统给出的错误 | 内核启动时出错 | 用 `pnpm dev` 时内核固定用 3001 端口（可用 `PORT` 改），端口被占用时会在这里失败；桌面版会自动找空闲端口 |
 | `内核只允许本机回环监听` | 环境变量 `HOST` 或 `AGENT_OFFICE_HOST` 不是 `127.0.0.1` 或 `localhost` | 去掉这个变量 |
 | `升级前备份失败，已停止启动，请检查磁盘和权限: …` | 生成或校验 `history.db.schema-v<N>.bak` 失败（含同名路径不是有效备份文件） | 检查磁盘空间和权限；不要随意删除已有的有效快照 |
-| `[CLI 未安装] 本机未检测到 …` | 派给的 CLI 没扫描到 | 在设置的 CLI 工具页安装或重新扫描；macOS 和 Linux 的桌面版用登录 Shell 的 `PATH` 找程序 |
-| `候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。…` | 项目的检查命令第一次出现或内容变了 | 在设置的调度页核对命令原文，确认或拒绝 |
+| `[CLI 未安装] 本机未检测到 …` | 派给的 CLI 没扫描到 | 在「设置 → 本地工具」安装或重新扫描；macOS 和 Linux 的桌面版用登录 Shell 的 `PATH` 找程序 |
+| `候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。…` | 项目的检查命令第一次出现或内容变了 | 在「设置 → 模型调度」核对命令原文，确认或拒绝 |
 | `单个文件不能超过 25MB` / `一次最多上传 10 个文件` / `本次上传的文件合计不能超过 50MB` | 上传超出限制 | 缩小或分批上传 |
 | `密钥文件长度异常，已保存的 API Key 暂不可用: …` / `无法读取密钥文件，已保存的 API Key 暂不可用: …`（日志） | `secret.key` 损坏或读不到 | 已存的 Key 需要重新输入。下次需要加密时，读不出的密钥文件会被改名为 `secret.key.unusable-<时间戳>` 保留，再生成新密钥 |
-| `本机内核连接失败，请重新启动 AgentFlagship。` / `请从本机打开 AgentFlagship` | 界面没能取得连接，或不是从本机地址打开 | 重启应用；不要用别的地址或在框架里打开界面 |
-| `无法连接，请检查本机内核与开发凭据。` | 浏览器开发模式里凭据不对 | 内核每次重启都会换凭据：重新打开终端提示的凭据文件，刷新页面后再粘贴 |
+| `本地服务连接失败，请重新启动 AgentFlagship。` / `请从本机打开 AgentFlagship` | 界面没能取得连接，或不是从本机地址打开 | 重启应用；不要用别的地址或在框架里打开界面 |
+| `无法连接，请检查本地服务与开发凭据。` | 浏览器开发模式里凭据不对 | 内核每次重启都会换凭据：重新打开终端提示的凭据文件，刷新页面后再粘贴 |
 
-数据库比程序新时，Rust 内核会直接报错并退出：`数据库版本 <found> 高于本内核支持的版本 11，请使用更新的内核；数据库未被改动`（`crates/kernel/src/db.rs:193`）。请升级到更新版本，或退出应用后恢复对应的 `history.db.schema-v<N>.bak` 或升级前完整备份（见上文“什么时候不能直接回退”）。
+数据库比程序新时，Rust 内核会直接报错并退出：`数据库版本 <found> 高于本内核支持的版本 11，请使用更新的内核；数据库未被改动`。请升级到更新版本，或退出应用后恢复对应的 `history.db.schema-v<N>.bak` 或升级前完整备份（见上文“什么时候不能直接回退”）。
+
+## 检查更新查的是哪里
+
+设置里「关于与更新」的“检查更新”只在你点击时联网，查询的是上游仓库 `19871017/agent-office` 的最新发布。上游停在 v2.0.0，那里的安装包**不含本 fork 的修复**；本 fork 目前不发布安装包。所以这项检查说“已是最新”，不代表本 fork 没有新改动；它给出的下载链接也不要用来“升级”。要更新本 fork，请拉取源码重新构建。
 
 ## 安全地重置
 
@@ -94,4 +98,4 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## English
 
-Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 11); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup, and `history.db.pre-1.7.0.bak` is a legacy TypeScript-kernel file never created or modified by Rust), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
+Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 11); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup; a `history.db.pre-1.7.0.bak` comes from an older release and is never created or rewritten, only its file mode is tightened to 0600 on macOS and Linux), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. "Check for updates" in Settings runs only when clicked and asks the upstream repository, whose v2.0.0 installers do not contain this fork's fixes; this fork publishes no installers, so update by building from source. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.

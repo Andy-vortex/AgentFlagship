@@ -55,7 +55,7 @@
 - **没有系统级沙箱。** Git 工作树只分开文件，不限制权限。执行成员和用户确认过的检查脚本以用户身份运行，能读写用户能访问的任何文件（包括本应用的数据目录），也能联网。只在可信项目里授权运行检查。
 - **同一账户下的程序能读一切。** 数据库和 `secret.key` 在同一目录，同一账户的程序可以同时读到两者并解密。加密只防数据库或备份被单独带走。
 - **其他数据不加密。** 会话、消息、草稿、附件、日志都是明文，只靠文件权限保护；Windows 上不设置权限位，依赖用户目录本身的权限。
-- **`history.db.pre-1.7.0.bak` 可能含明文 Key。** 它早于加密步骤生成，为了能回退而保留（见 [`SECRETS.md`](./SECRETS.md)）；Rust 内核生成的 `history.db.schema-v<N>.bak` 会在启动时封存明文 Key（见 [`process.md`](./kernel-contract/process.md#sqlite-database)）。
+- **`history.db.pre-1.7.0.bak` 可能含明文 Key。** 旧版程序在加密之前生成了它，内核为了能回退而保留（见 [`SECRETS.md`](./SECRETS.md)）；Rust 内核生成的 `history.db.schema-v<N>.bak` 会在启动时封存明文 Key（见 [`process.md`](./kernel-contract/process.md#sqlite-database)）。
 - **用户导出的环境变量会传给 CLI。** 包括 Shell 里的 API Key 和代理设置，因为这些 CLI 依赖它们。
 - **进程树收容的剩余边界。** Linux（subreaper 垫片）与 Windows（Job Object）已收容脱离进程组的后代，macOS 进程层 CLI 有管道垫片，但仍只针对非对抗性后代进程（[`platforms.md`](./kernel-contract/platforms.md) 第 15 条、[`open-questions.md`](./kernel-contract/open-questions.md) 第 28–30 条）：同用户下蓄意逃逸的进程无法防范；macOS 终端执行成员无垫片（内核被 `SIGKILL` 时不会自动结束，且脱离会话并切换用户的后代无法归因）；他人用户进程只报告不杀（触发工作树隔离）；Windows 下内核进程 DACL 收紧对 WER 崩溃转储的影响未实测。
 - **MCP stdio 没有令牌。** 同一账户下能启动内核程序的人就能用这个模式访问数据库，这和直接读数据库文件的风险相同。

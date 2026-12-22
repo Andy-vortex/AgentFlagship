@@ -26,8 +26,8 @@
 
 ## 升级前的旧备份
 
-- 第一次运行 1.7.0 或更高版本时，内核会先生成 `~/.agenthub/history.db.pre-1.7.0.bak`，用于回退。已有的这个备份都是在加密功能之前生成的；即使是这次升级才生成，它也早于加密这一步。所以里面的 API Key 仍是明文。
-- 为了保证可以回退，内核不会修改或删除这个备份，只会把它的权限收紧到 0600。
+- 旧版程序（1.7.0 到 2.0.0）第一次运行时会生成 `~/.agenthub/history.db.pre-1.7.0.bak`，用于回退。它早于加密这一步，里面的 API Key 是明文。现在的内核不再生成它。
+- 为了保证可以回退，内核不会改动它的内容，也不会删除它；macOS 和 Linux 上会把它的权限收紧到 0600。
 - 确认不再需要回退后，可以自行删除它；如果怀疑它曾被拷走，请到服务商后台更换 API Key。
 - 加密时会覆盖数据库中被替换的旧数据并清空 WAL；Rust 内核生成的 `history.db.schema-v<N>.bak` 升级前备份也会在启动时封存旧版明文 API Key（`history.db.pre-1.7.0.bak` 仍保持明文以便回退），同时会清理超过 10 分钟的升级备份残留临时文件（`history.db.schema-v<N>.bak.<8 位>.tmp`）。封存后的 `schema-v<N>.bak` 与主库一样，需要同目录的 `secret.key` 才能读出 Key，`secret.key` 丢失时备份里的 Key 也读不出来；用封存后的备份回退到没有加密功能的旧构建时，Key 需要重新填写（别的数据不受影响）。已知限制：如果备份文件被设成只读或正被其他程序打开，本次启动无法完成封存，会记录警告并在下次启动重试——在那之前该备份里仍是明文。更早的磁盘快照或系统备份不受影响。
 
@@ -37,4 +37,4 @@
 
 ## English summary
 
-Provider API keys are stored encrypted (AES-256-GCM, versioned `afsec:v1:` format). The 32-byte master key is `~/.agenthub/secret.key` (mode 0600), kept outside the database and its `VACUUM INTO` backups; if it is missing or wrong, saved keys read as empty and must be entered again. On macOS and Linux the data directory is 0700 and its files 0600, tightened on every start. This protects database files and backups that leave the machine without the key file; it does not protect against another process running as the same user. Pre-upgrade backups created by the Rust kernel (`history.db.schema-v<N>.bak`) have their legacy plaintext keys sealed at start (they rely on the same `secret.key`, and rolling back to a build without encryption requires re-entering keys), and stale upgrade-backup temp files older than 10 minutes are removed on start; if a backup is read-only or held open by another program, sealing logs a warning and retries on the next start (leaving that backup plaintext until then). The TypeScript upgrade backup (`history.db.pre-1.7.0.bak`) is always taken before encryption and stays plaintext for rollback; only its permissions are tightened. OS keychain storage is not implemented yet.
+Provider API keys are stored encrypted (AES-256-GCM, versioned `afsec:v1:` format). The 32-byte master key is `~/.agenthub/secret.key` (mode 0600), kept outside the database and its `VACUUM INTO` backups; if it is missing or wrong, saved keys read as empty and must be entered again. On macOS and Linux the data directory is 0700 and its files 0600, tightened on every start. This protects database files and backups that leave the machine without the key file; it does not protect against another process running as the same user. Pre-upgrade backups created by the Rust kernel (`history.db.schema-v<N>.bak`) have their legacy plaintext keys sealed at start (they rely on the same `secret.key`, and rolling back to a build without encryption requires re-entering keys), and stale upgrade-backup temp files older than 10 minutes are removed on start; if a backup is read-only or held open by another program, sealing logs a warning and retries on the next start (leaving that backup plaintext until then). The backup older releases left (`history.db.pre-1.7.0.bak`) was always taken before encryption and stays plaintext for rollback; only its permissions are tightened. OS keychain storage is not implemented yet.
