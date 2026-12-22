@@ -611,7 +611,8 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     }
     // What the record says was written is never written a second time, whatever the user did since.
     let record = if earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(id).is_some()) {
-        written(earlier.clone(), fates.contains_key(id))
+        // Filed by the start already: that it was cut off is still said.
+        written(earlier.clone(), fates.contains_key(id) || earlier["completedAfterRestart"] == true)
     } else {
         write(state, &place, run, overwrite).await?
     };

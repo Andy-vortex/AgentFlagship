@@ -284,6 +284,7 @@ async fn a_write_back_that_was_cut_off_is_finished_by_the_next_start() {
         let now = f.run(RUN).await.unwrap();
         assert_eq!((&now["phase"], &now["settled"]), (&json!("PUBLISHED"), &json!(true)), "{n}: {now}");
         assert!(now["summary"].as_str().unwrap().contains("上次写回被中断"), "{n}: {now}");
+        assert!(now["writeBack"]["message"].as_str().unwrap().contains("上次写回被中断"), "{n}: {now}");
         f.undo().await.unwrap();
         assert_eq!(read(f.user.join("别的.txt")), "别的\n", "{n}");
         f.finished().await;

@@ -6,7 +6,7 @@ The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole loc
 
 | file | what | made how |
 |---|---|---|
-| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (109: 108 under `/api`, plus the static UI; 24 of them `x-kernel: rust-only`, see "Small world", "Local folder projects" and "Organization"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
+| [`openapi.yaml`](./openapi.yaml) | Every HTTP route (110: 109 under `/api`, plus the static UI; 25 of them `x-kernel: rust-only`, see "Small world", "Local folder projects" and "Organization"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
 | [`world-operations.json`](./world-operations.json) | Declaration of the 12 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs:38-58` | written |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 23 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
@@ -85,9 +85,9 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 
 | | covered | total | notes |
 |---|---|---|---|
-| HTTP routes with at least one conformance case | 109 | 109 | 85 shared routes plus the rust-only ones: 12 world routes (`world-*.test.ts`), 9 local folder routes (`local-projects.test.ts`) and 3 organization routes (`org.test.ts`) |
-| HTTP routes with a success case | 109 | 109 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts`; local folder routes through `local-projects.test.ts`; organization routes through `org.test.ts` |
-| `/api` routes refused without token / with a wrong token | 108 | 108 | one generic test walks every operation in `openapi.yaml` |
+| HTTP routes with at least one conformance case | 110 | 110 | 85 shared routes plus the rust-only ones: 12 world routes (`world-*.test.ts`), 9 local folder routes (`local-projects.test.ts`), the undo of a write-back (`local-write-back.test.ts`) and 3 organization routes (`org.test.ts`) |
+| HTTP routes with a success case | 110 | 110 | plan, team, thread, delivery, recovery, plugin and workspace-command routes are reached through scripted supervisor and worker stubs (`flow-*.test.ts`); world routes through `world-*.test.ts`; local folder routes through `local-projects.test.ts`; organization routes through `org.test.ts` |
+| `/api` routes refused without token / with a wrong token | 109 | 109 | one generic test walks every operation in `openapi.yaml` |
 | Server events observed (and schema-checked) | 23 | 23 | 16 core events plus the rust-only ones: 5 world events (`world-*.test.ts`), `LOCAL_PROJECT_UPDATED` (`local-projects.test.ts`) and `ORG_UPDATED` (`org.test.ts`) |
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
