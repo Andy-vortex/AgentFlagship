@@ -8,7 +8,7 @@ import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world
 import { lookupAsset } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
 import { ROOM_CHAIN } from './officeWorld.ts';
-import { FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, SEASON_MODELS, type FurnitureModel } from './furniture.ts';
+import { CUSHION_MODELS, FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, SEASON_MODELS, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
 const ROOM_FIXTURES: ReadonlySet<string> = new Set(['desk', 'computerKeyboard', 'computerMouse', 'computerScreen']);
@@ -40,6 +40,11 @@ export const FURNITURE_ALIASES: Readonly<Record<string, FurnitureModel>> = Objec
   'furniture.pool.pink': SEASON_MODELS.pool,
   'furniture.cherry-tree.pink': SEASON_MODELS.cherryTree,
   'furniture.pumpkins.carved': SEASON_MODELS.pumpkins,
+  // The pack's pillows stand on edge like boards.
+  'furniture.pillow.default': CUSHION_MODELS.pillow,
+  'furniture.pillow-blue.default': CUSHION_MODELS.pillowBlue,
+  'furniture.pillow-long.default': CUSHION_MODELS.pillowLong,
+  'furniture.pillow-blue-long.default': CUSHION_MODELS.pillowBlueLong,
 });
 
 /**
@@ -135,10 +140,10 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [MADE_MODELS.statue]: { w: 0.683, h: 1.272, d: 0.46 },
   [MADE_MODELS.meetingTable]: { w: 1.2, h: 0.386, d: 0.7 },
   // Block SW-E: the cushions, and what is drawn by scene/seasonFurniture.ts.
-  [FURNITURE_MODELS.pillow]: { w: 0.23, h: 0.222, d: 0.088 },
-  [FURNITURE_MODELS.pillowBlue]: { w: 0.23, h: 0.129, d: 0.063 },
-  [FURNITURE_MODELS.pillowLong]: { w: 0.387, h: 0.222, d: 0.088 },
-  [FURNITURE_MODELS.pillowBlueLong]: { w: 0.517, h: 0.222, d: 0.088 },
+  [CUSHION_MODELS.pillow]: { w: 0.377, h: 0.129, d: 0.377 },
+  [CUSHION_MODELS.pillowBlue]: { w: 0.339, h: 0.105, d: 0.339 },
+  [CUSHION_MODELS.pillowLong]: { w: 0.469, h: 0.122, d: 0.305 },
+  [CUSHION_MODELS.pillowBlueLong]: { w: 0.493, h: 0.117, d: 0.275 },
   [SEASON_MODELS.lanternStand]: { w: 0.418, h: 0.932, d: 0.2 },
   [SEASON_MODELS.kumquat]: { w: 0.351, h: 0.66, d: 0.361 },
   [SEASON_MODELS.moonLamp]: { w: 0.327, h: 0.664, d: 0.329 },

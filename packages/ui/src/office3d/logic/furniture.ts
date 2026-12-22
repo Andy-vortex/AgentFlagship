@@ -8,8 +8,8 @@ import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 export type { Placement } from './layout.ts';
 
 /**
- * The 71 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
- * own pieces and every model a catalog item is drawn with (blocks WU4, K6 and SW-E moved 19, 32 and 4 of them out of staging).
+ * The 67 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
+ * own pieces and every model a catalog item is drawn with (blocks WU4 and K6 moved 19 and 32 of them out of staging).
  */
 export const FURNITURE_MODELS = {
   bear: '/models/furniture/bear.glb',
@@ -80,11 +80,6 @@ export const FURNITURE_MODELS = {
   plantSmall3: '/models/furniture/plantSmall3.glb',
   chairCushion: '/models/furniture/chairCushion.glb',
   chairModernCushion: '/models/furniture/chairModernCushion.glb',
-  // Block SW-E: cushions to sit on the floor.
-  pillow: '/models/furniture/pillow.glb',
-  pillowBlue: '/models/furniture/pillowBlue.glb',
-  pillowLong: '/models/furniture/pillowLong.glb',
-  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
 } as const;
 
 /** Pieces drawn by code (scene/madeFurniture.ts): these names are never fetched. */
@@ -107,15 +102,27 @@ export const SEASON_MODELS = {
   cherryTree: 'made:cherry-tree',
   pumpkins: 'made:pumpkins',
 } as const;
+/** Cushions that lie on the floor (scene/cushions.ts). */
+export const CUSHION_MODELS = {
+  pillow: 'made:pillow',
+  pillowBlue: 'made:pillow-blue',
+  pillowLong: 'made:pillow-long',
+  pillowBlueLong: 'made:pillow-blue-long',
+} as const;
+export type CushionModel = (typeof CUSHION_MODELS)[keyof typeof CUSHION_MODELS];
 export type SeasonModel = (typeof SEASON_MODELS)[keyof typeof SEASON_MODELS];
-export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel;
+export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel | CushionModel;
 
 export function isSeasonModel(name: unknown): name is SeasonModel {
   return (Object.values(SEASON_MODELS) as unknown[]).includes(name);
 }
 
+export function isCushionModel(name: unknown): name is CushionModel {
+  return (Object.values(CUSHION_MODELS) as unknown[]).includes(name);
+}
+
 export function isMadeModel(name: unknown): name is MadeModel {
-  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name);
+  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name) || isCushionModel(name);
 }
 
 /** Models with narrow gaps between their parts: a sliver of what is inside shows here and there, so all of it is drawn. */

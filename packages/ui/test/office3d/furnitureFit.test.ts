@@ -11,7 +11,7 @@ import {
   fitScale, furnitureModelOf, furnitureScale,
 } from '../../src/office3d/logic/catalogArt.ts';
 import { gridPieces, type FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
-import { FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
+import { CUSHION_MODELS, FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { bakeModel, modelBatch } from '../../src/office3d/scene/instancing.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 
@@ -82,6 +82,10 @@ test('W3: the long sofa is the long design sofa; the corner sofa and the chaise 
     'furniture.pool.pink': SEASON_MODELS.pool,
     'furniture.cherry-tree.pink': SEASON_MODELS.cherryTree,
     'furniture.pumpkins.carved': SEASON_MODELS.pumpkins,
+    'furniture.pillow.default': CUSHION_MODELS.pillow,
+    'furniture.pillow-blue.default': CUSHION_MODELS.pillowBlue,
+    'furniture.pillow-long.default': CUSHION_MODELS.pillowLong,
+    'furniture.pillow-blue-long.default': CUSHION_MODELS.pillowBlueLong,
   });
   assert.equal(furnitureModelOf('furniture.lounge-sofa-long.default'), FURNITURE_MODELS.loungeDesignSofa);
   for (const [id, file] of [['furniture.corner-sofa', 'loungeSofaCorner'], ['furniture.chaise-sofa', 'loungeSofaLong']]) {
