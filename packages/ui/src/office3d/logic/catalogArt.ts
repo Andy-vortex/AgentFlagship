@@ -141,7 +141,7 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [FURNITURE_MODELS.pillowBlueLong]: { w: 0.517, h: 0.222, d: 0.088 },
   [SEASON_MODELS.lanternStand]: { w: 0.418, h: 0.932, d: 0.2 },
   [SEASON_MODELS.kumquat]: { w: 0.351, h: 0.66, d: 0.361 },
-  [SEASON_MODELS.moonLamp]: { w: 0.327, h: 0.664, d: 0.331 },
+  [SEASON_MODELS.moonLamp]: { w: 0.327, h: 0.664, d: 0.329 },
   [SEASON_MODELS.christmasTree]: { w: 0.379, h: 0.927, d: 0.43 },
   [SEASON_MODELS.gifts]: { w: 0.44, h: 0.304, d: 0.398 },
   [SEASON_MODELS.beachSet]: { w: 0.744, h: 0.844, d: 0.72 },
