@@ -472,6 +472,39 @@ async fn a_changing_file_is_tried_three_times_then_left_out() {
     assert_eq!(snapshot(&user, true), before);
 }
 
+// a09: the per-file limit holds for what is copied, not for what the scan saw.
+#[tokio::test]
+async fn a_file_that_grows_past_the_limit_after_the_scan_is_left_out() {
+    let (user, _data, area) = setup("l4b-grown");
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        put(&user, name, b"small");
+    }
+    let options = ScanOptions { single_file_bytes: 8, ..ScanOptions::v1() };
+    // The first copied file makes the next one grow: to the limit, then past it.
+    let grow = |bytes: &'static [u8]| {
+        let user = user.to_path_buf();
+        let after = move |_: &str, n: u64| if n == 1 { fs::write(user.join("2.txt"), bytes) } else { Ok(()) };
+        Fake { after: Some(Box::new(after)), ..Fake::default() }
+    };
+    let outcome = import_plain(&area, &options, &grow(b"nine byte")).await.unwrap();
+    assert_eq!(outcome.skipped, vec![Skipped { rel: "2.txt".into(), reason: NOW_TOO_LARGE.into() }]);
+    assert_eq!(tracked(&area.mirror()), ["1.txt", "3.txt"]);
+    assert!(!area.mirror().join("2.txt").exists());
+    // A sync: exactly the limit comes in; past it, the copy keeps what it has.
+    for (name, bytes) in [("1.txt", b"changed"), ("2.txt", b"seven b")] {
+        put(&user, name, bytes);
+    }
+    let outcome = sync_plain(&area, &options, &grow(b"8 bytes!")).await.unwrap();
+    assert_eq!((outcome.skipped, outcome.kept), (vec![], vec![]));
+    assert_eq!(fs::read(area.mirror().join("2.txt")).unwrap(), b"8 bytes!");
+    put(&user, "1.txt", b"again");
+    put(&user, "2.txt", b"seven c");
+    let outcome = sync_plain(&area, &options, &grow(b"nine byte")).await.unwrap();
+    assert!(format!("{:?}{:?}", outcome.skipped, outcome.kept).contains("2.txt"));
+    assert_eq!(fs::read(area.mirror().join("2.txt")).unwrap(), b"8 bytes!");
+    assert_eq!(git_text(&area.mirror(), &["status", "--porcelain"]), "");
+}
+
 // L3: a file that cannot be read at copy time (in use, no permission, now only in the cloud) is
 // listed; the rest is imported.
 #[tokio::test]

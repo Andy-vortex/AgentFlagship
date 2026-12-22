@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
 import { kernelFeatures, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
 // Frozen TypeScript-kernel (schema v6) fixtures generated at commit 5cd67ea before D1 removed
 // packages/kernel. Each test copies a fixture into a fresh temp directory (never mutating the
@@ -768,7 +768,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     const ca = contents(frozenTsHome);
     const cb = contents(kernel.home);
     const world = [...V7_TABLES.filter(name => !name.startsWith('sqlite_')), ...WORLD_V9_TABLES];
-    assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, 'local_projects', ...ORG_TABLES].sort(), 'the only extra tables are the world tables, local_projects and the organization');
+    assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, ...LOCAL_TABLES, ...ORG_TABLES].sort(), 'the only extra tables are the world tables, the local folder tables and the organization');
     const rustSteps = cb.schema_migrations.filter(row => !ca.schema_migrations.includes(row)).map(row => JSON.parse(String(row)));
     assertRustStepsThrough9(rustSteps, latest);
     for (const table of Object.keys(ca)) {
@@ -782,7 +782,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     assert.deepEqual([profile[0].id, profile[0].display_name, profile[0].revision], [1, '我的办公室', 1]);
     assert.ok(profile[0].economy_started_at > 0 && profile[0].economy_started_at === profile[0].updated_at);
     for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(withoutTeam(table, cb[table]), [], `${table} starts empty`);
-    assert.deepEqual(cb.local_projects, [], 'local_projects starts empty');
+    for (const table of LOCAL_TABLES) assert.deepEqual(cb[table], [], `${table} starts empty`);
   });
 });
 

@@ -490,6 +490,7 @@ paths:
                   - "LOCAL_FOLDER_IS_GIT"
                   - "GIT_MISSING"
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/inspect":
@@ -666,6 +667,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -676,7 +678,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project and one import: the question is used up, a folder that has grown past what the user saw asks again, and a folder past the limits is refused whatever was answered."
+      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project at this folder and the size the question told: the question is used up, later refreshes and syncs that find no more files and no more bytes do not ask, a folder that has grown past either asks again, and a folder past the limits is refused whatever was answered. While a plan, a dispatch or a run uses the copy it is refused with LOCAL_PROJECT_IN_USE and the question stays open."
       parameters:
         - name: "id"
           in: "path"
@@ -727,6 +729,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
                   - "LOCAL_PROJECT_ASK_GONE"
         "500":
@@ -774,7 +777,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again: an answer counts for one import."
+      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again only when it has more files or more bytes than the user agreed to. Refused with LOCAL_PROJECT_IN_USE while a plan, a dispatch or a run uses the copy, in this process or another one."
       parameters:
         - name: "id"
           in: "path"
@@ -810,6 +813,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"

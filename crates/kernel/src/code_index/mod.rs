@@ -465,6 +465,13 @@ impl Indexer {
     }
 }
 
+/// The folder the supervisor's code tools read for `workspace`: the internal copy of a local folder
+/// project, any other folder itself (`normalize_root`).
+pub async fn readable_root(state: &Shared, workspace: &str) -> ApiResult<String> {
+    let folder = crate::local::work::reading_folder(state, workspace).await.map_err(|e| ApiError::conflict(e, None))?;
+    Ok(normalize_root(&folder))
+}
+
 /// `path.resolve(workspacePath)`.
 pub fn normalize_root(path: &str) -> String {
     let path = Path::new(path);

@@ -665,10 +665,17 @@ pub(crate) fn test_state_with_pty(
     make: impl FnOnce(crate::pty::PtyEvents) -> crate::pty::PtyManager,
 ) -> (crate::util::TestDir, Shared) {
     let dir = crate::util::test_dir(tag);
-    let db = crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn);
+    let state = test_state_in(&dir, make);
+    (dir, state)
+}
+
+/// A state on `dir`; a second one on the same folder stands for another kernel process.
+#[cfg(test)]
+pub(crate) fn test_state_in(dir: &std::path::Path, make: impl FnOnce(crate::pty::PtyEvents) -> crate::pty::PtyManager) -> Shared {
+    let db = crate::db::Db::start(crate::db::open_database(dir).unwrap().conn);
     let hub = Arc::new(crate::server::Hub::default());
     let pty = make(crate::server::pty_events(hub.clone()));
-    let state = Arc::new(AppState {
+    Arc::new(AppState {
         access: crate::access::Access::new(0, false),
         db,
         secrets: Arc::new(crate::secret::SecretBox::new(dir.join("secret.key"))),
@@ -682,12 +689,11 @@ pub(crate) fn test_state_with_pty(
         cli_store: std::sync::RwLock::new(vec![]),
         first_installed_cli: "claude".into(),
         orchestrator: crate::orchestrator::Orchestrator::default(),
-        quotas: crate::quota::Tracker::load(&dir),
-        skills: crate::skills::Library::open(&dir),
+        quotas: crate::quota::Tracker::load(dir),
+        skills: crate::skills::Library::open(dir),
         relays: crate::relays::Cache::default(),
         code_index: crate::code_index::Indexer::default(),
-    });
-    (dir, state)
+    })
 }
 
 #[cfg(test)]

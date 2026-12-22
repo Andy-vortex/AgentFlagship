@@ -6,7 +6,7 @@
 //! through `Area`, which refuses any path outside the project's data folder, and a test reads this
 //! file to hold that. The only program started is git, through the kernel's child process layer
 //! (`worktree::git_limited`: no window, no prompt, a time limit). `jobs.rs` calls it for the
-//! routes; the orchestrator (L7) comes later.
+//! routes and, through `work.rs`, for the orchestrator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
@@ -76,6 +76,8 @@ pub const RESERVED: &str = "名字与内部副本自己的 .git 冲突，未纳�
 pub const CASE_TWIN: &str = "与另一个文件只差大小写，未纳入";
 pub const NOW_CLOUD: &str = "只在云端，未纳入";
 pub const GONE: &str = "复制时已不在，未纳入";
+/// It grew past the per-file limit after the scan admitted it.
+pub const NOW_TOO_LARGE: &str = "复制时已超过单个文件的上限，未纳入";
 pub const NOT_REGULAR: &str = "复制时已不是普通文件，未纳入";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,9 +546,11 @@ enum Copied {
 }
 
 /// Copies one user file onto `dest` through `.git/<COPY_TMP>`: stamp, read, stamp again; a file
-/// that changed meanwhile is tried `COPY_ATTEMPTS` times. Problems of the user's file come back as
-/// `Skipped`; problems of the mirror are errors.
-fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Path) -> Result<Copied, MirrorError> {
+/// that changed meanwhile is tried `COPY_ATTEMPTS` times. The per-file limit `max` is checked again
+/// here, and no more is ever read than the file had at the first stamp: it may have grown since the
+/// scan, or grow while it is read. Problems of the user's file come back as `Skipped`; problems of
+/// the mirror are errors.
+fn copy_one(area: &Area, source: &dyn Source, max: u64, src: &Path, tmp: &Path, dest: &Path) -> Result<Copied, MirrorError> {
     for attempt in 0..COPY_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(RETRY_PAUSE);
@@ -561,8 +565,12 @@ fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Pat
         if before.cloud {
             return Ok(Copied::Skipped(NOW_CLOUD.to_string()));
         }
+        if before.len > max {
+            return Ok(Copied::Skipped(NOW_TOO_LARGE.to_string()));
+        }
         let mut reader = match source.read(src) {
-            Ok(file) => file,
+            // One byte more than expected is enough to see that it grew.
+            Ok(file) => file.take(before.len.saturating_add(1)),
             Err(e) => return Ok(Copied::Skipped(read_problem(&e))),
         };
         let filled = area.fill(tmp, &mut reader, before.modified)?;
@@ -706,9 +714,11 @@ struct Copying {
     skipped: Vec<Skipped>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_all(
     area: &Area,
     repo: &Path,
+    max: u64,
     files: &[&Entry],
     unchanged: &dyn Fn(&Entry, &Path) -> bool,
     source: &dyn Source,
@@ -725,7 +735,7 @@ fn copy_all(
         if unchanged(entry, &dest) {
             continue;
         }
-        match copy_one(area, source, &under(&area.root, &entry.rel), &tmp, &dest)? {
+        match copy_one(area, source, max, &under(&area.root, &entry.rel), &tmp, &dest)? {
             Copied::Done(n) => {
                 source.copied(&entry.rel).map_err(|e| io_error("写内部副本", e))?;
                 done.copied += 1;
@@ -799,7 +809,7 @@ async fn build(
     run_git(staging, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."], SMALL_GIT_LIMIT).await?;
     configure(area, staging, &area.mirror(), options).await?;
     let (files, mut skipped) = screen(&report.files);
-    let copying = copy_all(area, staging, &files, &|_, _| false, source, cancel, progress)?;
+    let copying = copy_all(area, staging, options.single_file_bytes, &files, &|_, _| false, source, cancel, progress)?;
     skipped.extend(copying.skipped);
     progress(Phase::Recording, copying.copied, copying.bytes);
     git(staging, &["add", "--all", "--force", "--", "."], IMPORT_GIT_LIMIT).await?;
@@ -856,7 +866,7 @@ pub async fn sync(
     // The rules may have changed since the import (L4: `PATCH /api/local-projects/{id}`).
     area.put(&mirror.join(".git").join("info").join("exclude"), exclude_text(options).as_bytes())?;
     let before = head(&mirror).await?;
-    match update(area, &mirror, report, source, cancel, progress).await {
+    match update(area, &mirror, report, options, source, cancel, progress).await {
         Ok(mut outcome) => {
             outcome.repaired = repaired;
             Ok(outcome)
@@ -903,6 +913,7 @@ async fn update(
     area: &Area,
     mirror: &Path,
     report: ScanReport,
+    options: &ScanOptions<'_>,
     source: &dyn Source,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase, u64, u64),
@@ -934,7 +945,7 @@ async fn update(
     let same = |entry: &Entry, dest: &Path| {
         fs::symlink_metadata(dest).is_ok_and(|m| m.is_file() && m.len() == entry.len && m.modified().ok() == entry.modified)
     };
-    let copying = copy_all(area, mirror, &files, &same, source, cancel, progress)?;
+    let copying = copy_all(area, mirror, options.single_file_bytes, &files, &same, source, cancel, progress)?;
     for skip in &copying.skipped {
         if tracked.contains(&skip.rel) {
             kept.push(skip.rel.clone());

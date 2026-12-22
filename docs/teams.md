@@ -32,7 +32,7 @@
 
 执行 `node scripts/kernel-rs.mjs --only flow-team.test.ts`。真实 Git/SQLite，模型为替身；断言成员锁定、双击幂等、执行文件和复核、重启回读。pnpm build 后可用安装了 Chrome 和 Playwright 的 Python 执行 python3 scripts/verify-team-browser.py /tmp/af-team-proof；预览使用真实内核与合成项目，拦截最终批准请求核对载荷，不执行外部模型。真实 CLI 独立用例在隔离仓库用单人模板锁定 Codex 返回指定文本，由测试夹具写入，Claude 对候选复核；不是自由编程能力评测。
 
-v1.8.0 没有数据库结构变更；当前数据库结构已是版本 10，降级到更早的程序前请先看 [运行手册](./OPERATIONS.md#升级自动备份与回退)。升级前退出并保留 v1.7.0 应用和整个 ~/.agenthub/，独立保存 Git 及未提交数据。降级前退出，另存新版数据后还原配套旧副本和旧应用；不要混用不同版本快照的 WAL/SHM。详见 [工作台数据说明](./workbench.md)。
+v1.8.0 没有数据库结构变更；当前数据库结构已是版本 11，降级到更早的程序前请先看 [运行手册](./OPERATIONS.md#升级自动备份与回退)。升级前退出并保留 v1.7.0 应用和整个 ~/.agenthub/，独立保存 Git 及未提交数据。降级前退出，另存新版数据后还原配套旧副本和旧应用；不要混用不同版本快照的 WAL/SHM。详见 [工作台数据说明](./workbench.md)。
 
 ## English
 

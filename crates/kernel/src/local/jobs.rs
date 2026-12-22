@@ -1,8 +1,9 @@
 //! Imports and refreshes of local folder projects: at most one operation per project at a time, the
 //! live progress, and the question a large folder raises. A question belongs to one project and one
 //! scan; answering it takes it out of the table, and the [`Grant`] made from the answer is used up
-//! by the one import it starts. This module cannot say yes itself: the answer is built only by
-//! `routes::answer`.
+//! by the one import it starts; the size the user agreed to is kept (`registry::size_consent`), so
+//! only a folder that grew past it asks again. This module cannot say yes itself: the answer is
+//! built only by `routes::answer`.
 //!
 //! The table is memory only. After a restart nothing runs and no question is open; a project whose
 //! first import did not end is shown as interrupted (`view::project`).
@@ -21,6 +22,7 @@ use super::registry::{self, LocalProject, Status};
 use super::rules::Rules;
 use super::scan::{self, ScanError, ScanOptions, ScanReport, Thresholds, UserApproval};
 use super::view::{self, Problem};
+use super::work;
 use crate::error::{ApiError, ApiResult};
 use crate::server::Shared;
 use crate::{logging, util};
@@ -116,10 +118,43 @@ fn table() -> MutexGuard<'static, HashMap<String, Slot>> {
 pub struct Turn {
     id: String,
     cancel: Arc<AtomicBool>,
+    /// The question and the problem it took off the table, for `refuse`.
+    before: Option<(Option<Ask>, Option<Problem>)>,
+    /// The project's own lock, shared with everything the orchestrator does (`work::claim`).
+    held: Option<work::Turn>,
+}
+
+impl Turn {
+    /// Takes the project's lock too, or, when a run or a dispatch has the project, ends this turn as
+    /// if it had never begun; `ask` is the question `take_ask` took for it.
+    pub async fn claim(mut self, state: &Shared, project: &LocalProject, ask: Option<Ask>) -> ApiResult<(Turn, Option<Ask>)> {
+        match work::claim(state, project).await {
+            Ok(held) => {
+                self.held = Some(held);
+                self.before = None;
+                Ok((self, ask))
+            }
+            Err(error) => {
+                self.refuse(ask);
+                Err(error)
+            }
+        }
+    }
+
+    /// Ends a turn that did nothing: an open question and the last problem stay as they were.
+    pub fn refuse(mut self, ask: Option<Ask>) {
+        let (open, problem) = self.before.take().unwrap_or_default();
+        if let Some(slot) = table().get_mut(&self.id) {
+            slot.ask = ask.or(open);
+            slot.problem = problem;
+        }
+    }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        // The lock first: whoever sees the project idle can take it at once.
+        self.held = None;
         if let Some(slot) = table().get_mut(&self.id) {
             slot.running = None;
         }
@@ -138,9 +173,8 @@ fn occupy(slot: &mut Slot, id: &str, status: &'static str) -> Turn {
     let cancel = Arc::new(AtomicBool::new(false));
     let running = Running { status, files: 0, bytes: 0, total_files: None, total_bytes: None, started_at: util::now_ms() };
     slot.running = Some((running, cancel.clone()));
-    slot.ask = None;
-    slot.problem = None;
-    Turn { id: id.to_string(), cancel }
+    let before = Some((slot.ask.take(), slot.problem.take()));
+    Turn { id: id.to_string(), cancel, before, held: None }
 }
 
 /// Takes the project for one operation. An open question is dropped: it was about an older scan.
@@ -240,7 +274,15 @@ pub fn start(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Gr
 /// One operation from scan to stored result.
 pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>, source: &dyn Source) {
     let approval = grant.and_then(|g| g.redeem(&project));
-    let result = operate(state, &project, &turn, approval.as_ref(), source).await;
+    let mut last: Option<(Phase, Instant)> = None;
+    let mut progress = |phase: Phase, files: u64, bytes: u64| {
+        note(&project.id, phase, files, bytes);
+        if last.is_none_or(|(p, at)| p != phase || at.elapsed() >= PROGRESS_EVERY) {
+            last = Some((phase, Instant::now()));
+            announce(state, &project);
+        }
+    };
+    let result = operate(state, &project, &turn.cancel, approval, source, &mut progress).await;
     let had_copy = project.last_sync_sha.is_some();
     let mut report = None;
     let mut ask = None;
@@ -249,7 +291,7 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     match result {
         Ok(outcome) => {
             report = Some(view::report(&outcome.report, Some(&outcome)));
-            synced = Some(outcome.head);
+            synced = Some((outcome.head, outcome.committed));
         }
         Err(MirrorError::NeedsApproval(scan)) => {
             report = Some(view::report(&scan, None));
@@ -276,9 +318,9 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     let row = state
         .db
         .call(move |conn| {
-            if let Some(head) = synced {
+            if let Some((head, committed)) = synced {
                 let tx = conn.transaction()?;
-                registry::record_sync(&tx, &id, &head, util::now_ms()).map_err(|e| ApiError::internal(e.to_string()))?;
+                registry::record_outcome(&tx, &id, &head, committed, util::now_ms()).map_err(|e| ApiError::internal(e.to_string()))?;
                 registry::set_status(&tx, &id, Status::Ready, "")?;
                 tx.commit()?;
             } else if let (Some(problem), false) = (stored, had_copy) {
@@ -319,17 +361,29 @@ fn same_place(root: &Path) -> bool {
         || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
 }
 
-async fn operate(
+/// Brings the copy up to date with the user's folder by the project's own rules, or imports it when
+/// there is no copy yet; for the routes and, on an existing copy, for `work::Hold::sync`. A large
+/// folder goes in with `approval`, or with the size the user agreed to earlier for this folder.
+pub async fn operate(
     state: &Shared,
     project: &LocalProject,
-    turn: &Turn,
-    approval: Option<&UserApproval>,
+    cancel: &AtomicBool,
+    approval: Option<UserApproval>,
     source: &dyn Source,
+    progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
     let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
     if !same_place(&project.root_path) {
         return Err(MirrorError::Scan(ScanError::NotADirectory));
     }
+    let approval = match approval {
+        Some(given) => Some(given),
+        None => {
+            let row = project.clone();
+            let stored = state.db.call(move |conn| Ok(registry::size_consent(conn, &row)?)).await;
+            stored.map_err(|e| MirrorError::Io(e.message))?
+        }
+    };
     let area = Area::new(&base, &project.root_path)?;
     let rules = Rules::of(project);
     let user_rules = rules.scan_rules();
@@ -341,18 +395,10 @@ async fn operate(
         path_prefix_units: state.data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
         stop_after_files: scan::WALK_STOP_FILES,
     };
-    let mut last: Option<(Phase, Instant)> = None;
-    let mut progress = |phase: Phase, files: u64, bytes: u64| {
-        note(&project.id, phase, files, bytes);
-        if last.is_none_or(|(p, at)| p != phase || at.elapsed() >= PROGRESS_EVERY) {
-            last = Some((phase, Instant::now()));
-            announce(state, project);
-        }
-    };
     if area.mirror().join(".git").is_dir() {
-        mirror::sync(&area, &options, source, approval, &turn.cancel, &mut progress).await
+        mirror::sync(&area, &options, source, approval.as_ref(), cancel, progress).await
     } else {
-        mirror::import(&area, &options, source, approval, &turn.cancel, &mut progress).await
+        mirror::import(&area, &options, source, approval.as_ref(), cancel, progress).await
     }
 }
 
@@ -396,6 +442,14 @@ fn explain(id: &str, error: MirrorError) -> Problem {
 
 pub fn busy() -> ApiError {
     ApiError::conflict("这个文件夹正在导入或刷新，等它做完或先取消", Some("LOCAL_PROJECT_BUSY"))
+}
+
+/// A dispatch, a planning or a run has the project; nothing was done.
+pub fn in_use() -> ApiError {
+    ApiError::conflict(
+        "这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过",
+        Some("LOCAL_PROJECT_IN_USE"),
+    )
 }
 
 /// [`begin`] for the routes.

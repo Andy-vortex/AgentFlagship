@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
+import { GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
 import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 
 // Folders that are not Git repositories, opened as projects through an internal copy
@@ -86,8 +87,8 @@ describe('local folder projects', () => {
     assert.deepEqual(snapshot(w.folder), before);
   });
 
-  it('asks before a large folder, takes one answer for one import, and refuses one past the limits', async t => {
-    const w = await open(t, { 'a.txt': 'a', 'b.txt': 'b' }, { AGENTHUB_LOCAL_TEST_FILE_LIMITS: '1,3' });
+  it('asks before a large folder, takes one answer for its size, asks again when it grew, and refuses one past the limits', async t => {
+    const w = await open(t, { 'a.txt': 'a', 'b.txt': 'b' }, { AGENTHUB_LOCAL_TEST_FILE_LIMITS: '1,4' });
     const project = await importFolder(w);
     assert.deepEqual([project.status, project.ask.files, existsSync(copyOf(w, project))], ['NEEDS_APPROVAL', 2, false]);
     const answer = (ask: { id: string }) =>
@@ -99,12 +100,54 @@ describe('local folder projects', () => {
     const used = await answer(project.ask);
     assert.deepEqual([used.status, used.body.code], [409, 'LOCAL_PROJECT_ASK_GONE']);
 
+    const refresh = async () => {
+      w.events.clear();
+      assert.equal((await w.kernel.api('POST /api/local-projects/{id}/refresh', id(project))).status, 202);
+      return settled(w, project.id);
+    };
+    writeFileSync(path.join(w.folder, 'a.txt'), 'A');
+    const same = await refresh();
+    assert.deepEqual([same.status, same.ask], ['READY', null], 'no larger than what the user agreed to');
+    assert.equal(readFileSync(path.join(copyOf(w, project), 'mirror', 'a.txt'), 'utf8'), 'A');
     writeFileSync(path.join(w.folder, 'c.txt'), 'c');
+    const grown = await refresh();
+    assert.deepEqual([grown.status, grown.ask.files], ['NEEDS_APPROVAL', 3]);
+
     writeFileSync(path.join(w.folder, 'd.txt'), 'd');
-    w.events.clear();
-    await w.kernel.api('POST /api/local-projects/{id}/refresh', id(project));
-    const refused = await settled(w, project.id);
+    writeFileSync(path.join(w.folder, 'e.txt'), 'e');
+    const refused = await refresh();
     assert.deepEqual([refused.status, refused.ask, refused.problem.code], ['TOO_LARGE', null, 'LOCAL_PROJECT_TOO_LARGE']);
+  });
+
+  it('plans in the internal copy: the supervisor never works in the folder, and the copy is brought up to date first', async t => {
+    const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] }, reply: { text: '你好。' } } });
+    const folder = path.join(kernel.root, '我的 资料');
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    writeFileSync(path.join(folder, '.env'), 'KEY=1');
+    const w: World = { kernel, events: await kernel.ws<any>(), folder };
+    const project = await importFolder(w);
+    writeFileSync(path.join(folder, 'a.txt'), 'written after the import');
+    const before = snapshot(folder);
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '规划', workspacePath: folder } });
+    assert.equal(created.status, 201);
+    const sessionId = created.body.session.session.id;
+
+    const card = await requestPlan(kernel, w.events, sessionId, GOAL);
+    const mirror = path.join(copyOf(w, project), 'mirror');
+    assert.equal(readFileSync(path.join(mirror, 'a.txt'), 'utf8'), 'written after the import');
+    const { planId } = card.message.planPayload;
+    w.events.clear();
+    const revised = await kernel.api('POST /api/sessions/{id}/plan/revise', { params: { id: sessionId }, body: { planId, messageId: card.message.id, feedback: '拆得更细一些' } });
+    assert.ok(revised.status < 300, JSON.stringify(revised.body));
+    await w.events.waitFor('MESSAGE_UPDATED', e => e.message.planPayload?.revisionCount === 1 && e.message.planPayload.status === 'PENDING', 60_000);
+
+    const supervisors = kernel.calls().filter(c => c.role === 'supervisor' && c.event === 'plan');
+    assert.equal(supervisors.length, 2, JSON.stringify(kernel.calls()));
+    for (const call of supervisors) assert.equal(realpathSync.native(String(call.cwd)), realpathSync.native(mirror));
+    assert.deepEqual(kernel.calls().filter(c => path.resolve(String(c.cwd)) === path.resolve(folder)), []);
+    assert.ok(!existsSync(path.join(mirror, '.env')));
+    assert.deepEqual(snapshot(folder), before);
   });
 
   it('leaves Git projects alone', async t => {

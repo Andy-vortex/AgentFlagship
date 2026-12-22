@@ -11,6 +11,7 @@ use super::plans::{StepResult, agents_updated, emit, msg};
 use super::skill_use::{self, Role};
 use super::store;
 use super::text::{js_head, js_len};
+use crate::repo;
 use crate::server::Shared;
 
 /// `formatAttachmentsForCli`.
@@ -45,6 +46,42 @@ pub fn attachments_for_cli(attachments: &[Value]) -> String {
 }
 
 pub async fn dispatch(
+    state: &Shared,
+    session: &Value,
+    directive: &Directive,
+    assessment: &Assessment,
+    attachments: Vec<Value>,
+    message_id: &str,
+) -> StepResult<()> {
+    let started = start(state, session, directive, assessment, attachments, message_id).await;
+    if started.is_err() && crate::local::work::is_local(state, session["workspacePath"].as_str().unwrap_or_default()).await {
+        put_back(state, session).await;
+    }
+    started
+}
+
+/// A local folder project refuses a mention for ordinary reasons (not imported yet, another run at
+/// work): the session goes back to the state it had in `before`, unless a run of it works by now.
+async fn put_back(state: &Shared, before: &Value) {
+    let sid = before["id"].as_str().unwrap_or_default().to_string();
+    let runs = state.orchestrator.registry().runs_of_session(&sid);
+    if runs.iter().any(|(_, ctl)| !ctl.feedback.load(std::sync::atomic::Ordering::SeqCst)) {
+        return;
+    }
+    let (status, progress) = (before["planStatus"].as_str().unwrap_or("IDLE").to_string(), before["progress"].as_f64());
+    let restored = state
+        .db
+        .call(move |conn| {
+            let now = repo::get_session(conn, &sid)?.unwrap_or(Value::Null);
+            if now["planStatus"] == "EXECUTING" { store::set_status(conn, &sid, &status, progress) } else { Ok(None) }
+        })
+        .await;
+    if let Ok(Some(session)) = restored {
+        emit(state, "SESSION_UPDATED", "session", session);
+    }
+}
+
+async fn start(
     state: &Shared,
     session: &Value,
     directive: &Directive,

@@ -49,9 +49,14 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
     }
     let workspace = hold.as_ref().map_or(workspace, Hold::git_folder);
     if let Some(previous) = plan["previousStageSha"].as_str() {
-        let head =
-            crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], std::time::Duration::from_secs(5)).await;
-        if head.stdout.trim() != previous {
+        let continues = if let Some(hold) = &hold {
+            hold.continues(state, previous).await?
+        } else {
+            let limit = std::time::Duration::from_secs(5);
+            let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
+            head.stdout.trim() == previous
+        };
+        if !continues {
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());
         }
     }
@@ -151,8 +156,16 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         _ => None,
     });
     let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
-    let opts =
-        DispatchOptions { run_id, attachments, locked, allow_auto_publish: true, level, recovery: None, disable_prerequisites: false };
+    let opts = DispatchOptions {
+        run_id,
+        attachments,
+        locked,
+        allow_auto_publish: true,
+        level,
+        recovery: None,
+        disable_prerequisites: false,
+        hold,
+    };
     dispatch(state, session_id, &final_tasks, &goal, opts).await
 }
 
