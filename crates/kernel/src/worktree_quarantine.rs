@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
+#[cfg(test)]
 use crate::error::ApiError;
 use crate::logging;
 use crate::orchestrator::orphans;
@@ -152,15 +153,81 @@ fn serialize(entries: &[Entry]) -> String {
     Value::Array(entries.iter().map(|e| Value::Object(e.0.clone())).collect()).to_string()
 }
 
-fn read_row(conn: &Connection) -> Result<Option<String>, ApiError> {
-    Ok(conn.query_row("SELECT value_json FROM app_settings WHERE key = ?", [SETTINGS_KEY], |row| row.get(0)).optional()?)
+/// Pauses between attempts when another connection still holds the write lock after this
+/// connection's busy timeout; the number of attempts is this length + 1.
+const BUSY_BACKOFF: [std::time::Duration; 4] = [
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(500),
+    std::time::Duration::from_millis(1000),
+];
+
+/// Per-attempt SQLite busy timeout inside a quarantine write so 5 attempts hold the database
+/// thread for at most ~5 s total (matching the connection's default timeout).
+const ATTEMPT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Fallback timeout restored if reading the connection's prior `PRAGMA busy_timeout` fails.
+const DEFAULT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn read_busy_timeout_ms(conn: &Connection) -> rusqlite::Result<u64> {
+    let ms: i64 = conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    Ok(ms.max(0) as u64)
 }
 
-fn write_row(conn: &Connection, text: &str) -> Result<(), ApiError> {
+/// Temporarily caps `conn`'s SQLite busy timeout for one attempt and restores it on drop.
+struct BusyTimeoutGuard<'a> {
+    conn: &'a mut Connection,
+    previous: std::time::Duration,
+}
+
+impl<'a> BusyTimeoutGuard<'a> {
+    fn enter(conn: &'a mut Connection, limit: std::time::Duration) -> rusqlite::Result<Self> {
+        let previous = read_busy_timeout_ms(conn).map(std::time::Duration::from_millis).unwrap_or(DEFAULT_BUSY_TIMEOUT);
+        conn.busy_timeout(limit.min(previous))?;
+        Ok(Self { conn, previous })
+    }
+}
+
+impl Drop for BusyTimeoutGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.busy_timeout(self.previous);
+    }
+}
+
+enum Attempt<V> {
+    Done(V),
+    Busy(String),
+    Failed(String),
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(err.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn read_row_raw(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value_json FROM app_settings WHERE key = ?", [SETTINGS_KEY], |row| row.get(0)).optional()
+}
+
+fn write_row_raw(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
         rusqlite::params![SETTINGS_KEY, text, crate::util::now_ms()],
     )?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn read_row(conn: &Connection) -> Result<Option<String>, ApiError> {
+    Ok(read_row_raw(conn)?)
+}
+
+#[cfg(test)]
+fn write_row(conn: &Connection, text: &str) -> Result<(), ApiError> {
+    write_row_raw(conn, text)?;
     Ok(())
 }
 
@@ -173,8 +240,17 @@ struct Inner {
     backend: Mutex<Backend>,
     /// The last read problem logged; the same problem is logged once until a read is clean.
     last_problem: Mutex<Option<String>>,
+    /// Entries that could not be persisted to SQLite; kept quarantined in this process and flushed
+    /// on the next successful database write.
+    pending: Mutex<Vec<Entry>>,
     #[cfg(test)]
     warn_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    db_attempts: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    attempt_busy_timeout_ms: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    db_busy_timeout_total_ms: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -196,8 +272,15 @@ impl Quarantine {
         Quarantine(Arc::new(Inner {
             backend: Mutex::new(Backend::Memory(text.map(str::to_string))),
             last_problem: Mutex::new(None),
+            pending: Mutex::new(Vec::new()),
             #[cfg(test)]
             warn_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            db_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            attempt_busy_timeout_ms: std::sync::atomic::AtomicU64::new(ATTEMPT_BUSY_TIMEOUT.as_millis() as u64),
+            #[cfg(test)]
+            db_busy_timeout_total_ms: std::sync::atomic::AtomicU64::new(0),
         }))
     }
 
@@ -243,6 +326,32 @@ impl Quarantine {
         self.0.warn_count.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub fn db_attempts_for_test(&self) -> usize {
+        self.0.db_attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn set_attempt_busy_timeout_for_test(&self, timeout: std::time::Duration) {
+        self.0.attempt_busy_timeout_ms.store(timeout.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn db_busy_timeout_total_ms_for_test(&self) -> u64 {
+        self.0.db_busy_timeout_total_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn attempt_busy_timeout(&self) -> std::time::Duration {
+        #[cfg(test)]
+        {
+            std::time::Duration::from_millis(self.0.attempt_busy_timeout_ms.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        #[cfg(not(test))]
+        {
+            ATTEMPT_BUSY_TIMEOUT
+        }
+    }
+
     fn note(&self, problem: Option<String>) {
         let mut last = lock(&self.0.last_problem);
         match problem {
@@ -273,18 +382,21 @@ impl Quarantine {
         let Some(state) = weak.upgrade() else { return Err("数据库不可用".into()) };
         let done = state
             .db
-            .call(move |conn| {
-                let text = read_row(conn)?;
-                let (entries, problem) = parse_list(text.as_deref());
-                let out = inspect(&entries);
-                Ok((out, problem))
+            .call(move |conn| match read_row_raw(conn) {
+                Ok(text) => {
+                    let (entries, problem) = parse_list(text.as_deref());
+                    let out = inspect(&entries);
+                    Ok(Ok((out, problem)))
+                }
+                Err(error) => Ok(Err(error.to_string())),
             })
             .await;
         match done {
-            Ok((out, problem)) => {
+            Ok(Ok((out, problem))) => {
                 self.note(problem);
                 Ok(out)
             }
+            Ok(Err(error)) => Err(error),
             Err(error) => Err(error.message),
         }
     }
@@ -296,7 +408,7 @@ impl Quarantine {
     async fn transact<T, F>(&self, change: F) -> Result<T, String>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Vec<Entry>) -> (T, bool) + Send + 'static,
+        F: Fn(&mut Vec<Entry>) -> (T, bool) + Clone + Send + 'static,
     {
         let weak = match &mut *lock(&self.0.backend) {
             Backend::Memory(text) => {
@@ -311,38 +423,86 @@ impl Quarantine {
             Backend::Database(weak) => weak.clone(),
         };
         let Some(state) = weak.upgrade() else { return Err("数据库不可用".into()) };
-        let done = state
-            .db
-            .call(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let text = read_row(&tx)?;
-                let (mut entries, problem) = parse_list(text.as_deref());
-                let (out, changed) = change(&mut entries);
-                if changed {
-                    write_row(&tx, &serialize(&entries))?;
+        for (attempt, delay) in BUSY_BACKOFF.iter().copied().map(Some).chain(std::iter::once(None)).enumerate() {
+            let pending_snapshot = lock(&self.0.pending).clone();
+            let flushed_keys: Vec<Vec<String>> = pending_snapshot.iter().map(|e| path_key(Path::new(e.path()))).collect();
+            let step = change.clone();
+            let attempt_timeout = self.attempt_busy_timeout();
+            #[cfg(test)]
+            let inner_for_wait = Arc::clone(&self.0);
+            let done = state
+                .db
+                .call(move |conn| {
+                    let outcome: rusqlite::Result<(T, Option<String>)> = (|| {
+                        let guard = BusyTimeoutGuard::enter(conn, attempt_timeout)?;
+                        #[cfg(test)]
+                        if let Ok(active_ms) = read_busy_timeout_ms(guard.conn) {
+                            inner_for_wait.db_busy_timeout_total_ms.fetch_add(active_ms, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let tx = guard.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        let text = read_row_raw(&tx)?;
+                        let (mut entries, problem) = parse_list(text.as_deref());
+                        let mut changed = false;
+                        if !pending_snapshot.is_empty() {
+                            for item in pending_snapshot {
+                                let key = path_key(Path::new(item.path()));
+                                entries.retain(|e| path_key(Path::new(e.path())) != key);
+                                entries.push(item);
+                            }
+                            changed = true;
+                        }
+                        let (out, edit_changed) = step(&mut entries);
+                        if changed || edit_changed {
+                            write_row_raw(&tx, &serialize(&entries))?;
+                        }
+                        tx.commit()?;
+                        Ok((out, problem))
+                    })();
+                    Ok(match outcome {
+                        Ok(value) => Attempt::Done(value),
+                        Err(error) if is_busy(&error) => Attempt::Busy(error.to_string()),
+                        Err(error) => Attempt::Failed(error.to_string()),
+                    })
+                })
+                .await;
+            #[cfg(test)]
+            self.0.db_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match done {
+                Ok(Attempt::Done((out, problem))) => {
+                    if !flushed_keys.is_empty() {
+                        lock(&self.0.pending).retain(|e| !flushed_keys.contains(&path_key(Path::new(e.path()))));
+                    }
+                    self.note(problem);
+                    return Ok(out);
                 }
-                tx.commit()?;
-                Ok((out, problem))
-            })
-            .await;
-        match done {
-            Ok((out, problem)) => {
-                self.note(problem);
-                Ok(out)
+                Ok(Attempt::Busy(reason)) => match delay {
+                    Some(delay) if !self.is_shutting_down() => tokio::time::sleep(delay).await,
+                    _ => return Err(format!("数据库忙（SQLITE_BUSY），已尝试 {} 次：{reason}", attempt + 1)),
+                },
+                Ok(Attempt::Failed(reason)) => return Err(reason),
+                Err(error) => return Err(error.message),
             }
-            Err(error) => Err(error.message),
         }
+        unreachable!("retry loop returns on the final attempt")
     }
 
     /// The valid entries; an unreadable list is empty (and logged once).
     pub async fn list(&self) -> Vec<Entry> {
-        match self.read_only(|entries| entries.to_vec()).await {
+        let mut entries = match self.read_only(|entries| entries.to_vec()).await {
             Ok(entries) => entries,
             Err(error) => {
                 self.note(Some(format!("读取失败，按空清单处理：{error}")));
                 Vec::new()
             }
+        };
+        let pending = lock(&self.0.pending).clone();
+        for item in pending {
+            let key = path_key(Path::new(item.path()));
+            if !entries.iter().any(|e| path_key(Path::new(e.path())) == key) {
+                entries.push(item);
+            }
         }
+        entries
     }
 
     pub async fn contains(&self, path: &Path) -> bool {
@@ -354,17 +514,27 @@ impl Quarantine {
     async fn insert(&self, fields: Map<String, Value>) -> Result<(), String> {
         let entry = Entry::parse(&Value::Object(fields)).ok_or("invalid quarantine entry")?;
         let key = path_key(Path::new(entry.path()));
-        self.transact(move |entries| {
-            entries.retain(|e| path_key(Path::new(e.path())) != key);
-            entries.push(entry);
-            ((), true)
-        })
-        .await
+        let fallback = entry.clone();
+        let fallback_key = key.clone();
+        let result = self
+            .transact(move |entries| {
+                entries.retain(|e| path_key(Path::new(e.path())) != key);
+                entries.push(entry.clone());
+                ((), true)
+            })
+            .await;
+        if result.is_err() && matches!(*lock(&self.0.backend), Backend::Database(_)) {
+            let mut pending = lock(&self.0.pending);
+            pending.retain(|e| path_key(Path::new(e.path())) != fallback_key);
+            pending.push(fallback);
+        }
+        result
     }
 
     /// Removes the entry for `path`, if any.
     pub async fn remove(&self, path: &Path) -> Result<(), String> {
         let key = path_key(path);
+        lock(&self.0.pending).retain(|e| path_key(Path::new(e.path())) != key);
         self.transact(move |entries| {
             let before = entries.len();
             entries.retain(|e| path_key(Path::new(e.path())) != key);
@@ -548,7 +718,11 @@ async fn add(list: &Quarantine, worktrees: Option<&Path>, target: &Target, kind:
             true
         }
         Err(error) => {
-            logging::warn("WORKTREE", "工作树隔离清单写入失败", json!({ "path": text(&path), "error": error }));
+            logging::warn(
+                "WORKTREE",
+                "工作树隔离清单写入失败，已在本进程内保留隔离，待数据库可写时补写",
+                json!({ "path": text(&path), "error": error }),
+            );
             false
         }
     }
@@ -1055,7 +1229,7 @@ pub(crate) mod tests {
         assert!(!trees_a.is_quarantined(&wt_b).await);
     }
 
-    fn test_state(data: &Path) -> Shared {
+    pub(super) fn test_state(data: &Path) -> Shared {
         use crate::{code_index, db, install, orchestrator, pty, quota, relays, secret, server};
         let hub = Arc::new(server::Hub::default());
         Arc::new(server::AppState {
@@ -1307,3 +1481,7 @@ pub(crate) mod tests {
         assert_eq!(db_list.warn_count_for_test(), 1, "repeated identical read failure is deduplicated");
     }
 }
+
+#[cfg(test)]
+#[path = "worktree_quarantine_busy_tests.rs"]
+mod busy_tests;
