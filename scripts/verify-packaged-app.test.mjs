@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,8 @@ import {
   findDescendantProcesses,
   isKernelProcessEntry,
   isProcessAlive,
+  killProcessTree,
+  listSystemProcesses,
   parseCliArgs,
   parseDesktopKernelStopRecords,
   parseDevToolsActivePort,
@@ -660,11 +662,65 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
   }
 });
 
+// A real child that never answers, stopped by the limit it was given.
+const neverAnswers = (_command, _args, options) => execFileSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+
+test('listSystemProcesses: 读不成就抛出并说明原因，绝不返回空表', () => {
+  const asked = [];
+  const answer = (text) => (command, _args, options) => {
+    asked.push([command, options.timeout]);
+    return text;
+  };
+  const one = { ProcessId: 7, ParentProcessId: 1, Name: 'a.exe', ExecutablePath: 'C:\\x\\a.exe' };
+  const entry = { pid: 7, ppid: 1, name: 'a.exe', executablePath: 'C:\\x\\a.exe', command: 'C:\\x\\a.exe' };
+  assert.deepEqual(listSystemProcesses('win32', { exec: answer(JSON.stringify([one, { ...one, ProcessId: 8 }])) }), [entry, { ...entry, pid: 8 }]);
+  assert.deepEqual(listSystemProcesses('win32', { exec: answer(JSON.stringify(one)), timeoutMs: 1234 }), [entry]);
+  assert.deepEqual(listSystemProcesses('darwin', { exec: answer('    7     1 /x/a b\n') }), [{ pid: 7, ppid: 1, name: 'a b', executablePath: '/x/a b', command: '/x/a b' }]);
+  assert.deepEqual(asked, [['powershell', 60_000], ['powershell', 1234], ['ps', 5_000]]);
+
+  const node = (script) => (_command, _args, options) => execFileSync(process.execPath, ['-e', script], options);
+  for (const [platform, exec, reason] of [
+    ['win32', neverAnswers, /^powershell 在 200 ms 内没有回答$/],
+    ['win32', (_command, args, options) => execFileSync('af-no-such-command', args, options), /^powershell 没有运行成（ENOENT）$/],
+    ['win32', node('console.error("access denied"); process.exit(3)'), /^powershell 运行失败（code=3, signal=null）: access denied$/],
+    ['win32', answer('\r\n'), /^powershell 的输出为空$/],
+    ['win32', answer('ProcessId Name'), /^powershell 的输出不是 JSON: "ProcessId Name"$/],
+    ['win32', answer('[{"Name":"x"}]'), /^powershell 的输出里认不出任何进程: /],
+    ['darwin', neverAnswers, /^ps 在 200 ms 内没有回答$/],
+    ['darwin', answer('PID PPID'), /^ps 的输出里认不出任何进程: "PID PPID"$/],
+    ['aix', answer(''), /^不会读 aix 的进程列表$/],
+  ]) {
+    // Only the child that never answers is given a short limit.
+    assert.throws(() => listSystemProcesses(platform, { exec, timeoutMs: exec === neverAnswers ? 200 : undefined }), { message: reason });
+  }
+});
+
+test('listSystemProcesses: 在 CI 的每个平台上真读一次，列表里有本进程和它的父进程', () => {
+  // Whether the command and its output are right, not how fast the machine starts it: the limit only ends a hang.
+  const self = listSystemProcesses(process.platform, { timeoutMs: 120_000 }).find((proc) => proc.pid === process.pid);
+  assert.equal(self?.ppid, process.ppid);
+  assert.match(self.name, /node/i);
+});
+
+test('killProcessTree: 读不到进程列表时仍结束根进程，不抛出，并说明后代可能还在', async (t) => {
+  const said = t.mock.method(console, 'error', () => {});
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  try {
+    killProcessTree(child.pid, { platform: 'linux', listProcesses: () => { throw new Error('ps 的输出为空'); } });
+  } finally {
+    child.kill('SIGKILL');
+  }
+  await exited;
+  assert.equal(said.mock.callCount(), 1);
+  assert.match(said.mock.calls[0].arguments[0], new RegExp(`只结束 PID=${child.pid}，它的后代进程可能还在: ps 的输出为空`));
+});
+
 /**
  * Runs the whole check against a fake app whose page answers through `answer(method, params, timeoutMs, next)`;
- * `next` gives the answer of a page that is fine. Returns the result or error, and what the summary says.
+ * `next` gives the answer of a page that is fine. `listFrom` makes the process reader from the harness's own. Returns the result or error, and what the summary says.
  */
-async function runWithPage(answer, options = {}) {
+async function runWithPage(answer, { listFrom = (processes) => processes, ...options } = {}) {
   const root = makeTempDir('af-app-page-');
   const logDir = path.join(root, 'logs');
   const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
@@ -677,7 +733,7 @@ async function runWithPage(answer, options = {}) {
         const launch = harness.spawnPlan(plan);
         return { ...launch, args: [launch.args[0], `console.error('fake app line');${launch.args[1]}`, ...launch.args.slice(2)] };
       },
-      listProcesses: harness.listProcesses,
+      listProcesses: listFrom(harness.listProcesses),
       sendSignal: quit,
       createCdp: () => {
         const cdp = createMockCdp(quit)();
@@ -695,6 +751,68 @@ async function runWithPage(answer, options = {}) {
     cleanupDir(root);
   }
 }
+const pageIsFine = (_method, _params, _timeoutMs, next) => next();
+
+test('verifyPackagedApp: 进程列表查不成时失败并说出原因；查成了而没有内核时才说未找到', async () => {
+  const row = (proc, name) => ({ ProcessId: proc.pid, ParentProcessId: proc.ppid, Name: name, ExecutablePath: null });
+  // The app, one more child of it, a kernel of somebody else and, when asked for, the app's own kernel.
+  const table = (own) => ([app, kernel]) => JSON.stringify([
+    row(app, 'AgentFlagship.exe'),
+    row({ pid: 99999993, ppid: app.pid }, 'AgentFlagship.exe'),
+    row({ pid: 99999992, ppid: 99999991 }, 'agentflagship-kernel.exe'),
+    ...(own ? [row(kernel, 'agentflagship-kernel.exe')] : []),
+  ]);
+  for (const [name, print, expected] of [
+    ['永远不答', null, /读不到进程列表，无法判断内核子进程是否在运行: powershell 在 300 ms 内没有回答/],
+    ['输出为空', () => '', /读不到进程列表，无法判断内核子进程是否在运行: powershell 的输出为空/],
+    ['输出不是 JSON', () => 'Access denied', /读不到进程列表，无法判断内核子进程是否在运行: powershell 的输出不是 JSON: "Access denied"/],
+    ['没有内核进程', table(false), /未找到 Rust 内核子进程（后代进程: 99999993:AgentFlagship\.exe）/],
+    ['有内核进程', table(true), null],
+  ]) {
+    let reads = 0;
+    const { result, error, summary } = await runWithPage(pageIsFine, {
+      platform: 'win32',
+      processListTimeoutMs: 300,
+      listFrom: (processes) => (platform, limits) => listSystemProcesses(platform, {
+        ...limits,
+        exec: (...call) => {
+          reads += 1;
+          return print ? print(processes()) : neverAnswers(...call);
+        },
+      }),
+    });
+    assert.equal(reads, 1, name);
+    if (!expected) {
+      assert.equal(error, undefined, name);
+      assert.deepEqual(result.kernelPids, [99999995]);
+      continue;
+    }
+    assert.match(error?.message ?? '通过了', expected, name);
+    assert.equal(summary.step, 'assert-kernel-child-running', name);
+    assert.match(summary.error, expected, name);
+    assert.equal(summary.error.includes('未找到'), name === '没有内核进程', name);
+  }
+});
+
+test('verifyPackagedApp: 读进程列表的时限不超过剩余总时限；空闲后读不到列表时内存记为没有值并写明原因', async () => {
+  const given = [];
+  const { result, error } = await runWithPage(pageIsFine, {
+    platform: 'win32',
+    idleMs: 50,
+    listFrom: (processes) => (_platform, { timeoutMs }) => {
+      given.push(timeoutMs);
+      if (given.length === 2) throw new Error('powershell 的输出为空');
+      return processes().map((proc) => ({ ...proc, name: proc.pid === 99999995 ? 'agentflagship-kernel.exe' : proc.name }));
+    },
+    readMemory: () => assert.fail('没有进程列表就不该去读内存'),
+  });
+  assert.equal(error, undefined);
+  assert.equal(given.length, 2);
+  assert.ok(given.every((ms) => Number.isInteger(ms) && ms > 0 && ms <= 10_050), String(given));
+  assert.equal(result.memory, null);
+  assert.equal(measurementLines(result)[2], '  - idle memory:    n/a in n/a, kernel n/a, after 50 ms idle (powershell 的输出为空)');
+});
+
 const historyOf = (currentIndex, ...urls) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
 
 test('verifyPackagedApp: 应用界面的文档就位之前不向页面问话，就位用时打印在结果里', async () => {
