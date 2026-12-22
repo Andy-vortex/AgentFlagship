@@ -444,7 +444,7 @@ fn a_save_while_a_half_file_is_removed_is_not_lost() {
 }
 
 /// A program that still has the moved file open goes on writing into it, while it is copied back
-/// (the first call with all of it there) and right after (the second).
+/// (the first call with all of it there) and when the copy is complete (the second).
 #[test]
 fn a_late_write_into_the_moved_file_is_kept() {
     for at in 1..=2u32 {
@@ -452,24 +452,23 @@ fn a_late_write_into_the_moved_file_is_kept() {
         let calls = Arc::new(AtomicU32::new(0));
         let (c, root, target) = (Arc::clone(&calls), case.root.to_path_buf(), case.target());
         let late = move |_, _| {
-            if fs::read(&target).is_ok_and(|t| t == b"saved") && c.fetch_add(1, Ordering::SeqCst) + 1 == at {
-                let mut names = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path());
-                if let Some(old) = names.find(|p| p.extension().is_some_and(|e| e == "old")) {
-                    fs::write(old, b"saved, and more").unwrap();
-                }
+            let mut names = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path());
+            let old = names.find(|p| p.extension().is_some_and(|e| e == "old"));
+            let saved = |p: &Path| fs::read(p).is_ok_and(|t| t == b"saved");
+            if let Some(old) = old.filter(|old| saved(old) && saved(&target))
+                && c.fetch_add(1, Ordering::SeqCst) + 1 == at
+            {
+                fs::write(old, b"saved, and more").unwrap();
             }
             None
         };
-        // The first call that sees "saved" at the target is the move aside itself.
-        let c = Arc::clone(&calls);
         let hooks = TestHooks {
             before_move_aside: Some(once(|t| fs::write(t, b"saved").unwrap())),
-            before_place: Some(Arc::new(move |_, _| c.store(0, Ordering::SeqCst))),
             fail_attempt: Some(Arc::new(late)),
             ..no_links()
         };
         let out = case.apply(hooks);
-        assert!(calls.load(Ordering::SeqCst) >= at);
+        assert_eq!(calls.load(Ordering::SeqCst), at, "the late write happened");
         let kept = case.rescued().into_iter().chain(case.content()).any(|c| c == b"saved, and more");
         assert!(kept, "{at}: {out:?}");
         assert_no_tmp(&case.root);
