@@ -35,8 +35,11 @@ export class SceneRuntime {
     this.reducedMotion = on;
   }
 
-  setAnimate(on: boolean): void {
+  /** Says whether the animations have just come to rest: one more frame then shows everybody as they rest. */
+  setAnimate(on: boolean): boolean {
+    const rests = this.animate && !on;
     this.animate = on;
+    return rests;
   }
 
   setMoving(id: string, on: boolean): void {

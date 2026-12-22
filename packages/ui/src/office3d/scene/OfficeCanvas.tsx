@@ -231,7 +231,7 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
     let samples: number[] = [];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
+      if (runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current))) invalidate();
       if (bench) {
         invalidate();
         return;

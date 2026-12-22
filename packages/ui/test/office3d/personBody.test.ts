@@ -7,6 +7,7 @@ import { GAZE_YAW, GESTURE_SECONDS, GestureRig, onGesture, type Cue } from '../.
 import { PersonBody, type BodyFrame } from '../../src/office3d/scene/personBody.ts';
 import { restingAt, startWalk, type MotionState } from '../../src/office3d/scene/personMotion.ts';
 import type { ModelCache } from '../../src/office3d/scene/modelCache.ts';
+import type { SweatDrop } from '../../src/office3d/scene/sweat.ts';
 import { SceneRuntime } from '../../src/office3d/scene/sceneContext.ts';
 
 const desk: Spot = { x: 1, z: 1, kind: 'desk', rotationY: 0, pose: 'sit', way: [{ x: 1, z: 1.4 }, { x: -1, z: 1.4 }] };
@@ -53,8 +54,9 @@ test('a wave: somebody standing turns round to the camera and back, and then the
 test('somebody seated keeps their seat and turns only the head, no further than 35 degrees', () => {
   const s = stage('gemini', desk);
   s.body.take({ gesture: 'glance', at: { x: 9, z: 1 } });
+  s.body.take({ gesture: 'wave', at: 'user' });
   let most = 0;
-  for (let t = 0; t < 4; t += 1 / 60) {
+  for (let t = 0; t < 7; t += 1 / 60) {
     s.frame(1 / 60);
     assert.equal(s.group.rotation.y, 0);
     most = Math.max(most, s.yaw());
@@ -134,6 +136,19 @@ test('passing: somebody walking by nods once, and the colleague nods back a mome
   for (let i = 0; i < 20; i++) s.frame(0.1);
   for (const off of offs) off();
   assert.deepEqual(got, [['walker-1', { gesture: 'nod', at: { id: 'host-1' } }], ['host-1', { gesture: 'nod', at: { id: 'walker-1' }, delay: 0.35 }]]);
+});
+
+test('sweat: runs while the animations do; the frame after they come to rest shows it on the cheek', () => {
+  const s = stage('gemini', board);
+  const times: Array<number | null> = [];
+  s.body.sweats({ move: (seconds: number | null) => { times.push(seconds); } } as unknown as SweatDrop);
+  s.frame(1 / 60, { seconds: 2 });
+  assert.equal(s.runtime.setAnimate(true), false);
+  assert.equal(s.runtime.setAnimate(false), true, 'one more frame is due');
+  s.frame(1 / 60, { seconds: 3 });
+  assert.equal(s.runtime.setAnimate(false), false, 'and only one');
+  assert.ok(times[0] !== null && times[0]! >= 2);
+  assert.equal(times[1], null);
 });
 
 test('a folder goes into the free hand', () => {
