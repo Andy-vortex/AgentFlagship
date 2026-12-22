@@ -335,7 +335,7 @@ async fn sensitive_files_come_in_one_by_one_and_rules_reach_the_copy() {
 
 // R4
 #[tokio::test]
-async fn one_yes_is_for_one_folder_and_one_import() {
+async fn one_yes_is_for_one_folder_and_the_size_it_was_given_for() {
     let mut w = world("ask").await;
     let (first, second) = (util::test_dir("local-routes-ask-1"), util::test_dir("local-routes-ask-2"));
     for user in [&first, &second] {
@@ -368,8 +368,22 @@ async fn one_yes_is_for_one_folder_and_one_import() {
     let done = w.settled(id).await;
     assert_eq!((done["status"].as_str(), &done["ask"]), (Some("READY"), &Value::Null));
     assert!(!w.project_dir(&two).exists(), "the other folder still waits");
-    // Used up: the same yes again, and the next refresh asks anew.
+    // The question is used up, but its size counts for every refresh up to it, also after a restart.
     assert_eq!(code(&w.send("POST", &url(&one, "/answer"), yes(&one)).await), (409, "LOCAL_PROJECT_ASK_GONE"));
+    jobs::forget(id);
+    put(&first, "b.txt", b"B");
+    assert_eq!(w.send("POST", &url(&one, "/refresh"), Value::Null).await.0, 202);
+    let same = w.settled(id).await;
+    assert_eq!((same["status"].as_str(), &same["ask"], &same["problem"]), (Some("READY"), &Value::Null, &Value::Null));
+    assert_eq!(fs::read(w.project_dir(&one).join("mirror/b.txt")).unwrap(), b"B");
+    // One byte more is a new question, and until it is answered the copy stays as it is.
+    put(&first, "b.txt", b"BB");
+    assert_eq!(w.send("POST", &url(&one, "/refresh"), Value::Null).await.0, 202);
+    assert_eq!(w.settled(id).await["ask"]["bytes"], 3);
+    assert_eq!(fs::read(w.project_dir(&one).join("mirror/b.txt")).unwrap(), b"B");
+    // So is one file more with no more bytes.
+    put(&first, "b.txt", b"");
+    put(&first, "c.txt", b"");
     assert_eq!(w.send("POST", &url(&one, "/refresh"), Value::Null).await.0, 202);
     let again = w.settled(id).await;
     assert_eq!((again["status"].as_str(), &again["hasCopy"]), (Some("NEEDS_APPROVAL"), &json!(true)));
@@ -550,6 +564,15 @@ fn only_the_answer_route_says_yes_and_nothing_else_reaches_it() {
     assert!(body.contains("jobs::take_ask(&id, ask_id)"));
     assert_eq!((count(routes, "post(answer)"), count(routes, "answer(")), (1, 2), "the definition and the builder's name only");
     assert_eq!((count(routes, "jobs::take_ask("), count(routes, "Grant::new(")), (1, 1));
+    // The size is stored by that click alone, and turned into an approval again in one place.
+    assert_eq!((count(routes, "record_size_consent("), count(body, "record_size_consent(")), (1, 1));
+    let product = |t: &&(String, String)| !t.0.ends_with("tests.rs");
+    let naming = |word: &str| files.iter().filter(product).filter(|(_, t)| t.contains(word)).map(|(r, _)| r.as_str()).collect::<Vec<_>>();
+    let mut writers = naming("record_size_consent(");
+    writers.sort_unstable();
+    assert_eq!(writers, ["local/registry.rs", "local/routes.rs"]);
+    assert_eq!(naming("UserApproval::recorded("), ["local/registry.rs"]);
+    assert_eq!(naming("INTO local_size_consents"), ["local/registry.rs"]);
     // Nobody outside this module names the routes, the question or the grant.
     let outside = |rel: &str| !rel.starts_with("local/");
     for word in ["take_ask", "UserApproval", "local::jobs::Grant", "jobs::Grant", "/api/local-projects", "local::routes"] {
@@ -608,6 +631,13 @@ fn only_files_rs_and_the_mirror_write() {
         for word in WRITES {
             assert!(!text.contains(word), "{rel} contains {word}");
         }
+    }
+    // The locks write under the data folder only, and never a content.
+    let text = &files.iter().find(|(r, _)| r == "local/lock.rs").unwrap().1;
+    for (word, times) in
+        [("fs::write", 0), ("fs::rename", 0), ("remove_dir", 0), ("write_all", 0), ("root_path", 0), ("data_dir.join(DIR)", 1)]
+    {
+        assert_eq!(text.matches(word).count(), times, "{word}");
     }
     let text = &files.iter().find(|(r, _)| r == "local/files.rs").unwrap().1;
     for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("fs::remove_dir_all(&base)", 1), ("remove_", 3), ("create", 0)] {
@@ -743,6 +773,51 @@ fn small_rules() {
     assert_eq!(volume::needed_bytes(gib), 5 * gib);
     assert_eq!((volume::enough(Some(5 * gib), Some(gib)), volume::enough(Some(5 * gib - 1), Some(gib))), (Some(true), Some(false)));
     assert_eq!((volume::enough(None, Some(1)), volume::enough(Some(1), None)), (None, None));
+}
+
+// L4b: the stored yes counts for one project at one folder, the newest one only, and goes with the project.
+#[test]
+fn a_stored_size_and_the_sync_commits_belong_to_one_project() {
+    let conn = util::test_conn("local-consent");
+    use crate::local::registry::{LocalProject, all_syncs, get, record_outcome, record_size_consent, register, remove, size_consent};
+    use crate::local::scan::{ScanOptions, scan};
+    let consent = || Consent { at: 1, text_hash: HASH };
+    let folder = util::test_dir;
+    let data = folder("consent-data");
+    let (one, two) = (folder("consent-one"), folder("consent-two"));
+    for i in 0..3 {
+        fs::write(one.join(format!("{i}.txt")), "ab").unwrap();
+    }
+    let options = ScanOptions { thresholds: Thresholds { direct_files: 1, ..Thresholds::V1 }, ..ScanOptions::v1() };
+    let report = scan(&one, &options, &Native, &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    let hash = "0".repeat(64);
+    let approval = UserApproval::from_user_answer(&report, &hash).unwrap();
+    let a = register(&conn, &data, &one, consent()).unwrap();
+    let b = register(&conn, &data, &two, consent()).unwrap();
+    assert!(size_consent(&conn, &a).unwrap().is_none());
+    for at in [1, 2] {
+        record_size_consent(&conn, &a, &approval, at).unwrap();
+    }
+    let stored = size_consent(&conn, &a).unwrap().unwrap();
+    assert_eq!((stored.files(), stored.bytes(), stored.consent_text_hash()), (3, 6, hash.as_str()));
+    assert!(size_consent(&conn, &b).unwrap().is_none());
+    let moved = LocalProject { root_path: two.to_path_buf(), ..a.clone() };
+    assert!(size_consent(&conn, &moved).unwrap().is_none(), "another folder behind the same id");
+
+    let sha = |c: char| c.to_string().repeat(40);
+    let tx = conn.unchecked_transaction().unwrap();
+    record_outcome(&tx, &a.id, &sha('a'), true, 1).unwrap();
+    record_outcome(&tx, &a.id, &sha('b'), false, 2).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(get(&conn, &a.id).unwrap().unwrap().last_sync_sha, Some(sha('b')));
+    assert!(all_syncs(&conn, &a.id, &[sha('a')]).unwrap());
+    assert!(!all_syncs(&conn, &a.id, &[sha('a'), sha('b')]).unwrap(), "a sync that made no commit");
+    assert!(!all_syncs(&conn, &b.id, &[sha('a')]).unwrap(), "a commit of another project");
+    assert!(remove(&conn, &a.id).unwrap());
+    let left: i64 = conn
+        .query_row("SELECT (SELECT count(*) FROM local_size_consents) + (SELECT count(*) FROM local_sync_commits)", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[path = "refresh_tests.rs"]

@@ -78,6 +78,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LOCAL_PROJECT_NOT_FOUND: { reason: '没有这个本地文件夹项目', hint: REFRESH },
   LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经是项目了', hint: '在项目列表里直接打开它。' },
   LOCAL_PROJECT_BUSY: { reason: '这个文件夹正在导入或刷新', hint: '等它做完，或先取消，再试一次。' },
+  LOCAL_PROJECT_IN_USE: { reason: '这个文件夹正在派工或规划，或者还有一轮任务没结束', hint: '等任务结束，或先取消任务，再试一次；你的文件夹没有动过。' },
   LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
   LOCAL_PROJECT_DELETE_FAILED: { reason: '内部副本没有删干净，你的文件夹没有动过', hint: '关掉正在使用副本的程序，再删一次。' },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '不用导入，直接当普通项目打开。' },

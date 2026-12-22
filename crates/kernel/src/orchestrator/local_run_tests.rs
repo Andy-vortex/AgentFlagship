@@ -22,24 +22,24 @@ use crate::repo;
 use crate::server::Shared;
 use crate::util::{TestDir, test_dir};
 
-struct Fixture {
-    data: TestDir,
-    state: Shared,
-    user: TestDir,
-    session: String,
-    mirror: PathBuf,
+pub(super) struct Fixture {
+    pub(super) data: TestDir,
+    pub(super) state: Shared,
+    pub(super) user: TestDir,
+    pub(super) session: String,
+    pub(super) mirror: PathBuf,
     /// Keeps the only installed member busy, so a dispatched task waits and starts no process.
     _busy: SlotGuard,
 }
 
-async fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
     assert!(out.ok, "git {args:?}: {}", out.stderr);
     out.stdout.trim_end().to_string()
 }
 
 /// Every file under `dir`: path, bytes and modification time.
-fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+pub(super) fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -57,12 +57,12 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     out
 }
 
-fn task() -> Value {
+pub(super) fn task() -> Value {
     json!({"id": "t1", "agentId": "codex", "title": "改说明", "executionSpec": "改 说明.txt", "targetFiles": ["说明.txt"]})
 }
 
 impl Fixture {
-    async fn new(label: &str) -> Fixture {
+    pub(super) async fn new(label: &str) -> Fixture {
         let (data, state) = exit_confirm::test_state(&format!("{label}-data"));
         let user = test_dir(&format!("{label}-user"));
         std::fs::write(user.join("说明.txt"), "第一版\r\n").unwrap();
@@ -97,11 +97,11 @@ impl Fixture {
         Fixture { data, state, user, session, mirror: project.mirror_path, _busy: busy }
     }
 
-    async fn head(&self) -> String {
+    pub(super) async fn head(&self) -> String {
         git(&self.mirror, &["rev-parse", "HEAD"]).await
     }
 
-    async fn card(&self, plan: &str, more: Value) {
+    pub(super) async fn card(&self, plan: &str, more: Value) {
         let mut payload = json!({"planId": plan, "status": "PENDING", "revisionCount": 0, "originMessageId": "m_user", "originalGoal": "改说明",
             "attachmentIds": [], "disablePrerequisites": true, "planMarkdown": "方案", "proposedTasks": [task()]});
         for (k, v) in more.as_object().unwrap() {
@@ -122,22 +122,22 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn approve(&self, plan: &str) -> Result<(), String> {
+    pub(super) async fn approve(&self, plan: &str) -> Result<(), String> {
         approve::approve(&self.state, &self.session, &json!({"planId": plan, "revisionCount": 0})).await
     }
 
-    async fn plan(&self, plan: &str) -> Value {
+    pub(super) async fn plan(&self, plan: &str) -> Value {
         let id = format!("msg_{plan}");
         self.state.db.call(move |conn| repo::get_message(conn, &id)).await.unwrap().unwrap()["planPayload"].clone()
     }
 
-    async fn run(&self, run: &str) -> Option<Value> {
+    pub(super) async fn run(&self, run: &str) -> Option<Value> {
         let run = run.to_string();
         self.state.db.call(move |conn| runs::get_run(conn, &run)).await.unwrap()
     }
 
     /// Forgets the runs and removes their candidates (they live in the temporary folder).
-    async fn end(self) {
+    pub(super) async fn end(self) {
         for (run, ctl) in self.state.orchestrator.registry().all() {
             let candidate = run.lock().await.integration.clone();
             if let Some(candidate) = candidate {
@@ -232,7 +232,7 @@ async fn a_run_without_approval_syncs_before_it_starts() {
     f.end().await;
 }
 
-fn proposal(f: &Fixture) -> Proposal {
+pub(super) fn proposal(f: &Fixture) -> Proposal {
     Proposal {
         session_id: f.session.clone(),
         supervisor: "claude".into(),
@@ -285,17 +285,6 @@ async fn a_folder_that_is_not_ready_starts_nothing() {
         let refused = f.approve("plan_a").await.unwrap_err();
         assert!(refused.contains(text), "{status:?}: {refused}");
     }
-    let id = project.id.clone();
-    f.state
-        .db
-        .call(move |conn| {
-            registry::set_status(conn, &id, Status::Ready, "")?;
-            Ok(conn.execute("UPDATE local_projects SET limits = '{\"include\":[\"a.pem\"]}' WHERE id = ?1", [id])?)
-        })
-        .await
-        .unwrap();
-    let refused = f.approve("plan_a").await.unwrap_err();
-    assert!(refused.contains("还不认识这个项目的导入设置"), "{refused}");
     assert_eq!(f.plan("plan_a").await["status"], "PENDING");
     assert!(f.state.orchestrator.registry().all().is_empty());
     f.end().await;

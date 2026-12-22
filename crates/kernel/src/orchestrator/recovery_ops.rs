@@ -324,6 +324,7 @@ async fn resume(
         level: None,
         recovery: Some((integration, rows)),
         disable_prerequisites: false,
+        hold: None,
     };
     dispatch(state, session_id, &tasks, s(run, "goal"), options).await
 }

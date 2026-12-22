@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
-use crate::code_index::{blueprint, normalize_root, query};
+use crate::code_index::{blueprint, query, readable_root};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::dispatch::{self, DispatchOptions};
 use crate::orchestrator::plugins::{self, Call};
@@ -25,6 +25,9 @@ fn text(body: String) -> Value {
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
+
+/// The tools that read the project's files.
+const CODE_TOOLS: [&str; 5] = ["get_repo_map", "find_symbol", "read_symbol_body", "find_references", "get_project_blueprint"];
 
 fn s<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
@@ -64,7 +67,7 @@ pub async fn call(state: &Shared, tool: &str, args: Value) -> ApiResult<Value> {
 }
 
 async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace: &str) -> ApiResult<Value> {
-    let root = normalize_root(workspace);
+    let root = if CODE_TOOLS.contains(&tool) { readable_root(state, workspace).await? } else { String::new() };
     match tool {
         "match_and_load_skill" => match_skill(state, args, session, workspace).await,
         "inspect_and_verify" => {

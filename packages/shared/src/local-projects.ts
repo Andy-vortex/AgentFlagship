@@ -23,6 +23,8 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   'LOCAL_PROJECT_NOT_FOUND',
   'LOCAL_PROJECT_EXISTS',
   'LOCAL_PROJECT_BUSY',
+  /** A plan, a dispatch or a run uses the internal copy, in this process or another one. */
+  'LOCAL_PROJECT_IN_USE',
   /** The question was answered already, replaced by a newer scan, or belongs to another project. */
   'LOCAL_PROJECT_ASK_GONE',
   'LOCAL_PROJECT_DELETE_FAILED',
@@ -202,6 +204,7 @@ export interface CreateLocalProjectRequest extends UpdateLocalProjectRequest {
   consent: { accepted: true; textHash: string };
 }
 
+/** The answer holds for this folder up to the size `ask` told; a refresh that finds more asks again. */
 export interface AnswerLocalProjectRequest {
   askId: string;
   accepted: true;

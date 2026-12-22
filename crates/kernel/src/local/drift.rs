@@ -68,12 +68,23 @@ fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
     Ok(Some(crate::util::hex(&sha.finalize())))
 }
 
+/// Whether a folder on the way from `folder` to `rel` is a link now: what is behind it is not the
+/// user's folder (the scan never follows one), so nothing there is read.
+fn behind_a_link(folder: &Path, rel: &str) -> bool {
+    let mut path = folder.to_path_buf();
+    let Some((parents, _)) = rel.rsplit_once('/') else { return false };
+    parents.split('/').any(|part| {
+        path.push(part);
+        fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 /// The files whose content in `folder` is neither the one before the run nor the one after it. A
 /// file that cannot be read counts as changed: nobody can say it is still the same.
 fn changed_in(folder: &Path, changes: &[Change], source: &dyn Source) -> Vec<String> {
     let differs = |c: &&Change| {
         let path = c.rel.split('/').fold(folder.to_path_buf(), |p, part| p.join(part));
-        blob_of(&path, source).map_or(true, |now| now != c.before && now != c.after)
+        behind_a_link(folder, &c.rel) || blob_of(&path, source).map_or(true, |now| now != c.before && now != c.after)
     };
     changes.iter().filter(differs).map(|c| c.rel.clone()).collect()
 }
@@ -140,6 +151,29 @@ mod tests {
         fn read(&self, _: &Path) -> io::Result<fs::File> {
             panic!("a cloud file was read")
         }
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_link_counts_as_changed_and_is_not_followed() {
+        let (dir, other) = (test_dir("drift-link"), test_dir("drift-link-other"));
+        for root in [&dir, &other] {
+            fs::create_dir_all(root.join("sub/deep")).unwrap();
+            fs::write(root.join("sub/deep/a.txt"), "hello\n").unwrap();
+        }
+        let change = [Change { rel: "sub/deep/a.txt".into(), before: Some(HELLO.into()), after: None }];
+        assert!(changed_in(&dir, &change, &Native).is_empty());
+        fs::remove_dir_all(dir.join("sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.join("sub"), dir.join("sub")).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut link = std::process::Command::new("cmd");
+            link.args(["/c", "mklink", "/J", "sub"]).arg(other.join("sub")).current_dir(&*dir).creation_flags(0x0800_0000);
+            assert!(link.output().unwrap().status.success());
+        }
+        assert_eq!(fs::read(dir.join("sub/deep/a.txt")).unwrap(), b"hello\n", "the same bytes behind the link");
+        assert_eq!(changed_in(&dir, &change, &Native), ["sub/deep/a.txt"]);
     }
 
     #[test]

@@ -213,3 +213,66 @@ fn every_operation_that_uses_git_asks_for_it_first() {
         assert!(asked.is_some() && asked < begun, "{name}");
     }
 }
+
+// A run of another process (the MCP tool `dispatch_worker` dispatches in its own) or a dispatch going
+// on: refresh, delete and a yes are refused in plain words, and nothing is lost by it.
+#[tokio::test]
+async fn work_on_the_folder_refuses_refresh_delete_and_an_answer() {
+    use crate::local::{lock, work};
+    let mut w = world("refresh-in-use").await;
+    let (user, big) = (util::test_dir("refresh-in-use-user"), util::test_dir("refresh-in-use-big"));
+    put(&user, "a.txt", b"a");
+    put(&big, "a.txt", b"a");
+    put(&big, "b.txt", b"b");
+    limit(&big, 1, 5);
+    let project = w.import(&user, json!({})).await;
+    let asking = w.import(&big, json!({})).await;
+    let yes = json!({ "askId": asking["ask"]["id"], "accepted": true, "textHash": HASH });
+    let id = |p: &Value| p["id"].as_str().unwrap().to_string();
+    put(&user, "a.txt", b"later");
+    for by_a_run in [true, false] {
+        let mut held = Vec::new();
+        for project in [&project, &asking] {
+            let lock = if by_a_run { lock::run(&w.data, &id(project), "run_1") } else { lock::project(&w.data, &id(project)) };
+            held.push(lock.unwrap().unwrap());
+        }
+        for (method, project, tail, body) in
+            [("POST", &project, "/refresh", Value::Null), ("DELETE", &project, "", Value::Null), ("POST", &asking, "/answer", yes.clone())]
+        {
+            let answer = w.send(method, &url(project, tail), body).await;
+            assert_eq!(code(&answer), (409, "LOCAL_PROJECT_IN_USE"), "{method} {tail}");
+            assert!(answer.1["error"].as_str().unwrap().contains("你的文件夹没有动过"), "{answer:?}");
+        }
+        assert_eq!(fs::read(mirror_of(&w, &project).join("a.txt")).unwrap(), b"a");
+        let (_, detail) = w.send("GET", &url(&project, ""), Value::Null).await;
+        assert_eq!((detail["project"]["status"].as_str(), &detail["project"]["problem"]), (Some("READY"), &Value::Null));
+        let (_, detail) = w.send("GET", &url(&asking, ""), Value::Null).await;
+        assert_eq!(detail["project"]["ask"]["id"], yes["askId"], "the question is still open");
+    }
+    // Everybody is gone: the same three go through, and what they held is free again afterwards.
+    let answered = done(&mut w, &asking, "/answer", yes).await;
+    assert_eq!(answered["status"], "READY", "{answered}");
+    done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!(fs::read(mirror_of(&w, &project).join("a.txt")).unwrap(), b"later");
+    let row = load(&w.state, &id(&project)).await.unwrap();
+    drop(work::claim(&w.state, &row).await.unwrap());
+    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200);
+    assert!(!w.data.join("local-locks").join(format!("{}.lock", id(&project))).exists());
+}
+
+// A refresh holds the project to its end: nothing is dispatched on a copy that is being written.
+#[tokio::test]
+async fn a_refresh_keeps_dispatches_out() {
+    use crate::local::work;
+    let mut w = world("refresh-holds").await;
+    let user = util::test_dir("refresh-holds-user");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let row = load(&w.state, &id).await.unwrap();
+    let (turn, _) = jobs::begin(&id, "SCANNING").unwrap().claim(&w.state, &row, None).await.unwrap();
+    let folder = user.to_string_lossy().into_owned();
+    assert!(tokio::time::timeout(Duration::from_millis(500), work::hold(&w.state, &folder)).await.is_err());
+    jobs::run(&w.state, row, turn, None, &Native).await;
+    assert!(work::hold(&w.state, &folder).await.unwrap().is_some());
+}
