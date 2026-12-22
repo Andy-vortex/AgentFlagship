@@ -1,0 +1,99 @@
+# Numbers for docs/kernel-contract/README.md (Benchmark): the unpacked desktop app's start, idle
+# memory and size, and the kernel benchmark, on the three systems. It only measures. It runs when a
+# branch below baseline/ is pushed or when started by hand, never for ordinary pushes, and no other
+# workflow depends on it.
+name: Baseline
+
+on:
+  push:
+    branches: ['baseline/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            unpacked: linux-unpacked
+          - os: macos-15-intel
+            unpacked: mac
+          - os: windows-2025
+            unpacked: win-unpacked
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Keep LF line endings in Git
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - name: Build unpacked desktop bundle (Rust kernel)
+        run: pnpm --filter @agent-office/desktop package:dir
+      - name: Prepare the Linux display and sandbox helper
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends xvfb
+          fi
+          # As in ci.yml: Electron's sandbox stays on through its SUID helper.
+          if [ -f packages/desktop/release/linux-unpacked/chrome-sandbox ]; then
+            sudo chown root:root packages/desktop/release/linux-unpacked/chrome-sandbox
+            sudo chmod 4755 packages/desktop/release/linux-unpacked/chrome-sandbox
+          fi
+      # Three starts of the same bundle, each on fresh folders, one minute idle before the memory is read.
+      - name: Start the packaged app three times
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/baseline"
+          run=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            run=(xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24")
+          fi
+          for i in 1 2 3; do
+            echo "== start $i"
+            "${run[@]}" node scripts/verify-packaged-app.mjs "packages/desktop/release/${{ matrix.unpacked }}" --idle-ms 60000
+          done | tee "$RUNNER_TEMP/baseline/desktop-app.txt"
+      - name: Kernel benchmark
+        shell: bash
+        run: |
+          pnpm --filter @agent-office/kernel-conformance bench --out "$RUNNER_TEMP/baseline/kernel" --anonymize-machine --note "GitHub-hosted runner ${{ matrix.os }}, release build"
+          cat "$RUNNER_TEMP/baseline/kernel.md"
+      - name: Keep the numbers
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: baseline-${{ matrix.os }}
+          path: ${{ runner.temp }}/baseline
+          if-no-files-found: error
+          retention-days: 30
