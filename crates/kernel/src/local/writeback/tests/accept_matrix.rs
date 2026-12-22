@@ -86,7 +86,7 @@ fn fixture(tag: &str) -> Fixture {
     }
 }
 
-fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
+fn crash_points(n: usize) -> Vec<CrashPoint> {
     let mut v = vec![CrashPoint::AfterJournal, CrashPoint::BeforeFinish];
     for k in 0..n {
         v.extend([
@@ -97,7 +97,6 @@ fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
             CrashPoint::AfterOp(k),
             CrashPoint::InRollbackAfter(k),
         ]);
-        v.extend(vol.own_crash_points(k));
     }
     v
 }
@@ -212,7 +211,7 @@ fn run_matrix(vol: Vol, scens: &[Scen], name: &str) {
     let n = 6;
     for (si, &scen) in scens.iter().enumerate() {
         let mut cps: Vec<Option<CrashPoint>> = vec![None];
-        cps.extend(crash_points(vol, n).into_iter().map(Some));
+        cps.extend(crash_points(n).into_iter().map(Some));
         for (ci, &cp) in cps.iter().enumerate() {
             let tag = format!("{name}{si}c{ci}");
             if !run_combo(vol, &tag, scen, cp, None, None) {
@@ -224,7 +223,7 @@ fn run_matrix(vol: Vol, scens: &[Scen], name: &str) {
             for j in 0..n {
                 run_combo(vol, &format!("{tag}p{j}"), scen, cp, Some(j), None);
             }
-            for (c2i, c2) in crash_points(vol, n).into_iter().enumerate() {
+            for (c2i, c2) in crash_points(n).into_iter().enumerate() {
                 run_combo(vol, &format!("{tag}x{c2i}"), scen, cp, None, Some(c2));
             }
         }
@@ -264,10 +263,6 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
         CrashPoint::AfterOp(_) => "AfterOp",
         CrashPoint::BeforeFinish => "BeforeFinish",
         CrashPoint::InRollbackAfter(_) => "InRollbackAfter",
-        CrashPoint::AfterClaimed(_) => "AfterClaimed",
-        CrashPoint::AfterHalfWritten(_) => "AfterHalfWritten",
-        CrashPoint::AfterWritten(_) => "AfterWritten",
-        CrashPoint::InUnclaim(_) => "InUnclaim",
     }
 }
 
@@ -278,10 +273,6 @@ fn crash_op_index(cp: CrashPoint) -> Option<usize> {
         | CrashPoint::AfterPlaced(i)
         | CrashPoint::InRevert(i)
         | CrashPoint::AfterOp(i)
-        | CrashPoint::AfterClaimed(i)
-        | CrashPoint::AfterHalfWritten(i)
-        | CrashPoint::AfterWritten(i)
-        | CrashPoint::InUnclaim(i)
         | CrashPoint::InRollbackAfter(i) => Some(i),
         CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
     }
@@ -315,11 +306,11 @@ struct SampledCoverage {
 
 fn run_matrix_sampled(vol: Vol, scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds: &[OpKind], cov: &mut SampledCoverage) -> usize {
     let n = 6;
-    let all_c2 = crash_points(vol, n);
+    let all_c2 = crash_points(n);
     let mut ran = 0usize;
     for (si, &scen) in scens.iter().enumerate() {
         let mut cps: Vec<Option<CrashPoint>> = vec![None];
-        cps.extend(crash_points(vol, n).into_iter().map(Some));
+        cps.extend(crash_points(n).into_iter().map(Some));
         for (ci, &cp) in cps.iter().enumerate() {
             let tag = format!("{name}s{si}c{ci}");
             if !run_combo(vol, &tag, scen, cp, None, None) {
@@ -360,7 +351,7 @@ fn acc_matrix_sampled() {
     matrix_sampled(Vol::Links, "");
 }
 
-/// The same matrix, and its own crash points, on a volume without hard links.
+/// The same matrix on a volume without hard links.
 #[test]
 fn acc_matrix_sampled_without_hard_links() {
     matrix_sampled(Vol::NoLinks, "x");
@@ -387,12 +378,6 @@ fn matrix_sampled(vol: Vol, x: &str) {
         ["AfterJournal", "BeforeFinish", "AfterStaged", "AfterMovedAside", "AfterPlaced", "InRevert", "AfterOp", "InRollbackAfter"]
     {
         assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
-    }
-    if vol == Vol::NoLinks {
-        // `InUnclaim` needs a first interruption: see the second crash below and `exclusive.rs`.
-        for expected in ["AfterClaimed", "AfterHalfWritten", "AfterWritten"] {
-            assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
-        }
     }
     // Coverage guard 2: every user-action scenario hit at least once.
     for expected in ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"] {

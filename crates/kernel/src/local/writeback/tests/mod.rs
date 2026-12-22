@@ -1,6 +1,6 @@
 mod accept_and_r2;
 mod accept_matrix;
-mod exclusive;
+mod by_rename;
 mod r3_io_matrix;
 mod r3_tamper_and_fixes;
 mod r4_regressions;
@@ -34,23 +34,13 @@ fn plain_writer() -> Writer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Vol {
     Links,
-    /// As on exFAT and FAT32: every placement takes the exclusive-create path.
+    /// As on exFAT and FAT32: every placement is a rename that replaces nothing.
     NoLinks,
 }
 
 impl Vol {
     fn hooks(self) -> TestHooks {
         TestHooks { no_hard_links: self == Vol::NoLinks, ..Default::default() }
-    }
-
-    /// The crash points only this way of placing has, for op `k`.
-    fn own_crash_points(self, k: usize) -> Vec<CrashPoint> {
-        match self {
-            Vol::Links => Vec::new(),
-            Vol::NoLinks => {
-                vec![CrashPoint::AfterClaimed(k), CrashPoint::AfterHalfWritten(k), CrashPoint::AfterWritten(k), CrashPoint::InUnclaim(k)]
-            }
-        }
     }
 }
 

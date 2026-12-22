@@ -60,8 +60,6 @@ enum Scen {
     MoveAsideWrite(usize),
     PlaceCreate(usize),
     VerifyAppend(usize),
-    /// The user saves over the target while it is being written (no hard links only).
-    DuringPlace(usize),
 }
 
 fn scen_kind_tag(s: Scen) -> &'static str {
@@ -70,7 +68,6 @@ fn scen_kind_tag(s: Scen) -> &'static str {
         Scen::MoveAsideWrite(_) => "MoveAsideWrite",
         Scen::PlaceCreate(_) => "PlaceCreate",
         Scen::VerifyAppend(_) => "VerifyAppend",
-        Scen::DuringPlace(_) => "DuringPlace",
     }
 }
 
@@ -168,7 +165,7 @@ fn fixture(tag: &str) -> Fixture {
     }
 }
 
-fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
+fn crash_points(n: usize) -> Vec<CrashPoint> {
     let mut v = vec![CrashPoint::AfterProbeLinked(0), CrashPoint::AfterJournal, CrashPoint::BeforeFinish];
     for k in 0..n {
         v.extend([
@@ -179,7 +176,6 @@ fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
             CrashPoint::AfterOp(k),
             CrashPoint::InRollbackAfter(k),
         ]);
-        v.extend(vol.own_crash_points(k));
     }
     v
 }
@@ -195,10 +191,6 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
         CrashPoint::AfterOp(_) => "AfterOp",
         CrashPoint::BeforeFinish => "BeforeFinish",
         CrashPoint::InRollbackAfter(_) => "InRollbackAfter",
-        CrashPoint::AfterClaimed(_) => "AfterClaimed",
-        CrashPoint::AfterHalfWritten(_) => "AfterHalfWritten",
-        CrashPoint::AfterWritten(_) => "AfterWritten",
-        CrashPoint::InUnclaim(_) => "InUnclaim",
     }
 }
 
@@ -229,7 +221,6 @@ fn scen_hooks(hooks: &mut TestHooks, scen: Scen, tag: &str, writes: &WriteLog) {
                 }
             }));
         }
-        Scen::DuringPlace(j) => hooks.during_place = Some(during_place_hook(j, format!("user-dp-{tag}").into_bytes(), writes)),
         Scen::VerifyAppend(j) => {
             let w = Arc::clone(writes);
             let fired = Arc::new(AtomicBool::new(false));
@@ -245,22 +236,6 @@ fn scen_hooks(hooks: &mut TestHooks, scen: Scen, tag: &str, writes: &WriteLog) {
     }
 }
 
-/// `Scen::DuringPlace`: at the second piece, when half of the file is there.
-fn during_place_hook(j: usize, bytes: Vec<u8>, writes: &WriteLog) -> PathHook {
-    let w = Arc::clone(writes);
-    let calls = Arc::new(AtomicU32::new(0));
-    Arc::new(move |k, t: &Path| {
-        if k == j && calls.fetch_add(1, Ordering::SeqCst) == 1 {
-            let saved = fs::write(t, &bytes);
-            // Windows does not let anybody write to it before it is complete.
-            assert_eq!(saved.is_ok(), cfg!(unix), "{saved:?}");
-            if saved.is_ok() {
-                w.lock().unwrap().push((j, bytes.clone()));
-            }
-        }
-    })
-}
-
 fn last_writes(fx: &Fixture, writes: &[(usize, Vec<u8>)]) -> Vec<Option<Vec<u8>>> {
     let mut last: Vec<Option<Vec<u8>>> = vec![None; fx.paths.len()];
     for (j, b) in writes {
@@ -269,12 +244,7 @@ fn last_writes(fx: &Fixture, writes: &[(usize, Vec<u8>)]) -> Vec<Option<Vec<u8>>
     last
 }
 
-fn has_open_claim(fx: &Fixture, k: usize) -> bool {
-    journal::read(&fx.data.join(&fx.req.id)).is_ok_and(|j| !is_final(j.state) && j.ops[k].claim.is_some())
-}
-
-/// Classify untouched ops: returns (k, 'O'|'N'|'-'|'P') ; '-' = target absent where old/new both exist,
-/// 'P' = a copy cut short, which only an open claim in the journal excuses.
+/// Classify untouched ops: returns (k, 'O'|'N'|'-') ; '-' = target absent where old/new both exist.
 fn classes(fx: &Fixture, last: &[Option<Vec<u8>>], tag: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     for (k, kind) in fx.kinds.iter().enumerate() {
@@ -295,7 +265,6 @@ fn classes(fx: &Fixture, last: &[Option<Vec<u8>>], tag: &str) -> Vec<(usize, cha
             _ if h == fx.new[k] => 'N',
             _ if h == fx.old[k] => 'O',
             _ if h.is_none() => '-',
-            _ if has_open_claim(fx, k) => 'P',
             _ => panic!("[{tag}] op {k} target is neither old nor new nor a user write: {h:?}"),
         };
         out.push((k, c));
@@ -380,7 +349,7 @@ fn check_final(fx: &Fixture, writes: &WriteLog, tag: &str) {
         }
     }
     let cls = classes(fx, &last, tag);
-    assert!(cls.iter().all(|c| c.1 != '-' && c.1 != 'P'), "[{tag}] a target vanished or is half written: {cls:?}");
+    assert!(cls.iter().all(|c| c.1 != '-'), "[{tag}] a target vanished: {cls:?}");
     let first = cls.first().map(|x| x.1);
     assert!(cls.iter().all(|x| Some(x.1) == first), "[{tag}] mixed old/new among untouched ops: {cls:?}");
     if first == Some('O') && last[2].is_none() {
@@ -447,13 +416,13 @@ fn run_combo(vol: Vol, tag: &str, scen: Scen, crash: Option<CrashPoint>, apply_f
                     assert_no_tmp(&fx.root);
                     let first = cls.first().map(|x| x.1);
                     assert!(
-                        cls.iter().all(|x| Some(x.1) == first && x.1 != '-' && x.1 != 'P'),
+                        cls.iter().all(|x| Some(x.1) == first && x.1 != '-'),
                         "[{tag}] failing recover left final {:?} but {cls:?}",
                         j.state
                     );
                 } else if let Ok(v) = &r {
                     let nr: Vec<String> = v.iter().flat_map(|x| x.not_restored.clone()).collect();
-                    for c in cls.iter().filter(|c| c.1 == '-' || c.1 == 'P') {
+                    for c in cls.iter().filter(|c| c.1 == '-') {
                         assert!(nr.contains(&fx.paths[c.0]), "[{tag}] {} vanished but not listed: {nr:?}", fx.paths[c.0]);
                     }
                 }
@@ -508,7 +477,7 @@ fn io_matrix(vol: Vol, mode: Fail, name: &str, scens: &[Scen]) {
 
 fn recover_fail_matrix(vol: Vol, mode: Fail, name: &str) {
     for (si, &scen) in [Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(1)].iter().enumerate() {
-        for (ci, cp) in crash_points(vol, 6).into_iter().enumerate() {
+        for (ci, cp) in crash_points(6).into_iter().enumerate() {
             for op in 0..6 {
                 for from in 0..10u32 {
                     let tag = format!("{name}{si}c{ci}o{op}f{from}");
@@ -563,10 +532,6 @@ fn crash_op_index(cp: CrashPoint) -> Option<usize> {
         | CrashPoint::AfterPlaced(i)
         | CrashPoint::InRevert(i)
         | CrashPoint::AfterOp(i)
-        | CrashPoint::AfterClaimed(i)
-        | CrashPoint::AfterHalfWritten(i)
-        | CrashPoint::AfterWritten(i)
-        | CrashPoint::InUnclaim(i)
         | CrashPoint::InRollbackAfter(i) => Some(i),
         CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
     }
@@ -586,7 +551,7 @@ fn x2_io_and_recover_matrices_sampled() {
     io_and_recover_matrices_sampled(Vol::Links, "");
 }
 
-/// The same faults, plus a user saving into a half-written file, without hard links.
+/// The same faults on a volume without hard links.
 #[test]
 fn x2_io_and_recover_matrices_sampled_without_hard_links() {
     io_and_recover_matrices_sampled(Vol::NoLinks, "x");
@@ -605,22 +570,16 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
     // Include deterministic coverage across all 7 scenarios and all 4 fault modes, plus op 0/1/2/4
     // from 0..4 so N13 (rollback first-pass normalization) and Item 2 (Unfinished) are always hit.
     // Note: Chmod (op 3) has no injectable IO because `exec_chmod` does not go through `retry_io`.
-    let scens: Vec<Scen> = match vol {
-        Vol::Links => SCENS.to_vec(),
-        Vol::NoLinks => SCENS.into_iter().chain([Scen::DuringPlace(0), Scen::DuringPlace(2)]).collect(),
-    };
-    // One placement has more steps there: create, two or more pieces, sync, and undoing them.
-    let last_from = if vol == Vol::NoLinks { 9u32 } else { 5 };
     let io_modes = [
-        (Fail::Once, "sio1", &scens[..]),
-        (Fail::Persist, "siop", &scens[..]),
-        (Fail::PersistBusy, "sbsp", &scens[..]),
+        (Fail::Once, "sio1", &SCENS[..]),
+        (Fail::Persist, "siop", &SCENS[..]),
+        (Fail::PersistBusy, "sbsp", &SCENS[..]),
         (Fail::PersistUnsupported, "susp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)][..]),
     ];
     for (mode, name, scens) in io_modes {
         for (si, &scen) in scens.iter().enumerate() {
             for op in [0usize, 1, 2, 4] {
-                for from in 0..last_from {
+                for from in 0..5u32 {
                     // Always run critical fault points (from <= 2 on op 0/1/4), sample the rest.
                     let must_run = from <= 2 && matches!(op, 0 | 1 | 4) && si <= 2;
                     if !must_run && !rng.next_u64().is_multiple_of(3) {
@@ -639,7 +598,7 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
 
     // 2. Sampled recover-failure combinations across every CrashPoint kind, every OpKind, and Fail mode.
     // Ops in fixture: 0=Modify, 1=Delete, 2=Add, 3=Chmod, 4=Modify, 5=Add.
-    let mut rep_cps = vec![
+    let rep_cps = [
         CrashPoint::AfterProbeLinked(0),
         CrashPoint::AfterJournal,
         CrashPoint::AfterStaged(0),
@@ -653,8 +612,6 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
         CrashPoint::BeforeFinish,
         CrashPoint::InRollbackAfter(0),
     ];
-    // Modify, Add, and (after the user's save) putting a file back.
-    rep_cps.extend([0usize, 2].into_iter().flat_map(|k| vol.own_crash_points(k)));
     for (ci, &cp) in rep_cps.iter().enumerate() {
         let scen = match cp {
             CrashPoint::InRollbackAfter(_) => Scen::MoveAsideWrite(1),
@@ -697,12 +654,6 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
         "InRollbackAfter",
     ] {
         assert!(seen_cp.contains(expected), "sampled IO/recover matrix missed crash point {expected}; seen={seen_cp:?}");
-    }
-    if vol == Vol::NoLinks {
-        for expected in ["AfterClaimed", "AfterHalfWritten", "AfterWritten"] {
-            assert!(seen_cp.contains(expected), "sampled IO/recover matrix missed crash point {expected}; seen={seen_cp:?}");
-        }
-        assert!(seen_scen.contains("DuringPlace"), "seen={seen_scen:?}");
     }
     // Coverage guard 2: every user-action hook kind hit at least once.
     for expected in ["None", "MoveAsideWrite", "PlaceCreate", "VerifyAppend"] {
@@ -801,10 +752,10 @@ fn x2_recover_io_once_matrix() {
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_io_matrices_without_hard_links() {
-    let scens: Vec<Scen> = SCENS.into_iter().chain([Scen::DuringPlace(0), Scen::DuringPlace(2)]).collect();
-    io_matrix(Vol::NoLinks, Fail::Once, "xio1", &scens);
-    io_matrix(Vol::NoLinks, Fail::Persist, "xiop", &scens);
-    io_matrix(Vol::NoLinks, Fail::PersistBusy, "xbsp", &scens);
+    io_matrix(Vol::NoLinks, Fail::Once, "xio1", &SCENS);
+    io_matrix(Vol::NoLinks, Fail::Persist, "xiop", &SCENS);
+    io_matrix(Vol::NoLinks, Fail::PersistBusy, "xbsp", &SCENS);
+    io_matrix(Vol::NoLinks, Fail::PersistUnsupported, "xusp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)]);
 }
 
 #[test]

@@ -1,16 +1,18 @@
+use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, Direction, Journal, JournalState, OpStatus, blob_id_file};
+use crate::local::journal::{self, Direction, Journal, JournalState, Mark, OpKind, OpStatus, Phase, blob_id_file, is_absent};
 use crate::orchestrator::git_run;
 
 #[cfg(test)]
 use super::CrashPoint;
 use super::helpers::{
-    classify_target, collect_residual_temp_ops, discard_dir, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs,
-    rel_beside, validate_journal_names,
+    check_parents_live, classify_target, collect_residual_temp_ops, discard_dir, io_err, is_initial_phase, is_leftover_journal_dir,
+    join_rel, prune_empty_dirs, rel_beside, validate_journal_names,
 };
-use super::{JournalCtx, Placed, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
+use super::{JournalCtx, MODE_FILE, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
 
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
@@ -37,7 +39,7 @@ impl Writer {
 
         // Normalize any in-flight operation (e.g. M3..M4, D1..D2, A2..A3) before restoring.
         let mut norm_state = RecoverLists::default();
-        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored)?;
+        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored);
 
         for k in (0..ctx.journal.ops.len()).rev() {
             let rel = ctx.journal.ops[k].path.clone();
@@ -83,10 +85,11 @@ impl Writer {
         }
 
         // Final cleanup of registered tmp/rtmp and old (respecting P2: never delete old while T is absent).
-        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored)?;
+        self.cleanup_registered_in_rollback(ctx, &mut norm_state, not_restored);
 
         // Verify no registered tmp/rtmp/old remains on disk before writing a terminal state.
         collect_residual_temp_ops(ctx.journal, not_restored);
+        self.sync_renamed(ctx.journal, not_restored);
 
         if not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
@@ -98,13 +101,7 @@ impl Writer {
         Ok(())
     }
 
-    /// Fails only at an injected crash: what cannot be cleaned up goes to `not_restored`.
-    fn cleanup_registered_in_rollback(
-        &self,
-        ctx: &mut JournalCtx<'_>,
-        state: &mut RecoverLists,
-        not_restored: &mut Vec<String>,
-    ) -> Result<(), WritebackError> {
+    fn cleanup_registered_in_rollback(&self, ctx: &mut JournalCtx<'_>, state: &mut RecoverLists, not_restored: &mut Vec<String>) {
         for k in 0..ctx.journal.ops.len() {
             let rel = ctx.journal.ops[k].path.clone();
             let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -114,19 +111,6 @@ impl Writer {
             let rtmp_path = parent.join(&ctx.journal.ops[k].rtmp);
             let old_path = parent.join(&ctx.journal.ops[k].old);
 
-            // First of all: with a claim open, what is at the target may be half a file.
-            match self.settle_claim(ctx, k) {
-                Ok(()) => {}
-                #[cfg(test)]
-                Err(e @ WritebackError::InjectedCrash(_)) => return Err(e),
-                Err(_) => {
-                    if !not_restored.contains(&rel) {
-                        not_restored.push(rel);
-                    }
-                    continue;
-                }
-            }
-
             if fs::symlink_metadata(&old_path).is_ok() {
                 if fs::symlink_metadata(&target).is_ok() {
                     if self.normalize_t_and_o(ctx, k, state).is_err() && !not_restored.contains(&rel) {
@@ -135,18 +119,18 @@ impl Writer {
                 } else {
                     // P2: T absent, O present -> must put back, never delete.
                     self.fire_place(k, &target);
-                    match self.place_no_clobber(ctx, k, rel_dir, &old_path, &target)? {
-                        Placed::Done => {
-                            if self.remove_put_back(ctx, k, &old_path, &target).is_err() && !not_restored.contains(&rel) {
+                    match self.put_back(ctx, k, rel_dir, &old_path, &target) {
+                        Ok(()) => {
+                            if self.remove_placed(ctx, k, &old_path).is_err() && !not_restored.contains(&rel) {
                                 not_restored.push(rel.clone());
                             }
                         }
-                        Placed::Taken => {
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             if self.normalize_t_and_o(ctx, k, state).is_err() && !not_restored.contains(&rel) {
                                 not_restored.push(rel.clone());
                             }
                         }
-                        Placed::Failed(_) => {
+                        Err(_) => {
                             if !not_restored.contains(&rel) {
                                 not_restored.push(rel.clone());
                             }
@@ -166,7 +150,6 @@ impl Writer {
                 not_restored.push(rel.clone());
             }
         }
-        Ok(())
     }
 
     pub(crate) fn recover(&self, journal_root: &Path) -> Result<Vec<Recovered>, WritebackError> {
@@ -238,8 +221,14 @@ impl Writer {
                 not_restored: state.not_restored,
                 tmp_removed: state.tmp_removed,
                 rescued: state.rescued,
+                from_backup: state.from_backup,
+                lost: state.lost,
+                left: state.left,
             });
         }
+
+        // Ops with a temporary file left where it is, see `keep_twins`.
+        let mut twins: BTreeSet<String> = BTreeSet::new();
 
         // Step 1: Normalize on-disk state for every op (N1 / N2 / N3a / N3b / N4 + tmp/rtmp).
         for k in 0..ctx.journal.ops.len() {
@@ -254,16 +243,35 @@ impl Writer {
             let old_path = parent.join(&old_name);
             let rtmp_path = parent.join(&rtmp_name);
 
-            // First of all: with a claim open, what is at the target may be half a file.
-            match self.settle_claim(&mut ctx, k) {
-                Ok(()) => {}
-                Err(WritebackError::Io { .. }) => {
-                    if !state.not_restored.contains(&rel) {
-                        state.not_restored.push(rel);
-                    }
-                    continue;
+            let twin = if ctx.journal.ops[k].by_rename {
+                self.keep_twins(&mut ctx, k, [&old_path, &tmp_path, &rtmp_path])
+            } else {
+                Ok(Vec::new())
+            };
+            if let Err(WritebackError::Io { .. }) = twin {
+                // Not readable now: nothing can be said about it, so nothing is deleted.
+                if !state.not_restored.contains(&rel) {
+                    state.not_restored.push(rel);
                 }
-                Err(other) => return Err(other),
+                continue;
+            }
+            let twin = twin?;
+            if !twin.is_empty() {
+                state.left.extend(twin.iter().map(|name| rel_beside(&rel, name)));
+                for r in &ctx.journal.ops[k].rescued {
+                    if !state.rescued.contains(r) {
+                        state.rescued.push(r.clone());
+                    }
+                }
+                twins.insert(rel);
+                continue;
+            }
+
+            if ctx.journal.ops[k].by_rename && self.make_anew_if_lost(&mut ctx, k, &target, [&old_path, &tmp_path, &rtmp_path])? {
+                if ctx.journal.ops[k].mark != Some(Mark::Lost) && fs::symlink_metadata(&target).is_err() {
+                    state.not_restored.push(rel);
+                }
+                continue;
             }
 
             let o_exists = fs::symlink_metadata(&old_path).is_ok();
@@ -272,19 +280,19 @@ impl Writer {
                 if !t_exists {
                     // N1: T absent, O present -> put O back to T without clobbering.
                     self.fire_place(k, &target);
-                    match self.place_no_clobber(&mut ctx, k, rel_dir, &old_path, &target)? {
-                        Placed::Done => {
-                            if self.remove_put_back(&mut ctx, k, &old_path, &target).is_ok() {
+                    match self.put_back(&mut ctx, k, rel_dir, &old_path, &target) {
+                        Ok(()) => {
+                            if self.remove_placed(&ctx, k, &old_path).is_ok() {
                                 state.tmp_removed.push(rel_beside(&rel, &old_name));
                             } else if !state.not_restored.contains(&rel) {
                                 state.not_restored.push(rel.clone());
                             }
                         }
-                        Placed::Taken => {
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             // T appeared concurrently -> handle as N2 / N3.
                             self.normalize_t_and_o(&mut ctx, k, &mut state)?;
                         }
-                        Placed::Failed(_) => {
+                        Err(_) => {
                             // P2: leave O in place and mark not_restored.
                             if !state.not_restored.contains(&rel) {
                                 state.not_restored.push(rel.clone());
@@ -321,6 +329,9 @@ impl Writer {
                 not_restored: state.not_restored,
                 tmp_removed: state.tmp_removed,
                 rescued: state.rescued,
+                from_backup: state.from_backup,
+                lost: state.lost,
+                left: state.left,
             });
         }
 
@@ -332,7 +343,9 @@ impl Writer {
         }
 
         // Step 3: Decide direction (forward vs restore).
-        let should_forward = ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other);
+        // An op with twins cannot be worked on: it goes along only if it is done already.
+        let twins_done = ctx.journal.ops.iter().zip(&classes).all(|(op, cls)| *cls == TargetClass::New || !twins.contains(&op.path));
+        let should_forward = ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other) && twins_done;
         let mut went_forward = should_forward;
 
         if should_forward {
@@ -372,6 +385,9 @@ impl Writer {
                             not_restored: state.not_restored,
                             tmp_removed: state.tmp_removed,
                             rescued: state.rescued,
+                            from_backup: state.from_backup,
+                            lost: state.lost,
+                            left: state.left,
                         });
                     }
                 }
@@ -379,6 +395,8 @@ impl Writer {
 
             if !switched_to_restore {
                 collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
+                state.not_restored.retain(|p| !twins.contains(p));
+                self.sync_renamed(ctx.journal, &mut state.not_restored);
                 if state.not_restored.is_empty() {
                     ctx.journal.state = JournalState::Recovered;
                     ctx.journal.outcome = Some("forward".to_string());
@@ -392,6 +410,9 @@ impl Writer {
                         not_restored: state.not_restored,
                         tmp_removed: state.tmp_removed,
                         rescued: state.rescued,
+                        from_backup: state.from_backup,
+                        lost: state.lost,
+                        left: state.left,
                     });
                 }
                 journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write unfinished forward", e))?;
@@ -404,6 +425,9 @@ impl Writer {
                     not_restored: state.not_restored,
                     tmp_removed: state.tmp_removed,
                     rescued: state.rescued,
+                    from_backup: state.from_backup,
+                    lost: state.lost,
+                    left: state.left,
                 });
             }
             went_forward = false;
@@ -424,18 +448,18 @@ impl Writer {
             let old_path = parent.join(&old_name);
             if fs::symlink_metadata(&old_path).is_ok() && fs::symlink_metadata(&target).is_err() {
                 self.fire_place(k, &target);
-                match self.place_no_clobber(&mut ctx, k, rel_dir, &old_path, &target)? {
-                    Placed::Done => {
-                        if self.remove_put_back(&mut ctx, k, &old_path, &target).is_ok() {
+                match self.put_back(&mut ctx, k, rel_dir, &old_path, &target) {
+                    Ok(()) => {
+                        if self.remove_placed(&ctx, k, &old_path).is_ok() {
                             state.tmp_removed.push(rel_beside(&rel, &old_name));
                         } else if !state.not_restored.contains(&rel) {
                             state.not_restored.push(rel);
                         }
                     }
-                    Placed::Taken => {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         self.normalize_t_and_o(&mut ctx, k, &mut state)?;
                     }
-                    Placed::Failed(_) => {
+                    Err(_) => {
                         if !state.not_restored.contains(&rel) {
                             state.not_restored.push(rel);
                         }
@@ -453,6 +477,9 @@ impl Writer {
                 not_restored: state.not_restored,
                 tmp_removed: state.tmp_removed,
                 rescued: state.rescued,
+                from_backup: state.from_backup,
+                lost: state.lost,
+                left: state.left,
             });
         }
 
@@ -461,16 +488,20 @@ impl Writer {
             let target = join_rel(&ctx.journal.root, &rel);
             let cls = classify_target(&ctx.journal.ops[k], &target);
             match cls {
+                _ if ctx.journal.ops[k].mark == Some(Mark::Lost) => state.lost.push(rel),
                 TargetClass::Old => {
                     ctx.journal.ops[k].status = OpStatus::RolledBack;
+                    if ctx.journal.ops[k].mark == Some(Mark::FromBackup) {
+                        state.from_backup.push(rel);
+                    }
                 }
-                TargetClass::Other => {
+                cls if cls == TargetClass::Other || twins.contains(&rel) => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
                     if !state.kept_user.contains(&rel) {
                         state.kept_user.push(rel);
                     }
                 }
-                TargetClass::New => match self.execute_op(&mut ctx, k, Direction::Restore)? {
+                _ => match self.execute_op(&mut ctx, k, Direction::Restore)? {
                     StepResult::Done => {
                         state.restored.push(rel);
                     }
@@ -500,6 +531,9 @@ impl Writer {
                                 not_restored: state.not_restored,
                                 tmp_removed: state.tmp_removed,
                                 rescued: state.rescued,
+                                from_backup: state.from_backup,
+                                lost: state.lost,
+                                left: state.left,
                             });
                         }
                     }
@@ -513,6 +547,8 @@ impl Writer {
         }
 
         collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
+        state.not_restored.retain(|p| !twins.contains(p));
+        self.sync_renamed(ctx.journal, &mut state.not_restored);
         if state.not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
             prune_empty_dirs(&ctx.journal.root, &created);
@@ -530,7 +566,102 @@ impl Writer {
             not_restored: state.not_restored,
             tmp_removed: state.tmp_removed,
             rescued: state.rescued,
+            from_backup: state.from_backup,
+            lost: state.lost,
+            left: state.left,
         })
+    }
+
+    /// A power cut in the middle of a rename can also leave a file on a FAT volume under neither name.
+    /// If the user's is lost that way, the one from before the write-back gets the name again, unless it
+    /// is taken, and all of the write-back is undone (the journal is RollingBack then). Somebody may
+    /// just as well have deleted it in that moment; a file too many does no harm. What became of it is
+    /// in the mark of the op. Returns whether the op has been dealt with; it has not succeeded if the
+    /// target is still absent and the mark is not `Lost`.
+    fn make_anew_if_lost(&self, ctx: &mut JournalCtx<'_>, k: usize, target: &Path, registered: [&Path; 3]) -> Result<bool, WritebackError> {
+        let [old_path, tmp_path, rtmp_path] = registered;
+        let absent = |path: &Path| matches!(fs::symlink_metadata(path), Err(e) if is_absent(&e));
+        if !absent(target) {
+            // What was being put back is there, or somebody made a new one.
+            if matches!(ctx.journal.ops[k].mark, Some(Mark::PuttingBack | Mark::Lost)) {
+                ctx.journal.ops[k].mark = None;
+            }
+            return Ok(false);
+        }
+        let op = ctx.journal.ops[k].clone();
+        // Between moving the target aside and the end of the op the user's file has a name for sure.
+        let under_way = op.kind == OpKind::Modify && matches!(op.phase, Phase::M1 | Phase::M2 | Phase::M3 | Phase::M5);
+        let folder_there =
+            target.parent().is_some_and(Path::is_dir) && check_parents_live(&ctx.journal.root, ctx.real_root, &op.path).is_ok();
+        if !(under_way || op.mark.is_some()) || !absent(old_path) || !folder_there {
+            return Ok(false);
+        }
+        for path in [tmp_path, rtmp_path] {
+            self.remove_registered_file(ctx, k, path)?;
+        }
+        let image = op.pre.as_ref().map(|rel| blob_id_file(&ctx.jdir.join(rel))).transpose();
+        let image = image.map_err(|e| io_err("read the backup", e))?.flatten();
+        let intact = image.is_some() && image == op.old_hash;
+        ctx.journal.state = JournalState::RollingBack;
+        ctx.journal.ops[k].mark = Some(if intact { Mark::FromBackup } else { Mark::Lost });
+        journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write lost file", e))?;
+        let fields = serde_json::json!({ "target": target.to_string_lossy() });
+        if !intact {
+            crate::logging::error("LOCAL", "断电后文件不见了，备份也没有或坏了", fields);
+            return Ok(true);
+        }
+        let img_rel = op.pre.as_deref().unwrap_or_default();
+        self.stage_image(ctx, k, img_rel, rtmp_path, None, op.old_mode.unwrap_or(MODE_FILE), op.old_hash.as_deref())?;
+        self.fire_place(k, target);
+        let rel_dir = op.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let placed = self.place_no_clobber(ctx, k, rel_dir, rtmp_path, target);
+        if placed.is_err() {
+            let _ = self.remove_registered_file(ctx, k, rtmp_path);
+        }
+        match placed {
+            Ok(()) => crate::logging::warn("LOCAL", "断电后文件不见了，已从备份恢复", fields),
+            // Somebody made one meanwhile: that is the user's version.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => ctx.journal.ops[k].mark = None,
+            Err(_) => {}
+        }
+        Ok(true)
+    }
+
+    /// A power cut in the middle of a rename can leave a file on a FAT volume under both names, with
+    /// one content on the disk for the two: deleting either then ruins the other, and nothing here can
+    /// tell that from two files that are merely equal. So a registered file equal to the one at the
+    /// target stays, and so does the target. The other registered files of the op go as usual, unknown
+    /// content to `rescued/`. Returns the names of the twins. (Empty files share nothing.)
+    fn keep_twins(&self, ctx: &mut JournalCtx<'_>, k: usize, registered: [&Path; 3]) -> Result<Vec<String>, WritebackError> {
+        let target = join_rel(&ctx.journal.root, &ctx.journal.ops[k].path);
+        let content = |path: &Path| match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => blob_id_file(path).map_err(|e| io_err("hash registered file", e)),
+            _ => Ok(None),
+        };
+        let mut twins = Vec::new();
+        for path in registered {
+            // The target is read only when there is something to compare it with.
+            if let Some(hash) = content(path)?
+                && content(&target)?.as_ref() == Some(&hash)
+            {
+                twins.push(path);
+            }
+        }
+        if twins.is_empty() {
+            return Ok(Vec::new());
+        }
+        for path in registered {
+            if !twins.contains(&path) {
+                self.remove_registered_file(ctx, k, path)?;
+            }
+        }
+        let left: Vec<_> = twins.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
+        crate::logging::warn(
+            "LOCAL",
+            "断电后同一个文件有两个名字，都留着没删",
+            serde_json::json!({ "target": target.to_string_lossy(), "left": left }),
+        );
+        Ok(left)
     }
 
     fn normalize_t_and_o(&self, ctx: &mut JournalCtx<'_>, k: usize, state: &mut RecoverLists) -> Result<(), WritebackError> {
@@ -555,9 +686,7 @@ impl Writer {
         }
 
         let o_hash = blob_id_file(&old_path).map_err(|e| io_err("hash old in recover", e))?;
-        // The same without hard links: O was copied to T, and not removed yet.
-        let put_back = ctx.journal.ops[k].exclusive && o_hash.is_some() && o_hash == blob_id_file(&target).ok().flatten();
-        let o_is_known = put_back || o_hash.is_some() && (o_hash == dir_old || o_hash == dir_new);
+        let o_is_known = o_hash.is_some() && (o_hash == dir_old || o_hash == dir_new);
         if o_is_known {
             // N2: O is old or new (backed up in pre/ or new/) -> remove O.
             self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("N2 remove old", e))?;
@@ -573,22 +702,22 @@ impl Writer {
             if fs::symlink_metadata(m5_path).is_ok() {
                 let _ = self.remove_registered_file(ctx, k, m5_path)?;
             }
-            self.move_aside_to_m5(k, &target, m5_path).map_err(|e| io_err("N3a move T aside", e))?;
+            self.move_aside(ctx, k, &target, m5_path).map_err(|e| io_err("N3a move T aside", e))?;
             let m5_hash = blob_id_file(m5_path).map_err(|e| io_err("N3a verify m5", e))?;
             if m5_hash == dir_new {
                 let _ = self.remove_registered_file(ctx, k, m5_path)?;
-                match self.place_no_clobber(ctx, k, rel_dir, &old_path, &target)? {
-                    Placed::Done => {
-                        self.remove_put_back(ctx, k, &old_path, &target).map_err(|e| io_err("N3a remove old link", e))?;
+                match self.place_no_clobber(ctx, k, rel_dir, &old_path, &target) {
+                    Ok(()) => {
+                        self.remove_placed(ctx, k, &old_path).map_err(|e| io_err("N3a remove old link", e))?;
                         state.tmp_removed.push(rel_beside(&rel, &old_name));
                     }
-                    Placed::Taken => {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         let r = self.rescue_file(ctx, k, &old_path)?;
                         state.rescued.push(r);
                         self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("N3a remove rescued old", e))?;
                         state.tmp_removed.push(rel_beside(&rel, &old_name));
                     }
-                    Placed::Failed(_) => {
+                    Err(_) => {
                         if !state.not_restored.contains(&rel) {
                             state.not_restored.push(rel);
                         }
@@ -596,16 +725,16 @@ impl Writer {
                 }
             } else {
                 // T changed before N3a moved it aside: put m5 back, rescue O.
-                match self.place_no_clobber(ctx, k, rel_dir, m5_path, &target)? {
-                    Placed::Done => {
-                        let _ = self.remove_put_back(ctx, k, m5_path, &target);
+                match self.place_no_clobber(ctx, k, rel_dir, m5_path, &target) {
+                    Ok(()) => {
+                        let _ = self.remove_placed(ctx, k, m5_path);
                     }
-                    Placed::Taken => {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         let r = self.rescue_file(ctx, k, m5_path)?;
                         state.rescued.push(r);
                         let _ = self.retry_io(k, || fs::remove_file(m5_path));
                     }
-                    Placed::Failed(e) => return Err(io_err("N3a restore m5", e)),
+                    Err(e) => return Err(io_err("N3a restore m5", e)),
                 }
                 let r = self.rescue_file(ctx, k, &old_path)?;
                 state.rescued.push(r);

@@ -30,6 +30,18 @@ pub(crate) enum OpStatus {
     Kept,
 }
 
+/// Only with `by_rename`: a power cut on a FAT volume can lose the file a rename was moving.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Mark {
+    /// The user's file is being put back: if it is nowhere now, it is not deleted but lost.
+    PuttingBack,
+    /// It was lost, and the target is (being) made anew from `pre`.
+    FromBackup,
+    /// It was lost, and there is no intact `pre` either.
+    Lost,
+}
+
 /// The last state reached in the per-op state machine of 乙.2 第 3 步 (M0–M7, D0–D3, A0–A4, C0–C1),
 /// serialized as the id itself: "M0", "M1", ...
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,21 +93,6 @@ pub(crate) struct JournalProbe {
     pub dst: String,
 }
 
-/// A copy being written straight to the target name, on a volume without hard links.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JournalClaim {
-    /// What is copied: an image in the journal directory (`pre/<k>`, `new/<k>`) or one of the op's
-    /// temporary names beside the target.
-    pub source: String,
-    /// The blob id of a complete copy.
-    pub hash: String,
-    /// The name an unfinished copy is moved to before it is deleted.
-    pub part: String,
-    /// The target was created by us. Until this is on disk nothing is written into it.
-    pub made: bool,
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JournalOp {
@@ -115,11 +112,11 @@ pub(crate) struct JournalOp {
     pub phase: Phase,
     pub dir: Direction,
     pub rescued: Vec<String>,
-    /// The volume has no hard links: files are placed as `writeback/claim.rs` says.
+    /// The volume has no hard links: files get their names with a rename that replaces nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub exclusive: bool,
+    pub by_rename: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claim: Option<JournalClaim>,
+    pub mark: Option<Mark>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

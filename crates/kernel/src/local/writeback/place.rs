@@ -1,21 +1,12 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
+use crate::local::journal::{self, Journal, Mark, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
-use super::helpers::{io_err, is_busy_error, links_unsupported};
-use super::{JournalCtx, Placed, WritebackError, Writer};
-
-/// Where the content of a staged file came from.
-pub(super) struct StagedImage<'a> {
-    pub rel_dir: &'a str,
-    /// In the journal directory.
-    pub rel: &'a str,
-    pub hash: Option<&'a str>,
-    pub mode: u32,
-}
+use super::helpers::{io_err, is_busy_error, join_rel, links_unsupported, stage_file};
+use super::{JournalCtx, WritebackError, Writer};
 
 impl Writer {
     pub(super) fn retry_io_raw<F>(&self, mut action: F) -> io::Result<()>
@@ -60,54 +51,104 @@ impl Writer {
         }
     }
 
-    /// Put `src` at `dst` without replacing anything already at `dst`: `hard_link(src, dst)`
-    /// (atomic; fails with AlreadyExists when `dst` exists). `src` remains in place until the
-    /// caller removes it. Never falls back to `fs::rename`; if hard links turn out unsupported,
-    /// fails with `io::ErrorKind::Unsupported`. An op whose folder was found to have no hard links
-    /// before the write-back began takes `place_exclusive` instead.
+    /// Write the image `img_rel` of an op beside its target. Before a file staged for a rename gets
+    /// the user's name it is read back and must be `expect`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn stage_image(
+        &self,
+        ctx: &JournalCtx<'_>,
+        op_idx: usize,
+        img_rel: &str,
+        staged: &Path,
+        orig_mode: Option<u32>,
+        target_mode: u32,
+        expect: Option<&str>,
+    ) -> Result<(), WritebackError> {
+        let by_rename = ctx.journal.ops[op_idx].by_rename;
+        stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, by_rename)?;
+        if by_rename {
+            let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
+            if found.as_deref() != expect {
+                let _ = fs::remove_file(staged);
+                let error = io::Error::new(io::ErrorKind::InvalidData, "the staged file is not the saved image");
+                return Err(io_err("read back staged file", error));
+            }
+        }
+        Ok(())
+    }
+
+    /// Put `src` at `dst` without replacing anything already at `dst` (atomic; fails with
+    /// AlreadyExists when `dst` exists). Two ways, chosen for the folder of the op before the
+    /// write-back began:
+    /// - `hard_link(src, dst)`: `src` remains in place until the caller removes it.
+    /// - Where there are no hard links, a rename that replaces nothing: `src` is gone then.
+    ///
+    /// Either way `dst` is the very file `src` was, also for a program that has it open, so
+    /// `remove_placed` has to follow. Never falls back to `fs::rename`; if the way chosen turns out
+    /// unsupported, returns `Err(io::ErrorKind::Unsupported)`.
     pub(super) fn place_no_clobber(
         &self,
-        ctx: &mut JournalCtx<'_>,
+        ctx: &JournalCtx<'_>,
         op_idx: usize,
         rel_dir: &str,
         src: &Path,
         dst: &Path,
-    ) -> Result<Placed, WritebackError> {
-        if ctx.journal.ops[op_idx].exclusive {
-            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return self.place_exclusive(ctx, op_idx, &name, None, None);
+    ) -> Result<(), io::Error> {
+        if ctx.journal.ops[op_idx].by_rename {
+            return self.rename_synced(op_idx, src, dst);
         }
         let link_res = if self.force_no_hard_links(rel_dir) {
             Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"))
         } else {
             self.retry_io(op_idx, || fs::hard_link(src, dst))
         };
-        Ok(match link_res {
-            Ok(()) => Placed::Done,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Placed::Taken,
-            Err(err) if links_unsupported(&err) => Placed::Failed(io::Error::new(io::ErrorKind::Unsupported, err)),
-            Err(err) => Placed::Failed(err),
-        })
+        match link_res {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
+            Err(err) if links_unsupported(&err) => Err(io::Error::new(io::ErrorKind::Unsupported, err)),
+            Err(err) => Err(err),
+        }
     }
 
-    /// Put the new content of an op at its target: the staged file, or without hard links a copy of
-    /// the image `img_rel` it was staged from. The staged file goes first then, which leaves room
-    /// on a full volume for the copy, or for putting the old file back.
-    pub(super) fn place_staged(
-        &self,
-        ctx: &mut JournalCtx<'_>,
-        op_idx: usize,
-        staged: &Path,
-        target: &Path,
-        image: &StagedImage<'_>,
-    ) -> Result<Placed, WritebackError> {
-        if !ctx.journal.ops[op_idx].exclusive {
-            return self.place_no_clobber(ctx, op_idx, image.rel_dir, staged, target);
+    /// Remove the name `src` after `place_no_clobber` succeeded; a rename has done that already.
+    pub(super) fn remove_placed(&self, ctx: &JournalCtx<'_>, op_idx: usize, src: &Path) -> io::Result<()> {
+        if ctx.journal.ops[op_idx].by_rename { Ok(()) } else { self.retry_io(op_idx, || fs::remove_file(src)) }
+    }
+
+    /// Before the journal is closed: the new names are on the disk. Volumes without hard links have
+    /// no journal of their own to see to it.
+    pub(super) fn sync_renamed(&self, journal: &Journal, not_restored: &mut Vec<String>) {
+        for op in journal.ops.iter().filter(|op| op.by_rename) {
+            let target = join_rel(&journal.root, &op.path);
+            // A folder that is not there (any more) has no names to keep.
+            let failed = target.parent().is_some_and(|p| p.is_dir() && self.sync_dir_checked(p).is_err());
+            if failed && !not_restored.contains(&op.path) {
+                not_restored.push(op.path.clone());
+            }
         }
-        if let Err(e) = self.retry_io(op_idx, || fs::remove_file(staged)) {
-            return Ok(Placed::Failed(e));
+    }
+
+    /// Whether files in the folder of `src` can be placed with `rename_no_replace`: a name that is
+    /// taken is refused, and a free one is given. `src` is a probe file of ours, `dst` the registered
+    /// name for the other one; `src` may be gone afterwards, `dst` is. `Err`: `dst` could not be
+    /// removed.
+    pub(super) fn probe_rename(&self, idx: usize, src: &Path, dst: &Path) -> Result<bool, WritebackError> {
+        if OpenOptions::new().write(true).create_new(true).open(dst).is_err() {
+            // Somebody else's file is not to be tried on.
+            return Ok(false);
         }
-        self.place_exclusive(ctx, op_idx, image.rel, Some(image.mode), image.hash)
+        #[cfg(test)]
+        self.maybe_crash(super::CrashPoint::AfterProbeLinked(idx))?;
+        #[cfg(not(test))]
+        let _ = idx;
+        let rename = || self.retry_io_raw(|| self.rename_no_replace(src, dst));
+        let refused = matches!(rename(), Err(e) if e.kind() == io::ErrorKind::AlreadyExists) && src.is_file();
+        self.remove_probe_path(dst).map_err(|e| io_err("remove rename probe", e))?;
+        if !refused || rename().is_err() || src.exists() {
+            return Ok(false);
+        }
+        self.remove_probe_path(dst).map_err(|e| io_err("remove rename probe", e))?;
+        Ok(true)
     }
 
     /// Remove a registered probe file (created empty during the pre-write hard-link probe).
@@ -193,13 +234,45 @@ impl Writer {
         Ok(rel)
     }
 
-    pub(super) fn move_aside_to_old(&self, op_idx: usize, target: &Path, old_path: &Path) -> io::Result<()> {
-        // Call 1/2 of fs::rename in this module (shared by M2 and D1): move target aside to O.
-        self.retry_io(op_idx, || fs::rename(target, old_path))
+    /// Move the target aside, to the name O (M2, D1) or the other temporary name (M5, N3a). The name is
+    /// ours and free; where there are no hard links the rename makes sure of it, and of the disk.
+    pub(super) fn move_aside(&self, ctx: &JournalCtx<'_>, op_idx: usize, target: &Path, aside: &Path) -> io::Result<()> {
+        if ctx.journal.ops[op_idx].by_rename {
+            return self.rename_synced(op_idx, target, aside);
+        }
+        // The only call of fs::rename in this module.
+        self.retry_io(op_idx, || fs::rename(target, aside))
     }
 
-    pub(super) fn move_aside_to_m5(&self, op_idx: usize, target: &Path, m5_path: &Path) -> io::Result<()> {
-        // Call 2/2 of fs::rename in this module: move target aside to rtmp/tmp in M5 / N3a.
-        self.retry_io(op_idx, || fs::rename(target, m5_path))
+    /// `rename_no_replace`, on the disk when it returns: on Windows by itself, elsewhere with the folder.
+    fn rename_synced(&self, op_idx: usize, src: &Path, dst: &Path) -> io::Result<()> {
+        self.retry_io(op_idx, || self.rename_no_replace(src, dst))?;
+        // `sync_renamed` does it again before the journal is closed, and reports a failure.
+        if let Some(parent) = dst.parent() {
+            let _ = self.sync_dir_checked(parent);
+        }
+        Ok(())
+    }
+
+    /// `place_no_clobber` for the user's own file. A deletion that lost it on the way back would look
+    /// finished, so the journal says before what is going on.
+    pub(super) fn put_back(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        op_idx: usize,
+        rel_dir: &str,
+        old_path: &Path,
+        target: &Path,
+    ) -> Result<(), io::Error> {
+        if ctx.journal.ops[op_idx].by_rename {
+            ctx.journal.ops[op_idx].mark = Some(Mark::PuttingBack);
+            journal::write(ctx.jdir, ctx.journal)?;
+        }
+        let placed = self.place_no_clobber(ctx, op_idx, rel_dir, old_path, target);
+        if placed.is_ok() || matches!(&placed, Err(e) if e.kind() == io::ErrorKind::AlreadyExists) {
+            // Written with the next change; until then the target is there and tells the same.
+            ctx.journal.ops[op_idx].mark = None;
+        }
+        placed
     }
 }
