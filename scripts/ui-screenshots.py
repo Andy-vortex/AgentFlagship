@@ -226,6 +226,9 @@ class Shots:
             else:
                 self.blocked.append('write: ' + req.method + ' ' + path)
                 return route.abort()
+        if self.world == 'off' and (path == '/api/world' or path.startswith('/api/world/') or path.startswith('/api/world?')):
+            # A kernel without the world: only then the looks of __AO_OFFICE3D_LOOKS__ are drawn.
+            return route.fulfill(status=404, content_type='application/json', body='{"error":"not found"}')
         if self.world and (path == '/api/world' or path.startswith('/api/world/') or path.startswith('/api/world?')):
             return route.fulfill(response=route.fetch(url=self.world.base + path))
         route.continue_()
@@ -1208,6 +1211,8 @@ def scene_accessories(s, turn):
     __AO_OFFICE3D_LOOKS__, set when the page opens). Everybody at a desk has put the thing down on it."""
     def body(scene):
         wings_open(s, 2)
+        # No shop means no world data, which would win over the looks set for this scene.
+        expect(s.page.get_by_role('button', name='商店', exact=True)).to_have_count(0)
         s.shot(scene, f'office3d-accessories-{turn + 1}-L2-light-1440')
         for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
             wings_key_shot(s, scene, key, zone, f'office3d-accessories-{turn + 1}-{zone}-light-1440')
@@ -1292,7 +1297,7 @@ with sync_playwright() as api:
         if not only or 'office3d-accessories' in only:
             for turn in (0, 1):
                 looks = json.dumps(accessory_looks(turn))
-                ac = Shots(browser, advice, None, clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {looks};', f'accessories-{turn + 1}')
+                ac = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {looks};', f'accessories-{turn + 1}')
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
