@@ -1,6 +1,6 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
 //! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
-//! and then to this kernel's own versions 7 to 9, and used only from one dedicated thread so a slow
+//! and then to this kernel's own versions 7 to 10, and used only from one dedicated thread so a slow
 //! query never blocks the async server.
 
 use std::fs;
@@ -17,8 +17,8 @@ use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
 /// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
-/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects) and 9 (the world's layout and ledger rebuild) exist only here.
-pub const LATEST_SCHEMA_VERSION: i64 = 9;
+/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects), 9 (the world's layout and ledger rebuild) and 10 (the organization) exist only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 10;
 
 pub struct Migration {
     pub version: i64,
@@ -77,6 +77,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 7, name: "world_profiles_and_ledger", up: v7 },
     Migration { version: 8, name: "local_folder_projects", up: v8 },
     Migration { version: 9, name: "world_layout_and_ledger_rebuild", up: world_upgrade::up },
+    Migration { version: 10, name: "organization", up: crate::org::store::up },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
