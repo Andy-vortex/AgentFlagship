@@ -255,7 +255,9 @@ async fn a_commit_that_only_looks_like_a_sync_stops_the_next_stage() {
     std::fs::write(f.user.join("别的.txt"), "同步过的\n").unwrap();
     drop(work::approve_now(&f.state, &f.user.to_string_lossy()).await.unwrap());
     let real = f.head().await;
-    let forge = [&FIXED[..], &["commit", "-q", "--allow-empty", "-m", "同步本地文件夹"]].concat();
+    // `--author`: GIT_AUTHOR_* of the environment (CI sets it) wins over `user.name`.
+    let author = "--author=AgentOffice <agentoffice@localhost.invalid>";
+    let forge = [&FIXED[..], &["commit", "-q", "--allow-empty", author, "-m", "同步本地文件夹"]].concat();
     git(&f.mirror, &forge).await;
     let forged = f.head().await;
     let look = ["log", "-2", "--format=%an <%ae> %s"];

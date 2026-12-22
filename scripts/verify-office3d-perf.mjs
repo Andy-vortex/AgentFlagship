@@ -33,10 +33,11 @@
 // The numbers go to office3d-perf.json under "worst".
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
@@ -47,9 +48,10 @@ import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/log
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
-import { MILESTONES } from '../packages/shared/src/world.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
+const { MILESTONES } = await import(pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href);
 const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
