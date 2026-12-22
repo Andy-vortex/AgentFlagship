@@ -45,7 +45,10 @@ function diagnose(org: Pick<OrgSnapshot, 'positions' | 'members' | 'rules'>, age
   return out;
 }
 
-export function createFakeOrg(options: { mode?: FakeOrgMode; agents?: readonly string[]; now?: () => number } = {}): FakeOrg {
+/** What `refusing` answers to every save, in the kernel's shape. */
+export const FAKE_REFUSAL = { error: '应是项目里的文件夹，例如 src/ui/', code: 'INVALID_ORG', path: 'positions[1].grants.writeScope[0]' } as const;
+
+export function createFakeOrg(options: { mode?: FakeOrgMode; refusing?: boolean; agents?: readonly string[]; now?: () => number } = {}): FakeOrg {
   const agents = options.agents ?? ['claude', 'codex', 'gemini'];
   const now = options.now ?? (() => 2000);
   const first = options.mode === 'demo' ? { ...structuredClone(FIXTURE_ORG_DEMO), enforced: false } : createFixtureOrgSnapshot();
@@ -55,6 +58,7 @@ export function createFakeOrg(options: { mode?: FakeOrgMode; agents?: readonly s
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
   function put(body: PutOrgRequest): Response {
+    if (options.refusing) return json(400, FAKE_REFUSAL);
     if (body.revision !== org.revision) return json(409, { error: '组织架构刚被改过', code: 'REVISION_CONFLICT' });
     if (!body.positions.length) return json(400, { error: '至少保留一个职位', code: 'INVALID_ORG', path: 'positions' });
     const at = now();

@@ -5,6 +5,7 @@ import type {
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
 
 export interface OrgDraft {
@@ -49,6 +50,15 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
     ...(acknowledge?.length ? { acknowledge } : {}),
   };
+}
+
+/**
+ * The draft to keep after `sent` was saved or not. A refused save loses nothing; after a good one only what
+ * was typed meanwhile stays, on top of what was just saved.
+ */
+export function draftAfterSave(outcome: OrgSaveOutcome, sent: OrgDraft, now: OrgDraft | null): OrgDraft | null {
+  if (!outcome.ok) return now;
+  return now === null || now === sent ? null : { ...now, revision: outcome.org.revision };
 }
 
 /** Whether saving would change anything (what is sent, not what was typed: a trailing space is no change). */
@@ -144,6 +154,15 @@ export function applyPreset(draft: OrgDraft, preset: OrgPreset): OrgDraft {
   };
 }
 
+/** What applyPreset takes away: the members who lose their position, and how many departments go. */
+export function presetLosses(draft: OrgDraft, preset: OrgPreset): { members: string[]; departments: number } {
+  const { positions, departments } = preset.document;
+  return {
+    members: draft.members.filter((m) => m.positionId !== null && !positions.some((p) => p.id === m.positionId)).map((m) => m.agentId),
+    departments: draft.departments.filter((d) => !departments.some((x) => x.id === d.id)).length,
+  };
+}
+
 // ---- checks before sending (the local service checks again) -----------------------------------
 
 export interface DraftProblem { positionId: string; field: string; text: string }
@@ -157,14 +176,20 @@ function textProblem(value: string, min: number, max: number): string | null {
   return n > max ? `最多 ${max} 个字` : null;
 }
 
+/** The same rule as the kernel's is_write_scope (crates/kernel/src/org/model.rs), with a reason. */
 export function scopeProblem(prefix: string): string | null {
   const p = prefix.trim();
   const text = textProblem(p, 1, ORG_LIMITS.writeScope.max);
   if (text) return text;
   if (p.includes('\\')) return '请用 / 分隔，不要用反斜杠';
   if (p.startsWith('/') || /^[a-z]:/i.test(p)) return '写项目里的相对路径，例如 src/ui/';
-  if (p.split('/').includes('..')) return '不能包含 ..';
-  return p.endsWith('/') ? null : '要以 / 结尾，例如 src/ui/';
+  if (p.includes(':')) return '不能包含冒号';
+  if (!p.endsWith('/')) return '要以 / 结尾，例如 src/ui/';
+  const folders = p.slice(0, -1).split('/');
+  if (folders.includes('..')) return '不能包含 ..';
+  if (folders.includes('.')) return '不用写 ./，直接写 src/ui/';
+  if (folders.includes('')) return '多了一个 /';
+  return folders.every((f) => f.trim() === f) ? null : '文件夹名前后不能有空格';
 }
 
 function numberProblem(value: number | null, min: number, max: number): string | null {
@@ -189,6 +214,19 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
     add('maxAttempts', numberProblem(p.grants.maxAttempts, L.maxAttempts.min, L.maxAttempts.max));
   }
   return out;
+}
+
+/**
+ * The input a refused save's `path` is about, such as positions[1].grants.writeScope[0]; null when the page has
+ * no input for it. Its numbers count what was sent, which leaves blank duty lines out (requestOf).
+ */
+export function placeOf(sent: OrgDraft, path: string): Omit<DraftProblem, 'text'> | null {
+  const [, index, field, item] = /^positions\[(\d+)\]\.(name|duties\.summary|duties\.items|grants\.(?:writeScope|timeLimitSecs|maxTasksPerRun|maxAttempts))(?:\[(\d+)\])?$/.exec(path) ?? [];
+  const position = sent.positions[Number(index)];
+  if (!position) return null;
+  if (field !== 'duties.items') return { positionId: position.id, field: field.replace(/^.*\./, '') };
+  const line = position.duties.items.flatMap((s, i) => (s.trim() ? [i] : []))[Number(item)];
+  return line === undefined ? null : { positionId: position.id, field: `items.${line}` };
 }
 
 // ---- turning enforcement on -------------------------------------------------------------------

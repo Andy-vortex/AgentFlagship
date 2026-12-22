@@ -4,10 +4,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged, movePosition,
-  newPositionId, patchDuties, patchGrants, patchPosition, problemsOf, removePosition, requestOf, restrictionCount, scopeProblem, toggleRole,
+  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged,
+  movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
+  scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
+import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
+import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
+import { useOrgStore } from '../src/org/store.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS, createFixtureOrgSnapshot } from '../src/org/fixture.ts';
 
 const demo = FIXTURE_ORG_DEMO;
@@ -99,6 +103,69 @@ test('draft: what the service would refuse is named by field', () => {
     ['writeScope', 'timeLimitSecs', 'maxTasksPerRun', 'maxAttempts']);
   for (const bad of ['/src/', 'C:/x/', 'src', 'a\\b/', 'a/../b/']) assert.ok(scopeProblem(bad), bad);
   assert.equal(scopeProblem('packages/ui/src/'), null);
+});
+
+test('draft: a folder the kernel refuses is refused here (is_write_scope in crates/kernel/src/org/model.rs)', () => {
+  for (const bad of ['src//ui/', './src/', 'src/./ui/', 'src/ ui/', 'src/ui /', 'src/a:b/', '//', 'src/../x/']) assert.ok(scopeProblem(bad), bad);
+  for (const good of ['src/', ' src/ui/ ', '.github/', 'my docs/a.b/', '文档/']) assert.equal(scopeProblem(good), null, good);
+});
+
+test('draft: the kernel\'s path finds the input it is about, or none', () => {
+  let draft = draftOf(demo);
+  const [, second] = draft.positions;
+  draft = patchDuties(draft, second.id, { items: ['', '写周报', ' ', '看总账'] });
+  const place = (path: string) => placeOf(draft, path);
+  assert.deepEqual(place('positions[1].grants.writeScope[0]'), { positionId: second.id, field: 'writeScope' });
+  assert.deepEqual(place('positions[0].name'), { positionId: draft.positions[0].id, field: 'name' });
+  assert.deepEqual(place('positions[1].duties.summary'), { positionId: second.id, field: 'summary' });
+  assert.deepEqual(place('positions[1].grants.maxAttempts'), { positionId: second.id, field: 'maxAttempts' });
+  assert.deepEqual(place('positions[1].duties.items[1]'), { positionId: second.id, field: 'items.3' }, 'blank lines were not sent');
+  for (const none of ['positions', 'positions[99].name', 'positions[1].duties.items[2]', 'positions[1].duties.tags[0]', 'members[0].reportsTo', 'departments[0].name', '']) {
+    assert.equal(place(none), null, none);
+  }
+});
+
+test('draft: a refused save keeps the draft, a good one keeps only what was typed meanwhile', async () => {
+  const store = () => useOrgStore.getState();
+  const http = (status: number, body: unknown) => createHttpOrgAdapter(() => Promise.resolve(new Response(JSON.stringify(body), { status })), true);
+  const mine = patchPosition(draftOf(demo), 'pos.gm', { name: '厂长' });
+  for (const [adapter, reason, path] of [
+    [http(500, { error: 'boom' }), 'failed', undefined],
+    [createHttpOrgAdapter(() => Promise.reject(new TypeError('Failed to fetch')), true), 'failed', undefined],
+    [createHttpOrgAdapter(createFakeOrg({ mode: 'demo', refusing: true }).fetch, true), 'failed', FAKE_REFUSAL.path],
+    [http(409, { error: 'x', code: 'REVISION_CONFLICT' }), 'conflict', undefined],
+    [http(409, { error: 'x', code: 'ORG_NOT_READY', diagnostics: [] }), 'notReady', undefined],
+    [createUnservedOrgAdapter(), 'unavailable', undefined],
+  ] as const) {
+    store().reset();
+    setOrgAdapter(adapter);
+    const outcome = await store().save(requestOf(mine, false));
+    assert.equal(!outcome.ok && outcome.reason, reason);
+    assert.equal(!outcome.ok && outcome.reason === 'failed' ? outcome.path : undefined, path);
+    assert.equal(draftAfterSave(outcome, mine, mine), mine, `${reason}: what was typed stays`);
+  }
+  store().reset();
+  setOrgAdapter(createHttpOrgAdapter(createFakeOrg({ mode: 'demo' }).fetch, true));
+  const saved = await store().save(requestOf(mine, false));
+  assert.ok(saved.ok);
+  assert.equal(draftAfterSave(saved, mine, mine), null);
+  const later = patchPosition(mine, 'pos.gm', { name: '厂长二' });
+  assert.deepEqual(draftAfterSave(saved, mine, later), { ...later, revision: saved.org.revision });
+  // Saving on the page touches the draft in one place only: through draftAfterSave (JSX does not load under node, so read it).
+  const tab = readFileSync(new URL('../src/components/org/OrgSettingsTab.tsx', import.meta.url), 'utf8');
+  const onSave = tab.slice(tab.indexOf('const onSave ='), tab.indexOf('const onTurn ='));
+  assert.deepEqual(onSave.match(/(?:setDraft|useDraftStore\.setState|edit)\(.*/g), ['setDraft(draftAfterSave(outcome, draft, useDraftStore.getState().draft));']);
+  setOrgAdapter(null);
+  store().reset();
+});
+
+test('draft: a template names who loses the position and how many departments go, before it is taken', () => {
+  const preset = (key: string) => FIXTURE_ORG_PRESETS.presets.find((p) => p.key === key)!;
+  assert.deepEqual(presetLosses(draftOf(demo), preset('small')), { members: ['codex', 'opencode'], departments: demo.departments.length });
+  assert.deepEqual(presetLosses(draftOf(createFixtureOrgSnapshot()), preset('small')), { members: [], departments: 0 });
+  assert.equal(presetWarning('小团队', ['Codex CLI', 'OpenCode'], 2, false), '换成「小团队」后，Codex CLI、OpenCode 会变成没有职位，2 个部门会去掉。');
+  assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受限制。$/);
+  assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受限制/);
 });
 
 test('draft: roles keep the contract order; the list counts what is limited', () => {

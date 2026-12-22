@@ -23,6 +23,12 @@ export const ORG_TEXT = {
   cannotBody: '成员在自己的工作副本里读哪些文件、写哪些文件、能不能联网，目前没有办法拦。文件夹范围只管哪些改动会被收下。',
 } as const;
 
+/** Asked before a template that takes something away replaces the draft. */
+export function presetWarning(template: string, losing: readonly string[], departments: number, enforced: boolean): string {
+  const parts = [losing.length ? `${losing.join('、')} 会变成没有职位` : '', departments ? `${departments} 个部门会去掉` : ''].filter(Boolean);
+  return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受限制。' : ''}`;
+}
+
 export const ROLE_TEXT: Record<OrgTaskRole, string> = { design: '设计', implement: '实现', verify: '验证', docs: '文档' };
 
 export const GRANT_TEXT: Record<OrgGrantKey, { label: string; note: string }> = {

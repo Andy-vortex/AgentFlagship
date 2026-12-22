@@ -16,7 +16,8 @@ export type OrgSaveOutcome =
   /** Enforcing was refused: these findings are not acknowledged. */
   | { ok: false; reason: 'notReady'; diagnostics: OrgDiagnostic[] }
   | { ok: false; reason: 'unavailable' }
-  | { ok: false; reason: 'failed'; error: KernelError };
+  /** `path`: the refused field of the request, when the kernel named one. */
+  | { ok: false; reason: 'failed'; error: KernelError; path?: string };
 
 export interface OrgStoreState {
   status: OrgStatus;
@@ -84,7 +85,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
         if (!error.diagnostics) await get().load();
         return { ok: false, reason: 'notReady', diagnostics: error.diagnostics ?? get().org?.diagnostics ?? [] };
       }
-      return { ok: false, reason: 'failed', error: error.error };
+      return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}) };
     },
 
     receive(org) {

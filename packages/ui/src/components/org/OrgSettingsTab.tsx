@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
-import type { OrgDiagnostic, OrgDiagnosticCode, OrgSnapshot } from '@agent-office/shared';
+import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
 import { describeFailure } from '../../api/errors.ts';
 import { useOrgSync } from '../../org/hooks';
 import { useOrgStore, type OrgSaveOutcome } from '../../org/store.ts';
@@ -11,10 +11,10 @@ import { BadgeDot } from './BadgeDot';
 import { EnforceDialog } from './EnforceDialog';
 import { PositionEditor } from './PositionEditor';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, problemsOf, requestOf, restrictionCount,
-  type OrgDraft,
+  addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
+  problemsOf, requestOf, restrictionCount, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { ORG_TEXT } from './orgText.ts';
+import { ORG_TEXT, presetWarning } from './orgText.ts';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
 const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
@@ -94,6 +94,10 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const [turnProblem, setTurnProblem] = useState<string | null>(null);
   /** Findings a refusal came with; newer than the ones on the page. */
   const [findings, setFindings] = useState<OrgDiagnostic[] | null>(null);
+  /** The template waiting for a yes, because it takes something away. */
+  const [template, setTemplate] = useState<OrgPreset | null>(null);
+  /** The input the service refused, for as long as the draft is the one it refused. */
+  const [refused, setRefused] = useState<{ draft: OrgDraft; problem: DraftProblem } | null>(null);
 
   useEffect(() => { void loadPresets(); }, [loadPresets]);
 
@@ -102,10 +106,13 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const dirty = held !== null && isDirty(held, org);
   const elsewhere = dirty && draft.revision !== org.revision;
   const problems = problemsOf(draft);
+  const shown = refused?.draft === draft ? [...problems, refused.problem] : problems;
+  const losses = template && presetLosses(draft, template);
   const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
   const nameOf = (id: string) => memberName(id).name;
   const select = (id: string) => useDraftStore.setState({ selectedId: id });
-  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setDraft(next); };
+  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(next); };
+  const takePreset = (p: OrgPreset) => { edit(applyPreset(draft, p)); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); };
 
   const send = async (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
     setBusy(true);
@@ -120,21 +127,28 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     if (o.reason === 'notReady') return { text: '没有生效：体检发现了新的问题，请看过再确认。' };
     if (o.reason === 'unavailable') return { text: '没有保存：本地服务现在没有组织架构功能。' };
     const copy = describeFailure('saveOrg', o.error);
-    return { text: copy.headline, hint: copy.hint };
+    return { text: `${copy.headline.replace(/。$/, '')}。`, hint: copy.hint };
   };
 
   const onSave = async () => {
     if (problems.length) {
       select(problems[0].positionId);
-      setNotice({ tone: 'bad', text: '没有保存：有几处要先改好，已标红。' });
+      setNotice({ tone: 'bad', text: '没有保存：有几处要先改好，已标出。' });
       return;
     }
     const ask = !org.enforced && enforceable && limitsChanged(draft, org);
     const outcome = await send(org.enforced);
-    if (!outcome.ok) return setNotice({ tone: 'bad', ...refusal(outcome) });
-    // Something typed while the save was on its way stays, on top of what was just saved.
-    const now = useDraftStore.getState().draft;
-    setDraft(now === null || now === held ? null : { ...now, revision: outcome.org.revision });
+    setDraft(draftAfterSave(outcome, draft, useDraftStore.getState().draft));
+    if (!outcome.ok) {
+      const said = refusal(outcome);
+      const place = outcome.reason === 'failed' && outcome.path ? placeOf(draft, outcome.path) : null;
+      if (outcome.reason === 'failed' && place) {
+        select(place.positionId);
+        setRefused({ draft, problem: { ...place, text: outcome.error.serverMessage ?? '不符合要求' } });
+        said.hint = '已标出，改好再保存。';
+      }
+      return setNotice({ tone: 'bad', ...said });
+    }
     setNotice({ tone: 'ok', text: '已保存。' });
     setAsking(ask);
   };
@@ -195,7 +209,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             {presets.map((p) => (
               <button
                 key={p.key} type="button" data-testid={`org-preset-${p.key}`}
-                onClick={() => { edit(applyPreset(draft, p)); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); }}
+                onClick={() => { const l = presetLosses(draft, p); if (l.members.length || l.departments) setTemplate(p); else takePreset(p); }}
                 className="p-2.5 rounded-xl border border-ao-hairline bg-ao-canvas text-left cursor-pointer transition-colors hover:border-ao-strong"
               >
                 <span className="block text-ao-body font-medium text-ao-primary">{p.name}</span>
@@ -203,6 +217,15 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
               </button>
             ))}
           </div>
+          {template && losses && (
+            <div role="alert" data-testid="org-preset-confirm" className="mt-2 p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
+              <p className="text-ao-body text-ao-primary">{presetWarning(template.name, losses.members.map(nameOf), losses.departments, org.enforced)}</p>
+              <div className="flex gap-2">
+                <button type="button" data-testid="org-preset-yes" onClick={() => takePreset(template)} className={button}>仍然换成它</button>
+                <button type="button" data-testid="org-preset-no" onClick={() => setTemplate(null)} className={button}>先不换</button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -223,7 +246,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
                     <span className="flex items-center gap-2">
                       <BadgeDot badge={p.badge} />
                       <span className={`min-w-0 flex-1 truncate text-ao-body ${active ? 'font-medium text-ao-primary' : 'text-ao-secondary'}`}>{p.name.trim() || '未命名'}</span>
-                      {problems.some((x) => x.positionId === p.id) && <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-label="有要改的地方" />}
+                      {shown.some((x) => x.positionId === p.id) && <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-label="有要改的地方" />}
                     </span>
                     <span className="block pl-4 text-ao-caption text-ao-muted">{count ? `${count} 人` : p.id === 'pos.chairman' ? '默认就是你' : '没人担任'}{limits ? ` · ${limits} 项限制` : ''}</span>
                   </button>
@@ -239,7 +262,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             <Plus className="w-3 h-3" aria-hidden="true" />新建职位
           </button>
         </div>
-        <PositionEditor key={selected.id} draft={draft} position={selected} problems={problems} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+        <PositionEditor key={selected.id} draft={draft} position={selected} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
       </section>
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
