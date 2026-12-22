@@ -116,6 +116,7 @@ test('org: the fake service only on the page switch, by its exact words', () => 
   assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'demo' }), 'demo');
   assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'fresh' }), 'fresh');
   assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'titles' }), 'titles');
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'refusing' }), 'refusing');
   for (const v of [true, 1, 'yes', undefined]) assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: v }), null);
   assert.equal(orgFixtureMode(undefined), null);
 });

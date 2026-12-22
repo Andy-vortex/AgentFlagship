@@ -673,6 +673,41 @@ def scene_org_titles(s):
     run_scene(s, 'settings-org-titles', body)
 
 
+def scene_org_refused(s):
+    """R12: a refused save loses nothing and marks the input the service named; a template says who loses the position first."""
+    def body(scene):
+        open_org(s)
+        confirm, codex = tid(s, 'org-preset-confirm'), tid(s, 'org-member-codex')
+        held = codex.input_value()
+        tid(s, 'org-preset-small').click()
+        expect(confirm).to_contain_text('会变成没有职位')
+        expect(confirm).to_contain_text('2 个部门会去掉')
+        expect(codex).to_have_value(held)
+        s.shot(scene, 'settings-org-template-light-1440')
+        tid(s, 'org-preset-no').click()
+        expect(confirm).to_have_count(0)
+        expect(tid(s, 'org-save')).to_have_count(0)
+        tid(s, 'org-preset-small').click()
+        tid(s, 'org-preset-yes').click()
+        expect(codex).to_have_value('')
+        tid(s, 'org-discard').click()
+        tid(s, 'org-position-pos.staff').click()
+        tid(s, 'org-position-name').fill('组员')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('已标出')
+        scope = tid(s, 'org-grant-writeScope')
+        expect(tid(s, 'org-position-pos.gm')).to_have_attribute('aria-current', 'true')
+        expect(scope).to_have_attribute('aria-invalid', 'true')
+        expect(tid(s, 'org-position-pos.staff')).to_contain_text('组员')
+        scope.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-refused-{theme}-1440'))
+        scope.fill('src/ui/')
+        expect(scope).not_to_have_attribute('aria-invalid', 'true')
+        tid(s, 'org-discard').click()
+        close_org(s)
+    run_scene(s, 'settings-org-refused', body)
+
+
 def scene_roster(s):
     def open_():
         open_view(s, 'list')
@@ -1351,6 +1386,10 @@ with sync_playwright() as api:
         if not only or 'settings-org-titles' in only:
             org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'org-titles'); pages.append(org)
             scene_org_titles(org)
+            org.close()
+        if not only or 'settings-org-refused' in only:
+            org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'refusing';", 'org-refused'); pages.append(org)
+            scene_org_refused(org)
             org.close()
         if not only or 'office3d-empty' in only:
             empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)

@@ -96,7 +96,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
   IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
-  INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '改好标出的地方再保存。' },
+  INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
 };
 
