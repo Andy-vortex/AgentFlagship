@@ -852,6 +852,7 @@ def scene_shop_tabs(s):
             expect(row.get_by_test_id('shop-result')).to_contain_text(done)
             s.pump()
             row.scroll_into_view_if_needed()
+        tid(s, 'shop-search').fill('')  # what is searched for stays from tab to tab
         tid(s, 'shop-tab-apparel').click()
         tid(s, 'shop-group-hand').click()
         mug = s.page.locator('[data-testid=shop-item][data-item-id="apparel.hand.mug-coffee"]')
