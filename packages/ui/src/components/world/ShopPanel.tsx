@@ -24,6 +24,7 @@ import ShopItemRow, { type PurchaseFlow } from './ShopItemRow';
 import { previewOf } from '../../office3d/logic/itemPreview.ts';
 import { setLookPreview } from '../../office3d/hooks/useMemberProfile';
 import { setDecorPreview } from '../../office3d/hooks/useRoomDecor';
+import { PetRoster } from '../../office3d/ui/PetRoster';
 
 export interface ShopPanelProps {
   onClose: () => void;
@@ -36,9 +37,11 @@ export interface ShopPanelProps {
   onOpenArrange?: (page: 'furniture' | 'decor') => void;
   /** Members on screen in the office: only on them can something be tried on. Without it, everybody. */
   visibleIds?: readonly string[];
+  /** Shows a pet of the company in the office, by its asset key; `can`: it is out today. */
+  seePet?: { can: (assetKey: string) => boolean; go: (assetKey: string) => void };
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -310,6 +313,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
               )}
               <div className="o3d-panel__note" data-testid="shop-balance">{header}</div>
               <div className="o3d-panel__note">{tabInfo.note}</div>
+              {tab === 'pet' && <PetRoster />}
               {catalogOutdated(world) && <div className="o3d-panel__note" role="status" data-testid="shop-catalog-outdated">{CATALOG_OUTDATED_TEXT}</div>}
               {buying && (
                 <p className="o3d-panel__note" role="status" id={waitNoteId} data-testid="shop-buying-note">
@@ -362,6 +366,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         onEquip={equipRoute(item) === 'now' ? () => void equipNow(item) : undefined}
                         onWardrobe={equipRoute(item) === 'now' && onOpenWardrobe && flowPayer?.kind === 'member'
                           ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined}
+                        onSee={item.category === 'pet' && seePet?.can(item.assetKey) ? () => seePet.go(item.assetKey) : undefined}
                         onArrange={onOpenArrange && (item.category === 'furniture' || item.category === 'decor') ? () => onOpenArrange(item.category as 'furniture' | 'decor') : undefined}
                       />
                     );

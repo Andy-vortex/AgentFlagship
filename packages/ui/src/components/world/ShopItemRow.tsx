@@ -74,9 +74,11 @@ interface RowProps {
   onEquip?: () => void;
   onArrange?: () => void;
   onWardrobe?: () => void;
+  /** 「去看看」: the camera goes to it (a pet that is out today). */
+  onSee?: () => void;
 }
 
-export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe, onSee }: RowProps) {
   const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
@@ -124,6 +126,9 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
             {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买</> : '买'}
           </button>
         )}
+        {onSee && !flow && (
+          <button type="button" className="o3d-btn o3d-btn--quiet" data-testid="shop-see" aria-label={`去看看${item.name}`} onClick={onSee}>去看看</button>
+        )}
         {preview && (
           <button
             type="button"
@@ -141,14 +146,14 @@ export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow,
         </div>
       </div>
       {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying" ref={showWhole}>{preview.note}</p>}
-      {flow && <FlowBox item={item} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
+      {flow && <FlowBox item={item} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} onSee={onSee} />}
     </li>
   );
 }
 
-function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: {
+function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe, onSee }: {
   item: WorldCatalogItem; flow: PurchaseFlow; onConfirm: () => void; onCancel: () => void;
-  onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void;
+  onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void; onSee?: () => void;
 }) {
   if (flow.stage === 'confirm' || flow.stage === 'busy') {
     const busy = flow.stage === 'busy';
@@ -205,6 +210,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
         )}
         {onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
         {(item.category === 'furniture' || item.category === 'decor') && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
+        {onSee && <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-result-see" onClick={onSee}>去看看</button>}
         <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
       </div>
     </div>

@@ -28,7 +28,8 @@ export const PetKeys = forwardRef<PetKeysHandle, { pets: readonly Pet[]; hovered
   useImperativeHandle(ref, () => ({ place: next => { anchors.current = next; move(); } }), [move]);
   useEffect(move);
 
-  useEffect(() => onStroke(id => setStroked(s => ({ id, n: (s?.n ?? 0) + 1 }))), []);
+  // A member who strokes one is something to see, not to be told about again and again.
+  useEffect(() => onStroke((id, by) => { if (by === undefined) setStroked(s => ({ id, n: (s?.n ?? 0) + 1 })); }), []);
   useEffect(() => {
     if (!stroked) return;
     const timer = window.setTimeout(() => setStroked(null), SAID_MS);
@@ -48,7 +49,8 @@ export const PetKeys = forwardRef<PetKeysHandle, { pets: readonly Pet[]; hovered
           </li>
         ))}
       </ul>
-      <p className="o3d-sr" role="status" data-testid="office3d-pet-said">{said ? PET_REGISTRY[said.kind].petted : ''}</p>
+      {/* Stroked again: the same words are new text, so they are read out again. */}
+      <p className="o3d-sr" role="status" data-testid="office3d-pet-said">{said ? <span key={stroked?.n}>{PET_REGISTRY[said.kind].petted}</span> : ''}</p>
       {shown && (
         <div ref={tag} className="o3d-pet-tag" aria-hidden="true" data-testid="office3d-pet-tag" data-focused={focused === shown.id || undefined}>
           {said?.id === shown.id

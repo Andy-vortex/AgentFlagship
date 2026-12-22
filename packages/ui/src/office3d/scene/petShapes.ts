@@ -9,12 +9,12 @@ import type { PetKind } from '../logic/pets.ts';
 import type { Detail } from '../logic/detail.ts';
 import { lighten, part, shade, type Vec3 } from './accessoryShapes.ts';
 
-/** The parts that move on their own. `still` never moves (a tank, a stand); the heart shows only after a stroke. */
+/** The parts that move on their own. `still` never moves (a tank, a stand); heart and smiling eyes show only after a stroke. */
 export const PART = {
-  body: 0, head: 1, tail: 2, legFL: 3, legFR: 4, legBL: 5, legBR: 6, earL: 7, earR: 8, eyes: 9, still: 10, heart: 11, extra: 12,
+  body: 0, head: 1, tail: 2, legFL: 3, legFR: 4, legBL: 5, legBR: 6, earL: 7, earR: 8, eyes: 9, still: 10, heart: 11, extra: 12, smile: 13,
 } as const;
 export type PartId = (typeof PART)[keyof typeof PART];
-export const PART_COUNT = 13;
+export const PART_COUNT = 14;
 
 /** Where each part turns, and what the poses need to know of the body. */
 export interface PetBuild {
@@ -97,9 +97,9 @@ interface Coat {
 
 const COATS: Record<'orange-cat' | 'tuxedo-cat' | 'shiba' | 'corgi', Coat> = {
   'orange-cat': { fur: '#f2a14e', pale: '#fff1dc', mark: '#d97a2b', ear: '#f7b9a4', eye: '#3a5a34', collar: '#4aa3a2' },
-  'tuxedo-cat': { fur: '#3b3d47', pale: '#fdfbf6', mark: '#3b3d47', ear: '#e9a7a4', eye: '#d9a520', collar: '#d9534f' },
-  shiba: { fur: '#dd9450', pale: '#fff0db', mark: '#c47a38', ear: '#f3c6a0', eye: DARK, collar: '#c8453f' },
-  corgi: { fur: '#e0a05a', pale: '#fffaf1', mark: '#c9823c', ear: '#f5c9ab', eye: DARK, collar: '#3f7fbf' },
+  'tuxedo-cat': { fur: '#474a57', pale: '#fdfbf6', mark: '#474a57', ear: '#e9a7a4', eye: '#d9a520', collar: '#d9534f' },
+  shiba: { fur: '#c8743a', pale: '#fff0db', mark: '#a95c28', ear: '#f3c6a0', eye: DARK, collar: '#c8453f' },
+  corgi: { fur: '#ecb974', pale: '#fffaf1', mark: '#d59a50', ear: '#f5c9ab', eye: DARK, collar: '#3f7fbf' },
 };
 
 /** Two big round eyes with a glint, on the front of a head. */
@@ -117,6 +117,17 @@ function eyes(at: Vec3, apart: number, r: number, color: string, near: boolean, 
   });
 }
 
+/**
+ * Both eyes shut with joy: two bows, round side up, thick in the middle and thin at the ends. They take the place of
+ * the open eyes for as long as a pet is glad (scene/petPose.ts).
+ */
+function smile(at: Vec3, apart: number, r: number, color: string, turned = 0.32): Piece[] {
+  const bow = new THREE.Shape();
+  const line: Array<[number, number]> = [[-1.25, -0.5], [-0.62, 0.05], [0.62, 0.05], [1.25, -0.5], [0.66, 0.75], [-0.66, 0.75]];
+  line.forEach(([x, y], i) => (i ? bow.lineTo(x * r, y * r) : bow.moveTo(x * r, y * r)));
+  return [-1, 1].map((s): Piece => [PART.smile, part(new THREE.ShapeGeometry(bow), color, [s * apart, at[1], at[2] + 0.002], [-0.08, s * turned, 0])]);
+}
+
 const HEART_PIECE = (y: number): Piece => [PART.heart, part(heart(0.1), HEART, [0, y, 0])];
 
 /** One triangle, its foot `w` wide on y = 0, `h` high (upside down with h < 0), seen from +z. */
@@ -125,6 +136,16 @@ function triangle(w: number, h: number): THREE.BufferGeometry {
   const s = Math.sign(h);
   g.setAttribute('position', new THREE.Float32BufferAttribute([-w * s, 0, 0, w * s, 0, 0, 0, h, 0], 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  return g;
+}
+
+/** The front of a small diamond, for a bell, a tag or a nose: what is behind it nobody sees. */
+function tag(r: number): THREE.BufferGeometry {
+  const rim: Vec3[] = [[r, 0, 0], [0, r, 0], [-r, 0, 0], [0, -r, 0]];
+  const corners = rim.flatMap((p, i) => [p, rim[(i + 1) % 4], [0, 0, r] as Vec3]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3));
+  g.computeVertexNormals();
   return g;
 }
 
@@ -178,13 +199,14 @@ function cat(kind: 'orange-cat' | 'tuxedo-cat', near: boolean): Piece[] {
     }),
     ...[-1, 1].flatMap(s => ear(s, 0.046, 0.08, [s * 0.066, 0.355, 0.096], -s * 0.26, c.fur, c.ear)),
     ...eyes([0, 0.268, 0.1985], 0.047, 0.0215, c.eye, near, DARK),
+    ...smile([0, 0.268, 0.1995], 0.047, 0.0215, tuxedo ? '#f7dc7a' : DARK),
     ...muzzle([0.043, 0.027, 0.032], [0, 0.232, 0.186], c.pale, near),
     [PART.head, part(triangle(0.0115, -0.0125), PINK, [0, 0.2535, 0.2125], [-0.35, 0, 0])],
     [PART.tail, part(tubeAlong([[0, 0.15, -0.13], [0, 0.17, -0.2], [0.012, 0.25, -0.225], [0.032, 0.31, -0.205]], 0.021, near ? 4 : 3, near ? 4 : 3), c.fur)],
     [PART.tail, part(new THREE.ConeGeometry(0.0225, 0.036, near ? 5 : 3, 1, true), tuxedo ? c.pale : c.mark, [0.037, 0.324, -0.2], [0.32, 0, -0.32])],
     ...leg(PART.legFL, -0.046, 0.055, 0.115, 0.026, c.fur, c.pale, near), ...leg(PART.legFR, 0.046, 0.055, 0.115, 0.026, c.fur, c.pale, near),
     ...leg(PART.legBL, -0.046, -0.09, 0.115, 0.027, c.fur, tuxedo ? c.pale : c.fur, near), ...leg(PART.legBR, 0.046, -0.09, 0.115, 0.027, c.fur, tuxedo ? c.pale : c.fur, near),
-    [PART.body, part(new THREE.OctahedronGeometry(0.0145), '#f2c33c', [0, 0.166, 0.112])],
+    [PART.body, part(tag(0.0145), '#f2c33c', [0, 0.166, 0.112])],
   ];
   if (!tuxedo) {
     for (const z of near ? [0.028, -0.024, -0.076] : [-0.03]) {
@@ -192,7 +214,7 @@ function cat(kind: 'orange-cat' | 'tuxedo-cat', near: boolean): Piece[] {
       out.push([PART.body, part(new THREE.CylinderGeometry(r, r, near ? 0.019 : 0.05, near ? 2 : 3, 1, true, near ? -0.75 : -0.95, near ? 1.5 : 1.9), c.mark, [0, 0.1355, z], [-Math.PI / 2, 0, 0])]);
     }
   }
-  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(0.066, 0.07, 0.018, 7, 1, true), c.collar, [0, 0.196, 0.062], [0.62, 0, 0])]);
+  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(0.066, 0.07, 0.018, 6, 1, true), c.collar, [0, 0.196, 0.062], [0.62, 0, 0])]);
   return out;
 }
 
@@ -218,16 +240,17 @@ function dog(kind: 'shiba' | 'corgi', near: boolean): Piece[] {
       return (side < 72 && tilt > 104) || (corgi && side < 13 && tilt > 26) ? c.pale : c.fur;
     }),
     ...muzzle([0.05, 0.036, 0.048], [0, H[1] - 0.028, front - 0.008], c.pale, near),
-    [PART.head, part(new THREE.OctahedronGeometry(0.0165, 0), DARK, [0, H[1] - 0.006, front + 0.031], [0, 0, 0], [1.15, 0.85, 0.8])],
+    [PART.head, part(tag(0.0165), DARK, [0, H[1] - 0.006, front + 0.031], [0, 0, 0], [1.15, 0.85, 0.8])],
     ...eyes([0, H[1] + 0.014, front - 0.0035], 0.047, corgi ? 0.0195 : 0.0185, c.eye, near),
+    ...smile([0, H[1] + 0.014, front - 0.0025], 0.047, 0.0205, DARK),
     ...[-1, 1].flatMap(s => (corgi
-      ? ear(s, 0.052, 0.12, [s * 0.072, H[1] + 0.105, H[2] - 0.014], -s * 0.3, c.fur, c.ear)
+      ? ear(s, 0.056, 0.135, [s * 0.074, H[1] + 0.11, H[2] - 0.014], -s * 0.3, c.fur, c.ear)
       : ear(s, 0.046, 0.08, [s * 0.07, H[1] + 0.096, H[2] - 0.014], -s * 0.2, c.fur, c.ear))),
   ];
   if (corgi) out.push([PART.tail, part(egg([0.028, 0.028, 0.034], near ? 6 : 4, near ? 4 : 2), c.fur, [0, B[1] + 0.05, -0.17])]);
   else {
     // The curl lies over the back, its tip is white.
-    const curl = (from: number, arc: number, steps: number, color: string): Piece => [PART.tail, part(new THREE.TorusGeometry(0.044, 0.026, 4, steps, arc).rotateZ(from), color, [0.008, 0.262, -0.118], [0, Math.PI / 2, 0], [1, 1, 0.95])];
+    const curl = (from: number, arc: number, steps: number, color: string): Piece => [PART.tail, part(new THREE.TorusGeometry(0.052, 0.03, 4, steps, arc).rotateZ(from), color, [0.008, 0.272, -0.122], [0, Math.PI / 2, 0], [1, 1, 0.95])];
     out.push(near ? curl(1.3, 3.7, 5, c.fur) : curl(0.6, 4.4, 4, c.fur), curl(near ? 0.4 : 0, near ? 0.9 : 0.6, 1, c.pale));
     // Light brows: the look of a shiba.
     if (near) for (const s of [-1, 1]) out.push([PART.head, part(new THREE.PlaneGeometry(0.03, 0.014), c.pale, [s * 0.044, H[1] + 0.054, front - 0.0165], [-0.55, s * 0.4, s * -0.15])]);
@@ -240,8 +263,8 @@ function dog(kind: 'shiba' | 'corgi', near: boolean): Piece[] {
     ...leg(PART.legBL, -0.05, z1, top, 0.03, upper, c.pale, near), ...leg(PART.legBR, 0.05, z1, top, 0.03, upper, c.pale, near),
   );
   // A scarf (shiba) or a collar with a tag (corgi).
-  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(0.072, 0.079, corgi ? 0.018 : 0.026, 8, 1, true), c.collar, [0, B[1] + 0.064, corgi ? 0.09 : 0.064], [0.6, 0, 0])]);
-  if (corgi) out.push([PART.body, part(new THREE.OctahedronGeometry(0.0145), '#f2c33c', [0, B[1] + 0.024, 0.152])]);
+  if (near) out.push([PART.body, part(new THREE.CylinderGeometry(0.072, 0.079, corgi ? 0.018 : 0.026, 8, 1, true), c.collar, [0, B[1] + (corgi ? 0.046 : 0.064), corgi ? 0.086 : 0.064], [0.6, 0, 0])]);
+  if (corgi) out.push([PART.body, part(tag(0.0145), '#f2c33c', [0, B[1] + 0.012, 0.152])]);
   else out.push([PART.body, part(triangle(0.05, -0.07), c.collar, [0, B[1] + 0.052, 0.114], [-0.12, 0, 0])]);
   return out;
 }
@@ -309,12 +332,12 @@ function parrot(near: boolean): Piece[] {
     // Upright, a light belly.
     ...skin(PART.body, [0.059, 0.086, 0.054], [0, y + 0.07, 0], 'y', near ? [30, 62, 108, 155] : [40, 110], near ? [0, 38, 72, 105, 140, 180] : [0, 50, 95, 140, 180],
       (turn, tilt) => (Math.abs(turn) < 62 && tilt > 38 ? '#a6dc7e' : green), [-0.18, 0, 0]),
-    // The green cap comes down behind.
-    ...skin(PART.head, [0.058, 0.055, 0.055], [0, y + 0.168, 0.012], 'y', near ? [26, 66, 108, 154] : [40, 110], near ? [0, 34, 62, 92, 126, 180] : [0, 45, 90, 180],
-      (turn, tilt) => (tilt < 62 || Math.abs(turn) > 105 ? green : '#f7d04c'), [-0.2, 0, 0]),
+    // The green cap comes down behind; round rosy cheeks, painted on like the rest.
+    ...skin(PART.head, [0.058, 0.055, 0.055], [0, y + 0.168, 0.012], 'y', near ? [26, 66, 108, 154] : [40, 110], near ? [0, 34, 62, 96, 126, 180] : [0, 45, 90, 180],
+      (turn, tilt) => (near && tilt > 96 && tilt < 126 && Math.abs(turn) > 26 && Math.abs(turn) < 66 ? '#f0884a' : tilt < 62 || Math.abs(turn) > 105 ? green : '#f7d04c'), [-0.2, 0, 0]),
     [PART.head, part(new THREE.ConeGeometry(0.019, 0.042, near ? 5 : 4, 1, true), '#4b4650', [0, y + 0.152, 0.071], [Math.PI - 0.5, 0, 0])],
     ...eyes([0, y + 0.178, 0.0605], 0.034, near ? 0.0135 : 0.014, DARK, near, null, 0.6),
-    ...(near ? [-1, 1].map((s): Piece => [PART.head, part(new THREE.CircleGeometry(0.0125, 5), '#f0884a', [s * 0.046, y + 0.152, 0.052], [0.15, s * 0.75, 0])]) : []),
+    ...smile([0, y + 0.178, 0.0615], 0.034, 0.0145, DARK, 0.6),
     ...[-1, 1].flatMap(s => skin(s < 0 ? PART.legFL : PART.legFR, [0.018, 0.074, 0.043], [s * 0.056, y + 0.062, -0.018], 'y', near ? [40, 130] : [90], near ? [0, 45, 90, 128, 180] : [0, 90, 180],
       (_, tilt) => (tilt > (near ? 125 : 130) ? blue : shade(green, 0.82)), [0.28, 0, s * 0.12])),
     ...skin(PART.tail, [0.021, 0.085, 0.013], [0, y - 0.052, -0.05], 'y', near ? [45, 135] : [90], [0, 100, 180], (_, tilt) => (tilt > 100 ? '#d9574f' : blue), [0.32, 0, 0]),
@@ -335,21 +358,21 @@ const PIVOTS: Record<PetKind, PetBuild['pivots']> = (() => {
   });
   const catPivots: PetBuild['pivots'] = {
     [PART.body]: [0, 0.1, -0.09], [PART.head]: [0, 0.2, 0.07], [PART.tail]: [0, 0.15, -0.125], [PART.earL]: [-0.062, 0.32, 0.098], [PART.earR]: [0.062, 0.32, 0.098],
-    [PART.eyes]: [0, 0.268, 0.196], ...legs(0.046, 0.11, 0.055, -0.09), [PART.heart]: [0, HEART_AT['orange-cat'], 0],
+    [PART.eyes]: [0, 0.268, 0.196], [PART.smile]: [0, 0.268, 0.196], ...legs(0.046, 0.11, 0.055, -0.09), [PART.heart]: [0, HEART_AT['orange-cat'], 0],
   };
   return {
     'orange-cat': catPivots, 'tuxedo-cat': catPivots,
     shiba: {
       [PART.body]: [0, 0.11, -0.09], [PART.head]: [0, 0.225, 0.07], [PART.tail]: [0, 0.215, -0.125], [PART.earL]: [-0.066, 0.35, 0.096], [PART.earR]: [0.066, 0.35, 0.096],
-      [PART.eyes]: [0, 0.302, 0.2], ...legs(0.05, 0.12, 0.06, -0.09), [PART.heart]: [0, HEART_AT.shiba, 0],
+      [PART.eyes]: [0, 0.302, 0.2], [PART.smile]: [0, 0.302, 0.2], ...legs(0.05, 0.12, 0.06, -0.09), [PART.heart]: [0, HEART_AT.shiba, 0],
     },
     corgi: {
       [PART.body]: [0, 0.085, -0.12], [PART.head]: [0, 0.2, 0.095], [PART.tail]: [0, 0.17, -0.155], [PART.earL]: [-0.062, 0.315, 0.123], [PART.earR]: [0.062, 0.315, 0.123],
-      [PART.eyes]: [0, 0.274, 0.225], ...legs(0.05, 0.092, 0.085, -0.12), [PART.heart]: [0, HEART_AT.corgi, 0],
+      [PART.eyes]: [0, 0.274, 0.225], [PART.smile]: [0, 0.274, 0.225], ...legs(0.05, 0.092, 0.085, -0.12), [PART.heart]: [0, HEART_AT.corgi, 0],
     },
     goldfish: { [PART.body]: [0, 0.32, 0], [PART.extra]: [0, 0.32, 0], [PART.tail]: [-0.12, 0.215, -0.05], [PART.heart]: [0, HEART_AT.goldfish, 0] },
     parrot: {
-      [PART.body]: [0, 0.61, 0], [PART.head]: [0, 0.745, 0.01], [PART.tail]: [0, 0.62, -0.03], [PART.eyes]: [0, 0.796, 0.054],
+      [PART.body]: [0, 0.61, 0], [PART.head]: [0, 0.745, 0.01], [PART.tail]: [0, 0.62, -0.03], [PART.eyes]: [0, 0.796, 0.054], [PART.smile]: [0, 0.796, 0.054],
       [PART.legFL]: [-0.05, 0.74, 0], [PART.legFR]: [0.05, 0.74, 0], [PART.heart]: [0, HEART_AT.parrot, 0],
     },
   };

@@ -86,17 +86,20 @@ function furry(input: PoseInput, t: Record<PartId, Turn>): void {
     if (nap) t[PART.eyes].s[1] = 0.1;
     if (dog) t[PART.tail].r[2] *= nap ? 0.1 : 0.6;
     // The cat lays its tail round itself.
-    else t[PART.tail].r = [1.5, 0, 1.25 + Math.sin(time * 0.8 + seed) * 0.12];
+    else {
+      t[PART.tail].r = [Math.PI / 2, -1.36 + Math.sin(time * 0.8 + seed) * 0.05, 0];
+      t[PART.tail].t = [0.012, -0.056, 0.012];
+    }
   }
 
   if (glad > 0) {
-    // Up on its feet with a little hop, leaning into the hand, eyes narrowed; a dog wags all it has.
+    // Up on its feet with a little hop, leaning into the hand, the eyes two happy bows; a dog wags all it has.
     const hop = Math.abs(Math.sin(clamp(input.glad / 0.9) * Math.PI * 2)) * 0.05 * (input.glad < 0.9 ? 1 : 0);
     t[PART.body].t[1] += hop;
     for (const id of LEGS) t[id].t[1] += hop;
-    t[PART.head].r[0] -= 0.22 * glad;
+    // The corgi's chin is close above its collar.
+    t[PART.head].r[0] -= (input.kind === 'corgi' ? 0.1 : 0.2) * glad;
     t[PART.head].r[2] += Math.sin(input.glad * 7) * 0.2 * glad;
-    t[PART.eyes].s[1] = 1 - 0.8 * glad;
     if (dog) t[PART.tail].r[2] = Math.sin(input.glad * 24) * 0.65 * glad;
     else t[PART.tail].r[0] -= 0.25 * glad;
   }
@@ -104,9 +107,11 @@ function furry(input: PoseInput, t: Record<PartId, Turn>): void {
 
 function fishes(input: PoseInput, t: Record<PartId, Turn>): void {
   const glad = gladness(input.glad);
+  // A happy lap or two when somebody comes to see them.
+  const lap = input.glad < GLAD_SECONDS && input.glad >= 0 ? ease(input.glad / GLAD_SECONDS) * Math.PI * 4 : 0;
   [PART.body, PART.extra].forEach((id, i) => {
     // Round and round, one near the front, one at the back; faster when somebody taps the glass.
-    const a = input.time * (i ? 0.42 : 0.55) * (i ? -1 : 1) + input.seed + i * 2.4;
+    const a = input.time * (i ? 0.42 : 0.55) * (i ? -1 : 1) + input.seed + i * 2.4 + lap * (i ? -1 : 1);
     const [rx, rz] = i ? [0.085, 0.03] : [0.095, 0.048];
     const wiggle = Math.sin(input.time * 7 + i) * 0.16;
     t[id].t = [Math.cos(a) * rx, Math.sin(input.time * 0.9 + i * 2) * 0.018 + (i ? 0.018 : -0.012) + glad * 0.022, Math.sin(a) * rz + (i ? -0.015 : 0.015)];
@@ -139,7 +144,7 @@ function bird(input: PoseInput, t: Record<PartId, Turn>): void {
 }
 
 /** Head, tail, ears and eyes go with the part they grow on. */
-const PARENT: Partial<Record<PartId, PartId>> = { [PART.head]: PART.body, [PART.earL]: PART.head, [PART.earR]: PART.head, [PART.eyes]: PART.head };
+const PARENT: Partial<Record<PartId, PartId>> = { [PART.head]: PART.body, [PART.earL]: PART.head, [PART.earR]: PART.head, [PART.eyes]: PART.head, [PART.smile]: PART.head };
 const TAIL_ON_BODY: ReadonlySet<PetKind> = new Set<PetKind>(['orange-cat', 'tuxedo-cat', 'shiba', 'corgi', 'parrot']);
 
 const euler = new THREE.Euler();
@@ -156,6 +161,10 @@ export function petPose(input: PoseInput, pivots: PetBuild['pivots'], out: THREE
   else furry(input, turns);
   // The heart rises over it and is gone; hidden, it has no size at all.
   const glad = gladness(input.glad);
+  // The open eyes make room for the smile at once: half of each would be neither.
+  const smiles = glad > 0.35 && input.kind !== 'goldfish';
+  turns[PART.smile].s = smiles ? [1, 1, 1] : [0, 0, 0];
+  if (smiles) turns[PART.eyes].s = [0, 0, 0];
   turns[PART.heart] = { r: [0, Math.sin(input.glad * 3) * 0.5, 0], t: [0, glad > 0 ? input.glad * 0.045 : 0, 0], s: glad > 0 ? [glad, glad, glad] : [0, 0, 0] };
   for (let id = 0; id < PART_COUNT; id++) {
     const { r, t, s } = turns[id as PartId];
@@ -164,7 +173,7 @@ export function petPose(input: PoseInput, pivots: PetBuild['pivots'], out: THREE
     out[id].multiply(back.makeTranslation(-p[0], -p[1], -p[2]));
   }
   // Parents before children: head, then what is on it.
-  for (const id of [PART.head, PART.earL, PART.earR, PART.eyes] as const) out[id].premultiply(out[PARENT[id]!]);
+  for (const id of [PART.head, PART.earL, PART.earR, PART.eyes, PART.smile] as const) out[id].premultiply(out[PARENT[id]!]);
   if (TAIL_ON_BODY.has(input.kind)) out[PART.tail].premultiply(out[PART.body]);
   if (input.kind === 'parrot') for (const id of [PART.legFL, PART.legFR] as const) out[id].premultiply(out[PART.body]);
   return out;

@@ -34,8 +34,11 @@ import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
 import { rereadDemoLooks, useDeskGear, useMemberProfiles } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
+import { petLovers, petLoversOverride } from './logic/petLovers.ts';
+import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
+import { strokePet } from './logic/petStroke.ts';
 import { PetKeys, type PetKeysHandle } from './ui/PetKeys';
-import type { PetsProps } from './scene/Pets';
+import type { PetAnchor, PetsProps } from './scene/Pets';
 import { useRoomDecor } from './hooks/useRoomDecor';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -118,6 +121,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const visible = useVisible(rootRef);
   const tagsRef = useRef<TagLayerHandle>(null);
   const petKeysRef = useRef<PetKeysHandle>(null);
+  const petAnchorsRef = useRef<readonly PetAnchor[]>([]);
   const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
   const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
@@ -202,12 +206,18 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const ownGear = useDeskGear();
   const gear = quality.shadowMapSize > 0 ? ownGear : undefined;
   // The company's pets (block U9): lying in their baskets with reduced motion or at the lowest quality step.
-  const petsMove = !reducedMotion && visible && quality.shadowMapSize > 0;
-  const petsNow = usePets(layout.plan, furniture.rows, scenePeople, petsMove);
+  const petsMove = petsMayMove({ reducedMotion, visible, shadows: quality.shadowMapSize > 0 });
+  // Block U8 brings the members' habits; until then nobody is mad about pets. Then: petLovers(ids, habits).
+  const petFriends = useMemo(() => petLoversOverride(window) ?? petLovers(ids), [ids]);
+  const petsNow = usePets(layout.plan, furniture.rows, scenePeople, petsMove, petFriends);
   const [hoveredPet, setHoveredPet] = useState<string | null>(null);
   const pets = useMemo<PetsProps | undefined>(() => (petsNow.pets.length === 0 ? undefined : {
-    ...petsNow, still: !petsMove, onHover: setHoveredPet, onAnchors: list => petKeysRef.current?.place(list),
-  }), [petsNow, petsMove]);
+    ...petsNow, people: scenePeople, lovers: petFriends, still: !petsMove, onHover: setHoveredPet,
+    onAnchors: list => {
+      petAnchorsRef.current = list;
+      petKeysRef.current?.place(list);
+    },
+  }), [petsNow, petsMove, scenePeople, petFriends]);
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
@@ -312,6 +322,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         });
       }
     }
+    for (const a of petAnchorsRef.current) if (a.keepClear) out.push(a.keepClear);
     return out;
   }, []);
 
@@ -353,6 +364,23 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     setCameraNote('');
     moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
+
+  // 「去看看」 in the shop: the camera goes to a pet that is out today, and it is glad to see somebody.
+  const seePet = useMemo(() => {
+    const find = (assetKey: string) => petsNow.pets.find(p => PET_REGISTRY[p.kind].key === assetKey);
+    return {
+      can: (assetKey: string) => !broken && !!find(assetKey),
+      go: (assetKey: string) => {
+        const pet = find(assetKey);
+        const at = pet && petsNow.goals.get(pet.id);
+        if (!pet || !at) return;
+        // Too narrow a view for both: the shop makes room.
+        if (rootRef.current && rootRef.current.clientWidth < WIDE_MIN) closeShop();
+        moveCamera({ kind: 'zone', zone: 'lounge', focus: 'free', bounds: { minX: at.x - 0.7, maxX: at.x + 0.7, minZ: at.z - 0.7, maxZ: at.z + 0.7 } });
+        window.setTimeout(() => strokePet(pet.id), reducedMotion ? 0 : 900);
+      },
+    };
+  }, [petsNow, broken, moveCamera, reducedMotion]);
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
   const goHome = useCallback(() => setResetToken(t => t + 1), []);
@@ -618,7 +646,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} />
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} />
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}

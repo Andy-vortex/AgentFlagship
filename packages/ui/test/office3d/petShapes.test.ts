@@ -119,3 +119,71 @@ test('one pose turns into the next in a moment, or at once with reduced motion',
   assert.equal(herd.settling, false);
   herd.dispose();
 });
+
+test('stroked, every pet is plainly glad: open eyes become two bows, round side up; the fish swim a lap', () => {
+  for (const kind of PET_KINDS) {
+    if (kind === 'goldfish') continue;
+    const size = (part: number, glad: number) => { const b = bounds(kind, { act: 'sit', glad }, [part]); return b.isEmpty() ? 0 : b.max.x - b.min.x; };
+    assert.ok(size(PART.eyes, GLAD_SECONDS) > 0.06 && size(PART.smile, GLAD_SECONDS) < 1e-6, `${kind}: open eyes at rest`);
+    assert.ok(size(PART.eyes, 1) < 1e-6 && size(PART.smile, 1) > 0.06, `${kind}: smiling while stroked`);
+    for (const detail of ['near', 'far'] as const) {
+      // One bow: its middle is higher than its ends.
+      const { geometry, parts } = petGeometry(kind, detail);
+      const p = geometry.getAttribute('position');
+      const right = [...parts.keys()].filter(i => parts[i] === PART.smile && p.getX(i) > 0).map(i => ({ x: p.getX(i), y: p.getY(i) })).sort((a, b) => a.x - b.x);
+      const middle = right.filter(q => q.x > right[0].x + 1e-4 && q.x < right.at(-1)!.x - 1e-4);
+      assert.ok(right.length > 0 && middle.every(q => q.y > right[0].y + 0.004 && q.y > right.at(-1)!.y + 0.004), `${kind} ${detail}`);
+      // And in front of the open eyes, not behind the fur.
+      assert.ok([...parts.keys()].some(i => parts[i] === PART.smile && p.getZ(i) > 0.05));
+    }
+  }
+  const [near, m] = [petGeometry('goldfish', 'near'), poseMatrices()];
+  let turned = 0;
+  let last: number | null = null;
+  for (let t = 0; t < GLAD_SECONDS; t += 0.05) {
+    petPose({ kind: 'goldfish', act: 'stand', time: 0, seed: 1, glad: t, gait: 0 }, near.pivots, m);
+    const at = new THREE.Vector3(0, 0.32, 0).applyMatrix4(m[PART.body]);
+    const a = Math.atan2(at.z - 0.015, at.x);
+    if (last !== null) turned += Math.abs(Math.atan2(Math.sin(a - last), Math.cos(a - last)));
+    last = a;
+  }
+  assert.ok(turned > Math.PI * 2, `${turned}`);
+});
+
+test('a cat that sleeps lays its tail round itself: low, along its side and forward', () => {
+  for (const kind of ['orange-cat', 'tuxedo-cat'] as const) {
+    const [asleep, up] = [bounds(kind, { act: 'nap' }, [PART.tail]), bounds(kind, { act: 'stand' }, [PART.tail])];
+    assert.ok(asleep.max.y < 0.13 && asleep.min.y > -0.01, `${kind}: ${asleep.min.y} .. ${asleep.max.y}`);
+    assert.ok(up.max.y > 0.28);
+    assert.ok(asleep.max.z > 0 && asleep.max.x > 0.07, `${kind}: forward beside the body`);
+  }
+});
+
+test('the collar of the corgi stays clear of its chin, also when it lifts its head to be stroked', () => {
+  const b = petGeometry('corgi', 'near');
+  const p = b.geometry.getAttribute('position');
+  const c = b.geometry.getAttribute('color');
+  const blue = new THREE.Color('#3f7fbf');
+  for (const over of [{ act: 'stand' }, { act: 'sit', glad: 1.2 }, { act: 'sit', glad: 1.45 }] as const) {
+    const pose = petPose({ kind: 'corgi', time: 0.7, seed: 1, glad: GLAD_SECONDS, gait: 0, ...over }, b.pivots, poseMatrices());
+    const at = [...b.parts.keys()].map(i => new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(pose[b.parts[i]]));
+    const collar = at.filter((_, i) => b.parts[i] === PART.body && Math.abs(c.getX(i) - blue.r) < 0.01 && Math.abs(c.getZ(i) - blue.b) < 0.01);
+    assert.ok(collar.length > 0);
+    const front = collar.reduce((m, v) => (v.z > m.z ? v : m));
+    const chin = Math.min(...at.filter((v, i) => b.parts[i] === PART.head && Math.abs(v.x) < 0.05 && v.z > front.z - 0.05).map(v => v.y));
+    assert.ok(front.y < chin - 0.012, `${over.act}: collar at ${front.y.toFixed(3)}, chin at ${chin.toFixed(3)}`);
+  }
+});
+
+test('shiba and corgi are told apart by their shape from afar: a curl over the back against long ears on a long, low body', () => {
+  const far = (kind: PetKind, parts?: readonly number[]) => {
+    const b = petGeometry(kind, 'far');
+    const p = b.geometry.getAttribute('position');
+    const box = new THREE.Box3();
+    for (let i = 0; i < p.count; i++) if (b.parts[i] !== PART.heart && (!parts || parts.includes(b.parts[i]))) box.expandByPoint(new THREE.Vector3().fromBufferAttribute(p, i));
+    return box.getSize(new THREE.Vector3());
+  };
+  assert.ok(far('shiba', [PART.tail]).z > far('corgi', [PART.tail]).z * 1.8, 'tail');
+  assert.ok(far('corgi', [PART.earL]).y > far('shiba', [PART.earL]).y * 1.4, 'ears');
+  assert.ok(far('corgi', [PART.body]).z > far('shiba', [PART.body]).z * 1.15, 'body');
+});

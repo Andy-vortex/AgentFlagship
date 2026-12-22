@@ -5,21 +5,34 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { onStroke, strokePet } from '../logic/petStroke.ts';
-import { PET_REGISTRY, petAt, stepPets, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion } from '../logic/pets.ts';
+import type { Vec2 } from '../logic/layout.ts';
+import type { Rect } from '../logic/tags.ts';
+import { PET_REGISTRY, petAt, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
 import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
+import { CLIPS, playEmote } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
 
 /** How far the heart (scene/petShapes.ts) reaches above a pet's head. */
 const HEART_ROOM = 0.2;
 
-export interface PetAnchor { id: string; x: number; y: number; visible: boolean }
+export interface PetAnchor {
+  id: string;
+  x: number;
+  y: number;
+  visible: boolean;
+  /** What no name tag may hang in front of: the fish tank, which cannot walk out from behind one. */
+  keepClear?: Rect;
+}
 
 export interface PetsProps {
   pets: readonly PetDemo[];
   goals: ReadonlyMap<string, PetGoal>;
   homes: ReadonlyMap<string, PetHome>;
   floor: PetFloor;
+  people: readonly PetPerson[];
+  /** Members who are mad about pets: they stroke whoever comes to them. */
+  lovers: ReadonlySet<string>;
   /** Reduced motion, a hidden view or the lowest picture quality: everybody is where they want to be at once. */
   still: boolean;
   onHover: (id: string | null) => void;
@@ -30,9 +43,11 @@ export interface PetsProps {
 const MOVING = 'pets';
 /** Height of the point a name tag hangs at, and of what the pointer hits. */
 const headOf = (kind: PetDemo['kind']) => (kind === 'parrot' ? 0.92 : kind === 'goldfish' ? 0.46 : 0.42);
+/** The tank is this wide for its height. */
+const TANK_SHAPE = 0.95;
 const spot = new THREE.Vector3();
 
-export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: PetsProps) {
+export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover, onAnchors }: PetsProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const herd = useMemo(() => new PetHerd(pets), [pets]);
@@ -41,6 +56,8 @@ export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: P
   const hits = useRef(new Map<string, THREE.Mesh>());
   /** Seconds since each was stroked. */
   const glad = useRef(new Map<string, number>());
+  /** The visit each was last stroked on by a member. */
+  const visits = useRef(new Map<string, string>());
   const clock = useRef(0);
   const fresh = useRef(true);
 
@@ -75,9 +92,22 @@ export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: P
     const dt = Math.min(rawDelta, 0.1);
     const m = motions.current;
     const pinned = pets.filter(p => p.pin);
-    stepPets(pets, m, goals, floor, dt, still);
+    // Where the people are who are followed.
+    const live = new Map<string, Vec2>();
+    for (const g of goals.values()) {
+      const at = g.why === 'follow' && g.person ? runtime.people.get(g.person)?.group.position : undefined;
+      if (at) live.set(g.person!, { x: at.x, z: at.z });
+    }
+    const onTheirWay = stepPets(pets, m, goals, floor, dt, still, live);
+    if (!still && !runtime.reducedMotion) {
+      for (const s of strokesOfLovers(goals, m, people, lovers, visits.current)) {
+        // Down to the pet, or a hand out to it from the seat.
+        playEmote(s.person, s.pose === 'stand' ? CLIPS.pickUp : CLIPS.wave);
+        strokePet(s.pet, s.person);
+      }
+    }
     for (const p of pinned) if (!m.has(p.id)) m.set(p.id, petAt(p.pin!));
-    let busy = [...m.values()].some(x => x.way);
+    let busy = onTheirWay;
     for (const [id, t] of glad.current) {
       if (t + dt >= GLAD_SECONDS) glad.current.delete(id);
       else glad.current.set(id, t + dt);
@@ -100,7 +130,14 @@ export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: P
       hits.current.get(p.id)?.position.set(at.x, at.y + h / 2, at.z);
       // The name goes above the heart that comes up when a pet is stroked.
       spot.set(at.x, at.y + h + HEART_ROOM, at.z).project(camera);
-      anchors.push({ id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 });
+      const anchor: PetAnchor = { id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 };
+      if (p.kind === 'goldfish' && anchor.visible) {
+        const top = ((1 - spot.set(at.x, at.y + 0.42, at.z).project(camera).y) / 2) * size.height;
+        const foot = ((1 - spot.set(at.x, at.y, at.z).project(camera).y) / 2) * size.height;
+        const half = ((foot - top) * TANK_SHAPE) / 2;
+        anchor.keepClear = { left: Math.floor(anchor.x - half), right: Math.ceil(anchor.x + half), top: Math.floor(top), bottom: Math.ceil(foot) };
+      }
+      anchors.push(anchor);
     }
     onAnchors(anchors);
   });
