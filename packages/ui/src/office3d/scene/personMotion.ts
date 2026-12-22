@@ -8,19 +8,52 @@ import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/moti
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
 export const CLIPS = {
-  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up',
+  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up', jump: 'jump',
 } as const;
 export type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 
 /**
  * One-shot gestures: a nod (`emote-yes`, for example on payday), a head shake (`emote-no`, rework or failure),
  * a wave / hand-over (`interact-right`, coming in and handing a folder over) and picking something up
- * (`pick-up`, before carrying a folder over; block WU6).
+ * (`pick-up`, before carrying a folder over; block WU6), and a jump for joy (`jump`, a company milestone; block U17).
  */
-export type Emote = typeof CLIPS.yes | typeof CLIPS.no | typeof CLIPS.wave | typeof CLIPS.pickUp;
-export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.pickUp];
+export type Emote = typeof CLIPS.yes | typeof CLIPS.no | typeof CLIPS.wave | typeof CLIPS.pickUp | typeof CLIPS.jump;
+export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.pickUp, CLIPS.jump];
 /** An emote plays its clip this many times, then the person goes back to sitting or standing. */
 export const EMOTE_REPEATS = 2;
+
+/** The clip an emote plays: a seated person nods instead (the jump's legs would go through the chair) and raises the arms (cheerSwing). */
+export function emoteClip(emote: Emote, pose: Spot['pose']): Emote {
+  return emote === CLIPS.jump && pose === 'sit' ? CLIPS.yes : emote;
+}
+
+/** How often an emote's clip runs: a jump once, the others EMOTE_REPEATS times. */
+export function emoteRepeats(emote: Emote): number {
+  return emote === CLIPS.jump ? 1 : EMOTE_REPEATS;
+}
+
+/** The jump's height and time: the clip only moves arms and legs, so the body is lifted here. */
+export const HOP_HEIGHT = 0.16;
+export const HOP_SEATED = 0.05;
+export const HOP_SECONDS = 0.5;
+
+/** Height above the resting place `seconds` into a hop; 0 before, after and at both ends. */
+export function hopHeight(seconds: number, pose: Spot['pose']): number {
+  if (!(seconds > 0) || seconds >= HOP_SECONDS) return 0;
+  return (pose === 'sit' ? HOP_SEATED : HOP_HEIGHT) * Math.sin((seconds / HOP_SECONDS) * Math.PI);
+}
+
+/** The arms go up for this long, with a small wave at the top. */
+export const CHEER_SECONDS = 1.4;
+export const CHEER_RAISE = 1.15;
+
+/** How far both arms are raised `seconds` into a cheer (TypingArms: positive raises the hand); 0 before, after and at both ends. */
+export function cheerSwing(seconds: number): { left: number; right: number } {
+  if (!(seconds > 0) || seconds >= CHEER_SECONDS) return { left: 0, right: 0 };
+  const up = easeInOutSine(Math.min(1, seconds / 0.2, (CHEER_SECONDS - seconds) / 0.3));
+  const wave = 0.18 * Math.sin(seconds * 16);
+  return { left: up * (CHEER_RAISE + wave), right: up * (CHEER_RAISE - wave) };
+}
 
 // ---- Walking and turning ----
 
@@ -224,6 +257,14 @@ export class TypingArms {
 export const HOLD_TURN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.12)
   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 1.05));
 
+/** Seconds the arm takes from holding something to a gesture and back. */
+export const GRIP_SECONDS = 0.18;
+
+/** The next grip (HoldingArm.apply): towards 0 while a gesture uses the arm, otherwise back to 1. */
+export function nextGrip(grip: number, gesturing: boolean, dt: number): number {
+  return Math.min(1, Math.max(0, grip + (gesturing ? -dt : dt) / GRIP_SECONDS));
+}
+
 /** Holds the right arm still in HOLD_TURN on top of whatever clip plays; used like TypingArms. */
 export class HoldingArm {
   private readonly arm: THREE.Object3D | null;
@@ -240,10 +281,12 @@ export class HoldingArm {
     this.held = false;
   }
 
-  apply(): void {
-    if (!this.arm || this.held) return;
+  /** `grip` 0..1: how much of the holding pose, so a gesture takes the arm over and gives it back without a jump. */
+  apply(grip = 1): void {
+    if (!this.arm || this.held || grip <= 0) return;
     this.saved.copy(this.arm.quaternion);
-    this.arm.quaternion.copy(HOLD_TURN);
+    if (grip >= 1) this.arm.quaternion.copy(HOLD_TURN);
+    else this.arm.quaternion.slerp(HOLD_TURN, grip);
     this.held = true;
   }
 }

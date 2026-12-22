@@ -55,6 +55,7 @@ import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
 import { LayoutNotice } from './ui/LayoutNotice';
+import { useCelebration } from './hooks/useCelebration';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
@@ -335,6 +336,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
 
+  // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
+  const goHome = useCallback(() => setResetToken(t => t + 1), []);
+  const { party, partyOver } = useCelebration({
+    live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), plan: layout.plan, focus: cameraReport?.focus,
+    touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
+  });
+  const confetti = useMemo(() => {
+    const area = party && !reducedMotion && quality.shadowMapSize > 0 ? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
+    return party && area ? { seed: party.seed, area } : null;
+  }, [party, reducedMotion, quality.shadowMapSize, layout.plan]);
+
   const openHelp = useCallback((opener: HTMLElement | null) => {
     helpOpenerRef.current = opener;
     setHelpOpen(true);
@@ -415,6 +427,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
       data-camera-distance={cameraReport?.distance}
       data-office-level={layout.plan.level}
+      data-celebrating={confetti ? '' : undefined}
       onPointerDown={() => setPokes(t => t + 1)}
       onWheel={() => setPokes(t => t + 1)}
     >
@@ -444,6 +457,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               cameraCommand={cameraCommand}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
+              confetti={confetti}
+              onConfettiDone={partyOver}
               onPick={id => openCard(id)}
               onAnchors={onAnchors}
               roomBoundsReaderRef={roomBoundsReaderRef}

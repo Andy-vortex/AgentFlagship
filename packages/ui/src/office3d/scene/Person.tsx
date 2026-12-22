@@ -9,7 +9,7 @@ import { Accessories } from './Accessories';
 import { keepHeld, type HeldItem } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CLIPS, EMOTE_REPEATS, HoldingArm, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -66,6 +66,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
   const held = useRef<HeldItem | null>(null);
   const hold = useCallback((item: HeldItem | null) => { held.current = item; }, []);
+  /** How much of the holding pose the right arm has (personMotion.ts nextGrip): a gesture takes it over smoothly. */
+  const grip = useRef(1);
 
   const workingRef = useRef(working);
   useEffect(() => {
@@ -86,8 +88,11 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   };
 
   // One-shot emotes (personMotion.ts playEmote). The base clip keeps running underneath, so a seated person
-  // nods while staying seated. A walking person plays it on arrival. Never with reduced motion.
+  // nods while staying seated. A walking person plays it on arrival, but jumps for joy on the way: the moment
+  // of a delivery is when everybody leaves the desks. Never with reduced motion.
   const emote = useRef<{ pending: Emote | null; action: THREE.AnimationAction | null; left: number }>({ pending: null, action: null, left: 0 });
+  /** Seconds into a cheer, the jump (hopHeight) and the raised arms (cheerSwing), and the pose it began in. */
+  const cheer = useRef<{ seconds: number; pose: Spot['pose'] }>({ seconds: CHEER_SECONDS, pose: 'stand' });
   useEffect(() => {
     const key = 'emote:' + id;
     const off = onEmote(id, name => {
@@ -143,6 +148,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
+      runtime.setMoving('grip:' + id, false);
     };
   }, [id, runtime]);
 
@@ -162,23 +168,35 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
 
     // Emote: start once standing still, stop after its repeats.
     const e = emote.current;
-    if (e.pending && !s.walk) {
-      const action = rig.actions.get(e.pending);
+    if (e.pending && (!s.walk || e.pending === CLIPS.jump)) {
+      const pose = s.walk ? 'stand' : target.pose;
+      const clip = emoteClip(e.pending, pose);
+      const action = rig.actions.get(clip);
+      const jumps = e.pending === CLIPS.jump;
       e.pending = null;
       if (action && !runtime.reducedMotion) {
+        cheer.current = { seconds: jumps ? 0 : CHEER_SECONDS, pose };
         e.action?.stop();
-        action.reset().setLoop(THREE.LoopRepeat, EMOTE_REPEATS);
+        action.reset().setLoop(THREE.LoopRepeat, emoteRepeats(clip));
         action.clampWhenFinished = false;
         action.fadeIn(EMOTE_FADE).play();
         e.action = action;
-        e.left = action.getClip().duration * EMOTE_REPEATS;
+        e.left = Math.max(action.getClip().duration * emoteRepeats(clip), jumps ? CHEER_SECONDS : 0);
       } else runtime.setMoving('emote:' + id, false);
+    }
+    const c = cheer.current;
+    if (c.seconds < CHEER_SECONDS) {
+      c.seconds = runtime.reducedMotion ? CHEER_SECONDS : c.seconds + dt;
+      g.position.y = s.y + hopHeight(c.seconds, c.pose);
     }
     if (e.action) {
       e.left -= dt;
       if (e.left <= 0 || runtime.reducedMotion) {
         e.action.stop();
         e.action = null;
+        // On the floor before the frames may stop.
+        c.seconds = CHEER_SECONDS;
+        g.position.y = s.y;
         runtime.setMoving('emote:' + id, false);
       }
     }
@@ -189,16 +207,20 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     const seconds = performance.now() / 1000;
     rig.holder.rotation.set(typing ? workLean(seconds) : 0, 0, 0);
     // With reduced motion the pose is applied but looping clips do not advance.
-    rig.arms.reset();
+    // Last applied, first undone: during a cheer both turn the right arm.
     rig.holding.reset();
+    rig.arms.reset();
     rig.mixer.update(runtime.animate || s.walk || e.action ? dt : 0);
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
-    if (typing) rig.arms.apply(typingSwing(seconds, seed));
+    if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
+    else if (typing) rig.arms.apply(typingSwing(seconds, seed));
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {
-      keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action });
+      grip.current = runtime.reducedMotion ? 1 : nextGrip(grip.current, !!e.action, dt);
+      keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action, grip: grip.current });
     }
+    runtime.setMoving('grip:' + id, !!item && !e.action && grip.current < 1);
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {

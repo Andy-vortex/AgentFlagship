@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot } from '../logic/layout.ts';
-import type { OfficePlan } from '../logic/officePlan.ts';
+import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
@@ -13,6 +13,7 @@ import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
+import { Confetti } from './Confetti';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
@@ -58,6 +59,9 @@ export interface OfficeCanvasProps {
   onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
+  /** Confetti over this part of the floor (block U17); null: none. */
+  confetti?: { seed: number; area: Bounds } | null;
+  onConfettiDone?: () => void;
   onPick: (id: string) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
   /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
@@ -434,6 +438,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
+      {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
