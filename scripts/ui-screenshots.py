@@ -599,6 +599,64 @@ def scene_org(s):
     run_scene(s, 'settings-org', body)
 
 
+def scene_org_chart(s):
+    """R13: the chart of who reports to whom: a card dragged onto another moves there with its people, a circle is
+    refused with the reason, Escape lets go of a held card only, and the lists do the same from the keyboard."""
+    def body(scene):
+        def middle(member):
+            box = tid(s, 'org-chart-' + member).bounding_box()
+            return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+
+        def hold(member, target):
+            x, y = middle(member)
+            s.page.mouse.move(x, y)
+            s.page.mouse.down()
+            x, y = middle(target)
+            s.page.mouse.move(x - 20, y - 6, steps=6)
+
+        def open_():
+            open_org(s)
+            tid(s, 'org-chart').scroll_into_view_if_needed()
+            tid(s, 'org-chart').evaluate('el => el.scrollIntoView({block: "start"})')
+        panel_matrix(s, scene, 'settings-org-chart', open_, lambda: close_org(s))
+        open_()
+        superior = tid(s, 'org-chart-superior')
+        # Down onto someone below: refused, nothing to save.
+        hold('claude', 'codex')
+        s.shot(scene, 'settings-org-chart-refused-light-1440')
+        s.page.mouse.up()
+        expect(tid(s, 'org-chart-note')).to_contain_text('会绕成一圈')
+        expect(tid(s, 'org-save')).to_have_count(0)
+        # Escape lets go; the settings stay open.
+        hold('gemini', 'opencode')
+        s.page.keyboard.press('Escape')
+        s.page.mouse.up()
+        expect(tid(s, 'org-save')).to_have_count(0)
+        expect(tid(s, 'org-chart')).to_be_visible()
+        # A real move.
+        hold('codex', 'opencode')
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-chart-drag-{theme}-1440'))
+        s.page.mouse.up()
+        expect(tid(s, 'org-chart-note')).to_contain_text('现在汇报给')
+        tid(s, 'org-chart-codex').click()
+        expect(superior).to_have_value('opencode')
+        # From the keyboard: pick a card, choose; someone below cannot be chosen.
+        tid(s, 'org-chart-opencode').focus()
+        s.page.keyboard.press('Enter')
+        expect(superior).to_have_value('claude')
+        expect(superior.locator('option[value=gemini]')).to_be_disabled()
+        superior.select_option('~user')
+        tid(s, 'org-department-name').fill('测试部')
+        s.page.keyboard.press('Enter')
+        tid(s, 'org-chart-department').select_option(label='测试部')
+        expect(tid(s, 'org-chart-opencode')).to_contain_text('测试部')
+        s.shot(scene, 'settings-org-chart-moved-light-1440')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('已保存')
+        close_org(s)
+    run_scene(s, 'settings-org-chart', body)
+
+
 def scene_org_titles(s):
     """R12: a kernel that saves positions but does not enforce them yet: the switch stays off and saving never offers it."""
     def body(scene):
@@ -1285,6 +1343,10 @@ with sync_playwright() as api:
         if not only or 'settings-org' in only:
             org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org'); pages.append(org)
             scene_org(org)
+            org.close()
+        if not only or 'settings-org-chart' in only:
+            org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-chart'); pages.append(org)
+            scene_org_chart(org)
             org.close()
         if not only or 'settings-org-titles' in only:
             org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'org-titles'); pages.append(org)
