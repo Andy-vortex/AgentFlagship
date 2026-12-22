@@ -30,6 +30,7 @@
 // place of the room, all the way in: the highest count of all frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
 // switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
+// Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -651,6 +652,15 @@ try {
     await picture(p, `L${level}-furnished`);
     await comeCloser(p, `${name}, coming closer`, { party: true });
     await picture(p, `L${level}-furnished-close`);
+    // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
+    await p.evaluate(`(() => {
+      document.querySelector('[data-testid=office3d-reset-view]').click();
+      document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();
+    })()`);
+    await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
+    const one = await steady(p, TEAM, `${name}, one person selected`);
+    judge(`${name}, one person selected`, measuredValues(one.frame, one.gpu));
+    await picture(p, `L${level}-furnished-selected`);
     if (p.errors.length) failures.push(`page errors (L${level} furnished): ` + p.errors.join(' | '));
     if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} furnished): ` + p.blocked.join(' '));
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
