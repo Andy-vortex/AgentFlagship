@@ -528,7 +528,8 @@ mod tests {
                 .unwrap();
         };
         reach(&conn, "member-delivery-1", "codex");
-        reach(&conn, "delivery-1", "");
+        // A company milestone never carries a member; one that did would still be no badge of theirs.
+        reach(&conn, "delivery-1", "codex");
         reach(&conn, "member-clean-1", "claude");
         // Not a badge of a member at all, not this member's, and values of the wrong kind.
         for badge in [json!("delivery-1"), json!("member-clean-1"), json!("no-such-badge"), json!(""), json!(1)] {
@@ -550,6 +551,7 @@ mod tests {
         assert_eq!(member_profile(&conn, "codex", true).unwrap().unwrap()["pinnedBadge"], "member-delivery-1", "read back from the file");
         let (member, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": null }), true).unwrap();
         assert!(changed && member["pinnedBadge"].is_null());
+        assert!(member_profile(&conn, "codex", true).unwrap().unwrap()["pinnedBadge"].is_null(), "taken off in the file too");
     }
 
     #[test]
