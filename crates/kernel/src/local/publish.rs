@@ -315,7 +315,7 @@ pub(super) fn failed(why: impl std::fmt::Display) -> Value {
 /// files kept for them.
 pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
-    for conflict in out["conflicts"].as_array_mut().into_iter().flatten() {
+    for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
             c.remove("hash");
         }

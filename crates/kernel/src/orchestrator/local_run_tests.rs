@@ -403,7 +403,9 @@ async fn a_waiting_receipt_names_the_files_the_user_changed_since() {
     // The same record without the local mark is a Git run: nobody looks at the folder.
     let mut git_run = run.clone();
     git_run.as_object_mut().unwrap().remove("targetKind");
-    assert_eq!(delivery::live(&git_run).await, untouched);
+    let mut git_receipt = untouched.clone();
+    assert_eq!(git_receipt.as_object_mut().unwrap().remove("targetKind"), Some(json!("localFolder")));
+    assert_eq!(delivery::live(&git_run).await, git_receipt);
 
     // Written back already (or the user made the same change): not the user's own version.
     std::fs::write(f.user.join("说明.txt"), "成员写的\r\n").unwrap();

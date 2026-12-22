@@ -68,17 +68,16 @@ export async function openForWork(t: TestContext, files: Record<string, string>)
   assert.equal((await kernel.api('PUT /api/routing-policy', { body: policyFor(folder) })).status, 200);
   const created = await kernel.api<any>('POST /api/sessions', { body: { title: '写回', workspacePath: folder } });
   const p: Work = { ...w, kernel, sessionId: created.body.session.session.id, mirror: path.join(copyOf(w, project), 'mirror') };
-  // The first run stops before the unknown command; it keeps the copy until it is ended.
+  // The first run stops before the unknown command.
   const before = contents(folder);
   const first = await deliver(p, { 'first.txt': '第一次\n' });
   await waitForDelivery(kernel, p.sessionId, first, ['CHECK_PERMISSION']);
   const asked = (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: folder } })).body.requests.find((r: any) => r.status === 'pending');
   assert.ok(asked, 'the command was not asked about');
   assert.equal((await kernel.api('POST /api/workspace-commands/{id}/decision', { params: { id: asked.id }, body: { decision: 'approve', contentHash: asked.contentHash } })).status, 200);
-  const shown = await recoveryOf(p, first);
-  const ended = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: first },
-    body: { action: 'end', revision: shown.revision, expectedSha: shown.expectedSha, idempotencyKey: 'end' } });
-  assert.equal(ended.status, 200, JSON.stringify(ended.body));
+  // It has no review, so there is nothing to continue or to write back and it keeps the copy from nobody.
+  const waiting = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: p.sessionId } });
+  assert.deepEqual([waiting.status, waiting.body], [200, []]);
   assert.deepEqual(contents(folder), before, 'a run that did not pass reached the folder');
   return p;
 }

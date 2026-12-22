@@ -406,6 +406,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "POST /api/sessions/{id}/compact",
     "GET /api/sessions/{id}/context-packs",
     "POST /api/sessions/{id}/deliveries/{runId}/check",
+    "POST /api/sessions/{id}/deliveries/{runId}/undo",
     "GET /api/sessions/{id}/draft",
     "PUT /api/sessions/{id}/draft",
     "GET /api/sessions/{id}/enabled-skills",

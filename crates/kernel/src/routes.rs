@@ -549,8 +549,12 @@ async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> 
 
 /// A forced compaction (`compactSessionHistory({ force: true })`).
 async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    to_the_end(forced_compaction(state, id)).await?
+}
+
+async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
-    ok(to_the_end(async move { crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json() }).await?)
+    ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
 }
 
 /// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
@@ -657,5 +661,34 @@ mod tests {
         client_gone(&state, send_message(State(state.clone()), Path(id.clone()), HeaderMap::new(), body)).await;
         assert!(told("窗口关了也要记下").await, "the message was lost");
         state.orchestrator.cancel_planner(&id);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_goes_through_after_its_window_closed() {
+        let (_data, state) = crate::orchestrator::exit_confirm::test_state("routes-compact-gone");
+        let id = state
+            .db
+            .call(|conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                let id = repo::create_session(conn, new, "/work", "nobody")?["id"].as_str().unwrap().to_string();
+                for n in 0..4 {
+                    crate::orchestrator::store::add_message(conn, &id, ("user", "指挥官"), "USER_TEXT", &format!("第 {n} 个要求"))?;
+                }
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        client_gone(&state, compact(State(state.clone()), Path(id.clone()))).await;
+        let kept = async {
+            loop {
+                let sid = id.clone();
+                let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+                if session["rollingSummary"].as_str().is_some_and(|text| text.contains("个要求")) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), kept).await.expect("the compaction ended halfway");
     }
 }

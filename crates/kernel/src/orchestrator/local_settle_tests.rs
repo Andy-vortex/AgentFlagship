@@ -271,7 +271,7 @@ async fn a_sync_ends_a_cut_off_undo_first() {
     f.finished().await;
 }
 
-// Its supervisor was exchanged, for one: it can never be merged, so it must not be written either.
+// It no longer matches the plan on its card, so it can never be merged: it must not be written either.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_half_written_run_that_lost_its_approval_is_taken_back() {
     for restarted in [false, true] {
@@ -281,7 +281,7 @@ async fn a_half_written_run_that_lost_its_approval_is_taken_back() {
         f.faults(cut(CrashPoint::AfterOp(1)));
         f.click("publish").await.unwrap_err();
         f.faults(TestHooks::default());
-        f.store(|run| run["supervisorId"] = json!("another")).await;
+        f.store(|run| run["revisionCount"] = json!(9)).await;
         if restarted {
             f.restart().await;
         } else {

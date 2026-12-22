@@ -56,3 +56,12 @@ fn a_write_back_is_summed_up_in_words() {
     assert_eq!(summary(&[file(true, false)]), "已写回你的文件夹：删除 1 个文件。");
     assert!(summary(&[]).contains("没有需要写的"));
 }
+
+// The contract knows no `conflicts: null`; a client would take it for a broken answer.
+#[test]
+fn what_is_shown_has_no_field_that_the_record_has_not() {
+    let record = serde_json::json!({"state": "writing", "at": 1, "message": ""});
+    assert_eq!(super::shown(&record), record);
+    let conflict = serde_json::json!({"state": "conflict", "conflicts": [{"path": "a", "text": "b", "hash": "c"}]});
+    assert_eq!(super::shown(&conflict)["conflicts"], serde_json::json!([{"path": "a", "text": "b"}]));
+}
