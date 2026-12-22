@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(unix))]
 use crate::local::journal::OpStatus;
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, sync_dir};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, is_absent, sync_dir};
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -14,7 +14,8 @@ use super::MODE_EXEC;
 use super::{RefusalReason, TMP_PREFIX, TargetClass, WritebackError};
 
 /// Detect whether the volume containing `root` is case-insensitive.
-/// Any error defaults to `true` (the safer direction).
+/// Nothing under the name in the other case means it is not; any other error defaults to `true`
+/// (the safer direction).
 pub(crate) fn volume_ignores_case(root: &Path) -> bool {
     let real = git_run::realpath(root).unwrap_or_else(|_| root.to_path_buf());
     let comps: Vec<Component<'_>> = real.components().collect();
@@ -50,7 +51,10 @@ pub(crate) fn volume_ignores_case(root: &Path) -> bool {
             break;
         }
     }
-    same_file::is_same_file(&orig, &flipped).unwrap_or(true)
+    match same_file::is_same_file(&orig, &flipped) {
+        Ok(same) => same,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 pub(super) fn io_err(context: &str, error: io::Error) -> WritebackError {
@@ -253,7 +257,7 @@ pub(super) fn check_parents_live(root: &Path, real_root: &Path, rel: &str) -> Re
     for pr in parent_rels(rel) {
         let p = join_rel(root, &pr);
         match fs::symlink_metadata(&p) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) if is_absent(&e) => break,
             Err(_) => return Err(RefusalReason::OutsideRoot),
             Ok(meta) => {
                 if meta.file_type().is_symlink() {

@@ -169,10 +169,13 @@ fn busy_error() -> io::Error {
 #[cfg(windows)]
 fn make_junction(link: &Path, target: &Path) {
     use std::os::windows::process::CommandExt;
+    // `cmd` reads `x/pre` as the switch `/pre` unless the path is quoted, which it is only when it
+    // has a space in it; with its own separators there is nothing to misread.
+    let own = |path: &Path| path.to_string_lossy().replace('/', "\\");
     let out = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        .arg(own(link))
+        .arg(own(target))
         .creation_flags(0x0800_0000)
         .output()
         .expect("cmd mklink /J must run");

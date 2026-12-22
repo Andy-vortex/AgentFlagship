@@ -584,7 +584,7 @@ impl Writer {
             for pr in parent_rels(&ch.path) {
                 let p = join_rel(&req.root, &pr);
                 match fs::symlink_metadata(&p) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    Err(e) if journal::is_absent(&e) => {
                         if req.new_dirs.contains(&pr) {
                             planned_set.insert(pr);
                         } else {
@@ -611,7 +611,7 @@ impl Writer {
 
             let target = join_rel(&req.root, &ch.path);
             let meta_opt = match fs::symlink_metadata(&target) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) if journal::is_absent(&e) => None,
                 Err(e) => {
                     return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e));
                 }
@@ -1088,7 +1088,7 @@ impl Writer {
                             continue;
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) if journal::is_absent(&e) => {}
                     Err(_) => {
                         refusals.push(Refusal { path: p.clone(), reason: RefusalReason::OutsideRoot });
                         continue;

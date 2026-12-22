@@ -289,6 +289,13 @@ fn parent_replaced_by_a_file_is_a_conflict() {
     let req = mk_req("wb_w8", &root, vec![mk_add("a/new.txt", s, nh)]);
     let out = plain_writer().apply(&data, &req).unwrap();
     assert_eq!(out, Outcome::Conflicts(vec![Conflict { path: "a/new.txt".into(), reason: ConflictReason::ParentIsFile("a".into()) }]));
+    // The same one folder deeper: what is asked for lies two steps below the file.
+    let (s, nh) = write_src(&src_dir, "s2", b"hello");
+    let mut req = mk_req("wb_w8_deep", &root, vec![mk_add("a/b/new.txt", s, nh)]);
+    req.new_dirs = ["a/b".to_string()].into();
+    let out = plain_writer().apply(&data, &req).unwrap();
+    assert_eq!(out, Outcome::Conflicts(vec![Conflict { path: "a/b/new.txt".into(), reason: ConflictReason::ParentIsFile("a".into()) }]));
+    assert_eq!(blob_id_file(&root.join("a/b/new.txt")).unwrap(), None, "nothing is below a file");
     assert_eq!(fs::read(root.join("a")).unwrap(), b"i am a file");
 }
 
