@@ -547,6 +547,7 @@ def scene_org_real(s):
         expect(tid(s, 'org-ask-enforce')).to_have_count(0)
         close_org(s)
         s.page.reload()
+        connect(s.page, s.kernel.tmp)
         open_()
         expect(tid(s, 'org-position-pos.staff')).to_contain_text('组员')
         expect(tid(s, 'org-member-codex')).to_have_value('pos.staff')
@@ -558,8 +559,14 @@ def scene_org_real(s):
         expect(tid(s, 'org-save-bar')).to_contain_text('已保存')
         expect(tid(s, 'org-position-pos.director')).to_have_count(0)
         expect(tid(s, 'org-enforcement')).to_have_attribute('data-enforced', 'false')
+
+        # Nobody holds a position again: the scenes after this one use the same kernel.
+        tid(s, 'org-member-codex').select_option('')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save')).to_have_count(0)
+        expect(tid(s, 'org-member-codex')).to_have_value('')
         close_org(s)
-    run_scene(s, 'settings-org-real', body)
+    run_scene(s, 'settings-org-real', body, allow=[('PUT', '/api/org')])
 
 
 def scene_org(s):
