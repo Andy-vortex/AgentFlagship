@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
+import { GOAL, TEST_SCRIPT, approveNextPlan, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, type FlowKernel, type Script } from '../src/flow.js';
 import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 
 // Folders that are not Git repositories, opened as projects through an internal copy
@@ -47,6 +47,62 @@ async function importFolder(w: World): Promise<any> {
 }
 
 const copyOf = (w: World, project: { id: string }) => path.join(w.kernel.home, '.agenthub', 'local', project.id);
+
+interface Work extends World { kernel: FlowKernel; sessionId: string; mirror: string }
+
+/** Every file of the folder with its text. */
+const contents = (folder: string): Record<string, string> => Object.fromEntries((readdirSync(folder, { recursive: true }) as string[])
+  .filter(rel => lstatSync(path.join(folder, rel)).isFile()).map(rel => [rel.replaceAll('\\', '/'), readFileSync(path.join(folder, rel), 'utf8')]));
+
+const recoveryOf = async (p: Work, run: string): Promise<any> => until(async () =>
+  ((await p.kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: p.sessionId } })).body as any[]).find(r => r.runId === run), 'recovery of ' + run);
+
+/** An imported folder with a session, checks and reviews allowed, and its `test` command agreed to. */
+async function openForWork(t: TestContext, files: Record<string, string>): Promise<Work> {
+  const kernel = await startFlowKernel(t);
+  const made = path.join(kernel.root, '我的 资料');
+  mkdirSync(made);
+  const folder = realpathSync.native(made);
+  writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name: 'local', private: true, scripts: { test: TEST_SCRIPT } }));
+  for (const [rel, text] of Object.entries(files)) writeFileSync(path.join(folder, rel), text);
+  const w: World = { kernel, events: await kernel.ws<any>(), folder };
+  const project = await importFolder(w);
+  assert.equal((await kernel.api('PUT /api/routing-policy', { body: policyFor(folder) })).status, 200);
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '写回', workspacePath: folder } });
+  const p: Work = { ...w, kernel, sessionId: created.body.session.session.id, mirror: path.join(copyOf(w, project), 'mirror') };
+  // The first run stops before the unknown command; it keeps the copy until it is ended.
+  const before = contents(folder);
+  const first = await deliver(p, { 'first.txt': '第一次\n' });
+  await waitForDelivery(kernel, p.sessionId, first, ['CHECK_PERMISSION']);
+  const asked = (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: folder } })).body.requests.find((r: any) => r.status === 'pending');
+  assert.ok(asked, 'the command was not asked about');
+  assert.equal((await kernel.api('POST /api/workspace-commands/{id}/decision', { params: { id: asked.id }, body: { decision: 'approve', contentHash: asked.contentHash } })).status, 200);
+  const shown = await recoveryOf(p, first);
+  const ended = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: first },
+    body: { action: 'end', revision: shown.revision, expectedSha: shown.expectedSha, idempotencyKey: 'end' } });
+  assert.equal(ended.status, 200, JSON.stringify(ended.body));
+  assert.deepEqual(contents(folder), before, 'a run that did not pass reached the folder');
+  return p;
+}
+
+/** One approved plan whose member writes `files`; `meanwhile` runs while the member works. Returns the run id. */
+async function deliver(p: Work, files: Record<string, string>, meanwhile?: () => Promise<void>): Promise<string> {
+  const [first] = Object.keys(files);
+  const scope = [...new Set(Object.keys(files).map(f => f.includes('/') ? f.slice(0, f.indexOf('/')) : f))];
+  const script: Script = {
+    plan: { tasks: [task('one', first, { writeScope: scope })] }, review: { verdict: 'PASS' },
+    workers: [{ match: '任务标题: 写入 ' + first, write: files, lines: ['已写入'], ...(meanwhile ? { waitForFile: 'go' } : {}) }],
+  };
+  p.kernel.setScript(script);
+  const calls = p.kernel.calls().filter(c => c.event === 'worker').length;
+  const run = await approveNextPlan(p.kernel, p.events, p.sessionId);
+  if (meanwhile) {
+    await until(() => p.kernel.calls().filter(c => c.event === 'worker').length > calls, 'the member to start');
+    await meanwhile();
+    writeFileSync(path.join(p.kernel.root, 'go'), '');
+  }
+  return run;
+}
 
 describe('local folder projects', () => {
   it('inspects, imports, ticks a sensitive file, refreshes and deletes without touching the folder', async t => {
@@ -173,6 +229,87 @@ describe('local folder projects', () => {
     assert.ok(calls.some(c => c.role === 'supervisor'), JSON.stringify(calls));
     const mirror = realpathSync.native(path.join(copyOf(w, project), 'mirror'));
     for (const call of calls) assert.equal(realpathSync.native(String(call.cwd)), mirror);
+  });
+
+  it('writes a passed result into the folder after the approval, and takes it back on the user\'s click', { timeout: 600_000 }, async t => {
+    const p = await openForWork(t, { '说明.txt': '第一版\r\n', '别的.txt': '别的\n' });
+    const before = contents(p.folder);
+    const written = { '说明.txt': '成员写的\r\n', 'src/新.txt': '新建的\n' };
+    const run = await deliver(p, written, async () => { writeFileSync(path.join(p.folder, '别的.txt'), '用户同期改的\n'); });
+    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ['MERGED', 'AWAITING_MERGE', 'REWORK', 'INTERRUPTED']) as any;
+    assert.equal(receipt.reason, 'MERGED', JSON.stringify(receipt) + kernelLogTail(p.kernel));
+    const now = { ...before, ...written, '别的.txt': '用户同期改的\n' };
+    assert.deepEqual(contents(p.folder), now);
+    assert.deepEqual([receipt.targetKind, receipt.canCheck, receipt.writeBack.state, receipt.writeBack.undoAvailable], ['localFolder', false, 'written', true]);
+    assert.deepEqual(receipt.writeBack.userChangedElsewhere, ['别的.txt']);
+    assert.match(receipt.writeBack.message, /^已写回你的文件夹：改了 1 个文件、新建 1 个。/u);
+    assert.equal(readFileSync(path.join(p.mirror, '说明.txt'), 'utf8'), '成员写的\r\n');
+
+    const undo = (body: Record<string, unknown>) =>
+      p.kernel.api<any>('POST /api/sessions/{id}/deliveries/{runId}/undo', { params: { id: p.sessionId, runId: run }, body });
+    const stale = await undo({ revision: receipt.revision, writeBackId: 'wb-other' });
+    assert.deepEqual([stale.status, stale.body.code], [409, 'WRITEBACK_UNDO_FAILED']);
+    const undone = await undo({ revision: receipt.revision, writeBackId: receipt.writeBack.id });
+    assert.deepEqual([undone.status, undone.body.duplicate, undone.body.writeBack?.undo?.state], [200, false, 'undone'], JSON.stringify(undone.body));
+    assert.deepEqual(contents(p.folder), { ...before, '别的.txt': '用户同期改的\n' });
+    assert.ok(!existsSync(path.join(p.folder, 'src')));
+    assert.deepEqual(p.events.invalid.map(e => e.message), []);
+  });
+
+  it('never writes over a file the user changed too; the user may choose the member\'s version', { timeout: 600_000 }, async t => {
+    const p = await openForWork(t, { '说明.txt': '第一版\n' });
+    const run = await deliver(p, { '说明.txt': '成员写的\n' }, async () => { writeFileSync(path.join(p.folder, '说明.txt'), '用户写的\n'); });
+    await waitForDelivery(p.kernel, p.sessionId, run, ['AWAITING_MERGE', 'TARGET_CHANGED', 'MERGED']);
+    assert.equal(contents(p.folder)['说明.txt'], '用户写的\n');
+    const shown = await recoveryOf(p, run);
+    assert.deepEqual([shown.targetKind, shown.writeBack.state, shown.writeBack.conflicts], ['localFolder', 'conflict', [{ path: '说明.txt', text: '你也改了它' }]]);
+    assert.ok(shown.actions.includes('publish') && shown.actions.includes('overwrite'), JSON.stringify(shown.actions));
+    const click = async (action: 'publish' | 'overwrite') => {
+      const preview = await recoveryOf(p, run);
+      return p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
+        body: { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: action + preview.revision } });
+    };
+    const refused = await click('publish');
+    assert.deepEqual([refused.status, refused.body.code], [409, 'WRITEBACK_CONFLICT']);
+    assert.equal(contents(p.folder)['说明.txt'], '用户写的\n');
+    // The result waits, so the project cannot be deleted in passing.
+    const project = (await p.kernel.api<any>('GET /api/local-projects')).body.projects[0];
+    const deleting = await p.kernel.api<any>('DELETE /api/local-projects/{id}', id(project));
+    assert.deepEqual([deleting.status, deleting.body.code], [409, 'LOCAL_PROJECT_UNMERGED']);
+    assert.equal((await click('overwrite')).status, 200);
+    assert.equal(contents(p.folder)['说明.txt'], '成员写的\n');
+    const merged = await waitForDelivery(p.kernel, p.sessionId, run, ['MERGED']) as any;
+    assert.ok(readdirSync(merged.writeBack.replaced, { recursive: true }).length > 0, 'the user\'s version was kept');
+  });
+
+  it('finishes a write-back that was killed in the middle at the next start', { timeout: 900_000 }, async t => {
+    const p = await openForWork(t, { '说明.txt': '第一版\n' });
+    const many = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`src/f${i}.txt`, `第 ${i} 个\n`]));
+    const run = await deliver(p, { '说明.txt': '成员写的\n', ...many });
+    const there = () => existsSync(path.join(p.folder, 'src')) ? readdirSync(path.join(p.folder, 'src')).filter(f => /^f\d+\.txt$/u.test(f)).length : 0;
+    const journals = path.join(p.mirror, '..', 'journal');
+    const open = () => existsSync(journals) && readdirSync(journals).length > 0;
+    // No pause between the looks: the kernel is killed while it writes.
+    const deadline = Date.now() + 300_000;
+    while (!(open() && there() > 0)) {
+      if (Date.now() > deadline) throw new Error('nothing was written' + kernelLogTail(p.kernel));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    process.kill(p.kernel.pid, 'SIGKILL');
+    await p.kernel.exited;
+    const half = there();
+    assert.ok(half < 150 && open(), `killed too late: ${half} files`);
+
+    const second = await startFlowKernel(t, { reuse: { root: p.kernel.root, home: p.kernel.home, workspace: p.kernel.workspace } });
+    const receipt = await waitForDelivery(second, p.sessionId, run, ['MERGED']) as any;
+    assert.deepEqual(contents(p.folder), { 'package.json': contents(p.folder)['package.json'], '说明.txt': '成员写的\n', ...many });
+    assert.deepEqual([receipt.writeBack.state, receipt.writeBack.completedAfterRestart, open()], ['written', true, false]);
+    assert.match(receipt.writeBack.message, /上次写回被中断/u);
+    assert.equal(readFileSync(path.join(p.mirror, 'src', 'f149.txt'), 'utf8'), '第 149 个\n');
+    const undone = await second.api<any>('POST /api/sessions/{id}/deliveries/{runId}/undo', { params: { id: p.sessionId, runId: run },
+      body: { revision: receipt.revision, writeBackId: receipt.writeBack.id } });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.deepEqual([contents(p.folder)['说明.txt'], there()], ['第一版\n', 0]);
   });
 
   it('leaves Git projects alone', async t => {
