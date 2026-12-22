@@ -1,0 +1,139 @@
+// The pets in the room (block U9): moves them (logic/pets.ts stepPets), draws them as one mesh (scene/petHerd.ts), and
+// lets one stroke them. Asks for frames only while one of them walks, changes its pose or is glad; otherwise they
+// breathe and blink with everything else that moves for a while after something happened, and then rest.
+import { useEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
+import { onStroke, strokePet } from '../logic/petStroke.ts';
+import { PET_REGISTRY, petAt, stepPets, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion } from '../logic/pets.ts';
+import { PetHerd } from './petHerd.ts';
+import { GLAD_SECONDS } from './petPose.ts';
+import { useSceneRuntime } from './sceneContext';
+
+export interface PetAnchor { id: string; x: number; y: number; visible: boolean }
+
+export interface PetsProps {
+  pets: readonly PetDemo[];
+  goals: ReadonlyMap<string, PetGoal>;
+  homes: ReadonlyMap<string, PetHome>;
+  floor: PetFloor;
+  /** Reduced motion, a hidden view or the lowest picture quality: everybody is where they want to be at once. */
+  still: boolean;
+  onHover: (id: string | null) => void;
+  /** Where each pet's head is in the picture, after every frame. */
+  onAnchors: (anchors: PetAnchor[]) => void;
+}
+
+const MOVING = 'pets';
+/** Height of the point a name tag hangs at, and of what the pointer hits. */
+const headOf = (kind: PetDemo['kind']) => (kind === 'parrot' ? 0.92 : kind === 'goldfish' ? 0.46 : 0.42);
+const spot = new THREE.Vector3();
+
+export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: PetsProps) {
+  const runtime = useSceneRuntime();
+  const invalidate = useThree(s => s.invalidate);
+  const herd = useMemo(() => new PetHerd(pets), [pets]);
+  useEffect(() => () => herd.dispose(), [herd]);
+  const motions = useRef(new Map<string, PetMotion>());
+  const hits = useRef(new Map<string, THREE.Mesh>());
+  /** Seconds since each was stroked. */
+  const glad = useRef(new Map<string, number>());
+  const clock = useRef(0);
+  const fresh = useRef(true);
+
+  useEffect(() => {
+    fresh.current = true;
+    invalidate();
+  }, [herd, goals, homes, still, invalidate]);
+
+  useEffect(() => {
+    const places = runtime.ornaments;
+    const mine = pets.map(p => 'pet:' + p.id);
+    for (const id of mine) places.set(id, { x: 0, y: 0, z: 0 });
+    const off = runtime.onNear(() => {
+      fresh.current = true;
+      invalidate();
+    });
+    return () => {
+      off();
+      for (const id of mine) places.delete(id);
+      runtime.setMoving(MOVING, false);
+    };
+  }, [runtime, pets, invalidate]);
+
+  useEffect(() => onStroke(id => {
+    if (!pets.some(p => p.id === id)) return;
+    if (!runtime.reducedMotion) glad.current.set(id, 0);
+    fresh.current = true;
+    invalidate();
+  }), [pets, runtime, invalidate]);
+
+  useFrame(({ camera, size }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.1);
+    const m = motions.current;
+    const pinned = pets.filter(p => p.pin);
+    stepPets(pets, m, goals, floor, dt, still);
+    for (const p of pinned) if (!m.has(p.id)) m.set(p.id, petAt(p.pin!));
+    let busy = [...m.values()].some(x => x.way);
+    for (const [id, t] of glad.current) {
+      if (t + dt >= GLAD_SECONDS) glad.current.delete(id);
+      else glad.current.set(id, t + dt);
+      busy = true;
+    }
+    const alive = runtime.animate && !runtime.reducedMotion && !still;
+    if (alive || busy) clock.current += dt;
+    if (alive || busy || herd.settling || fresh.current) {
+      fresh.current = false;
+      herd.write(m, homes, id => (runtime.isNear('pet:' + id) ? 'near' : 'far'), id => glad.current.get(id) ?? GLAD_SECONDS, clock.current, dt, still);
+    }
+    runtime.setMoving(MOVING, busy || herd.settling);
+    const anchors: PetAnchor[] = [];
+    for (const p of pets) {
+      const at = m.get(p.id);
+      if (!at) continue;
+      const place = runtime.ornaments.get('pet:' + p.id);
+      if (place) Object.assign(place, { x: at.x, y: at.y, z: at.z });
+      const h = headOf(p.kind);
+      hits.current.get(p.id)?.position.set(at.x, at.y + h / 2, at.z);
+      spot.set(at.x, at.y + h, at.z).project(camera);
+      anchors.push({ id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 });
+    }
+    onAnchors(anchors);
+  });
+
+  const click = (id: string) => (e: ThreeEvent<MouseEvent>) => {
+    if (e.delta > 4) return;
+    e.stopPropagation();
+    strokePet(id);
+  };
+
+  return (
+    <group name="pets">
+      <primitive object={herd.batch.object} />
+      {/* What the pointer hits: never drawn, like the people's (scene/Person.tsx). */}
+      {pets.map(p => (
+        <mesh
+          key={p.id}
+          ref={el => {
+            if (el) hits.current.set(p.id, el);
+            else hits.current.delete(p.id);
+          }}
+          name={'hit-pet:' + p.id}
+          visible={false}
+          onClick={click(p.id)}
+          onPointerOver={e => {
+            e.stopPropagation();
+            document.body.style.cursor = 'pointer';
+            onHover(p.id);
+          }}
+          onPointerOut={() => {
+            document.body.style.cursor = '';
+            onHover(null);
+          }}
+        >
+          <cylinderGeometry args={[PET_REGISTRY[p.kind].settled ? 0.2 : 0.17, 0.17, headOf(p.kind), 8]} />
+        </mesh>
+      ))}
+    </group>
+  );
+}

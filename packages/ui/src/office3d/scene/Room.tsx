@@ -12,11 +12,12 @@ import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
-import { dressRoomShared } from '../logic/roomDressing.ts';
+import type { DeskGear } from '../logic/gear.ts';
+import { dressRoomShared, type RoomDressing } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
-import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { SLAB_T, placeMatrix, screenLook, type OfficeGear, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { DecorLayer } from './DecorLayer';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
@@ -27,6 +28,22 @@ export interface DeskView extends DeskPlace {
   screen: ScreenState;
   /** Brand colour of the member, used for the lit screen. */
   color: string;
+}
+
+/** The chair and the screens the members in the executive offices have bought, in the frame of the office's desk. */
+export function gearInOffices(plan: OfficePlan, dressing: RoomDressing, offices?: ReadonlyMap<string, number>, gear?: ReadonlyMap<string, DeskGear>): Array<OfficeGear & { office: number; screenId: string }> {
+  return [...(offices ?? [])].flatMap(([member, office]) => {
+    const own = gear?.get(member);
+    const at = plan.executive?.offices[office];
+    if (!at || !(own?.chair || own?.monitor)) return [];
+    const chair = dressing.items.find(it => it.kind === 'chair' && it.office === office);
+    const desks = dressing.items.filter(it => it.kind === 'execDesk');
+    return [{
+      office, gear: own, screenId: `wing:execDesk:${desks.findIndex(it => it.office === office)}`,
+      chair: chair ? placeMatrix(chair.x, 0, chair.z, chair.rotationY) : placeMatrix(at.seat.x, 0, at.seat.z, at.seat.rotationY),
+      desk: placeMatrix(at.desk.x, 0, at.desk.z + 0.05, at.seat.rotationY),
+    }];
+  });
 }
 
 interface RoomProps {
@@ -41,6 +58,10 @@ interface RoomProps {
   /** How many people wait for the user: the board gets a soft accent and one pin each. */
   waitingCount: number;
   pieces: readonly PieceView[];
+  /** The members' own desk equipment (block U12c). */
+  gear?: ReadonlyMap<string, DeskGear>;
+  /** Who has which executive office (L6). */
+  offices?: ReadonlyMap<string, number>;
   theme?: RoomTheme;
   /** The door leaf stands open (block WU6b: somebody comes in or goes out). */
   doorOpen?: boolean;
@@ -184,21 +205,24 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
   );
 }
 
-export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
+export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, gear, offices, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
+  const officeGear = useMemo(() => gearInOffices(plan, dressing, offices, gear), [plan, dressing, offices, gear]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
-    if (plan.emptyDesks.length === 0) return active;
+    if (plan.emptyDesks.length === 0 && officeGear.length === 0) return active;
     const offLook = themedScreenLook(screenLook('off', '#000000'), 'off', theme);
-    return [...active, ...plan.emptyDesks.map(() => offLook)];
-  }, [desks, plan.emptyDesks, theme]);
+    const dimLook = themedScreenLook(screenLook('dim', '#000000'), 'dim', theme);
+    return [...active, ...plan.emptyDesks.map(() => offLook), ...officeGear.map(() => dimLook)];
+  }, [desks, plan.emptyDesks, officeGear, theme]);
+  // What an office comes with goes away where its member has something of their own.
   const extraChairs = useMemo(
-    () => dressing.items.filter(it => it.kind === 'chair').map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
-    [dressing],
+    () => dressing.items.filter(it => it.kind === 'chair' && !officeGear.some(o => o.gear.chair && o.office === it.office)).map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
+    [dressing, officeGear],
   );
   const ownPieces = useMemo<PieceView[]>(
-    () => dressing.pieces.map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
-    [dressing],
+    () => dressing.pieces.filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId)).map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
+    [dressing, officeGear],
   );
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
@@ -243,8 +267,11 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         lamps={light.lamps}
         emptyDesks={plan.emptyDesks}
         extraChairs={extraChairs}
+        gear={gear}
+        offices={officeGear}
+        sway={particles}
       />
-      <PlacedFurniture pieces={pieces} />
+      <PlacedFurniture pieces={pieces} sway={particles} />
       <DeskOrnaments desks={desks} />
     </group>
   );

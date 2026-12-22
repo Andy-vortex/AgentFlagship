@@ -32,7 +32,10 @@ import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
-import { rereadDemoLooks, useMemberProfiles } from './hooks/useMemberProfile';
+import { rereadDemoLooks, useDeskGear, useMemberProfiles } from './hooks/useMemberProfile';
+import { usePets } from './hooks/usePets';
+import { PetKeys, type PetKeysHandle } from './ui/PetKeys';
+import type { PetsProps } from './scene/Pets';
 import { useRoomDecor } from './hooks/useRoomDecor';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -114,6 +117,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const visible = useVisible(rootRef);
   const tagsRef = useRef<TagLayerHandle>(null);
+  const petKeysRef = useRef<PetKeysHandle>(null);
   const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
   const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
@@ -194,6 +198,16 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [layout, members, profiles]);
 
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  // The members' own chairs, screens and desks (block U12c); the office's own for everybody when the picture is slow.
+  const ownGear = useDeskGear();
+  const gear = quality.shadowMapSize > 0 ? ownGear : undefined;
+  // The company's pets (block U9): lying in their baskets with reduced motion or at the lowest quality step.
+  const petsMove = !reducedMotion && visible && quality.shadowMapSize > 0;
+  const petsNow = usePets(layout.plan, furniture.rows, scenePeople, petsMove);
+  const [hoveredPet, setHoveredPet] = useState<string | null>(null);
+  const pets = useMemo<PetsProps | undefined>(() => (petsNow.pets.length === 0 ? undefined : {
+    ...petsNow, still: !petsMove, onHover: setHoveredPet, onAnchors: list => petKeysRef.current?.place(list),
+  }), [petsNow, petsMove]);
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
@@ -446,6 +460,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
+              gear={gear}
+              offices={layout.offices}
+              pets={pets}
               light={light}
               decor={decor}
               sky={sky}
@@ -488,6 +505,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
+          <PetKeys ref={petKeysRef} pets={petsNow.pets} hovered={hoveredPet} />
           <KeyboardList members={shown} profiles={profiles} positions={positions} onOpen={openCard} onFocusMember={setFocusedId} />
         </SceneErrorBoundary>
       )}

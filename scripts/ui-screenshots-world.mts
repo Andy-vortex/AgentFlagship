@@ -5,12 +5,7 @@
 // to this server: the screenshot script answers the page's /api/world requests to the fixture kernel from
 // here (Playwright route.fetch), so the page sees one kernel, as with the real one.
 //
-//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini [stocked]
-//
-// With `stocked` (block U14, scene shop-tabs only) the catalog also lists the three sample items below, of the kinds
-// the kernel's catalog does not have yet (a gear chair, a facility, a pet),
-// so the pictures can show the tabs that appear only when stocked. Shaped by the kernel's catalog rules; never
-// shipped, never read by the app.
+//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run
@@ -20,17 +15,11 @@
 // treasury can afford a piece of furniture and the first expansion (2400 + the fixture's own 120 coins).
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
+import type { WorldCatalog } from '@agent-office/shared';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
-const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
-const SAMPLE_STOCK: WorldCatalogItem[] = [
-  { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅（测试样品）', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' },
-  { id: 'facility.tea-room', category: 'facility', name: '茶水间（测试样品）', price: 1500, payer: 'treasury', stackable: false, assetKey: 'facility.tea-room.default' },
-  { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
-];
-const catalog: WorldCatalog = process.argv[3] === 'stocked' ? { ...builtIn, items: [...builtIn.items, ...SAMPLE_STOCK] } : builtIn;
+const catalog = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const world = createFixtureWorld({ agents, catalog, milestones: true });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];

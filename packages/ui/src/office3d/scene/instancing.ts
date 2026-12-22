@@ -7,10 +7,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
+import type { DeskGear, GearShape } from '../logic/gear.ts';
 import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
+import { screenFaces } from './gearScreens.ts';
 import { leanGeometry } from './leanMesh.ts';
 import { hideDownFaces, wholeShadow } from './unseen.ts';
 
@@ -124,9 +126,19 @@ export interface RoomInstances {
   roomMugs: THREE.Matrix4[];
   /** Lamp bulbs, scaled to their radius. */
   bulbs: THREE.Matrix4[];
-  /** One screen face per desk, in the order of `desks`. */
+  /** The screen faces: one per desk, in the order of `desks`, or as many as the member's own screens have. */
   screens: THREE.Matrix4[];
+  /** Which desk each of `screens` belongs to (the empty desks count on after `desks`, then the offices). */
+  screenOf: number[];
+  /** The members' own chairs, screens and desks (block U12c), which stand in place of the usual ones. */
+  gear: GearPlace[];
 }
+
+/** What a member with an office of their own (L6) has in it: chair and screens; the large desk belongs to the office. */
+export interface OfficeGear { chair: THREE.Matrix4; desk: THREE.Matrix4; gear: DeskGear }
+
+/** One piece of a member's own desk equipment. */
+export interface GearPlace { shape: GearShape; matrix: THREE.Matrix4 }
 
 /** Desk-top things that do not cast shadows; keyboard, mouse and mugs also disappear from far away. */
 const DESK_SMALL = new Set<string>([FURNITURE_MODELS.computerKeyboard, FURNITURE_MODELS.computerMouse]);
@@ -142,7 +154,7 @@ export function roomInstances(
   plan: RoomPlan,
   desks: readonly DeskPlace[],
   pieces: readonly PieceView[],
-  extra: { emptyDesks?: readonly DeskSlot[]; chairs?: readonly THREE.Matrix4[] } = {},
+  extra: { emptyDesks?: readonly DeskSlot[]; chairs?: readonly THREE.Matrix4[]; gear?: ReadonlyMap<string, DeskGear>; offices?: readonly OfficeGear[] } = {},
 ): RoomInstances {
   const byKey = new Map<string, ModelBatchSpec>();
   const add = (model: string, matrix: THREE.Matrix4, cast: boolean) => {
@@ -155,19 +167,33 @@ export function roomInstances(
     }
     spec.matrices.push(matrix);
   };
-  const out: RoomInstances = { models: [], chairs: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [] };
+  const out: RoomInstances = { models: [], chairs: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [], screenOf: [], gear: [] };
   const M = FURNITURE_MODELS;
 
-  for (const desk of desks) {
+  const ownScreens = (shape: GearShape, desk: THREE.Matrix4, look: number) => {
+    out.gear.push({ shape, matrix: desk });
+    for (const f of screenFaces(shape)) {
+      out.screens.push(times(times(desk, placeMatrix(...f.at, f.yaw)), new THREE.Matrix4().makeScale(f.w / SCREEN_FACE.w, f.h / SCREEN_FACE.h, 1)));
+      out.screenOf.push(look);
+    }
+  };
+  desks.forEach((desk, i) => {
     const d = placeMatrix(desk.x, 0, desk.z, Math.PI);
-    add(M.desk, d, true);
-    const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
-    add(M.computerScreen, screen, true);
-    // Just in front of the display face of the model (its +z side), facing the person and the viewer.
-    out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
+    const own = extra.gear?.get(desk.memberId);
+    if (own?.deskset) out.gear.push({ shape: own.deskset, matrix: d });
+    else add(M.desk, d, true);
+    if (own?.monitor) ownScreens(own.monitor, d, i);
+    else {
+      const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
+      add(M.computerScreen, screen, true);
+      // Just in front of the display face of the model (its +z side), facing the person and the viewer.
+      out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
+      out.screenOf.push(i);
+    }
     add(M.computerKeyboard, times(d, placeMatrix(0, DESK_TOP, -0.12, Math.PI)), false);
     add(M.computerMouse, times(d, placeMatrix(0.22, DESK_TOP, -0.12, Math.PI)), false);
-    const props = deskProps(desk.memberId);
+    // Wide screens need the back of the desk for themselves: only the mug stays in front of them.
+    const props = own?.monitor ? deskProps(desk.memberId).filter(p => p === 'mug') : deskProps(desk.memberId);
     if (props.includes('laptop')) add(M.laptop, times(d, placeMatrix(-0.25, DESK_TOP, 0, Math.PI + 0.35)), false);
     if (props.includes('books')) add(M.books, times(d, placeMatrix(0.27, DESK_TOP, 0.12, 0.3)), false);
     if (props.includes('plant')) add(M.plantSmall2, times(d, placeMatrix(-0.28, DESK_TOP, 0.13, 0, 1.1)), false);
@@ -177,17 +203,24 @@ export function roomInstances(
       out.bulbs.push(times(d, placeMatrix(0.28, DESK_TOP + 0.2, 0.13, 0, 0.03)));
     }
     // The chair of an empty desk is pushed in.
-    out.chairs.push(times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34)));
-  }
+    const seat = times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34));
+    if (own?.chair) out.gear.push({ shape: own.chair, matrix: seat });
+    else out.chairs.push(seat);
+  });
 
-  for (const desk of extra.emptyDesks ?? []) {
+  (extra.emptyDesks ?? []).forEach((desk, i) => {
     const d = placeMatrix(desk.x, 0, desk.z, Math.PI);
     add(M.desk, d, true);
     const screen = times(d, placeMatrix(0, DESK_TOP, 0.07, Math.PI));
     add(M.computerScreen, screen, true);
     out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
+    out.screenOf.push(desks.length + i);
     out.chairs.push(times(d, placeMatrix(0, 0, -0.34)));
-  }
+  });
+  (extra.offices ?? []).forEach((o, i) => {
+    if (o.gear.chair) out.gear.push({ shape: o.gear.chair, matrix: o.chair });
+    if (o.gear.monitor) ownScreens(o.gear.monitor, o.desk, desks.length + (extra.emptyDesks?.length ?? 0) + i);
+  });
   if (extra.chairs && extra.chairs.length > 0) out.chairs.push(...extra.chairs);
 
   const bar = placeMatrix(plan.bar.x, 0, plan.bar.z, Math.PI / 2);
@@ -502,10 +535,11 @@ class Batch implements InstanceBatch {
   readonly owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] };
 
   // No parameter properties: the unit tests load this file with Node's type stripping.
-  constructor(pieces: readonly Piece[], capacity: number, owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }) {
+  // `living`: owned as well, but their corners move, so no face is ever sorted out as looking down.
+  constructor(pieces: readonly Piece[], capacity: number, owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }, living: THREE.BufferGeometry[] = []) {
     this.pieces = pieces;
     this.capacity = capacity;
-    this.owned = owned;
+    this.owned = { geometries: [...owned.geometries, ...living], materials: owned.materials };
     this.object.name = 'office3d-instances';
     // Everything here stands upright (instances only turn round the y axis).
     for (const g of owned.geometries) hideDownFaces(g);
@@ -571,6 +605,30 @@ export function bakedBatch(geometry: THREE.BufferGeometry, capacity: number, cas
     capacity,
     { geometries: [geometry], materials: [material] },
   );
+}
+
+/**
+ * The members' own desk equipment as one geometry in the room's frame, so any mix of the twelve kinds is one draw call
+ * per pass (a batch of its own for each kind would take twelve, and the caps leave ten). Built anew when somebody
+ * changes something or a chair is pushed in, which takes a few milliseconds. null: nobody has any.
+ */
+export function gearRoomGeometry(places: readonly GearPlace[], shapeOf: (shape: GearShape) => THREE.BufferGeometry): THREE.BufferGeometry | null {
+  if (places.length === 0) return null;
+  const parts = places.map(p => shapeOf(p.shape).clone().applyMatrix4(p.matrix));
+  const merged = mergeGeometries(parts, false);
+  for (const g of parts) g.dispose();
+  if (!merged) throw new Error('office3d: gear could not be merged');
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * A mesh whose corners are written anew while it is drawn (the pets): the same material as the furniture and one
+ * instance, so it shares the furniture's shader programs. The batch owns the geometry.
+ */
+export function livingBatch(geometry: THREE.BufferGeometry): InstanceBatch {
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  return new Batch([{ geometry, material, local: null, cast: true, receive: true }], 1, { geometries: [], materials: [material] }, [geometry]);
 }
 
 /**
@@ -697,10 +755,13 @@ export function screenMaterial(): THREE.MeshStandardMaterial {
   return m;
 }
 
+/** Size of a screen face; the members' own screens stretch it. */
+const SCREEN_FACE = { w: 0.34, h: 0.19 } as const;
+
 /** One face per desk screen; colour and glow are set per desk. */
 export function screenBatch(capacity: number): ScreenBatch {
   const n = Math.max(1, capacity);
-  const geometry = new THREE.PlaneGeometry(0.34, 0.19);
+  const geometry = new THREE.PlaneGeometry(SCREEN_FACE.w, SCREEN_FACE.h);
   const glow = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
   geometry.setAttribute(GLOW_ATTRIBUTE, glow);
   const material = screenMaterial();

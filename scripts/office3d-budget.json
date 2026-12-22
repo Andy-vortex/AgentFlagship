@@ -10,6 +10,9 @@
     "programs": 16,
     "textureBytes": 12582912
   },
+  "fullHouse": {
+    "mainTriangles": 90000
+  },
   "targets": {
     "mainCalls": 160,
     "shadowCalls": 100,

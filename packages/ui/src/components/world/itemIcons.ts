@@ -1,8 +1,8 @@
 // The small picture beside an item in the shop: what kind of thing it is, by its id (block K6). Two items may share
 // one; the name beside it says which. test/shop-tabs.test.ts checks that no item to hold, wear or put up falls through.
 import {
-  Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
-  Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
+  Archive, ArrowUpDown, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, Dog, DoorOpen, Fan, Fish, Flower2, Gamepad2, Glasses, HardHat, Headphones, Heart,
+  Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Monitor, Notebook, PackageOpen, PartyPopper, PawPrint, Rabbit, Radio, RectangleHorizontal, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
   Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
@@ -25,6 +25,9 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^apparel\.head\.cat/, Cat], [/^apparel\.head\.bunny/, Rabbit], [/^apparel\.head\.chef/, ChefHat], [/^apparel\.head\./, HardHat],
   [/^apparel\.face\.glasses-heart/, Heart], [/^apparel\.face\.(glasses|sunglasses|monocle)/, Glasses], [/^apparel\.face\.cat/, Cat], [/^apparel\.face\./, Smile],
   [/^apparel\.(top|bottom)\./, Shirt],
+  [/^gear\.chair\.gaming/, Gamepad2], [/^gear\.chair\./, Armchair], [/^gear\.monitor\.ultrawide/, RectangleHorizontal], [/^gear\.monitor\./, Monitor],
+  [/^gear\.deskset\.standing/, ArrowUpDown], [/^gear\.deskset\.drawers/, Archive], [/^gear\.deskset\./, Table2],
+  [/^pet\..*-cat/, Cat], [/^pet\.(shiba|corgi)/, Dog], [/^pet\.goldfish/, Fish], [/^pet\.parrot/, Bird], [/^facility\.pet-corner/, PawPrint],
 ];
 
 /** null: nothing here knows this item (a catalog newer than the interface); the shop shows its general picture. */

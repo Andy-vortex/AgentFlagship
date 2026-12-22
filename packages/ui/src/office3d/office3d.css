@@ -659,3 +659,26 @@
 /* Always there for screen readers to hear a change (so clipped away, never display or visibility), seen only with
    something to say. */
 .o3d-notice:not(:has(button)) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }
+
+/* ---------- pets (block U9): the tag over the one that is pointed at, focused or was just stroked ---------- */
+.o3d-pet-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-hairline);
+  background: var(--ao-bg-surface);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-caption, 11px);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+.o3d-pet-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
+.o3d-pet-tag__hint { color: var(--ao-text-secondary); }
+.o3d-pet-tag__heart { color: #e0506a; flex: none; }

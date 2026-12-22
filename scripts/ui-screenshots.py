@@ -167,12 +167,12 @@ class Kernel:
 
 
 class World:
-    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). stocked: with its sample items (U14)."""
+    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there)."""
 
-    def __init__(self, stocked=False):
+    def __init__(self):
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['stocked'] if stocked else []), cwd=root, stdout=subprocess.PIPE, text=True,
+                                      'scripts/ui-screenshots-world.mts', AGENTS], cwd=root, stdout=subprocess.PIPE, text=True,
                                      env=node_env(self.tmp))
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
@@ -787,9 +787,9 @@ def scene_shop(s):
         panel_matrix(s, scene, 'shop', open_, close)
         # Buy a small plant with the treasury (the fake world's purchase route): the confirmation, then the result.
         open_()
-        # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
+        # The built-in catalog has gear, a facility and pets (block SW-B): their tabs show.
         for kind in ('gear', 'facility', 'pet'):
-            expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
+            expect(tid(s, 'shop-tab-' + kind)).to_be_visible()
         tid(s, 'shop-tab-furniture').click()
         item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
         item.get_by_test_id('shop-buy').click()
@@ -805,7 +805,7 @@ def scene_shop(s):
 
 
 def scene_shop_tabs(s):
-    """U14: with the fake world's sample stock (World(stocked=True)) the 个人装备, 设施 and 宠物 tabs show; milestone
+    """U14: the 个人装备, 设施 and 宠物 tabs show; milestone
     rewards say 里程碑奖励 instead of 买; a hand-held mug and a chair, once bought, go on with 「现在换上」 and come off
     again in 换装 (U0: the equipment routes take all nine slots)."""
     def body(scene):
@@ -863,12 +863,12 @@ def scene_shop_tabs(s):
         member = tid(s, 'shop-member-select').input_value()
         s.page.get_by_role('button', name='关闭商店').click()
         expect(panel).to_have_count(0)
-        # 换装 lists the two places now that there is something for them, and takes the chair off again.
+        # 换装 lists every place the catalog sells something for, and takes the chair off again.
         tid(s, 'office3d-wardrobe-btn').click()
         tid(s, 'wardrobe-member-select').select_option(member)
         for slot in ('hand', 'chair'):
             expect(tid(s, 'wardrobe-slot-' + slot).get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'true')
-        expect(tid(s, 'wardrobe-slot-monitor')).to_have_count(0)
+        expect(tid(s, 'wardrobe-slot-monitor').get_by_test_id('wardrobe-owned')).to_have_count(0)
         tid(s, 'wardrobe-slot-chair').scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-hand-chair-{theme}-1440'))
         tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned').click()
@@ -1846,7 +1846,7 @@ with sync_playwright() as api:
             scene_layout(lay)
             lay.close()
         if not only or 'shop-tabs' in only:
-            stocked = World(stocked=True); worlds.append(stocked)
+            stocked = World(); worlds.append(stocked)
             shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
             scene_shop_tabs(shelf)
             shelf.close()

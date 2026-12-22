@@ -3,12 +3,14 @@
 // (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
 // members on screen share a character model only when all 8 are in use.
 import { useMemo, useSyncExternalStore } from 'react';
-import type { WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { EquippedItem, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { GearSlot } from '@agent-office/shared/world';
 import { getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import {
   characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
 } from '../logic/appearance.ts';
+import { deskGearOf, gearOverride, type DeskGear } from '../logic/gear.ts';
 import { buildProfile, type MemberProfile } from '../logic/profile.ts';
 
 interface Looks {
@@ -73,7 +75,7 @@ export function rereadDemoLooks(): void {
 // ---- Trying on (换装, block B15) ----------------------------------------------------------------
 
 /** One item tried on by one member: shown in the 3D office only, never stored or sent. */
-export interface LookPreview { agentId: string; place: LookPlace; assetKey: string }
+export interface LookPreview { agentId: string; place: LookPlace | GearSlot; assetKey: string }
 
 let preview: LookPreview | null = null;
 let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
@@ -90,7 +92,7 @@ export function setLookPreview(next: LookPreview | null): void {
 
 function withPreview(base: Looks, p: LookPreview): Looks {
   const before = base.profiles.get(p.agentId);
-  const look: LookProfile = {
+  const look: Omit<LookProfile, 'equipment'> & { equipment: NonNullable<LookProfile['equipment']> & Partial<Record<GearSlot, EquippedItem>> } = {
     characterKey: before?.characterKey ?? null,
     equipment: { ...(before?.equipment ?? {}) },
   };
@@ -163,4 +165,21 @@ export function useMemberProfile(cliId: string): MemberProfile | undefined {
 export function useMemberLook(agentId: string): Appearance {
   const looks = useLooks();
   return useMemo(() => resolveAppearance(looks.profiles.get(agentId), agentId, { catalog: looks.catalog, onUnknown: warnUnknown }), [looks, agentId]);
+}
+
+const NO_GEAR: ReadonlyMap<string, DeskGear> = new Map();
+
+/** Every member's own chair, screens and desk (logic/gear.ts), a try-on included; the same map while none of them changes. */
+export function useDeskGear(): ReadonlyMap<string, DeskGear> {
+  const looks = useLooks();
+  const found = useMemo(() => {
+    const out = new Map(worldLooks || typeof window === 'undefined' ? null : gearOverride(window));
+    for (const [id, profile] of looks.profiles) {
+      const gear = deskGearOf(profile.equipment);
+      if (gear) out.set(id, gear);
+    }
+    return [...out].sort(([a], [b]) => (a < b ? -1 : 1));
+  }, [looks]);
+  const key = JSON.stringify(found);
+  return useMemo(() => (key === '[]' ? NO_GEAR : new Map(JSON.parse(key) as Array<[string, DeskGear]>)), [key]);
 }

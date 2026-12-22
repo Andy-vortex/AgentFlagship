@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
-import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
+import { GEAR_REGISTRY } from '../../src/office3d/logic/gear.ts';
+import { PET_REGISTRY } from '../../src/office3d/logic/pets.ts';
+import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, PET_CORNER_KEY, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
@@ -19,14 +21,14 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: 170 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 176);
+test('catalog 2027.2: 189 items have art, only the 6 room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, 195);
   const keys = placeholderAssetKeys(CATALOG.items);
   assert.equal(keys.length, 6);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
+  // Every character, every piece of clothing and gear, all 65 furniture items, all 30 pieces of decor, the pets and their corner have art.
   for (const item of CATALOG.items) {
-    if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
+    if (item.category !== 'room') assert.ok(!isPlaceholder(item), item.id);
   }
   assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
 });
@@ -75,7 +77,8 @@ test('wearing an item this build cannot draw falls back to the default look, wit
 
 test('the asset manifest covers every drawable key of the catalog; only the 6 rooms are missing', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
-  const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest, Object.keys(APPEARANCE_REGISTRY));
+  const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest,
+    [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(GEAR_REGISTRY), ...Object.values(PET_REGISTRY).map(p => p.key), PET_CORNER_KEY]);
   const rooms = PLACEHOLDERS;
   assert.equal(problems.length, rooms.length);
   for (const key of rooms) assert.ok(problems.some(p => p.includes(key)), key);

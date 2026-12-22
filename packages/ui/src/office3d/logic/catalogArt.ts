@@ -7,6 +7,8 @@
 import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
 import { lookupAsset } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
+import { lookupGear } from './gear.ts';
+import { petOf } from './pets.ts';
 import { FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
@@ -158,12 +160,17 @@ export function furnitureModelOf(assetKey: string | null | undefined): Furniture
   return FURNITURE_BY_ASSET_KEY[assetKey];
 }
 
+/** The corner of the company's pets: their baskets, tank and stand (scene/Pets.tsx) are what stands there. */
+export const PET_CORNER_KEY = 'facility.pet-corner.default';
+
 export type CatalogArt =
   | { kind: 'character'; label: string }
   | { kind: 'color'; color: string }
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'decor'; decor: DecorEntry }
+  /** A member's desk equipment, a pet, a company facility: an icon on its main colour. */
+  | { kind: 'thing'; color: string }
   | { kind: 'placeholder' };
 
 type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot' | 'decorSlot'>;
@@ -188,6 +195,15 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const decor = lookupDecor(item.assetKey, item.decorSlot);
     return decor ? { kind: 'decor', decor } : { kind: 'placeholder' };
   }
+  if (item.category === 'gear') {
+    const gear = lookupGear(item.assetKey, item.slot);
+    return gear ? { kind: 'thing', color: gear.color } : { kind: 'placeholder' };
+  }
+  if (item.category === 'pet') {
+    const pet = petOf(item.assetKey);
+    return pet ? { kind: 'thing', color: pet.color } : { kind: 'placeholder' };
+  }
+  if (item.assetKey === PET_CORNER_KEY) return { kind: 'thing', color: '#e8c9a0' };
   // A room expansion has no picture of its own: the office itself grows.
   return { kind: 'placeholder' };
 }

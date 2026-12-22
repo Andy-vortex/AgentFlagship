@@ -33,8 +33,8 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6); 0 for the categories nothing is drawn for yet. */
-const COUNTS: Record<Category, number> = { character: 8, apparel: 67, gear: 0, furniture: 65, decor: 30, room: 6, facility: 0, pet: 0 };
+/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; gear, pets and their corner, block SW-B). */
+const COUNTS: Record<Category, number> = { character: 8, apparel: 67, gear: 12, furniture: 65, decor: 30, room: 6, facility: 1, pet: 6 };
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -66,11 +66,11 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 8 characters, 67 apparel items, 65 furniture items, 30 decor items, 6 rooms and nothing that is not drawn yet', async t => {
+  it('holds 8 characters, 67 apparel items, 12 gear items, 65 furniture items, 30 decor items, 6 rooms, 1 facility and 6 pets', async t => {
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, 176);
+    assert.equal(catalog.items.length, 195);
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {
