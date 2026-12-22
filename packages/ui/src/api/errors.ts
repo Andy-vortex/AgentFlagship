@@ -113,6 +113,13 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
+
+  // Scheduled tasks (packages/shared/src/schedule.ts SCHEDULE_ERROR_CODES).
+  INVALID_SCHEDULE: { reason: '定时任务里有内容不符合要求', withServer: true, hint: '改好标出来的那一项再保存。' },
+  SCHEDULE_NOT_FOUND: { reason: '这个定时任务已经不存在', hint: REFRESH },
+  SCHEDULE_LIMIT: { reason: '定时任务的数量到上限了', withServer: true, hint: '删掉或停用一个不用的，再试一次。' },
+  SCHEDULE_SESSION_APPROVAL_OFF: { reason: '这段对话关着“先给我看方案”，不能定时运行', hint: '在输入框的更多选项里打开“先给我看方案”，再试一次。' },
+  SCHEDULE_CONTENT_REFUSED: { reason: '这句话不能设成定时任务', withServer: true, hint: '换一句话：说清要做什么，不要写确认方案、点名成员或没有授权的技能。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */

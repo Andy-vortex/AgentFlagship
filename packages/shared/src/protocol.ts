@@ -27,6 +27,7 @@ import type {
 import type { WorldServerEvent } from './world.js';
 import type { LocalProjectServerEvent } from './local-projects.js';
 import type { OrgServerEvent } from './org.js';
+import type { ScheduleServerEvent } from './schedule.js';
 
 export type { PlanStatus };
 
@@ -501,7 +502,9 @@ export type WsServerEvent =
   /** Local folder projects (local-projects.ts). */
   | LocalProjectServerEvent
   /** The organization (org.ts). */
-  | OrgServerEvent;
+  | OrgServerEvent
+  /** Scheduled tasks (schedule.ts). */
+  | ScheduleServerEvent;
 
 /**
  * 前端发送至服务端的 WebSocket 指令联合类型

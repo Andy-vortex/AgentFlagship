@@ -618,8 +618,7 @@ mod tests {
 #[allow(dead_code)]
 mod local;
 
-// Scheduled tasks: schedule shapes and due times only, wired in by later blocks (O4c-O4e).
-#[allow(dead_code)]
+// Scheduled tasks: sentences the user wrote, said for them when they fall due.
 mod schedule;
 
 mod org;

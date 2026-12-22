@@ -77,6 +77,24 @@ test('openapi.yaml declares only organization routes and error codes org.ts list
   assert.deepEqual(codes.filter(code => !ORG_ERROR_CODES.includes(code)), []);
 });
 
+test('openapi.yaml declares exactly the scheduled task routes, error codes and reasons schedule.ts lists', async () => {
+  const { SCHEDULE_ERROR_CODES, SCHEDULE_REASON_CODES, SCHEDULE_ROUTES, SCHEDULE_SPEC_ERRORS } = await import(
+    pathToFileURL(requireFrom('ui').resolve('@agent-office/shared/schedule')).href);
+  const doc = requireFrom('kernel-conformance')('yaml').parse(readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8'));
+  const declared = Object.entries(doc.paths).filter(([p]) => p.includes('/schedules'))
+    .flatMap(([p, methods]) => Object.entries(methods).map(([method, op]) => ({ key: method.toUpperCase() + ' ' + p, op })));
+  assert.deepEqual(declared.map(d => d.key).sort(), Object.values(SCHEDULE_ROUTES).map(r => r.method + ' ' + r.path).sort());
+  const schemas = declared.flatMap(d => Object.values(d.op.responses).map(r => r.content?.['application/json'].schema).filter(s => s?.['x-codes']));
+  const codes = new Set(schemas.flatMap(s => s['x-codes']));
+  codes.delete('SESSION_NOT_FOUND');
+  assert.deepEqual([...codes].sort(), [...SCHEDULE_ERROR_CODES].sort());
+  const extra = name => schemas.flatMap(s => s.allOf[1]?.properties[name] ? [s.allOf[1].properties[name].enum] : []);
+  assert.ok(extra('reasonCode').length > 0 && extra('specError').length > 0);
+  for (const listed of extra('specError')) assert.deepEqual(listed, [...SCHEDULE_SPEC_ERRORS]);
+  for (const listed of extra('reasonCode')) assert.deepEqual(listed, [...SCHEDULE_REASON_CODES]);
+  assert.deepEqual(doc.components.schemas.ScheduleRunView.properties.reasonCode.anyOf[0].enum, [...SCHEDULE_REASON_CODES]);
+});
+
 test('world-operations.json is refused when it disagrees with world.ts or with itself', () => {
   const doc = JSON.parse(readFileSync(path.join(contractDir, 'world-operations.json'), 'utf8'));
   const context = { sharedExports: generated.sharedExports, serverEvents: generated.serverEvents };

@@ -4,8 +4,8 @@
 // ext-o4-scheduled-tasks.md, rulings ext-rulings.md "12-21 O4". Types, limits and a few pure
 // helpers only. No imports, so node can load `@agent-office/shared/schedule` directly (as world.ts).
 // Times are Unix epoch milliseconds; schedules are read on the host's wall clock. String lengths
-// count Unicode code points. Nothing serves SCHEDULE_ROUTES yet (blocks O4c–O4e); until then the
-// UI works from packages/ui/src/schedule/fixture.ts.
+// count Unicode code points. The Rust kernel serves SCHEDULE_ROUTES (crates/kernel/src/schedule); the
+// UI still works from packages/ui/src/schedule/fixture.ts.
 
 /** The four schedule kinds (design 2.4). */
 export const SCHEDULE_KINDS = ['daily', 'weekdays', 'weekly', 'every_hours'] as const;
@@ -224,6 +224,10 @@ export interface ScheduleUpdateRequest {
   costAck?: boolean;
 }
 
+/** GET and PATCH /api/schedules/{id}, and 201 of POST /api/sessions/{id}/schedules. */
+export interface ScheduleResponse { schedule: ScheduleView }
+/** POST /api/schedules/{id}/run: always a run row, also when the sentence was not posted. */
+export interface ScheduleRunResponse { run: ScheduleRunView }
 export interface ScheduleListResponse { schedules: ScheduleView[] }
 export interface ScheduleRunsPage { runs: ScheduleRunView[]; nextCursor: string | null }
 
@@ -232,7 +236,7 @@ export type ScheduleServerEvent =
   | { type: 'SCHEDULE_UPDATED'; sessionId: string; scheduleId: string; schedule: ScheduleView | null }
   | { type: 'SCHEDULE_RUN_ADDED'; sessionId: string; run: ScheduleRunView };
 
-/** The schedule routes, OpenAPI-style templates. Not served before block O4e. No MCP tool exists for them. */
+/** The schedule routes, OpenAPI-style templates. No MCP tool exists for them. */
 export const SCHEDULE_ROUTES = {
   listSchedules: { method: 'GET', path: '/api/sessions/{id}/schedules' },
   createSchedule: { method: 'POST', path: '/api/sessions/{id}/schedules' },
@@ -248,7 +252,7 @@ export type ScheduleRouteName = keyof typeof SCHEDULE_ROUTES;
 export const SCHEDULE_ERROR_CODES = [
   'INVALID_SCHEDULE',              // 400, with `path` (the field) and, for `spec`, `specError` (a ScheduleSpecError)
   'SCHEDULE_NOT_FOUND',            // 404
-  'SCHEDULE_CONTENT_REFUSED',      // 409, G2–G4 at creation, with `reasonCode`
+  'SCHEDULE_CONTENT_REFUSED',      // 409, G2–G5 at creation or change, with `reasonCode`
   'SCHEDULE_LIMIT',                // 409, a limit of SCHEDULE_LIMITS
   'SCHEDULE_SESSION_APPROVAL_OFF', // 409, G1
 ] as const;
