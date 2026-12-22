@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
-import { cellLabel, choiceLabel, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+import type { Spot } from '../../src/office3d/logic/layout.ts';
+import { restingAt, startWalk } from '../../src/office3d/scene/personMotion.ts';
+import { cellLabel, choiceLabel, dressingSpot, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
 
 const builtIn = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
@@ -132,4 +134,16 @@ test('arrow keys in the grid: along rows and columns, never out of it', () => {
   assert.equal(go('ArrowDown', 5), 7, 'down into the short last row');
   assert.equal(go('ArrowDown', 6), 6);
   assert.deepEqual([go('Home', 5), go('End', 2), go('Enter', 2), gridStep('End', 0, 0, 3)], [0, 7, null, null]);
+});
+
+test('who is dressed at a desk steps into the aisle and turns round; everybody else stays where they are', () => {
+  const desk: Spot = { x: 1, z: 2, kind: 'desk', rotationY: Math.PI, pose: 'sit', way: [{ x: 1, z: 2.4 }, { x: -1.2, z: 2.4 }] };
+  const shown = dressingSpot(desk);
+  assert.deepEqual([shown.x, shown.z, shown.pose, shown.way], [1, 2.4, 'stand', desk.way]);
+  assert.ok(Math.cos(shown.rotationY) > 0.8, 'towards the viewer');
+  assert.deepEqual(startWalk(restingAt(desk), desk, shown).path, [{ x: 1, z: 2 }, { x: 1, z: 2.4 }], 'one step, not round by the corridor');
+  assert.deepEqual(startWalk(restingAt(shown), shown, desk).path, [{ x: 1, z: 2.4 }, { x: 1, z: 2 }]);
+  // Still on the way from somewhere else: along the corridor as always.
+  assert.ok(startWalk({ ...restingAt(desk), pos: { x: -3, z: 0 } }, desk, shown).path.length > 2);
+  for (const other of [{ ...desk, rotationY: 0 }, { ...desk, kind: 'lounge' as const }, { ...desk, way: [] }, { ...desk, pose: 'stand' as const }]) assert.equal(dressingSpot(other), other);
 });

@@ -13,7 +13,7 @@ import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { handParts, mergeParts, ornamentParts, wearableParts, type Part } from '../../src/office3d/scene/accessoryShapes.ts';
 import { accessoryResourceCount, dressPerson, holdInHand, holdOrnament } from '../../src/office3d/scene/dress.ts';
 import { FAR_LIMIT, farHandParts, farOrnamentParts, farWearableParts } from '../../src/office3d/scene/farShapes.ts';
-import { cutMesh } from '../../src/office3d/scene/meshCuts.ts';
+import { cutMesh, farKeep } from '../../src/office3d/scene/meshCuts.ts';
 import { shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts';
 import { coveredTriangles, simplifiedIndex } from '../../src/office3d/scene/simplify.ts';
@@ -122,7 +122,7 @@ test('no skin shows through the hair from far away: nothing under the hair stick
   for (const model of CHARACTER_MODELS) {
     const full = (scenes.get(model)!.getObjectByName('head-mesh') as THREE.SkinnedMesh).geometry;
     const simple = full.clone();
-    simple.setIndex(new THREE.BufferAttribute(simplifiedIndex(full, 0.55)!, 1));
+    simple.setIndex(new THREE.BufferAttribute(simplifiedIndex(full, farKeep('head', triangles(full))), 1));
     const cell = (g: THREE.BufferGeometry, ray: THREE.Raycaster) => {
       const hit = ray.intersectObject(new THREE.Mesh(g, new THREE.MeshBasicMaterial()))[0];
       return hit ? Math.floor(hit.uv!.x * 16) : null;
@@ -148,7 +148,7 @@ test('from the front the simple head of every character has the same colour in t
   const ahead = new THREE.Vector3(0, 0, -1);
   for (const model of CHARACTER_MODELS) {
     const full = (scenes.get(model)!.getObjectByName('head-mesh') as THREE.SkinnedMesh).geometry;
-    const simple = full.clone().setIndex(new THREE.BufferAttribute(simplifiedIndex(full, 0.55), 1));
+    const simple = full.clone().setIndex(new THREE.BufferAttribute(simplifiedIndex(full, farKeep('head', triangles(full))), 1));
     const heads = [full, simple].map(g => new THREE.Mesh(g, new THREE.MeshBasicMaterial()));
     let [seen, same] = [0, 0];
     for (let x = -0.16; x <= 0.16; x += 0.01) {

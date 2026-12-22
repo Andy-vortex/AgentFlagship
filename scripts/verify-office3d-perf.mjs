@@ -642,6 +642,7 @@ try {
     // Everybody in the wheelchair with the most parts, in hoodies, and nothing else: an aid is part of the body, so no draw call more.
     const wheels = TEAM_IDS.map(agentId => ({ agentId, aid: 'wheelchair-power', equipment: { top: 'top.hoodie.blue' } }));
     await put(wheels, null);
+    await openLevel(level); // back to the usual view
     await weigh(`L${level} everybody in a wheelchair`);
     await comeCloser(third, `L${level} everybody in a wheelchair, coming closer`);
     await picture(third, `L${level}-wheelchairs`);

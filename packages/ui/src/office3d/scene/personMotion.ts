@@ -89,7 +89,10 @@ export function restingAt(spot: Spot): MotionState {
  */
 export function startWalk(state: MotionState, at: Spot, to: Spot): Walk {
   const from = state.walk ? { x: state.pos.x, z: state.pos.z } : { x: state.pos.x, z: state.pos.z, way: at.way };
-  const path = walkPath(from, to);
+  // A step at one and the same place (up from the chair into the aisle behind it, back again) goes straight there, not
+  // by way of the corridor. Both spots of a place have the same `way` array.
+  const step = at.way === to.way && Math.hypot(from.x - to.x, from.z - to.z) < 1;
+  const path = step ? walkPath({ ...from, way: [] }, { ...to, way: [] }) : walkPath(from, to);
   const length = pathLength(path);
   return { path, length, duration: walkDuration(length), elapsed: 0 };
 }

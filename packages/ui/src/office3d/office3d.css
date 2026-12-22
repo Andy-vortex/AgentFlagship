@@ -575,6 +575,7 @@
 }
 .o3d-wardrobe__search:focus-within { border-color: var(--ao-border-accent); box-shadow: 0 0 0 2px var(--ao-accent-soft); }
 .o3d-wardrobe__search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ao-text-primary); font: inherit; font-size: var(--ao-fs-body); }
+.o3d-wardrobe__search input:focus-visible { outline: none; } /* the box around it shows the focus */
 .o3d-wardrobe__filters { display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px; border-radius: var(--o3d-radius-pill); background: var(--ao-bg-hover); }
 .o3d-wardrobe__filters button { height: 24px; border: 0; border-radius: var(--o3d-radius-pill); background: transparent; color: var(--ao-text-muted); font-size: var(--ao-fs-caption); cursor: pointer; }
 .o3d-wardrobe__filters button[aria-pressed='true'] { background: var(--ao-bg-elevated); color: var(--ao-text-primary); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 20, 30, 0.16); }

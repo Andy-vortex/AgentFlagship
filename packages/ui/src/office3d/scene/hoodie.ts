@@ -14,14 +14,15 @@ import { REGION } from './palette.ts';
 interface Outline { x: number; front: number; back: number; y: number; corner: number }
 
 /** Cloth hanging round the body through these outlines, bottom to top, open at both ends. */
-function wrapped(outlines: readonly Outline[]): THREE.BufferGeometry {
-  const rings = outlines.map(({ x, front, back, y, corner: c }) => [
+function wrapped(outlines: readonly Outline[], corners = true): THREE.BufferGeometry {
+  const rings = outlines.map(({ x, front, back, y, corner: c }) => (corners ? [
     [x - c, front], [x, front - c], [x, back + c], [x - c, back], [c - x, back], [-x, back + c], [-x, front - c], [c - x, front],
-  ].map(([px, pz]) => [px, y, pz]));
+  ] : [[x - c / 3, front - c / 3], [x - c / 3, back + c / 3], [c / 3 - x, back + c / 3], [c / 3 - x, front - c / 3]]).map(([px, pz]) => [px, y, pz]));
   const out: number[] = [];
   for (let i = 0; i + 1 < rings.length; i++) {
-    for (let k = 0; k < 8; k++) {
-      const [a, b, c, d] = [rings[i][k], rings[i][(k + 1) % 8], rings[i + 1][k], rings[i + 1][(k + 1) % 8]];
+    const n = rings[i].length;
+    for (let k = 0; k < n; k++) {
+      const [a, b, c, d] = [rings[i][k], rings[i][(k + 1) % n], rings[i + 1][k], rings[i + 1][(k + 1) % n]];
       out.push(...a, ...b, ...c, ...b, ...d, ...c);
     }
   }
@@ -40,26 +41,28 @@ const BODY: readonly Outline[] = [
 ];
 type Bend = readonly [number, number, number, number];
 const HALF_HOOD: readonly Bend[] = [[0.022, 0.318, 0.112, 0.014], [0.082, 0.338, 0.1, 0.024], [0.136, 0.352, 0.03, 0.032], [0.135, 0.35, -0.08, 0.042], [0.078, 0.328, -0.168, 0.058]];
+/** Where the simple version of the hood begins: at the side of the neck, open in front. */
+const FAR_COLLAR: Bend = [0.112, 0.345, 0.075, 0.02];
 const hood = (half: readonly Bend[], sides: number) => bent([...half, [0, 0.304, -0.186, 0.066], ...[...half].reverse().map(([x, y, z, r]): Bend => [-x, y, z, r])], sides);
 
 /** The parts of the shell in model units at bind pose, all on the torso bone; `far` is the simple version. */
 export function hoodieShell(detail: Detail): Array<Pick<BodyPart, 'geometry' | 'region'>> {
   if (detail === 'far') {
     return [
-      { geometry: wrapped([HEM[1], HEM[2]]), region: REGION.rib },
-      { geometry: wrapped([HEM[2], BODY[2]]), region: REGION.top },
-      { geometry: hood([HALF_HOOD[0], HALF_HOOD[2], HALF_HOOD[4]], 4), region: REGION.top },
+      { geometry: wrapped([HEM[1], HEM[2]], false), region: REGION.rib },
+      { geometry: wrapped([HEM[2], BODY[2]], false), region: REGION.top },
+      { geometry: hood([FAR_COLLAR, HALF_HOOD[3]], 4), region: REGION.top },
     ];
   }
   const parts: Array<Pick<BodyPart, 'geometry' | 'region'>> = [
     { geometry: wrapped(BODY), region: REGION.top },
     { geometry: wrapped(HEM), region: REGION.rib },
-    { geometry: hood(HALF_HOOD, 6), region: REGION.top },
+    { geometry: hood(HALF_HOOD, 5), region: REGION.top },
     { geometry: new THREE.CylinderGeometry(0.056, 0.088, 0.05, 4, 1).rotateY(Math.PI / 4).scale(0.92, 0.9, 0.3).translate(0, 0.252, 0.098), region: REGION.rib },
   ];
   for (const side of [-1, 1]) {
     parts.push(
-      { geometry: tube(0.005, 0.005, 0.045, 4).rotateZ(side * 0.06).rotateX(0.12).translate(side * 0.03, 0.297, 0.112), region: REGION.strings },
+      { geometry: tube(0.0055, 0.0055, 0.045, 3).rotateZ(side * 0.06).rotateX(0.12).translate(side * 0.03, 0.297, 0.112), region: REGION.strings },
       { geometry: new THREE.OctahedronGeometry(0.0085).translate(side * 0.032, 0.273, 0.115), region: REGION.strings },
     );
   }

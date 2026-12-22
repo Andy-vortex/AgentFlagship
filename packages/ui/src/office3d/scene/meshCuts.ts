@@ -13,6 +13,8 @@ import { simplifiedIndex } from './simplify.ts';
 
 /** Share of a character's triangles kept in the simple version: a little more of the head, where the face is. */
 export const FAR_KEEP = { head: 0.55, body: 0.5 } as const;
+/** And at most about this many: characters made with more detail than the others do not cost more from far away. */
+export const FAR_MOST = { head: 180, body: 250 } as const;
 
 export interface Cuts {
   /** A head under something worn. */
@@ -42,7 +44,9 @@ function copyWith(full: THREE.BufferGeometry, index: Uint16Array, cover?: HeadCo
   return copy;
 }
 
-function indexFor(full: THREE.BufferGeometry, name: string, cuts: Cuts, keep: number): Uint16Array | null {
+export const farKeep = (part: keyof typeof FAR_KEEP, triangles: number) => Math.min(FAR_KEEP[part], FAR_MOST[part] / triangles);
+
+function indexFor(full: THREE.BufferGeometry, name: string, cuts: Cuts, part: keyof typeof FAR_KEEP): Uint16Array | null {
   let byName = known.get(full);
   if (!byName) known.set(full, (byName = new Map()));
   const hit = byName.get(name);
@@ -52,7 +56,7 @@ function indexFor(full: THREE.BufferGeometry, name: string, cuts: Cuts, keep: nu
   let index = cuts.cover ? visibleHeadIndex(attrs, cuts.cover) : cuts.freeHand ? freeRightHandIndex(attrs, cuts.freeHand) : null;
   if (cuts.far) {
     const shown = index ? copyWith(full, index, cuts.cover) : full;
-    index = simplifiedIndex(shown, keep);
+    index = simplifiedIndex(shown, farKeep(part, full.index!.count / 3));
     if (shown !== full) shown.dispose();
   }
   byName.set(name, index);
@@ -63,7 +67,7 @@ function apply(mesh: THREE.SkinnedMesh, state: State): void {
   const { full, cuts } = state;
   const name = [cuts.cover && coverName(cuts.cover), cuts.freeHand && 'right-hand', cuts.far && 'far'].filter(Boolean).join('|');
   const more = [cuts.hoodie && 'hoodie', cuts.aid && `${cuts.aid.aid} ${cuts.aid.aidPlace}`].filter(Boolean).join('|');
-  const index = name && full.index && full.attributes.position && full.attributes.uv ? indexFor(full, name, cuts, /head/i.test(mesh.name) ? FAR_KEEP.head : FAR_KEEP.body) : null;
+  const index = name && full.index && full.attributes.position && full.attributes.uv ? indexFor(full, name, cuts, /head/i.test(mesh.name) ? 'head' : 'body') : null;
   const old = state.key;
   // The model's geometry is one object per loaded file, so its uuid names the model.
   const key = index || more ? `cut:${full.uuid}:${index ? name : ''}+${more}${more && cuts.far ? ' far' : ''}` : null;

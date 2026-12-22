@@ -4,6 +4,7 @@
 // (hooks/useMemberProfile.ts setLookPreview) and is never stored. Also what the search finds and what an outfit is. Pure; test/office3d/wardrobe.test.ts.
 import type { EquipmentSlot, EquippedItem, OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { EQUIPMENT_SLOTS, GEAR_SLOTS, isApparelSlot } from '@agent-office/shared/world';
+import type { Spot } from './layout.ts';
 import { LOOK_SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
 
 /** A place 「换装」 changes: the base character or one of the nine equipment slots. */
@@ -99,6 +100,19 @@ function choice(item: WorldCatalogItem, place: WardrobePlace, equipped: boolean,
     reward: item.reward === true,
     ...(item.description ? { description: item.description } : {}),
   };
+}
+
+/** Towards the camera's usual side, like the people at the board (logic/layout.ts). */
+const FACE_VIEWER = 0.45;
+
+/**
+ * Where somebody stands while they are being dressed: who sits at a desk with their back to the viewer gets up, steps
+ * into the aisle behind the chair and turns round, so the clothes can be seen. Everybody else stays as they are.
+ */
+export function dressingSpot(spot: Spot): Spot {
+  const [aisle] = spot.way;
+  if (spot.kind !== 'desk' || spot.pose !== 'sit' || Math.cos(spot.rotationY) >= 0 || !aisle) return spot;
+  return { ...spot, x: aisle.x, z: aisle.z, rotationY: FACE_VIEWER, pose: 'stand' };
 }
 
 export type EquipStep = { kind: 'equip'; slot: EquipmentSlot; ownedId: string } | { kind: 'unequip'; slot: EquipmentSlot };

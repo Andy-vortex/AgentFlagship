@@ -26,7 +26,7 @@ import {
   PLACE_LABEL, cellLabel, drawnLook, isGearPlace, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots,
   type OwnedFilter, type PlacedChoice, type WardrobeChoice, type WardrobeSet,
 } from '../logic/wardrobe.ts';
-import { setLookPreview, type LookPreview } from '../hooks/useMemberProfile';
+import { setDressing, setLookPreview, type LookPreview } from '../hooks/useMemberProfile';
 import { AidPicture, WardrobeGrid, WardrobeTabs, type TabInfo, type Tile, type WardrobeTab } from './WardrobeGrid';
 
 export interface WardrobePanelProps {
@@ -81,6 +81,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   // The try-on is only a picture: it goes when the member changes or the panel closes.
   useEffect(() => { setLookPreview(trying?.look ?? null); }, [trying]);
   useEffect(() => () => setLookPreview(null), []);
+  useEffect(() => { setDressing(memberId); return () => setDressing(null); }, [memberId]);
   // The connection to the kernel dropped: a try-on goes (it belongs to the world on screen, review fix 10).
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   if (!connected && trying) setTrying(null);
@@ -175,7 +176,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
       key: c.ownedId ?? c.itemId,
       name: c.name,
       label: cellLabel(c, slot, price, on),
-      note: (tagged ? PLACE_LABEL[slot] + ' · ' : '') + (c.ownedId ? (c.equipped ? (isGearPlace(slot) ? '用着' : '穿着') : '已有') : on ? '试穿中' : c.reward ? '奖励' : price),
+      note: tagged && !c.ownedId && !on && !c.reward ? `${PLACE_LABEL[slot]} · ${c.price}` : (tagged ? PLACE_LABEL[slot] + ' · ' : '') + (c.ownedId ? (c.equipped ? (isGearPlace(slot) ? '用着' : '穿着') : '已有') : on ? '试穿中' : c.reward ? '奖励' : price),
       picture: item ? <ShopArt item={item} /> : null,
       state: c.equipped ? 'worn' : c.ownedId ? 'owned' : on ? 'trying' : 'missing',
       busy: !!c.ownedId && isBusy(slot, c.ownedId),

@@ -5,9 +5,10 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '../logic/aids.ts';
+import { dressingSpot } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { statureOf } from '../logic/profile.ts';
-import { useMemberAid } from '../hooks/useMemberProfile';
+import { useDressing, useMemberAid } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { AID_TURN } from './aids.ts';
 import { keepHeld, type HeldItem, type WornAid } from './dress';
@@ -45,7 +46,11 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
   // What aid they use decides where they stop and how they move (logic/aids.ts).
   const aid = useMemberAid(id);
   const wheeled = isWheeled(aid);
-  const spot = useMemo(() => (wheeled ? wheeledSpot(given) : given), [given, wheeled]);
+  const dressing = useDressing(id);
+  const spot = useMemo(() => {
+    const place = dressing ? dressingSpot(given) : given;
+    return wheeled ? wheeledSpot(place) : place;
+  }, [given, wheeled, dressing]);
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
