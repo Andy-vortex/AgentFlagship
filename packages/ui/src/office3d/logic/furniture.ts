@@ -99,13 +99,11 @@ export const STAGED_FURNITURE_MODELS = {
 } as const;
 
 /**
- * Face accessory models shipped (block WM1, Kenney Mini Characters 2.0, CC0) that no view uses yet. They are
- * allow-listed for the loader but are not drawn or offered in dressing yet; block U12a moves them out when
- * it draws them. Must be empty by the final block (Z1).
+ * Accessory models of the character pack (Kenney Mini Characters 2.0, CC0) worn on the face: `face.sunglasses.*`
+ * in logic/appearance.ts. Loaded only when somebody wears them.
  */
-export const STAGED_ACCESSORY_MODELS = [
+export const ACCESSORY_MODELS = [
   '/models/characters/aid-sunglasses.glb',
-  '/models/characters/aid-mask.glb',
 ] as const;
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([
@@ -113,7 +111,7 @@ const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([
   ...Object.values(STAGED_FURNITURE_MODELS),
   ...CHARACTER_MODELS,
   ...STAGED_CHARACTER_MODELS,
-  ...STAGED_ACCESSORY_MODELS,
+  ...ACCESSORY_MODELS,
 ]);
 /** Texture the character models reference next to themselves. */
 const ALLOWED_TEXTURES: ReadonlySet<string> = new Set(['/models/characters/Textures/colormap.png']);
